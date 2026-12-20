@@ -151,11 +151,11 @@ static inline int uf_control_read(void *ctx, uf_read_fn read, enum uf_control_pa
 		break;
 	case UF_CLOCK:
 		reg = UF_DIG00;
-		mask = 0xdc3; /* analog, GPON and block reset fields, 155 MHz, TXDIS, stop */
+		mask = 0xdff; /* resets, 155/125 MHz and GMII overrides, TXDIS, stop */
 		break;
 	case UF_TX:
 		reg = UF_DIG18;
-		mask = 0x19c4; /* burst and TXDIS output enables, overrides and inversion */
+		mask = 0x19fc; /* burst, TXDIS and optical signal detect overrides */
 		break;
 	default:
 		return -EINVAL;
@@ -183,9 +183,9 @@ static inline int uf_control_read(void *ctx, uf_read_fn read, enum uf_control_pa
 	if (err)
 		return err;
 	if (after.mode != before.mode || after.soft_rst || after.rst_done != before.rst_done ||
-	    ((a ^ b) & mask) || ((c ^ d) & 0x1f000))
+	    ((a ^ b) & mask) || ((c ^ d) & 0x1f020))
 		return -EAGAIN;
-	*out = (struct uf_control){ before.mode, a & mask, c & 0x1f000 };
+	*out = (struct uf_control){ before.mode, a & mask, c & 0x1f020 };
 	return 0;
 }
 

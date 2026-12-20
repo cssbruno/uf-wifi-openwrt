@@ -18,7 +18,7 @@ enum uf_event {
 
 struct uf_conditions {
 	unsigned int model, version;
-	unsigned int isolated, tx_inhibited, clock_verified;
+	unsigned int isolated, tx_inhibited, reference_verified, lane_locked;
 };
 
 struct uf_flow {
@@ -37,11 +37,17 @@ static inline int uf_stop(struct uf_flow *f, int reason)
 	return reason;
 }
 
-static inline int uf_conditions_ok(const struct uf_conditions *c)
+static inline int uf_conditions_ok(const struct uf_conditions *c, enum uf_phase phase)
 {
 	if (c->model != UF_9607C_A || c->version != UF_GTC_V1)
 		return -ENODEV;
-	if (c->isolated != 1 || c->tx_inhibited != 1 || c->clock_verified != 1)
+	if (c->isolated != 1 || c->tx_inhibited != 1 || c->reference_verified != 1)
+		return -EPERM;
+	/* A gated lane may have no lock at entry. After the preparation poll,
+	 * require independent, fresh lock evidence through result delivery.
+	 * The poll flag itself is never used as evidence of lock.
+	 */
+	if (phase >= UF_WAIT_ASSERT && c->lane_locked != 1)
 		return -EPERM;
 	return 0;
 }
@@ -58,7 +64,7 @@ static inline int uf_step(struct uf_flow *f, const struct uf_conditions *c,
 
 	if (f->phase == UF_STOPPED)
 		return f->error;
-	err = uf_conditions_ok(c);
+	err = uf_conditions_ok(c, f->phase);
 	if (err)
 		return uf_stop(f, err);
 	if (ev == UF_BUS_ERROR)

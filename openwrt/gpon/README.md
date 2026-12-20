@@ -16,8 +16,8 @@ Use the verified RAM console with the fiber disconnected and Wi-Fi off. The driv
 | `uf-gpon status` | Raw MAC and reset fields from the driver |
 | `uf-gpon init-check` | Read lane 0 mode and reset flags from the board. This never starts or resets the MAC |
 | `uf-gpon pin-check` | Read GPIO routing, direction and data for pins 2 and 4 only |
-| `uf-gpon clock-check` | Read digital SerDes clock and interface reset configuration |
-| `uf-gpon tx-check` | Read digital transmitter disable and burst enable configuration |
+| `uf-gpon clock-check` | Read 125 MHz, 155 MHz, GMII and interface clock controls, resets and burst inversion |
+| `uf-gpon tx-check` | Read digital transmitter disable, burst enable and signal-detect override configuration |
 | `uf-gpon test-reset` | Exercise controller initialization, reset and downstream decoding against a RAM register model |
 | `uf-gpon serve` | Run the optional local ubus service in the foreground until interrupted |
 
@@ -63,16 +63,16 @@ python3 -B openwrt/gpon/controls.py --save
 python3 -B openwrt/gpon/controls.py --digital --save
 ```
 
-Each invocation checks the board, pin reservations, software hashes and link count. It compares three samples with the initial lane, MAC reset and switch state. A changed baseline, bad command status, incomplete data or invalid field stops the check. A difference between otherwise valid samples sets `stable` to false. With `--save`, the collector stores only parsed fields and image provenance under `private/reports/`.
+Each invocation checks the board, pin reservations, link count and hashes of the console tool, service and RAM test. It checks the test executable without running it. The collector compares three samples with the initial lane, MAC reset and switch state. A changed baseline, bad command status, incomplete data or invalid field stops the check. A difference between otherwise valid samples sets `stable` to false. With `--save`, the collector stores only parsed fields and image provenance under `private/reports/`.
 
-The host exits with status **2** even when all readings agree. The two physical conditions remain unverified. An error returns 1. Each individual console query returns 0 on a successful read. None of these commands initiates a reset, claims a GPIO or starts GPON.
+The host exits with status **2** even when all readings agree. The physical reference, lane clock lock and transmitter inhibition remain unverified. An error returns 1. Each individual console query returns 0 on a successful read. None of these commands initiates a reset, claims a GPIO or starts GPON.
 
 | Report section | How to read the fields |
 | --- | --- |
 | `linux_hz` | The [Linux clock framework](https://docs.kernel.org/driver-api/clk.html) reports the configured oscillator, CPU, memory and bus rates. The running device tree supplies the 25 MHz reference. These rates cannot establish GPON PLL lock |
 | `pins` | Per pin, `gpio` is the routing bit, `dir` is the bank direction (1 means output) and `data` is the bank data bit. With GPIO routing clear, the direction and data fields do not describe the peripheral output |
-| `clock_control` | `stop` is the clock-stop setting. `force155` and `force_clk` are override selectors. Their paired values are not frequency measurements. The `rstb` fields report digital reset controls. `txdis_sel` is the TX disable selector |
-| `tx_control` | `txdis_oe` and `ben_oe` are output-enable fields. `txdis_inv` and `ben_inv` are inversion settings. `txdis_force` is a raw two-bit override field. None measures emitted optical power |
+| `clock_control` | `stop` is the clock-stop setting. `force125`, `force155`, `force_gmii` and `force_clk` are override selectors. Their paired values cannot establish frequency or lock. The `rstb` fields describe reset controls. `txdis_sel` selects TX disable. `ben_cfg_inv` is the interface's `CFG_BEN_INV` field |
+| `tx_control` | `txdis_oe` and `ben_oe` are output-enable fields. `txdis_inv`, `ben_inv` and `txsd_inv` are inversion controls, with `ben_inv` reporting `CFG_FRC_BEN_INV`. The two-bit `txdis_force` and `txsd_force` fields configure overrides for TX disable and optical signal detect. None measures emitted optical power |
 
 The [GPIO patch](linux.patch) uses the existing bank reader for direction and data only. It checks that pins 2 and 4 are reserved and rejects inconsistent samples. The switch queries check the chip revision, lane and reset before and after each group. They reject a reset in progress, an unexpected lane assignment or an all-ones bus response. The three additional SerDes words are limited to `WSDS_DIG_00`, `WSDS_DIG_1D` and `WSDS_DIG_18`. The analog page, indirect commands and PON network processor registers remain excluded.
 
@@ -92,12 +92,18 @@ The [register map check](check_map.py), [startup analysis](check_init.py) and [o
 
 - The factory control flow selects PON mode before initializing the MAC. An error path skips MAC initialization. On both releases the checker matches the array descriptor, lane index 0, field width, off and GPON selections, field write calls, delay slots and shared failure branch in both preparation paths.
 - Two SerDes preparation paths reference switch and SerDes reset fields. The code includes two 10 ms waits and a poll at 200 µs intervals for up to 1,000 attempts. The electrical role of `FEP_V2ANALOG` remains unverified.
-- In both versions, both SerDes paths increment the counter in the branch delay slot. A first positive poll at 1–999 reaches a conditional step. A first positive on poll 1,000 skips it, as does exhausting the loop with zero readings. The [offline checker](check_init.py) verifies the field descriptors, read-error branch and shared continuation. This finding describes the factory code. It does not establish the cause of the observed reset state.
+- In both versions, both SerDes paths increment the counter in the branch delay slot. A first positive poll at 1–999 clears the [125 MHz override selector](https://github.com/jameywine/realtek-registers/blob/8da7fc70581e0d0be1adb1dde863e67c0b48692d/regfieldlist-rtl9607c.csv#L1315) (`force125`, bit 4). A first positive on poll 1,000 skips this operation, as does exhausting the loop with zero readings. The [offline checker](check_init.py) verifies the field descriptor, zero argument, read-error branch and shared continuation. An already clear selector cannot establish whether this branch ran or the clock locked.
 - Both factory paths reference burst and TX disable delay settings between the off and GPON selections. They reference the transmit and receive interface reset fields and burst output enable after selecting GPON. The checker compares the register and field descriptors, calls and GPIO bank mapping.
 - The factory module parameters identify GPIO 4 as TXPWR, GPIO 2 as TXDIS, GPIO 8 as an interrupt and I²C bus 0. The RTL8290 helper requests mode 1, GPIO enable 1 and data 0 on both pins. The PON mode path also uses those arguments for pin 4. These are software arguments in the archived code. They do not reveal board polarity, startup state or physical inhibition.
 - The MAC routine requests and releases reset, then checks completion up to 65,535 times. Both factory setters range-check the input and pass the original value to the reset field helper. This is a sample count. It gives no safe timing guarantee.
 
 A separate exploratory reader once lost the serial console before returning any sample. The last register reached was unknown. That reader is excluded from this project. The current monitor uses only the fixed queries described above.
+
+### Why a zero TX reading is inconclusive
+
+The [optical module checker](check_europa.py) links the stock `_rtl8290_is_tx_disabled` helper to the same 276-byte function body in both 4.11.1 modules. It verifies the paired MIPS relocations, helper call and branches in the RTL8290 power getter. One branch stores zero in both output slots and returns success after a software disable decision. Another path calls a register setter. The DDMI transmit-power routine also calls a setter. Running these routines as passive measurements could change the hardware.
+
+The checker reads existing files on the PC. It never loads the modules or contacts the optical chip. These findings apply to the identified RTL8290 routines. They do not identify the fitted chip revision or establish the state of the emitter on this board. The RAM image leaves I²C disabled.
 
 ## Testing the reset writer
 
@@ -127,11 +133,13 @@ There is no physical implementation of the lane callbacks. The test never writes
 
 A successful transaction issues two masked updates. [Transaction state](reset_writer.h) records whether assertion or release may have taken effect when an acknowledgement is lost. The writer never retries or performs an unconditional cleanup write. A failure after assertion could leave a physical MAC in reset. A real binding needs exclusive switch ownership, continuously verified interlocks, a validated timing policy and a recovery procedure for that case.
 
-The [state machine](reset_flow.h) stops at SerDes poll 1,000 even on a first positive reading. The separate MAC loop accepts completion on its last allowed sample. The tests cover 35 missing-condition cases, 35 out-of-order cases, loss of the transmitter interlock and deadline expiry at every observation, including immediately before accepting completion. Synthetic ticks do not define a hardware delay.
+The [state machine](reset_flow.h) checks the input reference throughout the transaction. After a positive lane poll it requires a separate lock observation before the finish callback and at every subsequent check through result delivery. The test supplies no lock at startup. Losing lock after a successful poll stops the transaction even when the reference remains valid. Only the RAM test supplies synthetic evidence.
+
+The controller stops at SerDes poll 1,000 even on a first positive reading. The separate MAC loop accepts completion on its last allowed sample. The tests cover 39 missing-condition cases, 35 out-of-order cases, reference or transmitter interlock loss, lane lock loss and deadline expiry, including immediately before accepting completion. Synthetic ticks do not define a hardware delay.
 
 ### Remaining bench work
 
-All six [digital samples](../BENCH.md#clock-and-transmitter-readings) show lane 0 off, with both MAC reset flags clear. The two GPIO routes were clear even though both bank data bits were high. The clock-stop setting was clear, and the monitor has no validated GPON PLL lock indication. Keep the subscriber fiber on the provider modem. Before connecting the initialization code to hardware, establish the following on a suitable bench.
+All six [digital samples](../BENCH.md#clock-and-transmitter-readings) show lane 0 off, with both MAC reset flags clear. The two GPIO routes were clear even though both bank data bits were high. The 125 MHz override was selected and the clock-stop setting was clear. The monitor has no validated GPON PLL lock indication. Keep the subscriber fiber on the provider modem. Before connecting the initialization code to hardware, establish the following on a suitable bench.
 
 1. Verify the revision-specific transmitter power and disable circuit. Independently confirm transmitter inhibition throughout startup. An unplugged fiber and reserved GPIOs cannot establish this.
 2. Validate the reference clock, lane preparation, timing and shared switch dependencies. Establish how to recover safely from an interrupted reset. The mode selector alone cannot confirm any of these.

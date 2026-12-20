@@ -45,6 +45,20 @@ def field(cmd, path, pattern):
     return values[0]
 
 
+def verify_peer(target, mac, *, before):
+    """Allow discovery of a missing neighbor, never a conflicting address."""
+    rows = ip_json('neigh','show','to',target,'dev',NIC)
+    check(len(rows) <= 1, 'Ambiguous Ethernet neighbor entries.')
+    if not rows or not rows[0].get('lladdr'):
+        check(before, 'No resolved Ethernet neighbor after the ping test.')
+        return
+    check(rows[0]['lladdr'].lower() == mac.lower(),
+          'Ethernet neighbor address differs from the UF-WIFI bridge.')
+    if not before:
+        check(not {'FAILED','INCOMPLETE'}.intersection(rows[0].get('state', [])),
+              'Ethernet neighbor resolution failed after the ping test.')
+
+
 def test_link(cmd):
     check(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,14}', NIC) and NIC != 'lo',
           'Set UF_NIC to the dedicated Ethernet interface name.')
@@ -69,10 +83,10 @@ def test_link(cmd):
               for a in d['addr_info'] if a.get('scope')=='link' and not a.get('tentative')]
     check(source, 'The PC has no usable link-local IPv6 address on this interface. No pings sent.')
     check(target not in source, 'IPv6 address conflict between the PC and bridge. No pings sent.')
+    verify_peer(target, mac, before=True)
     p = subprocess.run(['ping','-6','-n','-c','3','-W','1','-I',NIC,target+'%'+NIC],
                        capture_output=True,timeout=8)
     received = len(set(re.findall(rb'icmp_seq=([0-9]+)',p.stdout)))
-    peer = ip_json('neigh','show','to',target,'dev',NIC)
-    check(len(peer)==1 and peer[0].get('lladdr')==mac, 'Could not verify the Ethernet peer.')
+    verify_peer(target, mac, before=False)
     print(f'UF-WIFI replied to {received}/3 local Ethernet pings. Internet access untested.')
     check(p.returncode==0 and received==3, 'Local connectivity test incomplete.')

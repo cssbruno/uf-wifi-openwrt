@@ -105,6 +105,9 @@ static int uf_clock_show(struct seq_file *seq, void *unused)
 		   (s.bits >> 8) & 1, (s.bits >> 10) & 1, (s.bits >> 11) & 1,
 		   (s.extra >> 14) & 1, (s.extra >> 15) & 1, (s.extra >> 16) & 1,
 		   (s.bits >> 1) & 1);
+	seq_printf(seq, "force125=%u value125=%u force_gmii=%u value_gmii=%u ben_cfg_inv=%u\n",
+		   (s.bits >> 4) & 1, (s.bits >> 5) & 1, (s.bits >> 2) & 1,
+		   (s.bits >> 3) & 1, (s.extra >> 5) & 1);
 	return 0;
 }
 
@@ -118,6 +121,8 @@ static int uf_tx_show(struct seq_file *seq, void *unused)
 	seq_printf(seq, "mode=0x%02x txdis_oe=%u txdis_inv=%u txdis_force=%u ben_oe=%u ben_inv=%u\n",
 		   s.mode, (s.bits >> 11) & 1, (s.bits >> 8) & 1, (s.bits >> 6) & 3,
 		   (s.bits >> 12) & 1, (s.bits >> 2) & 1);
+	seq_printf(seq, "txsd_force=%u txsd_inv=%u\n",
+		   (s.bits >> 3) & 3, (s.bits >> 5) & 1);
 	return 0;
 }
 

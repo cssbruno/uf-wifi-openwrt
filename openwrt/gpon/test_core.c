@@ -223,7 +223,7 @@ static void test_control_pages(void)
 		{0x270, 0x1f}, {0x270, 0x1f}, {0x70000c, 0}
 	};
 	const unsigned int regs[] = {0x38, 0x40030, 0x40090};
-	const unsigned int masks[] = {0x14, 0xdc3, 0x19c4};
+	const unsigned int masks[] = {0x14, 0xdff, 0x19fc};
 	struct step trace[16];
 	struct trace t = {trace, 0, 0, 0};
 	struct uf_control out;
@@ -236,7 +236,7 @@ static void test_control_pages(void)
 		trace[n++] = (struct step){regs[p], 0x7fffffff};
 		if (p == UF_CLOCK) {
 			trace[n++] = (struct step){0x400a4, 0x7fffffff};
-			trace[n++] = (struct step){0x400a4, 0x1f000};
+			trace[n++] = (struct step){0x400a4, 0x1f020};
 		}
 		trace[n++] = (struct step){regs[p], masks[p]};
 		memcpy(trace + n, start, sizeof(start));
@@ -244,7 +244,23 @@ static void test_control_pages(void)
 		t.cursor = t.fail = 0;
 		assert(!uf_control_read(&t, feed, p, &out));
 		assert(t.cursor == t.count && out.mode == 31 && out.bits == masks[p]);
-		assert(out.extra == (p == UF_CLOCK ? 0x1f000U : 0));
+		assert(out.extra == (p == UF_CLOCK ? 0x1f020U : 0));
+		for (i = 0; i < 32; i++) {
+			unsigned int bit = 1U << i;
+
+			if (masks[p] & bit) {
+				trace[n-1].value ^= bit;
+				t.cursor = 0;
+				assert(uf_control_read(&t, feed, p, &out) == -EAGAIN);
+				trace[n-1].value ^= bit;
+			}
+			if (p == UF_CLOCK && (0x1f020U & bit)) {
+				trace[8].value ^= bit;
+				t.cursor = 0;
+				assert(uf_control_read(&t, feed, p, &out) == -EAGAIN);
+				trace[8].value ^= bit;
+			}
+		}
 		for (i = 0; i < t.count; i++) {
 			unsigned int saved = trace[i].value;
 

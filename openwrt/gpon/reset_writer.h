@@ -8,7 +8,9 @@ struct regmap;
 
 /* No shell-facing arguments. A future board owner must provide fresh
  * interlocks, exclusive access and an independently validated timing policy.
- * observe() must fail on loss of mode or lane preparation. All times use
+ * observe() must fail on loss of mode or lane preparation. It must check
+ * the input reference and lane lock separately, without deriving lock
+ * from the mode selector, clock enables or lane poll. All times use
  * the same monotonic clock. wait() must respect the supplied deadline.
  */
 struct uf_reset_guard {

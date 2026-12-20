@@ -7,7 +7,10 @@
 
 #define CHECK(x) do { if (!(x)) return 1; } while (0)
 
-static const struct uf_conditions simulated = { UF_9607C_A, UF_GTC_V1, 1, 1, 1 };
+static const struct uf_conditions simulated = {
+	.model = UF_9607C_A, .version = UF_GTC_V1, .isolated = 1,
+	.tx_inhibited = 1, .reference_verified = 1, .lane_locked = 1
+};
 static const enum uf_event steps[] = {
 	UF_START, UF_MODE_OK, UF_LANE_SAMPLE, UF_ASSERT_ACK, UF_RELEASE_ACK, UF_SAMPLE
 };
@@ -96,6 +99,7 @@ struct rig {
 	struct uf_reset_guard guard;
 	unsigned int checks, revoke, backward, waits, wait_error;
 	unsigned int prepared, finished, lane_waits, lane_error;
+	unsigned int lose_reference, lose_lock, first_lock_check;
 };
 
 static int observe(void *ctx, struct uf_conditions *c, unsigned long long *now)
@@ -106,6 +110,16 @@ static int observe(void *ctx, struct uf_conditions *c, unsigned long long *now)
 	*c = simulated;
 	if (r->checks == r->revoke)
 		c->tx_inhibited = 0;
+	if (r->checks == r->lose_reference)
+		c->reference_verified = 0;
+	if (r->tx.flow.phase < UF_WAIT_ASSERT) {
+		c->lane_locked = 0;
+	} else {
+		if (!r->first_lock_check)
+			r->first_lock_check = r->checks;
+		if (r->checks == r->lose_lock)
+			c->lane_locked = 0;
+	}
 	*now = r->checks == r->backward ? 0 : r->checks;
 	return 0;
 }
@@ -311,7 +325,7 @@ static int test_init(void)
 {
 	struct rig r;
 	struct uf_gtc out = { 0 };
-	unsigned int i, reads, checks;
+	unsigned int i, reads, checks, first_lock;
 
 	cold_start(&r);
 	CHECK(!initialize(&r, &out));
@@ -321,6 +335,8 @@ static int test_init(void)
 	CHECK(r.map.writes == 2 && r.map.downstream == 5 && r.waits == 2);
 	reads = r.map.reads;
 	checks = r.checks;
+	first_lock = r.first_lock_check;
+	CHECK(first_lock > 1 && first_lock < checks);
 	CHECK(initialize(&r, &out) == -EPROTO && r.map.reads == reads);
 	out = (struct uf_gtc){ .state = 77 };
 	for (i = 1; i <= reads; i++) {
@@ -338,6 +354,18 @@ static int test_init(void)
 		cold_start(&r);
 		r.revoke = i;
 		CHECK(initialize(&r, &out) == -EPERM && r.checks == i);
+		cold_start(&r);
+		r.lose_reference = i;
+		CHECK(initialize(&r, &out) == -EPERM && r.checks == i);
+		if (i >= first_lock) {
+			cold_start(&r);
+			r.lose_lock = i;
+			CHECK(initialize(&r, &out) == -EPERM && r.checks == i);
+			CHECK(!out.valid && out.state == 77);
+			if (i == first_lock)
+				CHECK(r.map.lane_polls == 2 && !r.finished && !r.map.writes);
+			CHECK(initialize(&r, &out) == -EPERM && r.checks == i);
+		}
 		cold_start(&r);
 		r.guard.deadline = i;
 		CHECK(initialize(&r, &out) == -ETIMEDOUT && r.checks == i);
@@ -380,15 +408,16 @@ int main(void)
 	struct uf_conditions c;
 	volatile unsigned int stalled = 0;
 
-	/* Verify all five guards and all out-of-order events at each stage. */
+	/* Five continuous conditions, plus independent lock after lane polling. */
 	for (i = 0; i <= 6; i++) {
-		for (j = 0; j < 5; j++) {
+		for (j = 0; j < (i < 3 ? 5U : 6U); j++) {
 			c = simulated;
 			if (j == 0) c.model ^= 1;
 			if (j == 1) c.version ^= 1;
 			if (j == 2) c.isolated = 0;
 			if (j == 3) c.tx_inhibited = 0;
-			if (j == 4) c.clock_verified = 0;
+			if (j == 4) c.reference_verified = 0;
+			if (j == 5) c.lane_locked = 0;
 			CHECK(!advance(&f, i));
 			CHECK(uf_step(&f, &c, UF_SAMPLE, UF_RST_DONE) ==
 			      (j < 2 ? -ENODEV : -EPERM));
@@ -453,6 +482,6 @@ int main(void)
 	CHECK(!test_init());
 	puts("Simulated MAC reset and downstream read passed. No hardware writes.");
 	puts("UF INIT SIM ONLY: mode=8 lane=2 reset=done downstream=verified");
-	puts("UF SIM ONLY: writes=2 guards=35 order=35 lane-limit=1000 poll-limit=65535 OK");
+	puts("UF SIM ONLY: writes=2 guards=39 order=35 lane-limit=1000 poll-limit=65535 OK");
 	return 0;
 }

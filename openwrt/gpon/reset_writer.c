@@ -26,7 +26,7 @@ static int uf_refresh(struct uf_reset_tx *tx, const struct uf_reset_guard *guard
 	if (now >= guard->deadline)
 		return -ETIMEDOUT;
 	tx->last_time = now;
-	return uf_conditions_ok(c);
+	return uf_conditions_ok(c, tx->flow.phase);
 }
 
 static int uf_reset_read(struct uf_reset_tx *tx, const struct uf_reset_guard *guard,

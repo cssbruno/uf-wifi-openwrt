@@ -16,7 +16,7 @@ The current image passed a byte-for-byte rebuild and booted on the UF-WIFI over 
 | Ethernet | Logical port `lan3` negotiated 1 Gb/s full duplex. The bridge answered three local IPv6 pings. | Socket numbering, throughput and internet access |
 | 2.4 GHz Wi-Fi | The PC detected a WPA2 access point. In a separate test, the driver accepted simultaneous AP and station interfaces while both were down. | Client association, DHCP and traffic through a repeater |
 | GPON | All six digital samples returned lane 0 mode `0x1f` (off), MAC version `0x11110320`, `RST_DONE=0` and `SOFT_RST=0`. | Physical lane and MAC initialization, optical activation, OMCI and GEM forwarding |
-| Clock and transmitter | Linux reported a 25 MHz reference. The digital clock-stop bit and the GPIO routing bits for TXDIS and TXPWR were clear. | GPON clock lock, pin polarity and physical transmitter inhibition |
+| Clock and transmitter | The 125 MHz override was selected with its value bit set. The clock-stop bit and GPIO routes for TXDIS and TXPWR were clear. | GPON clock lock, pin polarity and physical transmitter inhibition |
 
 ## Local diagnostics
 

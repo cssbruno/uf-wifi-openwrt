@@ -12,6 +12,7 @@ import tempfile
 import time
 
 import guarded
+import replay_reset
 import serial_test as serial
 from verify import check
 
@@ -19,10 +20,12 @@ CLOCKS = ('oscillator', 'cpu_clk', 'mem_clk', 'lxb_clk')
 PAGES = {
     'pin-check': (('mode', 'gpio2', 'gpio4'), ('dir2', 'data2', 'dir4', 'data4')),
     'clock-check': (('mode', 'stop', 'force155', 'value155', 'force_clk', 'value_clk'),
-                    ('rstb', 'gpon_rstb', 'ana_rstb', 'inf_rstb', 'rx_rstb', 'tx_rstb', 'txdis_sel')),
-    'tx-check': (('mode', 'txdis_oe', 'txdis_inv', 'txdis_force', 'ben_oe', 'ben_inv'),),
+                    ('rstb', 'gpon_rstb', 'ana_rstb', 'inf_rstb', 'rx_rstb', 'tx_rstb', 'txdis_sel'),
+                    ('force125', 'value125', 'force_gmii', 'value_gmii', 'ben_cfg_inv')),
+    'tx-check': (('mode', 'txdis_oe', 'txdis_inv', 'txdis_force', 'ben_oe', 'ben_inv'),
+                 ('txsd_force', 'txsd_inv')),
 }
-TYPES = {'mode': rb'0x(?:1f|08)', 'txdis_force': rb'[0-3]'}
+TYPES = {'mode': rb'0x(?:1f|08)', 'txdis_force': rb'[0-3]', 'txsd_force': rb'[0-3]'}
 
 
 def page(cmd, name, expected_mode):
@@ -66,6 +69,7 @@ def baseline(cmd):
 def capture(cmd, digital):
     guarded.runtime(cmd)
     serial.verify_service(cmd)
+    replay_reset.verify_test(cmd)
     start = baseline(cmd)
     expected = start['sds0_mode']
     samples = []
@@ -81,7 +85,8 @@ def capture(cmd, digital):
 
     # A stable bit pattern is not evidence of a stable electrical signal.
     return dict(controller=start, samples=samples, stable=all(s == samples[0] for s in samples),
-                gpon_clock_lock='unverified', transmitter_inhibition='unverified')
+                reference_clock='unverified', gpon_clock_lock='unverified',
+                transmitter_inhibition='unverified')
 
 
 def save(data, digest, folder=serial.REPORTS):

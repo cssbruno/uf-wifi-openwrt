@@ -58,6 +58,29 @@ class TestImage(unittest.TestCase):
 
 
 class TestLink(unittest.TestCase):
+    def test_discovery_and_conflicting_neighbors(self):
+        target, mac = 'fe80::1', bytes.fromhex('020000000001').hex(':')
+        peer = {'lladdr':mac, 'state':['REACHABLE']}
+        with patch.object(link_check,'ip_json') as ip:
+            for rows in ([], [{'state':['INCOMPLETE']}]):
+                ip.return_value = rows
+                link_check.verify_peer(target,mac,before=True)
+                with self.assertRaisesRegex(ValueError, 'No resolved'):
+                    link_check.verify_peer(target,mac,before=False)
+            for before in (True,False):
+                ip.return_value = [peer]
+                link_check.verify_peer(target,mac,before=before)
+                ip.return_value = [peer,peer]
+                with self.assertRaisesRegex(ValueError, 'Ambiguous'):
+                    link_check.verify_peer(target,mac,before=before)
+                ip.return_value = [dict(peer,lladdr=mac[:-1]+'2')]
+                with self.assertRaisesRegex(ValueError, 'differs'):
+                    link_check.verify_peer(target,mac,before=before)
+            for state in ('FAILED','INCOMPLETE'):
+                ip.return_value = [dict(peer,state=[state])]
+                with self.assertRaisesRegex(ValueError,'resolution failed'):
+                    link_check.verify_peer(target,mac,before=False)
+
     def test_reject_unknown_nic_before_io(self):
         cmd=Mock()
         for name in ('', 'lo', '../eth0', '-v'):

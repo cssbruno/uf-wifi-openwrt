@@ -8,6 +8,8 @@ import unittest
 from unittest.mock import Mock, patch
 
 import controls
+import check_europa
+import replay_reset
 from check_init import check_control_mapping, check_lane_controls, call
 
 
@@ -15,8 +17,10 @@ PIN = (b'mode=0x1f gpio2=1 gpio4=0\ndir2=0 data2=1 dir4=1 data4=0\n'
        b'Digital pin fields only. Electrical polarity and transmitter state unknown.\nUF_PAGE_RC=0\n')
 CLOCK = (b'mode=0x1f stop=0 force155=1 value155=0 force_clk=0 value_clk=0\n'
          b'rstb=1 gpon_rstb=1 ana_rstb=1 inf_rstb=0 rx_rstb=0 tx_rstb=0 txdis_sel=1\n'
+         b'force125=0 value125=1 force_gmii=1 value_gmii=0 ben_cfg_inv=1\n'
          b'UF_PAGE_RC=0\n')
-TX = b'mode=0x1f txdis_oe=1 txdis_inv=0 txdis_force=2 ben_oe=0 ben_inv=1\nUF_PAGE_RC=0\n'
+TX = (b'mode=0x1f txdis_oe=1 txdis_inv=0 txdis_force=2 ben_oe=0 ben_inv=1\n'
+      b'txsd_force=3 txsd_inv=1\nUF_PAGE_RC=0\n')
 
 
 class TestControls(unittest.TestCase):
@@ -33,12 +37,16 @@ class TestControls(unittest.TestCase):
                 controls.page(Mock(return_value=bad),'pin-check',31)
         with self.assertRaises(ValueError):
             controls.page(Mock(return_value=TX.replace(b'force=2',b'force=4')),'tx-check',31)
+        with self.assertRaises(ValueError):
+            controls.page(Mock(return_value=TX.replace(b'force=3',b'force=4')),'tx-check',31)
         cmd = Mock()
         with self.assertRaises(KeyError):
             controls.page(cmd,'write',31)
         cmd.assert_not_called()
 
     def reply(self, query):
+        if query == 'sha256sum '+replay_reset.TEST:
+            return (replay_reset.DIGEST+'  '+replay_reset.TEST+'\n').encode()
         if query.startswith('cat /sys/kernel/debug/clk/'):
             return b'25000000\n'
         if query.startswith('uf-gpon ') and 'UF_PAGE_RC' in query:
@@ -60,13 +68,34 @@ class TestControls(unittest.TestCase):
             service.assert_called_with(cmd)
             self.assertEqual(len(data['samples']),3)
             self.assertTrue(data['stable'])
+            self.assertEqual(data['reference_clock'],'unverified')
             self.assertEqual(data['gpon_clock_lock'],'unverified')
             self.assertEqual(data['transmitter_inhibition'],'unverified')
             self.assertEqual('tx_control' in data['samples'][0],digital)
             self.assertEqual('clock_control' in data['samples'][0],digital)
             self.assertEqual(data['samples'][0]['pins']['data2'],1)
+            if digital:
+                clock = data['samples'][0]['clock_control']
+                self.assertEqual([clock[k] for k in ('force125','value125','force_gmii','value_gmii',
+                                                       'ben_cfg_inv')], [0,1,1,0,1])
+                self.assertEqual(data['samples'][0]['tx_control']['txsd_force'],3)
             if not digital:
                 self.assertFalse(any(re.search('tx-check|clock-check',c.args[0]) for c in cmd.call_args_list))
+
+    @patch('controls.guarded.runtime')
+    @patch('controls.serial.verify_service')
+    def test_previous_boot_cannot_use_new_report_schema(self, service, runtime):
+        query = 'sha256sum '+replay_reset.TEST
+        row = self.reply(query)
+        for output in (b'', b'0'*64+row[64:], row+row):
+            cmd = Mock(return_value=output)
+            with self.assertRaisesRegex(ValueError, 'RAM test'):
+                controls.capture(cmd,True)
+            cmd.assert_called_once_with(query)
+        for page,reply in (('clock-check',CLOCK),('tx-check',TX)):
+            old = b'\n'.join(reply.splitlines()[:-2]+[b'UF_PAGE_RC=0'])
+            with self.assertRaises(ValueError):
+                controls.page(Mock(return_value=old),page,31)
 
     def test_stop_before_read_when_unsafe(self):
         cmd = Mock()
@@ -114,6 +143,39 @@ class TestControls(unittest.TestCase):
         self.assertIn('BIT(2) | BIT(4)',body)
         self.assertIn('gpiochip_line_is_valid(&ctrl->chip.gc, 2)',body)
         self.assertIn('gpiochip_line_is_valid(&ctrl->chip.gc, 4)',body)
+
+    def test_tx_power_caller(self):
+        # Synthetic register allocation for each compiler layout. Include
+        # a signed negative low half so a broken HI16/LO16 pair is caught.
+        for newer in (False, True):
+            data = bytearray(0x8400)
+            site, setter, end = (0x84,0xe8,0xc4) if newer else (0x88,0x100,0xcc)
+            def put(offset, *values):
+                struct.pack_into('>'+str(len(values))+'I', data, offset, *values)
+            if newer:
+                put(0x38,0x00a08821,0x00c09021)
+                put(site+16,0x24020002,0xae200000,0xae400000)
+            else:
+                put(0x3c,0x00a08021,0x00c08821)
+                put(site+16,0x3c140000,0xae000000,0xae200000)
+            put(site-4,0x3c180001,0x27188000,0x0300f809,0,0x1040000f if newer else 0x10400010)
+            put(end,0x1021,0x03e00008)
+            put(setter+4,0x0280f809 if newer else 0x02a0f809)
+            put(0x214,0x3c100000,0x00808821,0x26100000,0,0x0200f809)
+            lo = {site:b'.text', setter:b'drv_setAsicRegBits',0x21c:b'setReg'}
+            hi = {site-4:b'.text', 0x214:b'setReg'}
+            def check(table):
+                return lambda k,v: self.assertEqual(table.get(k),v)
+            def run():
+                return check_europa.check_power_path(data,0,0x200,check(lo),check(hi))
+            self.assertEqual(run(),0x8000)
+            for offset in (site-4,site+4,site+12,site+20,site+24,end,end+4,setter+4,0x224):
+                data[offset] ^= 1
+                with self.assertRaises(ValueError):
+                    run()
+                data[offset] ^= 1
+            with self.assertRaisesRegex(ValueError, 'disable helper'):
+                check_europa.check_disable_helper(data,0x8000,check(lo),check(hi))
 
     def test_check_lane_references(self):
         mock = bytearray(832)

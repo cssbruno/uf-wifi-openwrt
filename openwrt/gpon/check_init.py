@@ -14,6 +14,8 @@ SLOTS = (0x80000, 0x1030000)
 GPON = ('gpon_init', 'gpon_resetState_set', 'gpon_resetDoneState_get')
 GPIO = ('gpio_mode_set', 'gpio_state_set', 'gpio_databit_set')
 MODE = 'ponmac_mode_set'
+# SDK field identifier for WSDS_DIG_00 bit 4, distinct from its paired value at bit 5.
+FRC_125M_EN = 0x3e1
 
 
 def word(b, pos):
@@ -69,11 +71,14 @@ def confirm_fields(b):
     for index, offset, fields in (
         (0x04c, 0x108, [(0x109,10,1), (0x10f,0,3)]),
         (0x12d, 0x40030, [(0x3da,11,1), (0x3db,10,1), (0x3dd,8,1),
-                          (0x3de,7,1), (0x3df,6,1), (0x3e1,4,1), (0x3e4,1,1), (0x3e5,0,1)]),
+                          (0x3de,7,1), (0x3df,6,1), (0x3e0,5,1), (FRC_125M_EN,4,1),
+                          (0x3e2,3,1), (0x3e3,2,1), (0x3e4,1,1), (0x3e5,0,1)]),
         (0x12f, 0x40038, [(0x3e8,10,1)]),
         (0x130, 0x4003c, [(0x3f0,4,3)]),
-        (0x145, 0x40090, [(0x40d,12,1), (0x40e,11,1), (0x411,8,1), (0x412,6,2), (0x415,2,1)]),
-        (0x14a, 0x400a4, [(0x41b,16,1), (0x41c,15,1), (0x41d,14,1), (0x41e,13,1), (0x41f,12,1)]),
+        (0x145, 0x40090, [(0x40d,12,1), (0x40e,11,1), (0x411,8,1), (0x412,6,2),
+                          (0x413,5,1), (0x414,3,2), (0x415,2,1)]),
+        (0x14a, 0x400a4, [(0x41b,16,1), (0x41c,15,1), (0x41d,14,1), (0x41e,13,1),
+                          (0x41f,12,1), (0x422,5,1)]),
         (0x6da, 0x23288, [(0x3a1,0,24)]),
         (0x1c5, 0x40e54, [(0x614,13,1)]),
         (0x4e3, 0x70000c, [(0x930,8,1), (0x931,0,1)]),
@@ -158,7 +163,8 @@ def check_lane_poll(b, wait, us, rd, wr):
     expect(b, positive, 0x241803e8)
     last = branch(b, positive+4, 0x1218)
     require(last == positive+40, 'Unexpected last-poll path')
-    expect(b, positive+12, 0x2404012d, 0x240503e1, 0x27a6002c, call(wr), 0xafa0002c)
+    # The delay slot stores zero into the field helper's argument slot.
+    expect(b, positive+12, 0x2404012d, 0x24050000 | FRC_125M_EN, 0x27a6002c, call(wr), 0xafa0002c)
     require(branch(b, positive+32, 0x1440) == error, 'Unexpected error path')
     # All-zero observations skip the same conditional operation as a first
     # positive on poll 1000. Neither case is evidence of a working lane.
@@ -233,7 +239,8 @@ def scan(b):
         for off in (0x1c, 0x78):
             expect(b, start+off, call(ms), 0x2404000a)
         check_lane_poll(b, start+0x17c, us, rd, wr)
-    return ('PON mode before MAC | 2 SerDes paths select SDS0 off then GPON | poll 1000 skips conditional step | '
+    return ('PON mode before MAC | 2 SerDes paths select SDS0 off then GPON | '
+            'poll 1-999 positive clears 125 MHz override, poll 1000 skips it | '
             'switch reset | GPIO 4 | MAC reset and poll')
 
 

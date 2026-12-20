@@ -1,11 +1,65 @@
 """Offline ELF checks of the factory optical module. No target or executable loading."""
+import hashlib
 from pathlib import Path
 import re
 import subprocess
 import tempfile
 
 from check_map import require
-from check_init import expect, unique
+from check_init import branch, expect, unique, word
+
+
+# The stock symbol is local, and the two newer objects lack its name.
+# Compare the full function before using the stock interpretation on either.
+DISABLE_SIZE = 276
+DISABLE_SHA256 = 'e6fbe00b7b0d46437307362519e40579ce995829b3b32b9815d1662ee7f6f640'
+
+
+def check_power_path(text, power, monitor, ref, hi):
+    """Pin the caller, both result stores, the early return and the setter paths."""
+    # Two compiler layouts preserve the second and third output pointers
+    # in different saved registers. Match the MIPS delay slots as well.
+    if word(text, power+0x80) >> 16 == 0x3c18:
+        site = power+0x84
+        expect(text, power+0x38, 0x00a08821, 0x00c09021)
+        expect(text, site+16, 0x24020002, 0xae200000, 0xae400000)
+        end, setter, invoke = power+0xc4, power+0xe8, 0x0280f809
+    else:
+        site = power+0x88
+        expect(text, power+0x3c, 0x00a08021, 0x00c08821)
+        expect(text, site+16, 0x3c140000, 0xae000000, 0xae200000)
+        end, setter, invoke = power+0xcc, power+0x100, 0x02a0f809
+    hi(site-4, b'.text')
+    ref(site, b'.text')
+    upper, lower = word(text, site-4), word(text, site)
+    require(upper >> 16 == 0x3c18 and lower >> 16 == 0x2718, 'Unexpected helper load')
+    target = ((upper & 0xffff) << 16) + ((lower & 0xffff) ^ 0x8000) - 0x8000
+    require(target >= 0 and target+DISABLE_SIZE <= len(text) and not target % 4,
+            'Invalid disable helper')
+    expect(text, site+4, 0x0300f809, 0)
+    require(branch(text, site+12, 0x1040) == end+12, 'Unexpected zero result branch')
+    expect(text, end, 0x00001021, 0x03e00008)
+    ref(setter, b'drv_setAsicRegBits')
+    expect(text, setter+4, invoke)
+    hi(monitor+0x14, b'setReg')
+    ref(monitor+0x1c, b'setReg')
+    expect(text, monitor+0x14, 0x3c100000, 0x00808821, 0x26100000)
+    expect(text, monitor+0x24, 0x0200f809)
+    return target
+
+
+def check_disable_helper(text, target, ref, hi):
+    body = text[target:target+DISABLE_SIZE]
+    require(hashlib.sha256(body).hexdigest() == DISABLE_SHA256, 'Unrecognized TX disable helper')
+    hi(target+0xc, b'drv_getAsicRegBits')
+    ref(target+0x10, b'drv_getAsicRegBits')
+    # The predicate can return true after just three register field reads.
+    # It makes no independent optical measurement.
+    for offset in (0x1c, 0x2c, 0x3c, 0x7c, 0x8c, 0x9c, 0xdc, 0xec):
+        expect(body, offset, 0x0200f809)
+    require(branch(body, 0x4c, 0x1058) == 0x74 and branch(body, 0x58, 0x1058) == 0x78,
+            'Unexpected disable predicate')
+    expect(body, 0x68, 0x24020001, 0x03e00008)
 
 
 def inspect_object(module):
@@ -29,18 +83,22 @@ def inspect_object(module):
     start = int(off,16)
     text = module[start:start+int(size,16)]
     require(len(text) == int(size,16), 'Truncated .text')
-    relocs = {}
+    relocs, high = {}, {}
     section = None
     for line in out.splitlines():
         if line.startswith(b"Relocation section '"):
             section = line.split(b"'")[1]
         fields = line.split()
-        if section in (b'.rel.text',b'.rel.init.text') and len(fields)==5 and fields[2]==b'R_MIPS_LO16':
+        if (section in (b'.rel.text',b'.rel.init.text') and len(fields)==5 and
+                fields[2] in (b'R_MIPS_LO16', b'R_MIPS_HI16')):
+            entries = high if fields[2] == b'R_MIPS_HI16' else relocs
             key = (section,int(fields[0],16))
-            require(key not in relocs,'Ambiguous relocation')
-            relocs[key]=fields[4]
+            require(key not in entries,'Ambiguous relocation')
+            entries[key]=fields[4]
     def require_ref(offset, name):
         require(relocs.get((b'.rel.text',offset))==name,'Unexpected reference '+name.decode())
+    def require_hi(offset, name):
+        require(high.get((b'.rel.text',offset))==name,'Unexpected upper reference '+name.decode())
 
     init = [name for (sec,_),name in sorted(relocs.items()) if sec==b'.rel.init.text']
     keys = [b'europa_load_config_file', b'apollo_init', b'europa_init', b'ldd_mapper_init']
@@ -63,5 +121,10 @@ def inspect_object(module):
     expect(text,g+0x34,0x24050001)
     expect(text,g+0x40,0x02002021)
     expect(text,g+0x4c,0x2821)
-    # This proves a shared software argument only. No inference of physical polarity.
-    return 'RTL8290 helper for TXDIS and TXPWR: mode 1, GPIO enable 1, data 0. Electrical polarity unknown.'
+    target = check_power_path(text, function(b'rtl8290_tx_power_get'),
+                              function(b'ddmi_diagnostic_monitor_tx_power'), require_ref, require_hi)
+    if b' _rtl8290_is_tx_disabled\n' in out:
+        require(function(b'_rtl8290_is_tx_disabled') == target, 'Unexpected named disable helper')
+    check_disable_helper(text, target, require_ref, require_hi)
+    return ('RTL8290 TXDIS and TXPWR use mode 1, GPIO enable 1, data 0. Polarity unknown. '
+            'TX power can return software zeros. Power diagnostics contain register setters.')
