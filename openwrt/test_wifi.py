@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -37,7 +38,8 @@ wifi() {
     echo "$*" >> "$LAB/events"
     case "$*" in
         'up radio0')
-            mkdir "$bridge/phy0-ap0"
+            mkdir "$bridge/phy0-ap0" "$LAB/sys/class/net/phy0-ap0"
+            echo "${AP_MAC:-}" > "$LAB/sys/class/net/phy0-ap0/address"
             printf 'wpa=2\nwpa_pairwise=%s\n' "$CIPHER" > "$ap_conf"
             cp "$ap_conf" "$ap_conf.prev"
             if grep -q "wifi-iface 'uplink'" "$profile"; then
@@ -51,6 +53,8 @@ wifi() {
             esac
             ;;
         'down radio0')
+            rm -f "$LAB/sys/class/net/phy0-ap0/address"
+            rmdir "$LAB/sys/class/net/phy0-ap0" 2>/dev/null || :
             rmdir "$bridge/phy0-ap0" "$bridge/phy0-sta0" 2>/dev/null || :
             ;;
         *) return 1 ;;
@@ -127,9 +131,29 @@ class WifiModes(unittest.TestCase):
         self.ap = dict(ssid='UFiber-AP', status='ENABLED', freq=2437)
         self.sta = dict(ssid=self.params[0], freq='2437', key_mgmt='WPA2-PSK',
                         wpa_state='COMPLETED', pairwise_cipher='CCMP')
+        (self.lab/'root').mkdir()
+        self.store = self.lab/'root/.uf-id'
+        (self.net/'br-lan/bridge').mkdir()
+        self.address = self.net/'br-lan/address'
+        self.original = ':'.join(['00','11','22','33','44','55'])
+        self.mac = ':'.join(['02','1a','2b','3c','4d','5e'])
+        self.address.write_text(self.original+'\n')
+        identity = (image.HERE/'uf-id').read_text()
         script = (image.WIFI / 'uf-ap').read_text()
-        for prefix in ('/sys/', '/etc/', '/proc/', '/var/', '/usr/'):
+        for prefix in ('/sys/', '/etc/', '/proc/', '/var/', '/usr/', '/root/'):
             script = script.replace(prefix, lab.name + prefix)
+            identity = identity.replace(prefix, lab.name + prefix)
+        stub = r"""
+ip() {
+    [ "$1 $2 $3 $4 $5" = 'link set dev br-lan address' ] || return 1
+    echo change >> "$LAB/events"
+    [ "$FAULT" = ignored ] || echo "$6" > "$LAB/sys/class/net/br-lan/address"
+    [ "$FAULT" != failure ]
+}
+"""
+        tool = self.lab/'uf-id'
+        tool.write_text(identity.replace('set -eu',stub+'set -eu'))
+        tool.chmod(0o700)
         # Shorten only the polling limit. No real clock, network or radio is used.
         script = script.replace('wait_seconds=40', 'wait_seconds=2').replace('wait_seconds=15', 'wait_seconds=2')
         self.script = script.replace('mode=${1:-check}', SERVICES + (GUEST if self.qemu else HOST) +
@@ -137,14 +161,14 @@ class WifiModes(unittest.TestCase):
         self.assertIn(SERVICES, self.script)
 
     def run_ap(self, action, success=True, inputs=None, **options):
-        env = dict(PATH=os.defpath, PYTHON=sys.executable, LAB=str(self.lab), CIPHER='CCMP', FAULT='',
+        env = dict(PATH=str(self.lab)+':'+os.defpath, PYTHON=sys.executable, LAB=str(self.lab), CIPHER='CCMP', FAULT='',
                    AP_RESULT=json.dumps(self.ap), STA_RESULT=json.dumps(self.sta), FOUR_ADDR='on')
         if self.qemu:
             env.update(QEMU=self.qemu, ROOT=str(self.root))
         env.update(options)
         if inputs is None:
             inputs = self.params if action == 'repeat' else self.params[3:] if action == 'on' else []
-        result = subprocess.run([*self.shell, '-c', self.script, 'uf-ap', action],
+        result = subprocess.run([*self.shell, '-c', self.script, 'uf-ap', *action.split()],
                                 text=True, env=env, input=''.join(line+'\n' for line in inputs),
                                 capture_output=True, timeout=12)
         out = result.stdout + result.stderr
@@ -161,6 +185,128 @@ class WifiModes(unittest.TestCase):
         self.assertFalse(list((self.lab / 'var/run').iterdir()))
         self.assertIn('Wi-Fi disabled', self.run_ap('status'))
 
+
+    def identity(self, action, field='', value='', success=True, fault=''):
+        cmd = [*self.shell, self.lab/'uf-id', action]
+        if field:
+            cmd.append(field)
+        result = subprocess.run(cmd, input=value+'\n', text=True, capture_output=True,
+                                env=dict(PATH=os.defpath, LAB=str(self.lab), FAULT=fault), timeout=5)
+        out = result.stdout + result.stderr
+        if value and len(value) > 5:
+            self.assertNotIn(value, out)
+        self.assertEqual(result.returncode == 0, success, out)
+        self.assertFalse((self.lab/'var/run/uf-ap.lock').exists())
+        self.assertFalse(list(self.store.glob('.change.*')))
+        return out.strip()
+
+    def test_inventory(self):
+        self.identity('set','serial','ASSET-123.4')
+        self.identity('set','label','Workshop shelf 4')
+        status = self.identity('status')
+        self.assertNotIn('ASSET',status)
+        self.assertNotIn('Workshop',status)
+        self.assertEqual(self.identity('get','serial'),'ASSET-123.4')
+        self.assertEqual(self.store.stat().st_mode & 0o777,0o700)
+        self.assertEqual((self.store/'serial').stat().st_mode & 0o777,0o600)
+        self.identity('clear','serial')
+        self.identity('get','serial',success=False)
+        self.assertEqual(self.identity('get','label'),'Workshop shelf 4')
+        self.assertEqual(self.address.read_text().strip(), self.original)
+        self.assertFalse((self.lab/'events').exists())
+
+    def test_inventory_validation(self):
+        for field, value in (('label','bad/label'),('label',' Lab123'),('serial','x'*41),
+                             ('serial','$(id)'),('ssid',"bad'quote"),('ssid','x'*33),
+                             ('../serial','x'),('pon','x'),('password','x')):
+            self.identity('set',field,value,False)
+        for prefix in ('00','01','03','04','ff'):
+            self.identity('set','lan-mac',prefix+self.mac[2:],False)
+        for value in ('invalid',self.mac[:-1],self.mac+'00'):
+            self.identity('set','ap-mac',value,False)
+        self.assertFalse(list(self.store.iterdir()))
+        self.assertFalse((self.lab/'events').exists())
+
+    def test_identity_storage_guards(self):
+        mounts = self.lab/'proc/mounts'
+        mounts.write_text('root / ext4 rw 0 0\n')
+        self.identity('set','label','Not in RAM',False)
+        self.assertFalse(self.store.exists())
+        mounts.write_text('tmpfs / tmpfs rw 0 0\n')
+        self.identity('set','label','Test inventory')
+        (self.store/'serial').symlink_to(self.store/'label')
+        self.identity('set','serial','Rejected',False)
+        self.assertEqual(self.identity('get','label'),'Test inventory')
+        (self.store/'ssid').write_text("invalid'profile\n")
+        self.run_ap('on',False)
+        self.assertFalse((self.lab/'events').exists())
+        self.assertEqual(self.profile.read_bytes(),self.template)
+        self.identity('clear','ssid')
+
+    def test_bridge_override_and_revert(self):
+        self.identity('set','lan-mac',self.mac.upper())
+        self.assertEqual(self.address.read_text().strip(),self.mac)
+        self.assertIn('lan-mac  active',self.identity('status'))
+        self.identity('set','ap-mac',self.mac,False)
+        self.identity('set','lan-mac',self.mac[:-1]+'7')
+        self.identity('clear','lan-mac')
+        self.assertEqual(self.address.read_text().strip(),self.original)
+        self.assertFalse((self.store/'lan-mac').exists())
+
+    def test_bridge_failures(self):
+        carrier = self.net/'lan1/carrier'
+        for value in ('1',''):
+            carrier.write_text(value)
+            self.identity('set','lan-mac',self.mac,False)
+        self.assertFalse((self.lab/'events').exists())
+        carrier.write_text('0')
+        for fault in ('failure','ignored'):
+            self.identity('set','lan-mac',self.mac,False,fault)
+            self.assertEqual(self.address.read_text().strip(),self.original)
+            self.assertFalse((self.store/'lan-mac').exists())
+        self.identity('set','lan-mac',self.mac)
+        self.address.write_text(self.original)
+        self.identity('clear','lan-mac',success=False)
+        self.assertEqual(self.identity('get','lan-mac'),self.mac)
+
+    @unittest.skipUnless(shutil.which('hexdump'), 'requires hexdump')
+    def test_random_address(self):
+        self.identity('random','ap-mac')
+        self.assertRegex(self.identity('get','ap-mac'),r'^02(:[0-9a-f]{2}){5}$')
+        self.identity('clear','ap-mac')
+
+    def test_custom_access_point(self):
+        name = 'Test lab AP'
+        self.identity('set','ssid',name)
+        self.identity('set','ap-mac',self.mac)
+        self.ap.update(ssid=name,freq=2412)
+        self.assertIn('Custom identity', self.run_ap('on --default',False))
+        self.assertIn('timed out',self.run_ap('on',False))
+        self.assert_stopped()
+        self.assertIn('Custom access point',self.run_ap('on',AP_MAC=self.mac))
+        data = self.profile.read_text()
+        self.assertNotIn('UFiber-AP',data)
+        self.assertIn("option ssid '"+name+"'",data)
+        self.assertIn("option macaddr '"+self.mac+"'",data)
+        self.identity('clear','ap-mac',success=False)
+        self.identity('set','lan-mac',self.mac,False)
+        self.run_ap('off')
+        self.identity('clear','ap-mac')
+        self.identity('clear','ssid')
+        self.ap['ssid']='UFiber-AP'
+        self.assertIn('UFiber-AP is active',self.run_ap('on --default',inputs=self.params[3:]))
+        self.run_ap('off')
+
+    def test_custom_wds_name(self):
+        self.identity('set','ssid',self.params[0])
+        self.assertIn('Invalid upstream',self.run_ap('repeat',False))
+        self.assert_stopped()
+        self.identity('set','ssid','Lab relay')
+        self.ap['ssid']='Lab relay'
+        self.assertIn('Four-address station',self.run_ap('repeat'))
+        self.run_ap('off')
+
+
     def test_board_summary(self):
         (self.lab / 'proc/device-tree').mkdir()
         (self.lab / 'proc/device-tree/model').write_text('UF-WIFI')
@@ -173,6 +319,7 @@ class WifiModes(unittest.TestCase):
         for field, val in dict(rx_packets=13,tx_packets=6,rx_errors=0,tx_errors=1).items():
             (port / 'statistics' / field).write_text(str(val))
         (self.net / 'lan2/carrier').unlink()
+        self.identity('set','label','Local inventory')
         radio = self.lab / 'uf-ap'
         radio.write_text('#!/bin/sh\necho "Wi-Fi $1"\n')
         radio.chmod(0o700)
@@ -181,6 +328,8 @@ class WifiModes(unittest.TestCase):
             script = script.replace(prefix, str(self.lab) + prefix)
         result = subprocess.run([*self.shell, '-c', script], capture_output=True, check=True,
                                 text=True, env={'PATH': str(self.lab)+':'+os.defpath})
+        self.assertIn('label  inventory only', result.stdout)
+        self.assertNotIn('Local inventory', result.stdout)
         self.assertIn('lan1  no carrier', result.stdout)
         self.assertIn('lan2  carrier unavailable', result.stdout)
         self.assertIn('lan3  1000 Mb/s full duplex  rx packets=13 errors=0  tx packets=6 errors=1', result.stdout)

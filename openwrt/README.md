@@ -42,6 +42,14 @@ UF_QEMU_MIPS="$(command -v qemu-mips-static)" bash scripts/test.sh --mips
 
 The suite runs in a separate user and network namespace. The guest sees UID 0 for local ubus access and temporary directories for runtime files. The tests use the verified image's BusyBox shell, UCI, jsonfilter, ucode, ubus daemon and client. The [GPON tests](gpon/test_mips.py) use synthetic driver files and a private Unix socket. The [Wi-Fi and Ethernet tests](test_wifi.py) simulate radio, bridge, netifd and link responses. This checks userspace behavior without booting the kernel or transmitting frames.
 
+To exercise real Linux bridge address changes, install iproute2 with `/usr/bin/ip` and make sure `awk` is available. Use the same unprivileged account.
+
+```sh
+UF_QEMU_MIPS="$(command -v qemu-mips-static)" bash scripts/test.sh --bridge
+```
+
+The [bridge test](test_bridge.py) checks that only loopback exists in a separate network namespace before creating a temporary bridge. The image's MIPS BusyBox changes its MAC twice and restores the initial address. The host's `ip` tool runs inside that namespace to verify each result. The test uses simulated board paths and carrier readings. It has no access to the PC's network interfaces.
+
 ## 3. Prepare a bench session
 
 **Keep the fiber disconnected.** Use only a verified board revision, a previously validated UART connection and the original power supply. Do not power the board from the USB serial adapter or handle an exposed board while it is energized. This project does not establish the electrical state of the optical transmitter.
@@ -84,6 +92,40 @@ The status check compares the live device tree, pin ownership and GPIO mask with
 - Add `--ethernet` only with a single direct Ethernet cable to the PC and `UF_NIC` set to that dedicated interface. The test checks the learned port and IPv6 link-local addresses before sending three local pings. It does not configure addresses, DHCP or routes.
 - Omit `--live` from the feature inventory to inspect only the image on the host.
 
+### Local identity
+
+After a RAM boot, use the board console with logging and local echo disabled. The [identity editor](uf-id) prompts for each value with echo off. Keep passwords, provider credentials and subscriber identifiers out of these fields.
+
+```sh
+uf-id set serial
+uf-id set label
+uf-id status
+```
+
+| Field | What changes | Accepted input |
+| --- | --- | --- |
+| `serial` | Inventory tag for this session only | 1–40 ASCII letters, digits, periods, underscores or hyphens |
+| `label` | Local description of the unit | 1–32 of the same characters, plus internal spaces |
+| `lan-mac` | Linux bridge `br-lan`, immediately | Locally administered unicast MAC, six colon-separated hex pairs |
+| `ap-mac` | Local Wi-Fi access point on its next start | A separate locally administered unicast MAC |
+| `ssid` | Local network name on the next AP start | Same format as `label`. Use a name distinct from the WDS uplink |
+
+The inventory fields leave the factory serial and the ONU identity unchanged. They have no effect on provider registration. The image keeps the profile under `/root/.uf-id` in RAM with owner-only permissions. A reboot discards it. The image verifier rejects any build containing that directory.
+
+Use `uf-id set FIELD` to enter a value and `uf-id clear FIELD` to remove it. Replace `FIELD` with a name from the table. Both `uf-id status` and `uf-check` hide values. Use `uf-id get FIELD` only at a private console to print an override. An active AP advertises its SSID and MAC over the air.
+
+**Stop Wi-Fi with `uf-ap off` before editing any network field.** To change or restore the LAN MAC, start with all four Ethernet ports disconnected. Leave the fiber disconnected. Skip this test if a port is in use. The following commands generate an address, check the result and restore the original address.
+
+```sh
+uf-id random lan-mac
+uf-id status
+uf-id clear lan-mac
+```
+
+The editor reads the address back from Linux after each change. Clearing `lan-mac` restores the address saved before the first edit, even after several changes. If another process changed the bridge address, the editor stops.
+
+For a custom access point, run `uf-id set ssid` and optionally `uf-id random ap-mac`. Start either Wi-Fi mode below from the console. The controller checks the SSID and any requested AP MAC during startup. Stopping Wi-Fi keeps these preferences. To return to the defaults, stop Wi-Fi and clear each field you set with `uf-id clear ssid` or `uf-id clear ap-mac`.
+
 ## 5. Test Wi-Fi separately
 
 The [radio profile](wifi/wireless) starts disabled and contains no key. It uses Brazil's regulatory domain, 2.4 GHz, HT20 and WPA2-CCMP. Only use the profile where those settings are permitted. Live GPON diagnostics require the radio to remain disabled.
@@ -93,8 +135,8 @@ The [radio profile](wifi/wireless) starts disabled and contains no key. It uses 
 | `uf-check` | Report memory, Ethernet carrier, speed, duplex, packet and error counts, radio checks and Wi-Fi status |
 | `phy-status` | Read the four Ethernet PHYs |
 | `uf-ap check` | Check the MT7603 identity, calibration data and bridge |
-| `uf-ap on` | Start `UFiber-AP` on channel 1 for a wired uplink |
-| `uf-ap repeat` | Start a WDS station and `UFiber-AP` on the upstream channel |
+| `uf-ap on` | Start the local AP on channel 1 for a wired uplink |
+| `uf-ap repeat` | Start a WDS station and the local AP on the upstream channel |
 | `uf-ap status` | Check the AP, bridge membership and any WDS association without printing upstream details |
 | `uf-ap off` | Stop both interfaces, remove their generated configuration files and restore the keyless profile |
 
@@ -102,9 +144,9 @@ Use the board console with logging and local echo disabled. Both modes use the s
 
 ### Ethernet uplink
 
-Use one LAN cable to an upstream router that provides DHCP, DNS and internet access. Run `uf-ap on` and enter a new passphrase for `UFiber-AP`.
+Use one LAN cable to an upstream router that provides DHCP, DNS and internet access. Run `uf-ap on` and enter a new passphrase for the local AP. Its default network name is `UFiber-AP`.
 
-The [host helper](activate.py) is optional for wired mode. It expects a private, owner-only file at `private/UFiber-AP.txt` containing one line starting with `Wi-Fi password`, two spaces and a 12–63 character key made of ASCII letters, digits, underscores or hyphens. Keep this file private. You can use the board prompt instead to avoid saving the key.
+The [host helper](activate.py) is optional for wired mode. It uses `uf-ap on --default` and stops before sending the passphrase if you configured a custom SSID or AP MAC. It expects a private, owner-only file at `private/UFiber-AP.txt` containing one line starting with `Wi-Fi password`, two spaces and a 12–63 character key made of ASCII letters, digits, underscores or hyphens. Keep this file private. You can use the board prompt instead to avoid saving the key.
 
 ### Experimental WDS uplink
 
@@ -116,13 +158,13 @@ Run `uf-ap repeat` on the board and enter these four values when prompted. Never
 
 | Prompt | Accepted input |
 | --- | --- |
-| Upstream network | 1–32 ASCII letters, digits, periods, underscores, hyphens or internal spaces. Choose a name different from `UFiber-AP` |
+| Upstream network | 1–32 ASCII letters, digits, periods, underscores, hyphens or internal spaces. Choose a name different from the local AP |
 | Channel | Fixed 2.4 GHz channel from 1 to 11 |
 | Upstream WPA2 passphrase | 8–63 ASCII letters, digits, spaces or characters from `._-!@#%+=` |
-| New `UFiber-AP` passphrase | 12–63 ASCII letters, digits, underscores or hyphens. Use a different key |
+| New local AP passphrase | 12–63 ASCII letters, digits, underscores or hyphens. Use a different key |
 
 The controller allows up to 40 polls for the AP and station. It checks the selected network, channel, association, WPA2-CCMP, four-address mode and membership of both interfaces in `br-lan`. A successful status only confirms the local link.
 
-To check forwarding, join `UFiber-AP` from a separate test client with cellular data disabled. Confirm it receives a lease from the upstream router, reaches that router and resolves a hostname. Test internet access only if the isolated network provides it. If the station associates but the client receives no lease, check WDS support at the upstream AP. Run `uf-ap off` and confirm `uf-ap status` reports Wi-Fi disabled when finished.
+To check forwarding, join the local AP from a separate test client with cellular data disabled. Confirm it receives a lease from the upstream router, reaches that router and resolves a hostname. Test internet access only if the isolated network provides it. If the station associates but the client receives no lease, check WDS support at the upstream AP. Run `uf-ap off` and confirm `uf-ap status` reports Wi-Fi disabled when finished.
 
 Read the [bench report](BENCH.md) before interpreting a link, visible SSID or driver response as a successful connectivity test.

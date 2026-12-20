@@ -49,9 +49,9 @@ def activate(c):
     require(b'Found MT7603, basic calibration data and br-lan.' in run(b'uf-ap check'),
             'Check the calibration, bridge and radio with uf-check.')
     key = read_wifi_key(KEYFILE)
-    os.write(c.fd, b'uf-ap on\r')
+    os.write(c.fd, b'uf-ap on --default\r')
     prompt = c.receive(6, ASK)
-    require(prompt.endswith(ASK), 'No passphrase prompt. Check the BR country setting.')
+    require(prompt.endswith(ASK), 'No passphrase prompt. Check the local Wi-Fi identity and BR country setting.')
     os.write(c.fd, key + b'\r')
     del key
     result = c.receive(23, SHELL)

@@ -1,0 +1,205 @@
+#!/bin/sh
+# Session-local inventory and network settings. No access to the optical driver.
+set -eu
+umask 077
+export LC_ALL=C
+store=/root/.uf-id
+lock=/var/run/uf-ap.lock
+net=/sys/class/net
+template=/usr/share/uf-wifi/wireless
+
+fail() { echo "$1" >&2; exit 1; }
+usage() {
+    echo 'Usage: uf-id status | set FIELD | get FIELD | clear FIELD | random lan-mac | random ap-mac'
+    echo 'Fields: serial, label, lan-mac, ap-mac, ssid'
+    echo 'Serial is an inventory tag only. Changes last until reboot.'
+    exit 2
+}
+
+valid_address() {
+    case "$1" in *[!0:]*) ;; *) return 1 ;; esac
+    printf '%s\n' "$1" | grep -Eq '^[0-9a-f][02468ace](:[0-9a-f]{2}){5}$'
+}
+
+validate() {
+    case "$1" in
+        serial)
+            case "$2" in ''|*[!a-zA-Z0-9._-]*) return 1 ;; esac
+            [ "${#2}" -le 40 ] ;;
+        ssid|label)
+            case "$2" in ''|' '*|*' '|*[!a-zA-Z0-9._\ -]*) return 1 ;; esac
+            [ "${#2}" -le 32 ] ;;
+        lan-mac|ap-mac)
+            valid_address "$2" && case "$2" in ?[26ae]:*) true ;; *) false ;; esac ;;
+        *) return 1 ;;
+    esac
+}
+
+# The first line holds the requested value. The second LAN line preserves
+# the original bridge address through any number of successful edits.
+read_field() {
+    [ -f "$store/$1" ] && [ ! -L "$store/$1" ] || fail 'Field unavailable.'
+    IFS= read -r saved < "$store/$1" || fail 'Unreadable profile.'
+    validate "$1" "$saved" || fail 'Invalid stored profile.'
+}
+
+check_idle() {
+    cmp -s "$template" /etc/config/wireless &&
+        [ ! -e "$net/phy0-ap0" ] && [ ! -e "$net/phy0-sta0" ] ||
+        fail 'Stop Wi-Fi with uf-ap off before changing network settings.'
+}
+
+check_bridge() {
+    [ -d "$net/br-lan/bridge" ] || fail 'Missing br-lan bridge.'
+    for port in lan1 lan2 lan3 lan4; do
+        [ "$(cat "$net/$port/carrier" 2>/dev/null)" = 0 ] ||
+            fail 'LAN MAC changes require all four ports disconnected.'
+    done
+}
+
+check_unique() {
+    for file in "$net"/*/address /sys/class/ieee80211/phy0/macaddress; do
+        [ -f "$file" ] || continue
+        [ "$field" = lan-mac ] && [ "$file" = "$net/br-lan/address" ] && continue
+        [ "$(cat "$file")" != "$value" ] || fail 'Address already in use on this unit.'
+    done
+    other=lan-mac
+    [ "$field" != lan-mac ] || other=ap-mac
+    if [ -f "$store/$other" ]; then
+        read_field "$other"
+        [ "$saved" != "$value" ] || fail 'Use distinct LAN and AP addresses.'
+        if [ "$other" = lan-mac ]; then
+            [ "$(sed -n '2p' "$store/$other")" != "$value" ] ||
+                fail 'Address reserved for bridge restoration.'
+        fi
+    fi
+}
+
+apply_mac() {
+    # Keep the existing link and routing state. Never bring interfaces down.
+    ip link set dev br-lan address "$1" >/dev/null 2>&1 &&
+        [ "$(cat "$net/br-lan/address")" = "$1" ]
+}
+
+finish() {
+    rc=$?
+    trap - EXIT
+    trap '' HUP INT TERM
+    if [ "$restore" = 1 ]; then
+        apply_mac "$current" || echo 'Could not verify rollback. Check the isolated bridge.' >&2
+    fi
+    if [ -n "$tmp" ]; then rm -f "$tmp"; fi
+    rmdir "$lock"
+    exit "$rc"
+}
+
+action=${1:-status}
+field=${2:-}
+[ ! -L "$store" ] || fail 'Unexpected profile path.'
+case "$action" in
+    status)
+        [ "$#" -le 1 ] || usage
+        for name in serial label lan-mac ap-mac ssid; do
+            state=default
+            case "$name" in serial|label) state='unset' ;; esac
+            if [ -f "$store/$name" ]; then
+                read_field "$name"
+                case "$name" in
+                    serial|label) state='inventory only' ;;
+                    lan-mac)
+                        if [ "$(cat "$net/br-lan/address")" = "$saved" ]; then
+                            state=active
+                        else
+                            state='address changed since setup'
+                        fi ;;
+                    ap-mac|ssid) state='configured for uf-ap' ;;
+                esac
+            fi
+            printf '%s  %s\n' "$name" "$state"
+        done
+        exit 0 ;;
+    get|set|clear|random)
+        [ "$#" = 2 ] || usage
+        case "$field" in serial|label|lan-mac|ap-mac|ssid) ;; *) usage ;; esac ;;
+    *) usage ;;
+esac
+if [ "$action" = get ]; then
+    read_field "$field"
+    printf '%s\n' "$saved"
+    exit 0
+fi
+[ -f "$template" ] && [ ! -e /proc/mtd ] && grep -q ' / tmpfs ' /proc/mounts ||
+    fail 'Expected the UF-WIFI RAM image.'
+mkdir "$lock" 2>/dev/null || fail 'Another network setup is running.'
+tmp=
+restore=0
+trap finish EXIT
+trap 'exit 1' HUP INT TERM
+if [ ! -d "$store" ]; then mkdir "$store"; fi
+path=$store/$field
+[ ! -L "$path" ] || fail 'Unexpected profile field.'
+case "$field" in
+    serial|label) ;;
+    *) check_idle ;;
+esac
+if [ "$field" = lan-mac ]; then
+    check_bridge
+    current=$(cat "$net/br-lan/address")
+    valid_address "$current" || fail 'Invalid bridge address.'
+    original=$current
+    if [ -f "$path" ]; then
+        read_field lan-mac
+        [ "$current" = "$saved" ] || fail 'Bridge address changed externally. No changes made.'
+        original=$(sed -n '2p' "$path")
+        valid_address "$original" || fail 'Invalid original bridge address.'
+    fi
+fi
+case "$action" in
+    set)
+        printf 'New %s (hidden): ' "$field"
+        IFS= read -rs value
+        echo
+        case "$field" in
+            *-mac) value=$(printf '%s' "$value" | tr 'A-F' 'a-f') ;;
+        esac ;;
+    random)
+        case "$field" in lan-mac|ap-mac) ;; *) usage ;; esac
+        value=02$(hexdump -n 5 -v -e '1/1 ":%02x"' /dev/urandom) ;;
+    clear)
+        [ -f "$path" ] || fail 'Already at the default.'
+        if [ "$field" = lan-mac ]; then value=$original; fi ;;
+esac
+
+if [ "$action" != clear ]; then
+    if ! validate "$field" "$value"; then
+        case "$field" in
+            *-mac) fail 'Use a locally administered unicast MAC with six colon-separated pairs.' ;;
+            serial) fail 'Use 1 to 40 letters, digits, periods, underscores or hyphens.' ;;
+            *) fail 'Use 1 to 32 letters, digits, periods, underscores, hyphens or internal spaces.' ;;
+        esac
+    fi
+    case "$field" in *-mac) check_unique ;; esac
+    tmp=$(mktemp "$store/.change.XXXXXX")
+    printf '%s\n' "$value" > "$tmp"
+    if [ "$field" = lan-mac ]; then printf '%s\n' "$original" >> "$tmp"; fi
+fi
+if [ "$field" = lan-mac ]; then
+    check_bridge
+    [ "$(cat "$net/br-lan/address")" = "$current" ] || fail 'Bridge changed during setup.'
+    restore=1
+    apply_mac "$value" || fail 'Could not apply and verify the bridge address.'
+fi
+# Do not let a signal split the file commit from the rollback decision.
+trap '' HUP INT TERM
+if [ "$action" = clear ]; then
+    rm "$path"
+else
+    mv -f "$tmp" "$path"
+    tmp=
+fi
+restore=0
+case "$field" in
+    serial|label) echo 'Inventory updated in RAM. Factory and GPON identities are unchanged.' ;;
+    lan-mac) echo 'LAN bridge address verified.' ;;
+    *) echo 'Wi-Fi profile updated for the next uf-ap start.' ;;
+esac

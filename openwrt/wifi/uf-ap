@@ -65,13 +65,24 @@ no_cables() {
     done
 }
 
+read_identity() {
+    ap_ssid=UFiber-AP
+    ap_mac=
+    if [ -e /root/.uf-id/ssid ] || [ -e /root/.uf-id/ap-mac ]; then
+        [ "$default_only" = 0 ] || fail 'Custom identity set. Start Wi-Fi from the local console.'
+        if [ -e /root/.uf-id/ssid ]; then ap_ssid=$(uf-id get ssid); fi
+        if [ -e /root/.uf-id/ap-mac ]; then ap_mac=$(uf-id get ap-mac); fi
+    fi
+}
+
 ap_ready() {
     [ -d "$bridge/phy0-ap0" ] &&
+        { [ -z "$ap_mac" ] || [ "$(cat /sys/class/net/phy0-ap0/address)" = "$ap_mac" ]; } &&
         grep -qx 'wpa=2' "$ap_conf" &&
         grep -qx 'wpa_pairwise=CCMP' "$ap_conf" &&
         [ "$(ubus call hostapd.phy0-ap0 get_status |
             jsonfilter -e '@.status' -e '@.ssid' -e '@.freq')" = "ENABLED
-UFiber-AP
+$ap_ssid
 $frequency" ]
 }
 
@@ -101,15 +112,19 @@ show_status() {
     channel=$(uci -q get wireless.radio0.channel)
     valid_channel || fail 'Unexpected channel.'
     frequency=$((2407 + 5 * channel))
-    ap_ready 2>/dev/null || fail 'UFiber-AP is not ready.'
+    ap_ready 2>/dev/null || fail 'The access point is not ready.'
     if uci -q get wireless.uplink >/dev/null; then
         ssid=$(uci -q get wireless.uplink.ssid)
         no_cables || fail 'Check the LAN links. Run uf-ap off to prevent a bridge loop.'
         station_ready 2>/dev/null || fail 'WDS station link is not ready.'
-        echo "UFiber-AP active. Four-address station associated on channel $channel. Client forwarding untested."
+        echo "Access point active. Four-address station associated on channel $channel. Client forwarding untested."
     else
         [ ! -e /sys/class/net/phy0-sta0 ] || fail 'Unexpected station interface.'
-        echo 'UFiber-AP is active on br-lan with WPA2-CCMP.'
+        if [ "$ap_ssid" = UFiber-AP ]; then
+            echo 'UFiber-AP is active on br-lan with WPA2-CCMP.'
+        else
+            echo 'Custom access point is active on br-lan with WPA2-CCMP.'
+        fi
         if ! grep -qsx 1 /sys/class/net/lan*/carrier; then
             echo 'No LAN link. Wi-Fi clients need an upstream router for DHCP and internet access.'
         fi
@@ -160,7 +175,7 @@ read_uplink() {
     IFS= read -rs ssid
     echo
     case "$ssid" in
-        ''|UFiber-AP|' '*|*' '|*[!a-zA-Z0-9._\ -]*) fail 'Invalid upstream network name.' ;;
+        ''|"$ap_ssid"|' '*|*' '|*[!a-zA-Z0-9._\ -]*) fail 'Invalid upstream network name.' ;;
     esac
     [ "${#ssid}" -le 32 ] || fail 'Network name exceeds 32 bytes.'
     printf 'Upstream 2.4 GHz channel (1-11): '
@@ -182,21 +197,25 @@ start_radio() {
     if [ "$mode" = repeat ]; then
         read_uplink
         wait_seconds=40
-        printf 'UFiber-AP '
+        printf 'Local AP '
     fi
     printf 'WPA2 passphrase (12 to 63 letters, digits, _ or -): '
     IFS= read -rs key
     echo
     case "$key" in *[!a-zA-Z0-9_-]*) fail 'Invalid character.' ;; esac
     [ "${#key}" -ge 12 ] && [ "${#key}" -le 63 ] || fail 'Invalid length.'
-    [ "$key" != "${upstream:-}" ] || fail 'Use a separate passphrase for UFiber-AP.'
+    [ "$key" != "${upstream:-}" ] || fail 'Use a separate passphrase for the local access point.'
 
     # The final section in the template is the AP. Only the validated channel
     # reaches sed. The shell passes the keys through stdin, never as arguments.
     echo '# Managed by uf-ap' > "$tmp"
-    sed -e "s/option disabled '1'/option disabled '0'/" \
+    sed -e '/^    option ssid /d' -e "s/option disabled '1'/option disabled '0'/" \
         -e "s/option channel '1'/option channel '$channel'/" "$template" >> "$tmp"
+    if [ -n "$ap_mac" ]; then
+        printf "    option macaddr '%s'\n" "$ap_mac" >> "$tmp"
+    fi
     cat >> "$tmp" <<EOF
+    option ssid '$ap_ssid'
     option key '$key'
 EOF
     unset key
@@ -232,7 +251,7 @@ EOF
         if ap_ready 2>/dev/null && { [ "$mode" = on ] || station_ready 2>/dev/null; }; then
             show_status
             if [ "$mode" = on ]; then
-                iw dev phy0-ap0 info
+                iw dev phy0-ap0 info | grep -E '^[[:space:]]*(type AP|channel [0-9]+ )'
             fi
             rollback=0
             return
@@ -244,9 +263,14 @@ EOF
 }
 
 mode=${1:-check}
+default_only=0
+if [ "$#" -gt 1 ]; then
+    [ "$#" = 2 ] && [ "$mode" = on ] && [ "$2" = --default ] || fail 'Unexpected argument.'
+    default_only=1
+fi
 case "$mode" in
     check) check_radio; exit ;;
-    status) show_status; exit ;;
+    status) read_identity; show_status; exit ;;
     on|repeat|off) ;;
     *) fail 'Usage: uf-ap check | on | repeat | status | off' ;;
 esac
@@ -266,5 +290,6 @@ trap 'exit 1' HUP INT TERM
 if [ "$mode" = off ]; then
     stop_radio || exit 1
 else
+    read_identity
     start_radio
 fi

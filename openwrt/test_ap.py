@@ -114,6 +114,7 @@ class Activation(unittest.TestCase):
              patch('activate.os.write') as send, patch('builtins.print') as output:
             activate.activate(radio)
         sent = [c.args[1] for c in send.call_args_list]
+        self.assertIn(b'uf-ap on --default\r', sent)
         self.assertEqual(sent.count(b'fake-1234567890\r'), 1)
         self.assertNotIn('fake-', str(output.call_args_list))
 

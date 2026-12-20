@@ -23,11 +23,17 @@ After a verified RAM boot, run `uf-check` for Ethernet carrier, speed, duplex, p
 
 Run `uf-gpon test-reset` to exercise the [MAC reset writer](openwrt/gpon/reset_writer.c) against a register model in RAM. It checks assertion, release, completion and the downstream decoder. The boot image exposes no hardware reset command. See the [test plan](openwrt/gpon/README.md#testing-the-reset-writer) for the remaining hardware work.
 
+## Local identity
+
+Use `uf-id set serial` and `uf-id set label` at the board console to tag a test unit. Run `uf-id status` to see which fields are set without displaying their values. These inventory fields have no effect on the factory serial or GPON registration.
+
+The [local profile](openwrt/README.md#local-identity) also controls the Linux bridge MAC, the access point MAC and its network name. All changes disappear on reboot.
+
 ## Wi-Fi options
 
 The radio starts disabled. The same [console controller](openwrt/wifi/uf-ap) supports two ways to connect the access point to an upstream router.
 
-- **Ethernet** — `uf-ap on` starts `UFiber-AP` on channel 1. Use one LAN uplink to a router that provides DHCP.
+- **Ethernet** — `uf-ap on` starts the AP on channel 1. The default name is `UFiber-AP`. Use one LAN uplink to a router that provides DHCP.
 - **Experimental wireless repeater** — `uf-ap repeat` adds a four-address station to the same bridge. It requires a compatible 2.4 GHz WDS access point. Keep all Ethernet ports disconnected in this mode.
 
 Use `uf-ap status` to inspect the link and `uf-ap off` to restore the disabled profile. Read the [bench setup and test procedure](openwrt/README.md#5-test-wi-fi-separately) before enabling the radio. Client forwarding over WDS remains unverified.
@@ -55,6 +61,7 @@ The build produces `openwrt/UF-WIFI-RAM.uImage` and its device tree. The reposit
 | --- | --- |
 | [build.sh](openwrt/build.sh) | Prepare pinned upstream sources and build the single RAM target |
 | [ramfs.py](openwrt/ramfs.py) | Assemble the temporary filesystem and network configuration |
+| [uf-id](openwrt/uf-id) | Edit inventory fields and local network settings for one boot |
 | [uf-ap](openwrt/wifi/uf-ap) | Radio checks, access point and WDS controls |
 | [rtl9607c_gpon.c](openwrt/gpon/rtl9607c_gpon.c) | Add read-only GPON and switch diagnostics to the Linux DSA driver |
 | [guarded.py](openwrt/gpon/guarded.py) | Verify the image, boot it in RAM or query an existing session |

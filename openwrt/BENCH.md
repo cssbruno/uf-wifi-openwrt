@@ -6,18 +6,20 @@ The project maintains one RAM image. This report separates the host verification
 
 | Check | Result |
 | --- | --- |
-| Image | `UF-WIFI-RAM.uImage`, 4,124,571 bytes, CRC32 `cd1867ed` |
+| Image | `UF-WIFI-RAM.uImage`, 4,125,995 bytes, CRC32 `13a19512` |
 | Device tree | `UF-WIFI.dtb`, 9,451 bytes. Its SHA-256 matches the tree used in the hardware session |
 | Rebuild | Image, device tree and [checksums](SHA256SUMS) matched byte for byte on a local rebuild |
 | Kernel | Linux 6.18.68 for big-endian MIPS32r2, with the read-only GPON monitor built into DSA |
-| Initramfs | 409 entries. Radio disabled, no embedded Wi-Fi key, no flash tools or remote administration server |
+| Initramfs | 410 entries. Radio disabled, no embedded Wi-Fi key, no saved identity profile, no flash tools or remote administration server |
 | Hardware validation | The current image has only been tested on the host |
 
 The build checks the compiled monitor for the `regmap_read` dependency and rejects register write helpers. It also checks the compiled GPIO validation and the early return in the generic regmap debugfs registration function. The [image verifier](image.py) checks CRCs, the load addresses, the embedded kernel configuration, radio files, device tree and initramfs.
 
 ### Offline validation
 
-The source suite passed 59 tests and the full suite passed 79. A separate MIPS user-mode run passed nine Wi-Fi and Ethernet tests and five GPON tests. These exercised the image's ucode interpreter and ubus daemon with synthetic driver data. A ready sample followed by an unconfirmed reset returned no stale downstream fields. Malformed input caused the service query to fail.
+The source suite passed 67 tests and the full suite passed 87. A separate MIPS user-mode run passed 17 inventory, Wi-Fi and Ethernet tests and five GPON tests. These exercised the image's ucode interpreter and ubus daemon with synthetic driver data. A ready sample followed by an unconfirmed reset returned no stale downstream fields. Malformed input caused the service query to fail.
+
+In a separate [bridge test](test_bridge.py), the image's MIPS BusyBox changed the MAC twice on a running Linux bridge in an isolated network namespace. An independent kernel query confirmed each change and the restoration of the original address. This test simulated the board filesystem and LAN carrier readings. The new identity controls still need a hardware test on the UF-WIFI.
 
 The packaged reset test passed with the two synthetic debugfs files removed. Its memory model recorded both masked updates and the downstream decoder returned the expected synthetic values. The kernel build compiled the [reset writer](gpon/reset_writer.c) against the Linux regmap API. The linked kernel contained no `uf_reset_mac` symbol and the live monitor still imported only the read operation from regmap.
 

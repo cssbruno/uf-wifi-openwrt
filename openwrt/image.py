@@ -65,6 +65,10 @@ def check_image(data, dtb):
     expected = (HERE/'gpon/reset.sha256').read_text().split()[0]
     check(mode & 0o111 and sha(simulator) == expected, 'RAM reset test')
     check(files['usr/share/uf-wifi/ufiber.uc'][1] == (HERE/'gpon/ufiber.uc').read_bytes(), 'GPON service')
+    mode, identity, _ = files['usr/bin/uf-id']
+    check(mode & 0o111 and identity == (HERE/'uf-id').read_bytes(), 'Identity editor')
+    check(not any(name == 'root/.uf-id' or name.startswith('root/.uf-id/') for name in files),
+          'Embedded local identity')
     check(files['usr/bin/uf-check'][1] == (HERE/'uf-check').read_bytes(), 'Board summary')
     check(all(b'uf-gpon' not in body and b'ufiber.uc' not in body and b'uf-reset-test' not in body
               for path, (_,body,_) in files.items()

@@ -86,10 +86,11 @@ add('usr/bin/uf-ap', (wifi/'uf-ap').read_text(), 0o755)
 files['usr/bin/phy-status'] = ('file', (root/'phy-status').read_bytes(), 0o755)
 add('etc/board.json','{"model":{"id":"ubnt,uf-wifi","name":"Ubiquiti UFiber WiFi (RAM)"}}\n')
 files['usr/bin/uf-reset-test'] = ('file', (root.parent/'gpon/check-reset-mips').read_bytes(), 0o755)
+add('usr/bin/uf-id', (wifi.parent/'uf-id').read_text(), 0o755)
 add('usr/bin/uf-check', (wifi.parent/'uf-check').read_text(), 0o755)
 add('usr/share/uf-wifi/ufiber.uc', (wifi.parent/'gpon/ufiber.uc').read_text())
 add('usr/bin/uf-gpon', (wifi.parent/'gpon/uf-gpon').read_text(), 0o755)
-add('etc/banner', '\nUF-WIFI | OpenWrt in RAM | GPON read only | Wi-Fi off by default\nuf-check / uf-ap status / uf-gpon diagnose\n\n')
+add('etc/banner', '\nUF-WIFI | OpenWrt in RAM | GPON read only | Wi-Fi off by default\nuf-check / uf-id status / uf-ap status / uf-gpon diagnose\n\n')
 for path in ['etc/openwrt_release','usr/lib/os-release']:
     if path in files and files[path][0]=='file':
         add(path,files[path][1].decode().replace('malta/be','realtek/rtl960x').replace("DISTRIB_TAINTS=''","DISTRIB_TAINTS='custom-ram-test'").replace('OPENWRT_TAINTS=""','OPENWRT_TAINTS="custom-ram-test"'))
