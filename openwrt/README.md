@@ -34,13 +34,13 @@ A regular build regenerates the checksum file. Use `git diff HEAD -- openwrt/SHA
 
 ### Optional MIPS emulation
 
-With a verified build and a local big-endian `qemu-mips` or `qemu-mips-static` executable, run the controller tests using the image's BusyBox shell, UCI and jsonfilter. For example, on a host with `qemu-mips-static` on the search path, run the following command.
+After building the image, install Bubblewrap and a static big-endian MIPS user-mode emulator on a Linux host with unprivileged user namespaces. Run as an ordinary user. If the emulator is outside the search path, set `UF_QEMU_MIPS` to its absolute path.
 
 ```sh
-UF_QEMU_MIPS="$(command -v qemu-mips-static)" python3 -B openwrt/test_wifi.py -v
+UF_QEMU_MIPS="$(command -v qemu-mips-static)" bash scripts/test.sh --mips
 ```
 
-The tests check the bundled Wi-Fi client version and exercise the controller in a temporary directory. They simulate the radio, bridge, netifd and ubus responses. They do not boot the kernel or transmit frames.
+The suite runs in a separate user and network namespace. The guest sees UID 0 for local ubus access and temporary directories for runtime files. The tests use the verified image's BusyBox shell, UCI, jsonfilter, ucode, ubus daemon and client. The [GPON tests](gpon/test_mips.py) use synthetic driver files and a private Unix socket. The [Wi-Fi and Ethernet tests](test_wifi.py) simulate radio, bridge, netifd and link responses. This checks userspace behavior without booting the kernel or transmitting frames.
 
 ## 3. Prepare a bench session
 
@@ -58,6 +58,16 @@ The [loader](boot.py) checks the U-Boot version, memory map and autostart settin
 
 ## 4. Inspect the running board
 
+For a local check with no host helper, use the board console after booting the RAM image. Leave the fiber disconnected and the radio off.
+
+```sh
+uf-check
+uf-gpon diagnose
+uf-gpon snapshot
+```
+
+The GPON summary and JSON snapshot each request a fresh reading. Exit status 2 means the reader could not confirm MAC readiness. The driver withholds downstream fields in that case.
+
 Leave the radio disabled for the guarded diagnostics. Use `status` only after the matching RAM image has booted. These commands operate from the host.
 
 ```sh
@@ -67,7 +77,7 @@ python3 -B openwrt/gpon/features.py --live
 
 The status check compares the live device tree, pin ownership and GPIO mask with the expected values before taking three readings. It saves parsed readings under `private/reports/`. Exit status 2 indicates incomplete or unstable GPON readings. See the [field guide](gpon/README.md) for interpretation.
 
-- Add `--ubus load` to the status command once per boot to start the optional local service in tmpfs. Use `--ubus check` for later comparisons.
+- Add `--ubus load` to the status command once per boot to verify and start the optional service bundled in the RAM image. Use `--ubus check` for later comparisons.
 - Add `--ethernet` only with a single direct Ethernet cable to the PC and `UF_NIC` set to that dedicated interface. The test checks the learned port and IPv6 link-local addresses before sending three local pings. It does not configure addresses, DHCP or routes.
 - Omit `--live` from the feature inventory to inspect only the image on the host.
 
@@ -77,7 +87,7 @@ The [radio profile](wifi/wireless) starts disabled and contains no key. It uses 
 
 | Board console command | Action |
 | --- | --- |
-| `uf-check` | Report the board, memory, interfaces and basic radio checks |
+| `uf-check` | Report memory, Ethernet carrier, speed, duplex, packet and error counts, radio checks and Wi-Fi status |
 | `phy-status` | Read the four Ethernet PHYs |
 | `uf-ap check` | Check the MT7603 identity, calibration data and bridge |
 | `uf-ap on` | Start `UFiber-AP` on channel 1 for a wired uplink |

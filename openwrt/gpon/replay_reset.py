@@ -10,8 +10,8 @@ from monitor import HERE, WORK, verify
 from serial_test import console, decode
 from verify import check
 
-DIGEST = 'ca9a23abcb84ead17451048f355ed13239d38d87afb02491e28a323e846e345c'
-SUCCESS = b'UF SIM ONLY: guards=35 order=35 poll-limit=65535 OK'
+DIGEST = '080d464332e12db5792a9f296dbd948e8776fd8ecdffcd84239d7e3016d5b27a'
+SUCCESS = b'UF SIM ONLY: guards=35 order=35 lane-limit=1000 poll-limit=65535 OK'
 
 
 def read_test():

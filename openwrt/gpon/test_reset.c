@@ -8,13 +8,13 @@
 
 static const struct uf_conditions simulated = { UF_9607C_A, UF_GTC_V1, 1, 1, 1 };
 static const enum uf_event steps[] = {
-	UF_START, UF_MODE_OK, UF_LANE_OK, UF_ASSERT_ACK, UF_RELEASE_ACK, UF_SAMPLE
+	UF_START, UF_MODE_OK, UF_LANE_SAMPLE, UF_ASSERT_ACK, UF_RELEASE_ACK, UF_SAMPLE
 };
 
 static int advance(struct uf_flow *f, unsigned int n)
 {
 	unsigned int i;
-	unsigned int words[] = { 0, 0, 0, UF_SOFT_RST, 0, UF_RST_DONE };
+	unsigned int words[] = { 0, 0, 1, UF_SOFT_RST, 0, UF_RST_DONE };
 
 	*f = (struct uf_flow){ 0 };
 	for (i = 0; i < n; i++)
@@ -55,6 +55,22 @@ int main(void)
 		CHECK(!advance(&f, i));
 		CHECK(uf_step(&f, &simulated, UF_BUS_ERROR, 0) == -EIO);
 	}
+	CHECK(!advance(&f, 2));
+	CHECK(uf_step(&f, &simulated, UF_LANE_SAMPLE, 2) == -EIO);
+	for (j = 0; j < 3; j++) {
+		CHECK(!advance(&f, 2));
+		for (i = 1; i < UF_LANE_POLLS - 1; i++)
+			CHECK(!uf_step(&f, &simulated, UF_LANE_SAMPLE, stalled));
+		CHECK(f.phase == UF_WAIT_LANE && f.lane_attempts == 998);
+		CHECK(!uf_step(&f, &simulated, UF_LANE_SAMPLE, j == 2));
+		if (j == 2) {
+			CHECK(f.phase == UF_WAIT_ASSERT && f.lane_attempts == 999);
+			continue;
+		}
+		CHECK(uf_step(&f, &simulated, UF_LANE_SAMPLE, j) == -ETIMEDOUT);
+		CHECK(f.phase == UF_STOPPED && f.lane_attempts == UF_LANE_POLLS);
+		CHECK(uf_step(&f, &simulated, UF_ASSERT_ACK, UF_SOFT_RST) == -ETIMEDOUT);
+	}
 	CHECK(!advance(&f, 3));
 	CHECK(uf_step(&f, &simulated, UF_ASSERT_ACK, UF_SOFT_RST | UF_RST_DONE) == -EAGAIN);
 	CHECK(!advance(&f, 3));
@@ -82,6 +98,6 @@ int main(void)
 		}
 		CHECK(f.attempts == UF_MAX_POLLS);
 	}
-	puts("UF SIM ONLY: guards=35 order=35 poll-limit=65535 OK");
+	puts("UF SIM ONLY: guards=35 order=35 lane-limit=1000 poll-limit=65535 OK");
 	return 0;
 }

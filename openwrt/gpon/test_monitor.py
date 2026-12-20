@@ -205,24 +205,51 @@ class TestReadout(unittest.TestCase):
         cmd.return_value=json.dumps(dict(sample,link_mask=1)).encode()
         with self.assertRaises(ValueError):serial.check_service(cmd,sample)
 
-    def test_service_transfer(self):
-        with tempfile.TemporaryDirectory() as d:
-            local=Path(d)/'status.uc'
-            commands=[]
-            def cmd(s):
-                commands.append(s)
-                if s.startswith('grep '):return b'\ntmpfs /tmp tmpfs rw\n'
-                if s=='ubus list ufiber':return b'\nufiber\n' if local.exists() else b''
-                if s.startswith('mktemp '):return b'/tmp/ufgtc.abcdef\n'
-                if s.startswith('printf '):
-                    self.assertLess(len(s),121)
-                    subprocess.run(['sh','-ec',s],env={'f':str(local)},check=True)
-                if s.startswith('sha256sum '):
-                    return (hashlib.sha256(local.read_bytes()).hexdigest()+'  /tmp/ufgtc.abcdef/status.uc').encode()
-                return b''
+    @patch('serial_test.time.sleep')
+    def test_built_in_service(self, sleep):
+        path = '/usr/share/uf-wifi/ufiber.uc'
+        digest = hashlib.sha256(serial.SERVICE.read_bytes()).hexdigest()
+        mounts = b'\ntmpfs /tmp tmpfs rw\n'
+        row = (digest+'  '+path).encode()
+        cmd = Mock(side_effect=[mounts,row,b'',b'',b'',b'ufiber\n'])
+        serial.load_service(cmd)
+        self.assertEqual([call.args[0] for call in cmd.call_args_list][1:],
+                         ['sha256sum '+path, 'ubus list ufiber',
+                          'uf-gpon serve </dev/null >/dev/null 2>&1 &',
+                          'ubus list ufiber', 'ubus list ufiber'])
+        for replies in ([mounts, b'wrong'], [mounts, row, b'ufiber\n']):
+            cmd = Mock(side_effect=replies)
+            with self.assertRaises(ValueError):
+                serial.load_service(cmd)
+            self.assertNotIn('serve ', str(cmd.call_args_list))
+        cmd = Mock(side_effect=[mounts, row, b'', b''] + [b'']*10)
+        with self.assertRaisesRegex(ValueError, 'Service unavailable'):
             serial.load_service(cmd)
-            self.assertEqual(local.read_bytes(),serial.SERVICE.read_bytes())
-            self.assertEqual(sum(c.startswith('ucode ') for c in commands),1)
+
+    def test_frame_trends(self):
+        row = serial.decode(PORTS,READY+BODY)
+        limit = 1 << 30
+        for values, code, text in [
+            ([limit-4,limit-1,7], 0, 'advanced by 11'),
+            ([512,512,512], 0, 'No superframe movement'),
+            ([1,1,5], 2, 'intermittently'),
+            ([100,99], 2, 'discontinuity'),
+            ([0,limit//2], 2, 'discontinuity')]:
+            samples = [dict(row,superframe=v) for v in values]
+            rc, summary = serial.diagnosis(samples)
+            self.assertEqual(rc, code)
+            self.assertIn(text, summary)
+        for field in ('state_code','opt_raw','cdr_raw','opt_en','cdr_en','opt_pol','cdr_pol','filter'):
+            changed = {**row, field: row[field]^1}
+            rc, summary = serial.diagnosis([row,changed,row])
+            self.assertEqual(rc, 2)
+            self.assertIn(field, summary)
+
+    def test_stale_downstream_data(self):
+        raw = b'version=0x11110320 ready=0 valid=0\nrst_done=0 soft_rst=0\n'
+        for row in BODY.splitlines():
+            with self.assertRaisesRegex(ValueError,'Unexpected downstream'):
+                serial.decode(PORTS,raw+row+b'\n')
 
     def test_no_service_on_nonvolatile_fs(self):
         cmd=Mock(return_value=b'')

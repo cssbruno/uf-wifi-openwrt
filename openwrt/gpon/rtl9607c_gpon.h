@@ -52,10 +52,23 @@ static inline int uf_decode_reset(unsigned int word, struct uf_gtc *s)
 	return 0;
 }
 
+/* Reject an all-ones bus response before masking it into plausible fields.
+ * A legitimate 30-bit counter maximum is still accepted with reserved bits clear.
+ */
+static inline int uf_word(void *ctx, uf_read_fn read, unsigned int reg,
+			  unsigned int *value)
+{
+	int err = read(ctx, reg, value);
+
+	if (err)
+		return err;
+	return *value == ~0U ? -EIO : 0;
+}
+
 static inline int uf_model(void *ctx, uf_read_fn read)
 {
 	unsigned int id;
-	int err = read(ctx, UF_MODEL, &id);
+	int err = uf_word(ctx, read, UF_MODEL, &id);
 
 	if (err)
 		return err;
@@ -72,18 +85,18 @@ static inline int uf_read_switch(void *ctx, uf_read_fn read, struct uf_switch *o
 	err = uf_model(ctx, read);
 	if (err)
 		return err;
-	err = read(ctx, UF_ACTIVE, &v);
+	err = uf_word(ctx, read, UF_ACTIVE, &v);
 	if (err)
 		return err;
 	s.active = (v >> 9) & 0x2f;
 	for (p = 0; p <= 5; p++) {
 		if (p == 4)
 			continue;
-		err = read(ctx, UF_PORT(p), &v);
+		err = uf_word(ctx, read, UF_PORT(p), &v);
 		if (err)
 			return err;
 		s.link |= ((v >> 4) & 1) << p;
-		err = read(ctx, UF_FORCE(p), &v);
+		err = uf_word(ctx, read, UF_FORCE(p), &v);
 		if (err)
 			return err;
 		s.forced |= ((v >> 4) & 1) << p;
@@ -105,14 +118,14 @@ static inline int uf_read_gtc(void *ctx, uf_read_fn read, struct uf_gtc *out)
 	err = uf_model(ctx, read);
 	if (err)
 		return err;
-	err = read(ctx, UF_VERSION, &s.version);
+	err = uf_word(ctx, read, UF_VERSION, &s.version);
 	if (err)
 		return err;
 	if (s.version != UF_GTC_V1) {
 		*out = s;
 		return 0;
 	}
-	err = read(ctx, UF_RESET, &v);
+	err = uf_word(ctx, read, UF_RESET, &v);
 	if (err)
 		return err;
 	err = uf_decode_reset(v, &s);
@@ -122,31 +135,30 @@ static inline int uf_read_gtc(void *ctx, uf_read_fn read, struct uf_gtc *out)
 		*out = s;
 		return 0;
 	}
-	err = read(ctx, UF_STATE, &state);
+	err = uf_word(ctx, read, UF_STATE, &state);
 	if (err)
 		return err;
-	err = read(ctx, UF_LOS, &los);
+	err = uf_word(ctx, read, UF_LOS, &los);
 	if (err)
 		return err;
-	err = read(ctx, UF_SUPERFRAME, &v);
+	err = uf_word(ctx, read, UF_SUPERFRAME, &v);
 	if (err)
 		return err;
 	s.superframe = v & UF_FRAME_MASK;
-	err = read(ctx, UF_LOS, &check);
+	err = uf_word(ctx, read, UF_LOS, &check);
 	if (err)
 		return err;
 	if ((check ^ los) & 0x51f)
 		return -EAGAIN;
-	err = read(ctx, UF_STATE, &check);
+	err = uf_word(ctx, read, UF_STATE, &check);
 	if (err)
 		return err;
 	if ((state ^ check) & 0xf)
 		return -EAGAIN;
-	err = read(ctx, UF_RESET, &check);
+	err = uf_word(ctx, read, UF_RESET, &check);
 	if (err)
 		return err;
-	if ((check & (UF_RST_DONE | UF_SOFT_RST)) != UF_RST_DONE ||
-	    state == ~0U || los == ~0U)
+	if ((check & (UF_RST_DONE | UF_SOFT_RST)) != UF_RST_DONE)
 		return -EAGAIN;
 
 	s.state = state & 0xf; /* Do not export ONU_ID in bits 15:8. */

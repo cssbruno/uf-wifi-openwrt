@@ -2,6 +2,7 @@
 import copy
 import hashlib
 from pathlib import Path
+import struct
 import subprocess
 import tempfile
 import unittest
@@ -105,6 +106,31 @@ class TestReplay(unittest.TestCase):
                 init.scan(case)
         with self.assertRaises(ValueError):
             init.unique([1,2], 'test')
+
+    def test_lane_poll_control_flow(self):
+        # Synthetic addresses and branch targets. The two exit paths share
+        # a continuation only after the conditional operation.
+        wait, positive, common = 32, 112, 156
+        us, rd, wr = 512, 516, 520
+        code = bytearray(200)
+        def emit(offset, *words):
+            struct.pack_into('>'+str(len(words))+'I', code, offset, *words)
+        def branch(opcode, at, target):
+            return (opcode << 16) | (((target-at-4)//4) & 0xffff)
+        emit(wait-8, 0x8021, 0x241103e8, init.call(us), 0x240400c8, 0x240401c5,
+             0x24050614, init.call(rd), 0x27a6002c, branch(0x1440,wait+24,4), 0x8fb8002c,
+             branch(0x1700,wait+32,positive), 0x26100001, branch(0x1611,wait+40,wait))
+        emit(wait+48, 0x08000000 | (common >> 2))
+        emit(positive, 0x241803e8, branch(0x1218,positive+4,common-4), 0,
+             0x2404012d, 0x240503e1, 0x27a6002c, init.call(wr), 0xafa0002c,
+             branch(0x1440,positive+32,4))
+        emit(common, 0x240406da, 0x240503a1, 0x27a6002c, init.call(wr))
+        init.check_lane_poll(code,wait,us,rd,wr)
+        for pos in (wait-4,wait+24,wait+36,wait+40,wait+48,positive+4,positive+32,common):
+            altered = code.copy()
+            altered[pos+3] ^= 1
+            with self.subTest(offset=pos), self.assertRaises(ValueError):
+                init.check_lane_poll(altered,wait,us,rd,wr)
 
     def test_europa_script_mismatch(self):
         script = b'insmod $EUROPADRV I2C_PORT=0 INTR_PIN=8 TXDIS_PIN=2 TXPWR_PIN=4'

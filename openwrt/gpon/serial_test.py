@@ -5,7 +5,6 @@ import hashlib
 import json
 import os
 import re
-import shlex
 import subprocess
 import tempfile
 import time
@@ -60,6 +59,9 @@ def decode(ports,gtc):
               'Inconsistent reset status')
     else:
         check(not d['ready'] and not d['valid'] and b'rst_done=' not in gtc,'Unknown MAC')
+    if not d['valid']:
+        check(not re.search(rb'(?m)^(state_code|opt_raw|cdr_raw|superframe)=',gtc),
+              'Unexpected downstream fields before reset completion')
     if d['valid']:
         check(d['ready'] and d['version']=='11110320','Unsupported MAC')
         for pattern,keys in [
@@ -74,22 +76,18 @@ def decode(ports,gtc):
 
 def load_service(cmd):
     check(b'\ntmpfs ' in cmd("grep ' /tmp tmpfs ' /proc/mounts"),'Missing RAM disk')
-    check(b'\nufiber\n' not in cmd('ubus list ufiber'), 'Existing service, use --check-ubus')
-    body = SERVICE.read_bytes()
-    check(0<len(body)<4096 and body.isascii(),'Unexpected service size')
-    tag = re.search(rb'(?m)^(/tmp/ufgtc\.[a-zA-Z0-9]{6})$',cmd('mktemp -d /tmp/ufgtc.XXXXXX'))
-    check(tag,'No private temporary directory')
-    path=tag[1].decode()
-    cmd('f='+path+'/status.uc')
-    for i in range(0,len(body),42):
-        part=body[i:i+42].decode('ascii').replace('\\','\\\\').replace('\n','\\n').replace('\t','\\t')
-        cmd("printf '%b' "+shlex.quote(part)+' >> "$f"')
-    digest=hashlib.sha256(body).hexdigest()
-    check((digest+'  '+path+'/status.uc').encode() in cmd('sha256sum "$f"'),'Service copy mismatch')
-    cmd('ucode "$f" </dev/null >'+path+'/service.log 2>&1 &')
-    time.sleep(1)
-    check(b'\nufiber\n' in cmd('ubus list ufiber'), 'Service unavailable. Inspect '+path+'/service.log')
-    print('Local service in tmpfs',path,flush=True)
+    path = '/usr/share/uf-wifi/ufiber.uc'
+    digest = hashlib.sha256(SERVICE.read_bytes()).hexdigest()
+    check((digest+'  '+path).encode() in cmd('sha256sum '+path).splitlines(),
+          'Unexpected built-in GPON service')
+    check(b'ufiber' not in cmd('ubus list ufiber').splitlines(), 'Existing service, use --ubus check')
+    cmd('uf-gpon serve </dev/null >/dev/null 2>&1 &')
+    for _ in range(10):
+        time.sleep(0.1)
+        if b'ufiber' in cmd('ubus list ufiber').splitlines():
+            print('Built-in ufiber service started in RAM.',flush=True)
+            return
+    raise ValueError('Service unavailable. Check uf-gpon diagnose on the board.')
 
 
 def check_service(cmd,reference):
@@ -119,7 +117,23 @@ def diagnosis(samples):
         return 2, 'RST_DONE=0 and SOFT_RST=0. Reset completion is unconfirmed and no reset request is active.'
     if not all(d['valid'] for d in samples):
         return 2, 'Incomplete sample.'
-    return 0, 'Samples confirm reset completion. Registration and internet access remain unverified.'
+    for key in ('state_code','opt_raw','cdr_raw','opt_en','cdr_en','opt_pol','cdr_pol','filter'):
+        if len({sample[key] for sample in samples}) != 1:
+            return 2, f'Downstream field {key} changed during capture.'
+    frames = [d['superframe'] for d in samples]
+    # For adjacent short bench samples, reject ambiguous backward jumps.
+    steps = [(b-a) % (1 << 30) for a,b in zip(frames, frames[1:])]
+    if any(step >= 1 << 29 for step in steps):
+        return 2, 'Superframe counter discontinuity. Forward progress unconfirmed.'
+    if steps and any(steps) and not all(steps):
+        return 2, 'Superframe counter advanced intermittently.'
+    if not steps:
+        trend = 'Only one counter reading.'
+    elif not any(steps):
+        trend = 'No superframe movement observed.'
+    else:
+        trend = f'Superframe counter advanced by {sum(steps)} across the samples.'
+    return 0, 'Reset complete. '+trend+' Registration and internet access remain unverified.'
 
 
 def save_report(samples, elapsed, ubus_ok, started, folder=REPORTS, *, file=FILE, version='v3'):

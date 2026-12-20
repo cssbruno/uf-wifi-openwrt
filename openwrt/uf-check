@@ -1,0 +1,29 @@
+#!/bin/sh
+# Read-only console summary. Keep network identifiers and credentials out.
+set -eu
+value() {
+    cat "$1" 2>/dev/null || printf '?'
+}
+
+uname -sr
+cat /proc/device-tree/model
+echo
+grep -E '^(MemTotal|MemAvailable):' /proc/meminfo
+[ ! -e /proc/mtd ] && echo 'No MTD subsystem'
+for dev in lan1 lan2 lan3 lan4; do
+    path=/sys/class/net/$dev
+    printf '%s  ' "$dev"
+    case "$(value "$path/carrier")" in
+        0) echo 'no carrier' ;;
+        1)
+            printf '%s Mb/s %s duplex' "$(value "$path/speed")" "$(value "$path/duplex")"
+            for dir in rx tx; do
+                printf '  %s packets=%s errors=%s' "$dir" \
+                    "$(value "$path/statistics/${dir}_packets")" "$(value "$path/statistics/${dir}_errors")"
+            done
+            echo ;;
+        *) echo 'carrier unavailable' ;;
+    esac
+done
+uf-ap check
+uf-ap status

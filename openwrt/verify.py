@@ -151,10 +151,13 @@ def verify_rootfs(files):
     for section in ('device', 'iface', 'station', 'vlan'):
         schema = f'usr/share/schema/wireless.wifi-{section}.json'
         check(json.loads(files[schema][1])['properties'], 'Wi-Fi schema '+section)
+    for module in ('fs', 'ubus', 'uloop'):
+        path = f'usr/lib/ucode/{module}.so'
+        check(resolve(path)[1].startswith(b'\x7fELF'), path)
     for path in ('usr/sbin/hostapd', 'usr/sbin/wpa_supplicant'):
         mode, target, _ = files[path]
         check(stat.S_ISLNK(mode) and target.rstrip(b'\0') == b'wpad', 'wpad link '+path)
-    for path in ('usr/sbin/wpad', 'usr/bin/jsonfilter', 'usr/bin/cmp', 'bin/mktemp',
+    for path in ('usr/bin/ucode', 'usr/sbin/wpad', 'usr/bin/jsonfilter', 'usr/bin/cmp', 'bin/mktemp',
                  'bin/mv', 'bin/rmdir', 'bin/rm', 'bin/sed', 'sbin/wifi', 'usr/sbin/iw', 'usr/bin/hexdump', 'usr/bin/phy-status',
                  'etc/rc.d/S19wpad', 'usr/bin/uf-ap', 'lib/netifd/wireless/mac80211.sh'):
         mode, content = resolve(path)

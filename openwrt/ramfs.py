@@ -78,20 +78,6 @@ add('etc/config/system',"""config system
  option hostname 'uf-wifi-ram'
  option timezone 'UTC'
 """)
-add('usr/bin/uf-check',"""#!/bin/sh
-uname -a
-cat /tmp/sysinfo/model
-cat /proc/device-tree/model
-echo
-grep MemTotal /proc/meminfo
-ip link show
-for dev in lan1 lan2 lan3 lan4; do
- printf '%s ' "$dev"
- cat /sys/class/net/$dev/operstate
-done
-[ ! -e /proc/mtd ] && echo 'No MTD subsystem'
-ubus call system board
-""",0o755)
 for name in ('mt7603_e1.bin', 'mt7603_e2.bin', 'regulatory.db', 'regulatory.db.p7s'):
     files['lib/firmware/'+name] = ('file', (root/'radio'/name).read_bytes(), 0o644)
 add('etc/config/wireless', (wifi/'wireless').read_text(), 0o600)
@@ -99,9 +85,10 @@ files['usr/share/uf-wifi/wireless'] = files['etc/config/wireless']
 add('usr/bin/uf-ap', (wifi/'uf-ap').read_text(), 0o755)
 files['usr/bin/phy-status'] = ('file', (root/'phy-status').read_bytes(), 0o755)
 add('etc/board.json','{"model":{"id":"ubnt,uf-wifi","name":"Ubiquiti UFiber WiFi (RAM)"}}\n')
-add('usr/bin/uf-check', files['usr/bin/uf-check'][1].decode()+'\nuf-ap check\n', 0o755)
+add('usr/bin/uf-check', (wifi.parent/'uf-check').read_text(), 0o755)
+add('usr/share/uf-wifi/ufiber.uc', (wifi.parent/'gpon/ufiber.uc').read_text())
 add('usr/bin/uf-gpon', (wifi.parent/'gpon/uf-gpon').read_text(), 0o755)
-add('etc/banner', '\nUF-WIFI | OpenWrt in RAM | GPON read only | Wi-Fi off by default\nuf-check / uf-ap check / uf-gpon ports / uf-gpon status\n\n')
+add('etc/banner', '\nUF-WIFI | OpenWrt in RAM | GPON read only | Wi-Fi off by default\nuf-check / uf-ap status / uf-gpon diagnose\n\n')
 for path in ['etc/openwrt_release','usr/lib/os-release']:
     if path in files and files[path][0]=='file':
         add(path,files[path][1].decode().replace('malta/be','realtek/rtl960x').replace("DISTRIB_TAINTS=''","DISTRIB_TAINTS='custom-ram-test'").replace('OPENWRT_TAINTS=""','OPENWRT_TAINTS="custom-ram-test"'))

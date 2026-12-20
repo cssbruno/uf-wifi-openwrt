@@ -12,7 +12,7 @@ enum uf_phase {
 };
 
 enum uf_event {
-	UF_START, UF_MODE_OK, UF_LANE_OK, UF_ASSERT_ACK, UF_RELEASE_ACK,
+	UF_START, UF_MODE_OK, UF_LANE_SAMPLE, UF_ASSERT_ACK, UF_RELEASE_ACK,
 	UF_SAMPLE, UF_BUS_ERROR, UF_DEADLINE
 };
 
@@ -23,10 +23,11 @@ struct uf_conditions {
 
 struct uf_flow {
 	enum uf_phase phase;
-	unsigned int attempts;
+	unsigned int lane_attempts, attempts;
 	int error;
 };
 
+#define UF_LANE_POLLS 1000U
 #define UF_MAX_POLLS 65535U
 
 static inline int uf_stop(struct uf_flow *f, int reason)
@@ -68,9 +69,18 @@ static inline int uf_step(struct uf_flow *f, const struct uf_conditions *c,
 		f->phase = UF_WAIT_LANE;
 		return 0;
 	case UF_WAIT_LANE:
-		if (ev != UF_LANE_OK)
+		if (ev != UF_LANE_SAMPLE)
 			break;
-		f->phase = UF_WAIT_ASSERT;
+		/* A decoded single-bit observation. Both factory paths bypass
+		 * their conditional step when the counter reaches 1000, even
+		 * on a positive final poll. Fail closed in the simulation.
+		 */
+		if (sample > 1)
+			return uf_stop(f, -EIO);
+		if (++f->lane_attempts >= UF_LANE_POLLS)
+			return uf_stop(f, -ETIMEDOUT);
+		if (sample)
+			f->phase = UF_WAIT_ASSERT;
 		return 0;
 	case UF_WAIT_ASSERT:
 		if (ev != UF_ASSERT_ACK)

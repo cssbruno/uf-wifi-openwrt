@@ -4,6 +4,20 @@ set -euo pipefail
 cd "$(dirname "$0")/../openwrt"
 unset UF_NIC UF_SERIAL PYTHONOPTIMIZE
 case ${1:-} in
+    --mips)
+        : "${UF_QEMU_MIPS:?Set UF_QEMU_MIPS to the qemu-mips-static executable}"
+        # ubusd expects uid 0 and creates /var/run/ubus before accepting a
+        # socket option. Run the entire guest suite in a private user and
+        # network namespace. Only /tmp and /var inside the sandbox are writable.
+        [[ $EUID -ne 0 ]] || { echo 'Run the MIPS tests as an ordinary user.' >&2; exit 1; }
+        exec bwrap --unshare-all --uid 0 --gid 0 --die-with-parent \
+            --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib64 /lib64 \
+            --symlink usr/lib /lib --ro-bind /etc/passwd /etc/passwd --ro-bind /etc/group /etc/group \
+            --dev /dev --proc /proc --tmpfs /tmp --tmpfs /var --dir /var/run \
+            --ro-bind "$PWD" /src --ro-bind "$UF_QEMU_MIPS" /qemu-mips-static \
+            --clearenv --setenv PATH /usr/bin:/bin --setenv UF_QEMU_MIPS /qemu-mips-static \
+            --chdir /src /bin/sh -ec 'python3 -B test_wifi.py && python3 -B gpon/test_mips.py'
+        ;;
     --full)
         for file in test_offline.py test_ap.py test_wifi.py gpon/test_{monitor,startup,guarded,features}.py; do
             python3 -B "$file"
@@ -18,5 +32,5 @@ case ${1:-} in
             test_guarded.TestGuarded.{test_runtime_checks,test_wrong_europa_module,test_no_sampling_after_failed_guard,test_partial_status_kept_as_partial} \
             test_features.TestFeatures.{test_radio,test_incomplete_data,test_client_link,test_wrong_wpad,test_no_existing_clients_touched,test_remove_only_created_interface})
         ;;
-    *) echo 'Usage: bash scripts/test.sh [--full]' >&2; exit 2 ;;
+    *) echo 'Usage: bash scripts/test.sh [--full|--mips]' >&2; exit 2 ;;
 esac

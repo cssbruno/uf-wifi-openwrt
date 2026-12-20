@@ -17,6 +17,10 @@ The RAM image passed offline tests and a byte-for-byte rebuild. Its device tree 
 | 2.4 GHz Wi-Fi | The PC detected a WPA2 access point. In a separate test, the driver accepted simultaneous AP and station interfaces while both were down. | Client association, DHCP and traffic through a repeater |
 | GPON | Nine readings returned MAC version `0x11110320` with `RST_DONE=0` and `SOFT_RST=0`. The local ubus service agreed with the driver. | MAC initialization, optical activation, OMCI and GEM forwarding |
 
+## Local diagnostics
+
+After a verified RAM boot, run `uf-check` for Ethernet carrier, speed, duplex, packet and error counts, memory and Wi-Fi status. With the fiber disconnected and the radio off, run `uf-gpon diagnose` for the controller revision, port 5 flags and MAC reset state. For structured data, use `uf-gpon snapshot`. The [GPON guide](openwrt/gpon/README.md) explains what each reading can establish.
+
 ## Wi-Fi options
 
 The radio starts disabled. The same [console controller](openwrt/wifi/uf-ap) supports two ways to connect the access point to an upstream router.

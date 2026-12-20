@@ -62,7 +62,13 @@ static void test_gtc(void)
 	for (i = 1; i <= LEN(a); i++) {
 		assert(replay(a, i, i, &s) == -EIO);
 		assert(!memcmp(&s, &saved, sizeof(s)));
+		a[i-1].value = ~0U;
+		assert(replay(a, i, 0, &s) == -EIO);
+		assert(!memcmp(&s, &saved, sizeof(s)));
+		a[i-1] = stock[i-1];
 	}
+	a[5].value = UF_FRAME_MASK;
+	assert(!replay(a, LEN(a), 0, &s) && s.superframe == UF_FRAME_MASK);
 	a[0].value ^= 1;
 	assert(replay(a, 1, 0, &s) == -ENODEV);
 	memcpy(a, stock, sizeof(a));
@@ -115,7 +121,7 @@ static void test_gtc(void)
 static void test_switch(void)
 {
 	/* Synthetic link on port 1, forced link flag on port 5. */
-	const struct step ports[] = {
+	struct step ports[] = {
 		{0x10000, 0x96071800}, {0x27c, 0xffe00},
 		{0x200, 0}, {0x238, 0}, {0x204, 0x17}, {0x23c, 0},
 		{0x208, 0}, {0x240, 1}, {0x20c, 2}, {0x244, 4},
@@ -129,10 +135,17 @@ static void test_switch(void)
 	assert(t.cursor == LEN(ports));
 	assert(sw.active == 0x2f && sw.link == 2 && sw.forced == 0x20);
 	for (i = 1; i <= LEN(ports); i++) {
+		unsigned int saved = ports[i-1].value;
+
 		t.cursor = 0;
 		t.fail = i;
 		assert(uf_read_switch(&t, feed, &sw) == -EIO);
 		assert(t.cursor == i && sw.active == 0x2f && sw.link == 2 && sw.forced == 0x20);
+		t.cursor = t.fail = 0;
+		ports[i-1].value = ~0U;
+		assert(uf_read_switch(&t, feed, &sw) == -EIO);
+		assert(t.cursor == i && sw.active == 0x2f && sw.link == 2 && sw.forced == 0x20);
+		ports[i-1].value = saved;
 	}
 }
 

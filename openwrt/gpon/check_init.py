@@ -68,6 +68,8 @@ def confirm_fields(b):
     # This SDK uses register identifier 0x4c for descriptor zero.
     for index, offset, fields in (
         (0x04c, 0x108, [(0x109,10,1), (0x10f,0,3)]),
+        (0x12d, 0x40030, [(0x3e1,4,1)]),
+        (0x6da, 0x23288, [(0x3a1,0,24)]),
         (0x1c5, 0x40e54, [(0x614,13,1)]),
         (0x4e3, 0x70000c, [(0x930,8,1), (0x931,0,1)]),
         (0x649, 0x40508, [(0xbf4,13,1), (0xbf5,12,1)])):
@@ -78,6 +80,28 @@ def confirm_fields(b):
         raw = b[pos:pos+n*FIELD.size]
         tags = list(FIELD.iter_unpack(raw))
         require(all(tags.count(f) == 1 for f in fields), 'Unexpected field identifier')
+
+
+def check_lane_poll(b, wait, us, rd, wr):
+    """Check the read-error, early positive, final positive and exhausted paths."""
+    expect(b, wait-8, 0x8021, 0x241103e8, call(us), 0x240400c8, 0x240401c5,
+           0x24050614, call(rd), 0x27a6002c)
+    error = branch(b, wait+24, 0x1440)
+    expect(b, wait+28, 0x8fb8002c)
+    positive = branch(b, wait+32, 0x1700)
+    # The increment is in the branch delay slot, including on the taken path.
+    expect(b, wait+36, 0x26100001)
+    require(branch(b, wait+40, 0x1611) == wait, 'Unexpected SerDes polling loop')
+    expect(b, positive, 0x241803e8)
+    last = branch(b, positive+4, 0x1218)
+    require(last == positive+40, 'Unexpected last-poll path')
+    expect(b, positive+12, 0x2404012d, 0x240503e1, 0x27a6002c, call(wr), 0xafa0002c)
+    require(branch(b, positive+32, 0x1440) == error, 'Unexpected error path')
+    # All-zero observations skip the same conditional operation as a first
+    # positive on poll 1000. Neither case is evidence of a working lane.
+    common = last+4
+    require(word(b, wait+48) == 0x08000000 | (common >> 2), 'Unexpected exhausted path')
+    expect(b, common, 0x240406da, 0x240503a1, 0x27a6002c, call(wr))
 
 
 def scan(b):
@@ -133,11 +157,9 @@ def scan(b):
             expect(b, start+off, 0x24040000+reg, 0x24050000+field, 0x27a6002c, call(wr))
         for off in (0x1c, 0x78):
             expect(b, start+off, call(ms), 0x2404000a)
-        wait = start+0x17c
-        expect(b, wait-4, 0x241103e8, call(us), 0x240400c8, 0x240401c5,
-               0x24050614, call(rd), 0x27a6002c)
-        require(branch(b, wait+40, 0x1611) == wait, 'Unexpected SerDes polling loop')
-    return 'PON mode before MAC | 2 SerDes paths | switch reset | GPIO 4 | MAC reset and poll'
+        check_lane_poll(b, start+0x17c, us, rd, wr)
+    return ('PON mode before MAC | 2 SerDes paths | poll 1000 skips conditional step | '
+            'switch reset | GPIO 4 | MAC reset and poll')
 
 
 def inspect_module(archive, *, trace=False):

@@ -2,14 +2,13 @@
 import json
 import os
 from pathlib import Path
-import stat
 import subprocess
 import sys
 import tempfile
 import unittest
 
 import image
-from verify import get_initramfs, read_cpio
+from mips_tools import extract_tools
 
 
 # Never call the host's network tools. Use real files to exercise the controller's
@@ -87,30 +86,6 @@ jsonfilter() {
 """
 
 
-def extract_tools(root):
-    """Extract only the verified user-mode tools and their libraries for QEMU."""
-    _, kernel = image.verified_image()
-    files = read_cpio(get_initramfs(kernel))
-    (root / 'lib').mkdir()
-    for name, (mode, body, _) in files.items():
-        path = Path(name)
-        if name in ('bin/busybox', 'usr/bin/jsonfilter', 'sbin/uci', 'usr/sbin/wpad'):
-            dest = root / path.name
-        elif str(path.parent) in ('lib', 'usr/lib') and '.so' in path.name:
-            dest = root / 'lib' / path.name
-        else:
-            continue
-        if stat.S_ISLNK(mode):
-            target = body.rstrip(b'\0').decode()
-            if Path(target).name != target or target in ('.', '..'):
-                raise ValueError('Unexpected library path')
-            dest.symlink_to(target)
-        else:
-            dest.write_bytes(body)
-            dest.chmod(0o700)
-    (root / 'wpa_supplicant').symlink_to('wpad')
-
-
 class WifiModes(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -185,6 +160,31 @@ class WifiModes(unittest.TestCase):
         self.assertEqual(self.profile.stat().st_mode & 0o777, 0o600)
         self.assertFalse(list((self.lab / 'var/run').iterdir()))
         self.assertIn('Wi-Fi disabled', self.run_ap('status'))
+
+    def test_board_summary(self):
+        (self.lab / 'proc/device-tree').mkdir()
+        (self.lab / 'proc/device-tree/model').write_text('UF-WIFI')
+        (self.lab / 'proc/meminfo').write_text('MemTotal: 200000 kB\nMemAvailable: 100000 kB\n')
+        port = self.net / 'lan3'
+        (port / 'carrier').write_text('1')
+        (port / 'speed').write_text('1000')
+        (port / 'duplex').write_text('full')
+        (port / 'statistics').mkdir()
+        for field, val in dict(rx_packets=13,tx_packets=6,rx_errors=0,tx_errors=1).items():
+            (port / 'statistics' / field).write_text(str(val))
+        (self.net / 'lan2/carrier').unlink()
+        radio = self.lab / 'uf-ap'
+        radio.write_text('#!/bin/sh\necho "Wi-Fi $1"\n')
+        radio.chmod(0o700)
+        script = (image.HERE / 'uf-check').read_text()
+        for prefix in ('/sys/', '/proc/'):
+            script = script.replace(prefix, str(self.lab) + prefix)
+        result = subprocess.run([*self.shell, '-c', script], capture_output=True, check=True,
+                                text=True, env={'PATH': str(self.lab)+':'+os.defpath})
+        self.assertIn('lan1  no carrier', result.stdout)
+        self.assertIn('lan2  carrier unavailable', result.stdout)
+        self.assertIn('lan3  1000 Mb/s full duplex  rx packets=13 errors=0  tx packets=6 errors=1', result.stdout)
+        self.assertIn('Wi-Fi check\nWi-Fi status', result.stdout)
 
     def test_wds_and_shutdown(self):
         self.assertIn('Four-address station associated', self.run_ap('repeat'))

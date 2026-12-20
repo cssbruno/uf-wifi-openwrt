@@ -1,39 +1,49 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Transient local ubus provider, no network listener. Never configure the ONU.
+// Local, on-demand queries. No network listener or ONU configuration.
 import * as ubus from 'ubus';
 import * as uloop from 'uloop';
 import * as fs from 'fs';
 
 function sample() {
-	let result = { board: 'UF-WIFI', mode: 'native-gtc-monitor', valid: false };
 	let mac = fs.readfile('/sys/kernel/debug/uf_ports');
 	let gtc = fs.readfile('/sys/kernel/debug/uf_gtc');
 	if (!mac || !gtc)
-		return result;
-	let m = match(mac, /^active=0x([a-f0-9]+) link=0x([a-f0-9]+) forced=0x([a-f0-9]+)/);
-	let v = match(gtc, /^version=0x([a-f0-9]{8}) ready=([01]) valid=([01])/);
+		return null;
+
+	let lines = split(gtc, '\n');
+	if (pop(lines) !== '')
+		return null;
+	let m = match(mac, /^active=0x([a-f0-9]{2}) link=0x([a-f0-9]{2}) forced=0x([a-f0-9]{2})\n$/);
+	let v = match(lines[0], /^version=0x([a-f0-9]{8}) ready=([01]) valid=([01])$/);
 	if (!m || !v)
-		return result;
-	result.active_mask = int(m[1], 16);
-	result.link_mask = int(m[2], 16);
-	result.forced_mask = int(m[3], 16);
-	result.version = v[1];
-	result.ready = v[2] == '1';
+		return null;
+	let result = {
+		board: 'UF-WIFI', mode: 'native-gtc-monitor',
+		active_mask: int(m[1], 16), link_mask: int(m[2], 16), forced_mask: int(m[3], 16),
+		version: v[1], ready: v[2] == '1', valid: v[3] == '1'
+	};
+	if ((result.active_mask | result.link_mask | result.forced_mask) & ~0x2f)
+		return null;
 	if (v[1] != '11110320')
-		return result;
-	let reset = match(gtc, /rst_done=([01]) soft_rst=([01])/);
+		return length(lines) == 1 && !result.ready && !result.valid ? result : null;
+
+	if (length(lines) != (result.valid ? 5 : 2))
+		return null;
+	let reset = match(lines[1], /^rst_done=([01]) soft_rst=([01])$/);
 	if (!reset)
-		return result;
+		return null;
 	result.rst_done = int(reset[1]);
 	result.soft_rst = int(reset[2]);
-	if (!result.ready || v[3] != '1' || !result.rst_done || result.soft_rst)
+	if (result.ready != (result.rst_done == 1 && result.soft_rst == 0) || result.valid != result.ready)
+		return null;
+	if (!result.valid)
 		return result;
-	let s = match(gtc, /state_code=([0-9]+) superframe=([0-9]+) filter=([01])/);
-	let o = match(gtc, /opt_raw=([01]) opt_en=([01]) opt_pol=([01])/);
-	let c = match(gtc, /cdr_raw=([01]) cdr_en=([01]) cdr_pol=([01])/);
+
+	let s = match(lines[2], /^state_code=([0-9]{1,2}) superframe=([0-9]{1,10}) filter=([01])$/);
+	let o = match(lines[3], /^opt_raw=([01]) opt_en=([01]) opt_pol=([01])$/);
+	let c = match(lines[4], /^cdr_raw=([01]) cdr_en=([01]) cdr_pol=([01])$/);
 	if (!s || !o || !c || int(s[1]) > 15 || int(s[2]) > 1073741823)
-		return result;
-	result.valid = true;
+		return null;
 	result.state_code = int(s[1]);
 	result.superframe = int(s[2]);
 	result.filter = int(s[3]);
@@ -46,11 +56,48 @@ function sample() {
 	return result;
 }
 
+function diagnose(s) {
+	printf('GPON MAC 0x%s\n', s.version);
+	printf('Switch port 5   active=%d link=%d forced=%d\n',
+	       (s.active_mask >> 5) & 1, (s.link_mask >> 5) & 1, (s.forced_mask >> 5) & 1);
+	if (s.version != '11110320') {
+		print('Unknown MAC revision. Reset and downstream fields unavailable.\n');
+		return;
+	}
+	printf('RST_DONE=%d SOFT_RST=%d\n', s.rst_done, s.soft_rst);
+	if (!s.valid) {
+		print(s.soft_rst ? 'Software reset is active.\n' : 'MAC reset completion is unconfirmed.\n');
+		print('Downstream fields were not read.\n');
+		return;
+	}
+	printf('State code %d   Superframe %d   Filter %d\n', s.state_code, s.superframe, s.filter);
+	printf('Optical loss   raw=%d enabled=%d polarity=%d\n', s.opt_raw, s.opt_en, s.opt_pol);
+	printf('Clock recovery raw=%d enabled=%d polarity=%d\n', s.cdr_raw, s.cdr_en, s.cdr_pol);
+	print('A single reading cannot establish synchronization or registration.\n');
+}
+
+if (ARGV[0] == 'diagnose' || ARGV[0] == 'snapshot') {
+	let s = sample();
+	if (!s) {
+		warn('Incomplete or inconsistent driver response.\n');
+		exit(1);
+	}
+	if (ARGV[0] == 'diagnose')
+		diagnose(s);
+	else
+		printf('%J\n', s);
+	exit(s.valid ? 0 : 2);
+}
+
+if (ARGV[0] != 'serve')
+	die('Expected diagnose, snapshot or serve');
 uloop.init();
 let bus = ubus.connect();
 if (!bus) die('ubus unavailable');
 let object = bus.publish('ufiber', {
-	status: { args: {}, call: function(req) { return sample(); } }
+	status: { args: {}, call: function(req) {
+		return sample() ?? ubus.STATUS_UNKNOWN_ERROR;
+	} }
 });
 if (!object) die('ufiber unavailable');
 uloop.run();
