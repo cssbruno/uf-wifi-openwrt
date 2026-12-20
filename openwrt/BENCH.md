@@ -6,18 +6,18 @@ The project maintains one RAM image. This report separates the host verification
 
 | Check | Result |
 | --- | --- |
-| Image | `UF-WIFI-RAM.uImage`, 4,117,147 bytes, CRC32 `a3dd4831` |
+| Image | `UF-WIFI-RAM.uImage`, 4,119,307 bytes, CRC32 `519fa544` |
 | Device tree | `UF-WIFI.dtb`, 9,451 bytes. Its SHA-256 matches the tree used in the hardware session |
-| Rebuild | Image, device tree and [checksums](SHA256SUMS) matched byte for byte across two checkout paths |
+| Rebuild | Image, device tree and [checksums](SHA256SUMS) matched byte for byte on a local rebuild |
 | Kernel | Linux 6.18.68 for big-endian MIPS32r2, with the read-only GPON monitor built into DSA |
-| Initramfs | 404 entries. Radio disabled, no embedded Wi-Fi key, no flash tools or remote administration server |
-| Hardware validation | The new English build has only been tested on the host |
+| Initramfs | 407 entries. Radio disabled, no embedded Wi-Fi key, no flash tools or remote administration server |
+| Hardware validation | The current image has only been tested on the host |
 
 The build checks the compiled monitor for the `regmap_read` dependency and rejects register write helpers. It also checks the compiled GPIO validation and the early return in the generic regmap debugfs registration function. The [image verifier](image.py) checks CRCs, the load addresses, the embedded kernel configuration, radio files, device tree and initramfs.
 
 ## Hardware observations
 
-The original bench image was 4,117,147 bytes with CRC32 `6d5654a6`. The current image includes translated console text and has a different checksum. The original transfer used YMODEM over a CP2102 at 115200 baud. U-Boot checked the image header and RAM CRC before launching Linux. The test did not write the NOR flash.
+The original bench image was 4,117,147 bytes with CRC32 `6d5654a6`. The current image includes the WDS controller and has a different checksum. The original transfer used YMODEM over a CP2102 at 115200 baud. U-Boot checked the image header and RAM CRC before launching Linux. The test did not write the NOR flash.
 
 | Component | Observation |
 | --- | --- |
@@ -41,9 +41,11 @@ An earlier AP test reached `ENABLED` in hostapd. The PC saw `UFiber-AP` on chann
 
 The radio advertised HT20/HT40, MCS 0–15, AP/VLAN and up to four interfaces sharing one 2.4 GHz channel. The AP and station must use matching beacon intervals. The [interface test](gpon/pair_check.py) created both interfaces and the driver accepted a four-address station. Both interfaces remained down and were removed afterward. Transparent WDS also requires the upstream AP to support four-address frames. See the [OpenWrt discussion of WDS](https://lists.openwrt.org/pipermail/openwrt-devel/2015-August/008893.html).
 
-The OpenWrt [wpad package](https://git.openwrt.org/openwrt/openwrt/tree/package/network/services/hostapd/Makefile) supplies both hostapd and wpa_supplicant. The image includes the AP symlink. For bench inspection, `python3 -B openwrt/gpon/features.py --live --prepare-client` verifies the wpad hash and tmpfs mount before creating the missing client symlink. It never replaces an existing file or starts a client. The feature inventory reported SAE, 802.11r, automatic channel selection and OWE. WPS, EAP and mesh were not advertised.
+The OpenWrt [wpad package](https://git.openwrt.org/openwrt/openwrt/tree/package/network/services/hostapd/Makefile) supplies both hostapd and wpa_supplicant. The current image includes both symlinks at boot. The live inventory checks the wpad hash and client link without changing the filesystem. The earlier bench inventory reported SAE, 802.11r, automatic channel selection and OWE. WPS, EAP and mesh were not advertised.
 
-No test has demonstrated wireless repeating, roaming, a DHCP lease over Wi-Fi or routed internet access. The image includes a DHCP client but omits dnsmasq, relayd, Netfilter, PPP, WireGuard, LuCI and SSH.
+The [controller tests](test_wifi.py) exercised wired and WDS setup, invalid input, cable detection, mismatched association details, interruption, key removal and a retry after failure. They ran on the host and under MIPS user-mode emulation with simulated network responses.
+
+No hardware test has demonstrated wireless repeating, roaming, a DHCP lease over Wi-Fi or routed internet access. The image includes a DHCP client but omits dnsmasq, relayd, Netfilter, PPP, WireGuard, LuCI and SSH.
 
 ### GPON
 

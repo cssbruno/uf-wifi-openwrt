@@ -23,8 +23,7 @@ TOOLS = ('usr/sbin/wpad','usr/sbin/hostapd',CLIENT[1:],'usr/sbin/iw',
 
 
 def offline():
-    data = guarded.verify()
-    raw = image.check_image(data,guarded.TREE.read_bytes())
+    _, raw = image.verified_image()
     cfg = zlib.decompress(raw[raw.index(b'IKCFG_ST\x1f\x8b')+8:],31).decode().splitlines()
     files = read_cpio(get_initramfs(raw))
     return dict(kernel={k: 'CONFIG_'+k+'=y' in cfg for k in OPTIONS},
@@ -62,38 +61,23 @@ def radio(reply):
                 ht40=b'HT20/HT40' in reply, mcs_0_15=b'MCS rate indexes supported: 0-15' in reply)
 
 
-def client(cmd,expected,prepare):
+def client(cmd,expected):
     check(expected.encode()+b'  /usr/sbin/wpad' in cmd('sha256sum /usr/sbin/wpad').splitlines(),
           'wpad checksum mismatch')
-    def present():
-        r=cmd('if test -L '+CLIENT+'; then readlink '+CLIENT+
-              '; elif test -e '+CLIENT+'; then echo OTHER; else echo ABSENT; fi')
-        if b'ABSENT' in r.splitlines():
-            return False
-        check(b'wpad' in r.splitlines(),'Path already in use. No changes made.')
-        return True
-    if present():
-        return True
-    if not prepare:
-        return False
-    # One missing relative symlink from the OpenWrt wpad package. Never overwrite.
-    mounts=cmd("""awk '$2=="/" || $2=="/usr" || $2=="/usr/sbin" {print $2,$3}' /proc/mounts""")
-    check(fields(mounts,rb'/\S* \S+')==[b'/ tmpfs'],'Root filesystem is outside RAM')
-    check(b'/usr/sbin' in cmd('readlink -f /usr/sbin').splitlines(),'Unexpected directory')
-    check(b'CREATED' in cmd('ln -s wpad '+CLIENT+' && echo CREATED').splitlines()
-          and present(),'Could not verify the temporary symlink')
+    response=cmd('test -x '+CLIENT+' && readlink '+CLIENT)
+    check(b'wpad' in response.splitlines(),'Missing or invalid wpa_supplicant link')
     return True
 
 
-def collect(cmd,expected,prepare=False):
+def collect(cmd,expected):
     guarded.runtime(cmd)
     result={}
     check(b'Found MT7603, basic calibration data and br-lan.' in cmd('uf-ap check').splitlines(),
           'Could not verify the radio')
     result['radio']=radio(cmd('iw phy phy0 info | grep -E "valid interface|managed, AP|#channels|HT20/HT40|MCS rate"'))
-    result['client_link']=client(cmd,expected,prepare)
+    result['client_link']=client(cmd,expected)
     result['wpad']={}
-    for exe in ('/usr/sbin/hostapd',CLIENT) if result['client_link'] else ('/usr/sbin/hostapd',):
+    for exe in ('/usr/sbin/hostapd',CLIENT):
         response=cmd('for x in '+' '.join(FEATURES)+'; do '+exe+' -v"$x" >/dev/null 2>&1; echo "$x=$?"; done')
         result['wpad'][exe.rsplit('/',1)[1]]=capabilities(response)
     result['soc_millicelsius'], result['critical_millicelsius']=numbers(cmd(
@@ -123,15 +107,12 @@ def collect(cmd,expected,prepare=False):
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--live',action='store_true',help='Query v3 over the serial console')
-    p.add_argument('--prepare-client',action='store_true',help='Restore only the wpa_supplicant symlink in RAM')
     opt=p.parse_args()
-    if opt.prepare_client and not opt.live:
-        p.error('--prepare-client requires --live')
     data=offline()
     expected=data.pop('wpad_sha256')
     if opt.live:
         with guarded.serial.console() as cmd:
-            data['live']=collect(cmd,expected,opt.prepare_client)
+            data['live']=collect(cmd,expected)
     print(json.dumps(data,indent=2,sort_keys=True))
 
 

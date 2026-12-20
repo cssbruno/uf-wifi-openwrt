@@ -48,51 +48,223 @@ check_radio() {
     [ -d /sys/class/net/br-lan/bridge ] || fail 'Missing br-lan bridge.'
     echo 'Found MT7603, basic calibration data and br-lan.'
 }
-case "${1:-check}" in
-    check) check_radio ;;
-    off)
-        uci set wireless.radio0.disabled=1
-        uci -q delete wireless.ufiber.key || :
-        uci commit wireless
-        wifi down radio0
-        ;;
-    on)
-        check_radio
-        iw reg set BR
-        sleep 1
-        iw reg get | grep -q '^country BR:' || fail 'BR regulatory domain unavailable.'
-        printf 'WPA2 passphrase (12 to 63 letters, digits, _ or -): '
-        IFS= read -rs key
-        echo
-        case "$key" in *[!a-zA-Z0-9_-]*) fail 'Invalid character.' ;; esac
-        [ "${#key}" -ge 12 ] && [ "${#key}" -le 63 ] || fail 'Invalid length.'
-        uci batch <<UCI
-set wireless.ufiber.key='$key'
-set wireless.radio0.disabled='0'
-commit wireless
-UCI
-        unset key
-        wifi up radio0
-        # The wifi command returns before netifd/hostapd finish applying UCI.
-        tries=0
-        while [ "$tries" -lt 15 ]; do
-            sleep 1
-            status=$(ubus call hostapd.phy0-ap0 get_status 2>/dev/null || :)
-            if [ -d /sys/class/net/br-lan/brif/phy0-ap0 ] &&
-               echo "$status" | grep -q '"status": "ENABLED"' &&
-               echo "$status" | grep -q '"ssid": "UFiber-AP"' &&
-               grep -qx 'wpa=2' /var/run/hostapd-phy0.conf &&
-               grep -qx 'wpa_pairwise=CCMP' /var/run/hostapd-phy0.conf; then
-                echo 'UFiber-AP is active on br-lan with WPA2-CCMP.'
-                break
-            fi
-            tries=$((tries + 1))
-        done
-        [ "$tries" -lt 15 ] || fail 'Could not verify AP startup. Check logread and uf-check.'
-        iw dev
+
+# Only the RAM image has this keyless profile. Restore its exact bytes so
+# activate.py can verify the profile again after a failed or stopped session.
+profile=/etc/config/wireless
+template=/usr/share/uf-wifi/wireless
+lock=/var/run/uf-ap.lock
+ap_conf=/var/run/hostapd-phy0.conf
+sta_conf=/var/run/wpa-supplicant-phy0-sta0.conf
+bridge=/sys/class/net/br-lan/brif
+export LC_ALL=C
+
+no_cables() {
+    for port in lan1 lan2 lan3 lan4; do
+        [ "$(cat "/sys/class/net/$port/carrier" 2>/dev/null)" = 0 ] || return 1
+    done
+}
+
+ap_ready() {
+    [ -d "$bridge/phy0-ap0" ] &&
+        grep -qx 'wpa=2' "$ap_conf" &&
+        grep -qx 'wpa_pairwise=CCMP' "$ap_conf" &&
+        [ "$(ubus call hostapd.phy0-ap0 get_status |
+            jsonfilter -e '@.status' -e '@.ssid' -e '@.freq')" = "ENABLED
+UFiber-AP
+$frequency" ]
+}
+
+station_ready() {
+    [ -d "$bridge/phy0-sta0" ] &&
+        iw dev phy0-sta0 info | grep -q '4addr: on$' &&
+        [ "$(ubus call wpa_supplicant bss_info '{"iface":"phy0-sta0"}' |
+            jsonfilter -e '@.wpa_state' -e '@.pairwise_cipher' -e '@.key_mgmt' -e '@.freq' -e '@.ssid')" = "COMPLETED
+CCMP
+WPA2-PSK
+$frequency
+$ssid" ]
+}
+
+valid_channel() {
+    case "$channel" in [1-9]|10|11) return 0 ;; *) return 1 ;; esac
+}
+
+show_status() {
+    if cmp -s "$profile" "$template"; then
+        [ ! -e /sys/class/net/phy0-ap0 ] && [ ! -e /sys/class/net/phy0-sta0 ] ||
+            fail 'Radio interfaces remain. Run uf-ap off.'
+        echo 'Wi-Fi disabled.'
+        return
+    fi
+    grep -qx '# Managed by uf-ap' "$profile" || fail 'Unrecognized wireless profile.'
+    channel=$(uci -q get wireless.radio0.channel)
+    valid_channel || fail 'Unexpected channel.'
+    frequency=$((2407 + 5 * channel))
+    ap_ready 2>/dev/null || fail 'UFiber-AP is not ready.'
+    if uci -q get wireless.uplink >/dev/null; then
+        ssid=$(uci -q get wireless.uplink.ssid)
+        no_cables || fail 'Check the LAN links. Run uf-ap off to prevent a bridge loop.'
+        station_ready 2>/dev/null || fail 'WDS station link is not ready.'
+        echo "UFiber-AP active. Four-address station associated on channel $channel. Client forwarding untested."
+    else
+        [ ! -e /sys/class/net/phy0-sta0 ] || fail 'Unexpected station interface.'
+        echo 'UFiber-AP is active on br-lan with WPA2-CCMP.'
         if ! grep -qsx 1 /sys/class/net/lan*/carrier; then
             echo 'No LAN link. Wi-Fi clients need an upstream router for DHCP and internet access.'
         fi
-        ;;
-    *) fail 'Usage: uf-ap check | on | off' ;;
+    fi
+}
+
+stop_radio() {
+    failed=0
+    cp "$template" "$tmp" && mv -f "$tmp" "$profile" || failed=1
+    wifi down radio0 >/dev/null || failed=1
+    # Ask netifd to reload the keyless profile. Teardown is asynchronous.
+    if cmp -s "$profile" "$template"; then
+        ubus call network reload >/dev/null || failed=1
+    fi
+    remaining=8
+    while [ -e /sys/class/net/phy0-ap0 ] || [ -e /sys/class/net/phy0-sta0 ]; do
+        if [ "$remaining" = 0 ]; then
+            failed=1
+            break
+        fi
+        sleep 1
+        remaining=$((remaining - 1))
+    done
+    rm -f "$ap_conf" "$ap_conf.prev" "$sta_conf" "$sta_conf.prev" /var/run/hostapd-phy0-ap0.psk || failed=1
+    if [ "$failed" != 0 ]; then
+        echo 'Radio shutdown incomplete. Check the console before continuing.' >&2
+        return 1
+    fi
+}
+
+finish() {
+    rc=$?
+    trap - EXIT
+    trap '' HUP INT TERM
+    if [ "$rollback" = 1 ]; then
+        echo 'Restoring the disabled profile.' >&2
+        stop_radio || rc=1
+    fi
+    rm -f "$tmp"
+    rmdir "$lock"
+    exit "$rc"
+}
+
+read_uplink() {
+    no_cables || fail 'WDS requires all four LAN links down and readable.'
+    [ -x /usr/sbin/wpa_supplicant ] || fail 'Missing Wi-Fi station service.'
+    printf 'Upstream WDS network name: '
+    IFS= read -rs ssid
+    echo
+    case "$ssid" in
+        ''|UFiber-AP|' '*|*' '|*[!a-zA-Z0-9._\ -]*) fail 'Invalid upstream network name.' ;;
+    esac
+    [ "${#ssid}" -le 32 ] || fail 'Network name exceeds 32 bytes.'
+    printf 'Upstream 2.4 GHz channel (1-11): '
+    IFS= read -r channel
+    valid_channel || fail 'Use a channel from 1 to 11.'
+    printf 'Upstream WPA2 passphrase: '
+    IFS= read -rs upstream
+    echo
+    case "$upstream" in *[!a-zA-Z0-9.!@#%+=_\ -]*) fail 'Invalid upstream passphrase character.' ;; esac
+    [ "${#upstream}" -ge 8 ] && [ "${#upstream}" -le 63 ] || fail 'Invalid upstream passphrase length.'
+}
+
+start_radio() {
+    cmp -s "$profile" "$template" && [ ! -e /sys/class/net/phy0-ap0 ] && [ ! -e /sys/class/net/phy0-sta0 ] ||
+        fail 'Wireless profile in use or changed. Run uf-ap off first.'
+    check_radio
+    channel=1
+    wait_seconds=15
+    if [ "$mode" = repeat ]; then
+        read_uplink
+        wait_seconds=40
+        printf 'UFiber-AP '
+    fi
+    printf 'WPA2 passphrase (12 to 63 letters, digits, _ or -): '
+    IFS= read -rs key
+    echo
+    case "$key" in *[!a-zA-Z0-9_-]*) fail 'Invalid character.' ;; esac
+    [ "${#key}" -ge 12 ] && [ "${#key}" -le 63 ] || fail 'Invalid length.'
+    [ "$key" != "${upstream:-}" ] || fail 'Use a separate passphrase for UFiber-AP.'
+
+    # The final section in the template is the AP. Only the validated channel
+    # reaches sed. The shell passes the keys through stdin, never as arguments.
+    echo '# Managed by uf-ap' > "$tmp"
+    sed -e "s/option disabled '1'/option disabled '0'/" \
+        -e "s/option channel '1'/option channel '$channel'/" "$template" >> "$tmp"
+    cat >> "$tmp" <<EOF
+    option key '$key'
+EOF
+    unset key
+    if [ "$mode" = repeat ]; then
+        cat >> "$tmp" <<EOF
+
+config wifi-iface 'uplink'
+    option device 'radio0'
+    option mode 'sta'
+    option network 'lan'
+    option wds '1'
+    option ssid '$ssid'
+    option encryption 'psk2+ccmp'
+    option key '$upstream'
+EOF
+        unset upstream
+    fi
+    iw reg set BR
+    sleep 1
+    iw reg get | grep -q '^country BR:' || fail 'BR regulatory domain unavailable.'
+    if [ "$mode" = repeat ]; then
+        no_cables || fail 'LAN link changed during setup.'
+    fi
+    frequency=$((2407 + 5 * channel))
+    rollback=1
+    mv -f "$tmp" "$profile"
+    wifi up radio0 >/dev/null
+    while [ "$wait_seconds" -gt 0 ]; do
+        sleep 1
+        if [ "$mode" = repeat ]; then
+            no_cables || fail 'LAN link changed during setup.'
+        fi
+        if ap_ready 2>/dev/null && { [ "$mode" = on ] || station_ready 2>/dev/null; }; then
+            show_status
+            if [ "$mode" = on ]; then
+                iw dev phy0-ap0 info
+            fi
+            rollback=0
+            return
+        fi
+        wait_seconds=$((wait_seconds - 1))
+    done
+    [ "$mode" = repeat ] || fail 'AP startup timed out. Check uf-check and logread.'
+    fail 'Wi-Fi startup timed out. Check the channel, WPA2 settings and upstream WDS support.'
+}
+
+mode=${1:-check}
+case "$mode" in
+    check) check_radio; exit ;;
+    status) show_status; exit ;;
+    on|repeat|off) ;;
+    *) fail 'Usage: uf-ap check | on | repeat | status | off' ;;
 esac
+[ -f "$template" ] && [ ! -e /proc/mtd ] && grep -q ' / tmpfs ' /proc/mounts ||
+    fail 'Expected the UF-WIFI RAM image.'
+changes=$(uci changes wireless)
+[ -z "$changes" ] || fail 'Pending wireless changes. Inspect UCI first.'
+if [ "$mode" = off ]; then
+    cmp -s "$profile" "$template" || grep -qx '# Managed by uf-ap' "$profile" ||
+        fail 'Unrecognized wireless profile. No changes made.'
+fi
+mkdir "$lock" 2>/dev/null || fail 'Another uf-ap session is running.'
+rollback=0
+tmp=$(mktemp /etc/config/.uf-ap.XXXXXX) || { rmdir "$lock"; exit 1; }
+trap finish EXIT
+trap 'exit 1' HUP INT TERM
+if [ "$mode" = off ]; then
+    stop_radio || exit 1
+else
+    start_radio
+fi

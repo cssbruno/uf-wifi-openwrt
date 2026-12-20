@@ -17,6 +17,7 @@ def include(name):
                                 'usr/lib/libmbed', 'usr/lib/libiwinfo')) or
                name in ('etc/init.d/wpad', 'etc/rc.d/S19wpad', 'etc/rc.d/K21wpad',
                         'sbin/wifi', 'usr/sbin/iw', 'usr/sbin/wpad', 'usr/sbin/hostapd',
+                        'usr/sbin/wpa_supplicant',
                         'usr/bin/iwinfo', 'usr/share/ucode/iwinfo.uc')):
         return True
     if name in ('lib/config/uci.sh', 'usr/lib/os-release', 'usr/share/ucode/wifi/utils.uc'):
@@ -94,6 +95,7 @@ ubus call system board
 for name in ('mt7603_e1.bin', 'mt7603_e2.bin', 'regulatory.db', 'regulatory.db.p7s'):
     files['lib/firmware/'+name] = ('file', (root/'radio'/name).read_bytes(), 0o644)
 add('etc/config/wireless', (wifi/'wireless').read_text(), 0o600)
+files['usr/share/uf-wifi/wireless'] = files['etc/config/wireless']
 add('usr/bin/uf-ap', (wifi/'uf-ap').read_text(), 0o755)
 files['usr/bin/phy-status'] = ('file', (root/'phy-status').read_bytes(), 0o755)
 add('etc/board.json','{"model":{"id":"ubnt,uf-wifi","name":"Ubiquiti UFiber WiFi (RAM)"}}\n')

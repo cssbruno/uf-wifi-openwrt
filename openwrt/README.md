@@ -32,6 +32,16 @@ bash openwrt/build.sh --recheck
 
 A regular build regenerates the checksum file. Use `git diff HEAD -- openwrt/SHA256SUMS` to compare against the committed reference. Investigate any differences before a hardware test. The upstream device tree emits a known `unit_address_vs_reg` warning for `/soc`.
 
+### Optional MIPS emulation
+
+With a verified build and a local big-endian `qemu-mips` or `qemu-mips-static` executable, run the controller tests using the image's BusyBox shell, UCI and jsonfilter. For example, on a host with `qemu-mips-static` on the search path, run the following command.
+
+```sh
+UF_QEMU_MIPS="$(command -v qemu-mips-static)" python3 -B openwrt/test_wifi.py -v
+```
+
+The tests check the bundled Wi-Fi client version and exercise the controller in a temporary directory. They simulate the radio, bridge, netifd and ubus responses. They do not boot the kernel or transmit frames.
+
 ## 3. Prepare a bench session
 
 **Keep the fiber disconnected.** Use only a verified board revision, a previously validated UART connection and the original power supply. Do not power the board from the USB serial adapter or handle an exposed board while it is energized. This project does not establish the electrical state of the optical transmitter.
@@ -63,16 +73,43 @@ The status check compares the live device tree, pin ownership and GPIO mask with
 
 ## 5. Test Wi-Fi separately
 
-The [radio profile](wifi/wireless) starts disabled and contains no key. It targets Brazil, 2.4 GHz channel 1, HT20 and WPA2-CCMP. Only use the profile where those settings are permitted. Live GPON diagnostics require the radio to remain disabled.
+The [radio profile](wifi/wireless) starts disabled and contains no key. It uses Brazil's regulatory domain, 2.4 GHz, HT20 and WPA2-CCMP. Only use the profile where those settings are permitted. Live GPON diagnostics require the radio to remain disabled.
 
 | Board console command | Action |
 | --- | --- |
 | `uf-check` | Report the board, memory, interfaces and basic radio checks |
 | `phy-status` | Read the four Ethernet PHYs |
 | `uf-ap check` | Check the MT7603 identity, calibration data and bridge |
-| `uf-ap on` | Request a passphrase without echo and start the AP on `br-lan` |
-| `uf-ap off` | Disable the radio and remove the key from the volatile profile |
+| `uf-ap on` | Start `UFiber-AP` on channel 1 for a wired uplink |
+| `uf-ap repeat` | Start a WDS station and `UFiber-AP` on the upstream channel |
+| `uf-ap status` | Check the AP, bridge membership and any WDS association without printing upstream details |
+| `uf-ap off` | Stop both interfaces, remove their generated configuration files and restore the keyless profile |
 
-The AP expects an upstream router to provide DHCP, DNS and internet access. The [host helper](activate.py) is optional. It expects a private, owner-only file at `private/UFiber-AP.txt` containing one line starting with `Wi-Fi password`, two spaces and a 12–63 character key made of ASCII letters, digits, underscores or hyphens. Keep this file private. You can use the board prompt instead to avoid saving the key.
+Use the board console with logging and local echo disabled. Both modes use the same radio and bridge. Run `uf-ap off` before changing modes. The controller keeps the active profile in RAM with owner-only permissions. It attempts to restore the disabled profile on startup errors, timeout or interruption.
+
+### Ethernet uplink
+
+Use one LAN cable to an upstream router that provides DHCP, DNS and internet access. Run `uf-ap on` and enter a new passphrase for `UFiber-AP`.
+
+The [host helper](activate.py) is optional for wired mode. It expects a private, owner-only file at `private/UFiber-AP.txt` containing one line starting with `Wi-Fi password`, two spaces and a 12–63 character key made of ASCII letters, digits, underscores or hyphens. Keep this file private. You can use the board prompt instead to avoid saving the key.
+
+### Experimental WDS uplink
+
+Use an isolated test access point you control. It must accept four-address stations, use WPA2-PSK with CCMP and share a fixed channel and compatible beacon interval with the UF-WIFI. Ordinary Wi-Fi client support alone is insufficient. The upstream router provides DHCP.
+
+**Keep every LAN port disconnected throughout this test.** The bridge has no spanning tree protection. The controller checks all four carriers during startup and on request with `uf-ap status`. It does not monitor cables continuously after startup.
+
+Run `uf-ap repeat` on the board and enter these four values when prompted. Never put passphrases in a command line, report or issue.
+
+| Prompt | Accepted input |
+| --- | --- |
+| Upstream network | 1–32 ASCII letters, digits, periods, underscores, hyphens or internal spaces. Choose a name different from `UFiber-AP` |
+| Channel | Fixed 2.4 GHz channel from 1 to 11 |
+| Upstream WPA2 passphrase | 8–63 ASCII letters, digits, spaces or characters from `._-!@#%+=` |
+| New `UFiber-AP` passphrase | 12–63 ASCII letters, digits, underscores or hyphens. Use a different key |
+
+The controller allows up to 40 polls for the AP and station. It checks the selected network, channel, association, WPA2-CCMP, four-address mode and membership of both interfaces in `br-lan`. A successful status only confirms the local link.
+
+To check forwarding, join `UFiber-AP` from a separate test client with cellular data disabled. Confirm it receives a lease from the upstream router, reaches that router and resolves a hostname. Test internet access only if the isolated network provides it. If the station associates but the client receives no lease, check WDS support at the upstream AP. Run `uf-ap off` and confirm `uf-ap status` reports Wi-Fi disabled when finished.
 
 Read the [bench report](BENCH.md) before interpreting a link, visible SSID or driver response as a successful connectivity test.

@@ -25,6 +25,17 @@ class BoardImage(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'GPIO 40'):
             image.verify_tree(broken)
 
+    def test_wrong_station_link(self):
+        from verify import read_cpio, get_initramfs, verify_rootfs
+        _, kernel = image.verified_image()
+        files = read_cpio(get_initramfs(kernel))
+        path = 'usr/sbin/wpa_supplicant'
+        mode, _, device = files[path]
+        # This link still resolves to an executable, but selects the wrong applet.
+        files[path] = (mode, b'iw', device)
+        with self.assertRaisesRegex(ValueError, 'wpad link'):
+            verify_rootfs(files)
+
     def test_serial_checksum_gate(self):
         data = image.IMAGE.read_bytes()
         c = boot.Console(None, None)

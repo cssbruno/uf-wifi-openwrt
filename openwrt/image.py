@@ -66,7 +66,9 @@ def check_image(data, dtb):
     for line in (WIFI/'radio.sha256').read_text().splitlines():
         digest, path = line.split()
         check(sha(files['lib/firmware/'+Path(path).name][1]) == digest, path)
-    check(files['etc/config/wireless'][1] == (WIFI/'wireless').read_bytes(), 'wireless settings')
+    for path in ('etc/config/wireless', 'usr/share/uf-wifi/wireless'):
+        mode, profile, _ = files[path]
+        check(profile == (WIFI/'wireless').read_bytes() and mode & 0o777 == 0o600, path)
     check(files['usr/bin/uf-ap'][1] == (WIFI/'uf-ap').read_bytes(), 'AP controller')
     check(b"option disabled '1'" in files['etc/config/wireless'][1], 'initial RF state')
     check(b'option key ' not in files['etc/config/wireless'][1], 'embedded password')
@@ -103,12 +105,15 @@ def build(linux, source_dtb, output):
     (image_path.parent/'SHA256SUMS').write_text(f'{sha(image)}  {image_path.name}\n{sha(dtb)}  {tree_path.name}\n')
 
 
-def verify():
+def verified_image():
     data, tree = IMAGE.read_bytes(), TREE.read_bytes()
     lines = f'{sha(data)}  {IMAGE.name}\n{sha(tree)}  {TREE.name}\n'
     check((HERE/'SHA256SUMS').read_text() == lines, 'SHA256 mismatch')
-    check_image(data, tree)
-    return data
+    return data, check_image(data, tree)
+
+
+def verify():
+    return verified_image()[0]
 
 
 if __name__ == '__main__':

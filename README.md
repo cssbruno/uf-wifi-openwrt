@@ -8,14 +8,23 @@ This experimental port runs on the **UFiber WiFi rev. 1.0 with a Realtek RTL9607
 
 ## Current status
 
-The unified English build passed offline tests and a byte-for-byte rebuild. Its device tree matches the one tested on the board. **The new image still needs a hardware boot test.** The observations below come from earlier sessions on the same unit.
+The RAM image passed offline tests and a byte-for-byte rebuild. Its device tree matches the one tested on the board. **The new image still needs a hardware boot test.** The observations below come from earlier sessions on the same unit.
 
 | Component | Observed on hardware | Still unverified |
 | --- | --- | --- |
-| Boot | U-Boot accepted a RAM transfer over YMODEM. Linux detected 256 MiB of RAM. | Booting the unified build |
+| Boot | U-Boot accepted a RAM transfer over YMODEM. Linux detected 256 MiB of RAM. | Booting the current image |
 | Ethernet | Logical port `lan3` negotiated 1 Gb/s full duplex. The bridge answered three local IPv6 pings. | Socket numbering, throughput and internet access |
 | 2.4 GHz Wi-Fi | The PC detected a WPA2 access point. In a separate test, the driver accepted simultaneous AP and station interfaces while both were down. | Client association, DHCP and traffic through a repeater |
 | GPON | Nine readings returned MAC version `0x11110320` with `RST_DONE=0` and `SOFT_RST=0`. The local ubus service agreed with the driver. | MAC initialization, optical activation, OMCI and GEM forwarding |
+
+## Wi-Fi options
+
+The radio starts disabled. The same [console controller](openwrt/wifi/uf-ap) supports two ways to connect the access point to an upstream router.
+
+- **Ethernet** — `uf-ap on` starts `UFiber-AP` on channel 1. Use one LAN uplink to a router that provides DHCP.
+- **Experimental wireless repeater** — `uf-ap repeat` adds a four-address station to the same bridge. It requires a compatible 2.4 GHz WDS access point. Keep all Ethernet ports disconnected in this mode.
+
+Use `uf-ap status` to inspect the link and `uf-ap off` to restore the disabled profile. Read the [bench setup and test procedure](openwrt/README.md#5-test-wi-fi-separately) before enabling the radio. Client forwarding over WDS remains unverified.
 
 ## Try it without a board
 
@@ -40,7 +49,7 @@ The build produces `openwrt/UF-WIFI-RAM.uImage` and its device tree. The reposit
 | --- | --- |
 | [build.sh](openwrt/build.sh) | Prepare pinned upstream sources and build the single RAM target |
 | [ramfs.py](openwrt/ramfs.py) | Assemble the temporary filesystem and network configuration |
-| [uf-ap](openwrt/wifi/uf-ap) | Radio checks and access point controls |
+| [uf-ap](openwrt/wifi/uf-ap) | Radio checks, access point and WDS controls |
 | [rtl9607c_gpon.c](openwrt/gpon/rtl9607c_gpon.c) | Add read-only GPON and switch diagnostics to the Linux DSA driver |
 | [guarded.py](openwrt/gpon/guarded.py) | Verify the image, boot it in RAM or query an existing session |
 

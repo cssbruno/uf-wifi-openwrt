@@ -10,7 +10,7 @@ class TestFeatures(TestCase):
         data=f.offline()
         self.assertTrue(data['kernel']['VLAN_8021Q'])
         self.assertFalse(data['kernel']['NETFILTER'])
-        self.assertFalse(data['programs'][f.CLIENT[1:]])
+        self.assertTrue(data['programs'][f.CLIENT[1:]])
         self.assertTrue(data['programs']['usr/sbin/wpad'])
 
     def test_radio(self):
@@ -32,32 +32,22 @@ class TestFeatures(TestCase):
         with self.assertRaises(ValueError):
             f.numbers(b'cat temp\n58000\n',2)
 
-    def test_link_never_replaced(self):
-        for result in (b'OTHER',b'custom',b'wpad'):
+    def test_client_link(self):
+        for result in (b'',b'custom',b'/tmp/wpad',b'wpad'):
             cmd=Mock(side_effect=[b'sha  /usr/sbin/wpad',result])
             if result==b'wpad':
-                self.assertTrue(f.client(cmd,'sha',True))
+                self.assertTrue(f.client(cmd,'sha'))
             else:
-                with self.assertRaises(ValueError):
-                    f.client(cmd,'sha',True)
+                with self.assertRaisesRegex(ValueError,'wpa_supplicant'):
+                    f.client(cmd,'sha')
             self.assertEqual(cmd.call_count,2)
+            cmd.assert_called_with('test -x '+f.CLIENT+' && readlink '+f.CLIENT)
 
-    def test_read_only_by_default(self):
-        cmd=Mock(side_effect=[b'sha  /usr/sbin/wpad',b'ABSENT'])
-        self.assertFalse(f.client(cmd,'sha',False))
-        self.assertEqual(cmd.call_count,2)
-
-    def test_require_tmpfs(self):
-        for mount in (b'/ ext4',b'/ tmpfs\n/usr ext4',b'',b'/ squashfs'):
-            cmd=Mock(side_effect=[b'sha  /usr/sbin/wpad',b'ABSENT',mount])
-            with self.assertRaises(ValueError):
-                f.client(cmd,'sha',True)
-            self.assertEqual(cmd.call_count,3)
-
-    def test_exact_link(self):
-        cmd=Mock(side_effect=[b'sha  /usr/sbin/wpad',b'ABSENT',b'/ tmpfs',b'/usr/sbin',b'CREATED',b'wpad'])
-        self.assertTrue(f.client(cmd,'sha',True))
-        self.assertEqual(cmd.call_args_list[4].args[0],'ln -s wpad /usr/sbin/wpa_supplicant && echo CREATED')
+    def test_wrong_wpad(self):
+        cmd=Mock(return_value=b'other  /usr/sbin/wpad')
+        with self.assertRaisesRegex(ValueError,'checksum mismatch'):
+            f.client(cmd,'sha')
+        cmd.assert_called_once_with('sha256sum /usr/sbin/wpad')
 
     @patch('guarded.runtime')
     def test_no_existing_clients_touched(self, guard):
