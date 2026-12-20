@@ -25,7 +25,7 @@ case ${1:-} in
             "${options[@]}" --chdir /src /bin/sh -ec "$command"
         ;;
     --full)
-        for file in test_offline.py test_ap.py test_wifi.py gpon/test_{monitor,startup,guarded,features}.py; do
+        for file in test_offline.py test_ap.py test_wifi.py gpon/test_{monitor,startup,guarded,controls,features}.py; do
             python3 -B "$file"
         done
         ;;
@@ -34,7 +34,7 @@ case ${1:-} in
         python3 -B -m unittest test_wifi.WifiModes test_ap.{Activation,RadioCheck,BoardImage.test_no_transfer_to_unexpected_receiver}
         (cd gpon && python3 -B -m unittest \
             test_monitor.TestImage.{test_core,test_no_write_methods,test_cli} \
-            test_monitor.{TestLink,TestReadout} test_startup.TestReplay \
+            test_monitor.{TestLink,TestReadout} test_startup.TestReplay test_controls.TestControls \
             test_guarded.TestGuarded.{test_runtime_checks,test_wrong_europa_module,test_no_sampling_after_failed_guard,test_partial_status_kept_as_partial} \
             test_features.TestFeatures.{test_radio,test_incomplete_data,test_client_link,test_wrong_wpad,test_no_existing_clients_touched,test_remove_only_created_interface})
         ;;

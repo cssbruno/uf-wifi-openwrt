@@ -71,6 +71,56 @@ static int uf_startup_show(struct seq_file *seq, void *unused)
 	return 0;
 }
 
+static int uf_control_query(struct seq_file *seq, enum uf_control_page page,
+			    struct uf_control *row)
+{
+	struct rtl960x_dsa *sw = dev_get_drvdata(seq->private);
+
+	return sw ? uf_control_read(sw->map, uf_read, page, row) : -ENODEV;
+}
+
+static int uf_mux_show(struct seq_file *seq, void *unused)
+{
+	struct uf_control s;
+	int err = uf_control_query(seq, UF_MUX, &s);
+
+	if (err)
+		return err;
+	seq_printf(seq, "mode=0x%02x gpio2=%u gpio4=%u\n",
+		   s.mode, (s.bits >> 2) & 1, (s.bits >> 4) & 1);
+	return 0;
+}
+
+static int uf_clock_show(struct seq_file *seq, void *unused)
+{
+	struct uf_control s;
+	int err = uf_control_query(seq, UF_CLOCK, &s);
+
+	if (err)
+		return err;
+	seq_printf(seq, "mode=0x%02x stop=%u force155=%u value155=%u force_clk=%u value_clk=%u\n",
+		   s.mode, s.bits & 1, (s.bits >> 6) & 1, (s.bits >> 7) & 1,
+		   (s.extra >> 13) & 1, (s.extra >> 12) & 1);
+	seq_printf(seq, "rstb=%u gpon_rstb=%u ana_rstb=%u inf_rstb=%u rx_rstb=%u tx_rstb=%u txdis_sel=%u\n",
+		   (s.bits >> 8) & 1, (s.bits >> 10) & 1, (s.bits >> 11) & 1,
+		   (s.extra >> 14) & 1, (s.extra >> 15) & 1, (s.extra >> 16) & 1,
+		   (s.bits >> 1) & 1);
+	return 0;
+}
+
+static int uf_tx_show(struct seq_file *seq, void *unused)
+{
+	struct uf_control s;
+	int err = uf_control_query(seq, UF_TX, &s);
+
+	if (err)
+		return err;
+	seq_printf(seq, "mode=0x%02x txdis_oe=%u txdis_inv=%u txdis_force=%u ben_oe=%u ben_inv=%u\n",
+		   s.mode, (s.bits >> 11) & 1, (s.bits >> 8) & 1, (s.bits >> 6) & 3,
+		   (s.bits >> 12) & 1, (s.bits >> 2) & 1);
+	return 0;
+}
+
 void rtl9607c_gpon_debugfs(struct device *dev)
 {
 	if (!of_machine_is_compatible("ubnt,uf-wifi") ||
@@ -82,5 +132,8 @@ void rtl9607c_gpon_debugfs(struct device *dev)
 	debugfs_create_devm_seqfile(dev, "uf_ports", NULL, uf_ports_show);
 	debugfs_create_devm_seqfile(dev, "uf_gtc", NULL, uf_gtc_show);
 	debugfs_create_devm_seqfile(dev, "uf_startup", NULL, uf_startup_show);
+	debugfs_create_devm_seqfile(dev, "uf_tx_mux", NULL, uf_mux_show);
+	debugfs_create_devm_seqfile(dev, "uf_sds_clock", NULL, uf_clock_show);
+	debugfs_create_devm_seqfile(dev, "uf_sds_tx", NULL, uf_tx_show);
 	dev_info(dev, "UF-WIFI GPON monitor ready (read-only, on demand)\n");
 }

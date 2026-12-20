@@ -216,12 +216,80 @@ static void test_startup(void)
 	}
 }
 
+static void test_control_pages(void)
+{
+	const struct step start[] = {
+		{0x10000, 0x96071800}, {0x700010, 0x11110320}, {0x70000c, 0},
+		{0x270, 0x1f}, {0x270, 0x1f}, {0x70000c, 0}
+	};
+	const unsigned int regs[] = {0x38, 0x40030, 0x40090};
+	const unsigned int masks[] = {0x14, 0xdc3, 0x19c4};
+	struct step trace[16];
+	struct trace t = {trace, 0, 0, 0};
+	struct uf_control out;
+	unsigned int p, i, n;
+
+	assert(uf_control_read(&t, feed, 4, &out) == -EINVAL && !t.cursor);
+	for (p = 0; p < LEN(regs); p++) {
+		memcpy(trace, start, sizeof(start));
+		n = LEN(start);
+		trace[n++] = (struct step){regs[p], 0x7fffffff};
+		if (p == UF_CLOCK) {
+			trace[n++] = (struct step){0x400a4, 0x7fffffff};
+			trace[n++] = (struct step){0x400a4, 0x1f000};
+		}
+		trace[n++] = (struct step){regs[p], masks[p]};
+		memcpy(trace + n, start, sizeof(start));
+		t.count = n + LEN(start);
+		t.cursor = t.fail = 0;
+		assert(!uf_control_read(&t, feed, p, &out));
+		assert(t.cursor == t.count && out.mode == 31 && out.bits == masks[p]);
+		assert(out.extra == (p == UF_CLOCK ? 0x1f000U : 0));
+		for (i = 0; i < t.count; i++) {
+			unsigned int saved = trace[i].value;
+
+			t.cursor = 0;
+			t.fail = i + 1;
+			out = (struct uf_control){77,77,77};
+			assert(uf_control_read(&t, feed, p, &out) == -EIO && t.cursor == i+1);
+			t.fail = t.cursor = 0;
+			trace[i].value = ~0U;
+			assert(uf_control_read(&t, feed, p, &out) == -EIO && t.cursor == i+1);
+			trace[i].value = saved;
+			assert(out.mode == 77 && out.bits == 77 && out.extra == 77);
+		}
+		trace[n-1].value = 0;
+		t.cursor = 0;
+		assert(uf_control_read(&t, feed, p, &out) == -EAGAIN);
+		trace[n-1].value = masks[p];
+		trace[n+3].value = trace[n+4].value = 8;
+		t.cursor = 0;
+		assert(uf_control_read(&t, feed, p, &out) == -EAGAIN);
+		trace[3].value = trace[4].value = 12;
+		t.cursor = 0;
+		assert(uf_control_read(&t, feed, p, &out) == -EBUSY && t.cursor == 6);
+		trace[3].value = trace[4].value = 8;
+		trace[2].value = trace[5].value = 1;
+		t.cursor = 0;
+		assert(uf_control_read(&t, feed, p, &out) == -EBUSY && t.cursor == 6);
+		trace[2].value = trace[5].value = 0;
+		t.cursor = 0;
+		assert(!uf_control_read(&t, feed, p, &out) && out.mode == 8);
+		if (p == UF_CLOCK) {
+			trace[8].value ^= 0x1000;
+			t.cursor = 0;
+			assert(uf_control_read(&t, feed, p, &out) == -EAGAIN);
+		}
+	}
+}
+
 int main(void)
 {
 	test_gtc();
 	test_switch();
 	test_reset_sequence();
 	test_startup();
+	test_control_pages();
 	puts("OK: GTC, LOS, frame mask, model, reset, switch, SDS0, read errors and transitions");
 	return 0;
 }

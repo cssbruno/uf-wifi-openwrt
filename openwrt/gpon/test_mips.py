@@ -64,6 +64,22 @@ class TestMipsService(unittest.TestCase):
         self.assertIn(replay_reset.INITIALIZED, result.stdout.splitlines())
         self.assertIn(b'No hardware writes.', result.stdout)
 
+    def test_passive_controls(self):
+        script = (monitor.HERE/'uf-gpon').read_text().replace('/sys/kernel/debug/',str(self.lab)+'/')
+        cmd = [*self.runner,self.root/'busybox','ash','-c',script,'uf-gpon']
+        for name, files in [('pin-check',['uf_tx_mux','uf_tx_gpio']),
+                            ('clock-check',['uf_sds_clock']), ('tx-check',['uf_sds_tx'])]:
+            def invoke(*args):
+                return subprocess.run([*cmd,name,*args],capture_output=True,timeout=4)
+            for f in files:
+                self.assertNotEqual(invoke().returncode,0)
+                (self.lab/f).write_text(f+'\n')
+            result = invoke()
+            self.assertEqual(result.returncode,0,result.stderr)
+            self.assertEqual(result.stdout.decode().splitlines()[:-1],files)
+            self.assertRegex(result.stdout.decode().splitlines()[-1],'unknown|unverified')
+            self.assertEqual(invoke('enable').returncode,2)
+
     def test_startup(self):
         self.ports.unlink()
         self.gtc.unlink()

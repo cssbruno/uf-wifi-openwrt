@@ -57,6 +57,11 @@ def inspect_object(module):
                        (0x44,b'rtk_gpio_databit_set')):
         require_ref(g+delta,name)
         expect(text,g+delta+4,0x0300f809)
+    expect(text,g+0x10,0x24050001)
+    expect(text,g+0x1c,0x00808021)
+    expect(text,g+0x28,0x02002021)
+    expect(text,g+0x34,0x24050001)
+    expect(text,g+0x40,0x02002021)
     expect(text,g+0x4c,0x2821)
     # This proves a shared software argument only. No inference of physical polarity.
-    return 'RTL8290 helper shared by TXDIS and TXPWR. Electrical polarity unknown.'
+    return 'RTL8290 helper for TXDIS and TXPWR: mode 1, GPIO enable 1, data 0. Electrical polarity unknown.'

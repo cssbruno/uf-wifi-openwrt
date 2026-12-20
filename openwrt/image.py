@@ -58,6 +58,8 @@ def check_image(data, dtb):
     check(b'uf_startup\0' in kernel and b'sds0_mode=0x%02x rst_done=%u soft_rst=%u\n' in kernel,
           'Missing GPON startup check')
     check(b'UF-WIFI GPIO mask confirmed 0x%08x' in kernel, 'Missing GPIO guard')
+    for endpoint in (b'uf_tx_mux', b'uf_tx_gpio', b'uf_sds_clock', b'uf_sds_tx'):
+        check(endpoint+b'\0' in kernel, 'Missing read-only control endpoint')
     check(b'pinmux-select\0' not in kernel, 'Pinmux override present')
     files = read_cpio(get_initramfs(kernel))
     verify_rootfs(files)

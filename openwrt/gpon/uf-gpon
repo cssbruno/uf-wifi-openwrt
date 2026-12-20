@@ -5,8 +5,18 @@ case "$1" in
     test-reset) exec /usr/bin/uf-reset-test ;;
     ports) cat /sys/kernel/debug/uf_ports ;;
     status) cat /sys/kernel/debug/uf_gtc ;;
+    pin-check)
+        cat /sys/kernel/debug/uf_tx_mux
+        cat /sys/kernel/debug/uf_tx_gpio
+        echo 'Digital pin fields only. Electrical polarity and transmitter state unknown.' ;;
+    clock-check)
+        cat /sys/kernel/debug/uf_sds_clock
+        echo 'Configuration only. GPON clock lock unverified.' ;;
+    tx-check)
+        cat /sys/kernel/debug/uf_sds_tx
+        echo 'Configuration only. Transmitter inhibition unverified.' ;;
     init-check|diagnose|snapshot|serve)
         exec /usr/bin/ucode /usr/share/uf-wifi/ufiber.uc "$1"
         ;;
-    *) echo 'Usage: uf-gpon ports | status | init-check | diagnose | snapshot | serve | test-reset'; exit 2 ;;
+    *) echo 'Usage: uf-gpon ports | status | init-check | pin-check | clock-check | tx-check | diagnose | snapshot | serve | test-reset'; exit 2 ;;
 esac

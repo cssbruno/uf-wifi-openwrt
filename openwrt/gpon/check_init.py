@@ -68,7 +68,12 @@ def confirm_fields(b):
     # This SDK uses register identifier 0x4c for descriptor zero.
     for index, offset, fields in (
         (0x04c, 0x108, [(0x109,10,1), (0x10f,0,3)]),
-        (0x12d, 0x40030, [(0x3e1,4,1)]),
+        (0x12d, 0x40030, [(0x3da,11,1), (0x3db,10,1), (0x3dd,8,1),
+                          (0x3de,7,1), (0x3df,6,1), (0x3e1,4,1), (0x3e4,1,1), (0x3e5,0,1)]),
+        (0x12f, 0x40038, [(0x3e8,10,1)]),
+        (0x130, 0x4003c, [(0x3f0,4,3)]),
+        (0x145, 0x40090, [(0x40d,12,1), (0x40e,11,1), (0x411,8,1), (0x412,6,2), (0x415,2,1)]),
+        (0x14a, 0x400a4, [(0x41b,16,1), (0x41c,15,1), (0x41d,14,1), (0x41e,13,1), (0x41f,12,1)]),
         (0x6da, 0x23288, [(0x3a1,0,24)]),
         (0x1c5, 0x40e54, [(0x614,13,1)]),
         (0x4e3, 0x70000c, [(0x930,8,1), (0x931,0,1)]),
@@ -86,6 +91,44 @@ def confirm_fields(b):
             and 0 <= ptr-BASE <= len(b)-n*FIELD.size, 'Unexpected SDS_CFG layout')
     fields = list(FIELD.iter_unpack(b[ptr-BASE:ptr-BASE+n*FIELD.size]))
     require(fields.count((0x33f,0,5)) == 1, 'Unexpected SDS_CFG mode field')
+    # IO_GPIO_EN precedes the anchor. It is a packed one-bit array, unlike SDS_CFG.
+    gpio = table+(0x13-0x4c)*DESC.size
+    require(gpio >= 0, 'Missing IO_GPIO_EN descriptor')
+    reg,n,step,first,last,ptr = DESC.unpack_from(b,gpio)
+    require((reg,n,step,first,last) == (0x38,1,1<<16,95<<16,0)
+            and 0 <= ptr-BASE <= len(b)-FIELD.size and
+            FIELD.unpack_from(b,ptr-BASE) == (0x67,0,1), 'Unexpected IO_GPIO_EN layout')
+
+
+def check_control_mapping(b, dal, array_write):
+    """Compare Linux bank 0 addressing with the factory GPIO helpers."""
+    mode, state, data = (dal[name] for name in GPIO)
+    expect(b, state+0x30, 0x00803021)  # pin in array index 2
+    expect(b, state+0x4c, 0x24040013, 0x2405ffff, call(array_write), 0x24070067)
+    readers = []
+    for entry, offset in ((mode,0x3308),(data,0x330c)):
+        # GPIO bank number, branch for bank zero and address in the delay slot.
+        expect(b, entry+0x68, 0x00041142, 0x10580016, 0x24180002, 0x14580017, 0x3c12b800)
+        require(branch(b,entry+0x74,0x1458) == entry+0xd4, 'Wrong GPIO bank')
+        expect(b, entry+0xd4, 0x08000000 | ((entry+0x80)>>2), 0x26520000 | offset)
+        expect(b, entry+0x80, 0x02402021)
+        readers.append(callee(b,entry+0x84))
+        expect(b, entry+0x90, 0x3210001f, 0x8fb80010, 0x24020001, 0x02021004)
+    require(readers[0] == readers[1], 'Inconsistent GPIO bank readers')
+    expect(b, readers[0]+0x10, 0x8c860000)
+    expect(b, readers[0]+0x28, 0xaca60000)
+
+
+def check_lane_controls(b, entry, start, write):
+    """Match digital page accesses on either side of the GPON selector change."""
+    # TXDIS delay and burst control are referenced while the selector is off.
+    # The interface and burst output references follow the GPON selection.
+    for pos, reg, field in (
+            (entry+0x150,0x12f,0x3e8), (entry+0x170,0x130,0x3f0),
+            (start+0x80,0x14a,0x41b), (start+0x9c,0x14a,0x41b),
+            (start+0xb8,0x14a,0x41c), (start+0xd4,0x14a,0x41c),
+            (start+0xf0,0x145,0x40d)):
+        expect(b, pos, 0x24040000+reg, 0x24050000+field, 0x27a6002c, call(write))
 
 
 def check_mode_select(b, entry, start, array_write):
@@ -167,6 +210,7 @@ def scan(b):
     expect(b, init+76, 0x8fb8001c, 0x13110011, 0, 0x1200000d)
 
     array_write = symbol(b, 'reg_array_field_write')
+    check_control_mapping(b, dal, array_write)
     mode = dal[MODE]
     path = branch(b, mode+0x90, 0x1240)
     alternate = branch(b, path+8, 0x1458)
@@ -174,12 +218,15 @@ def scan(b):
     require(branch(b, alternate+8, 0x1040) == common, 'Different GPIO branch')
     require(branch(b, path+24, 0x1440) < path, 'Unexpected mode error path')
     for i, name in enumerate(GPIO):
-        expect(b, common+i*20, 0x24040004, call(dal[name]))
+        expect(b, common+i*20, 0x24040004, call(dal[name]), (0x24050001,0x24050001,0x2821)[i])
+        require(branch(b,common+i*20+12,0x1440) == branch(b,path+24,0x1440),
+                'Unexpected GPIO error path')
     # Both revisions contain a switch reset field and SerDes timing calls.
     for target, delta in ((path+16, 0x460), (alternate, 0x474)):
         entry = callee(b, target)
         start = entry + delta
         check_mode_select(b, entry, start, array_write)
+        check_lane_controls(b, entry, start, wr)
         for off, field in ((0,0x10f), (0x5c,0x109), (0x24,0xbf4), (0x40,0xbf5)):
             reg = 0x4c if field < 0x200 else 0x649
             expect(b, start+off, 0x24040000+reg, 0x24050000+field, 0x27a6002c, call(wr))

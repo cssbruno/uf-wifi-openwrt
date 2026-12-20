@@ -8,20 +8,23 @@ This experimental port runs on the **UFiber WiFi rev. 1.0 with a Realtek RTL9607
 
 ## Current status
 
-The current image passed a byte-for-byte rebuild and booted on the UF-WIFI over serial. **The physical GPON lane is still off.** The initialization code passed its RAM simulation twice on the board's CPU. Wi-Fi observations come from earlier sessions on the same unit.
+The current image passed a byte-for-byte rebuild and booted on the UF-WIFI over serial. **The GPON lane selector is still off.** The initialization simulation passed on the board's CPU. The [digital clock and transmitter settings](openwrt/BENCH.md#clock-and-transmitter-readings) matched before and after the simulation. Wi-Fi observations come from earlier sessions on the same unit.
 
 | Component | Observed on hardware | Still unverified |
 | --- | --- | --- |
 | Boot | U-Boot verified the RAM transfer over YMODEM. Linux booted with the expected device tree. | Other board revisions |
 | Ethernet | Logical port `lan3` negotiated 1 Gb/s full duplex. The bridge answered three local IPv6 pings. | Socket numbering, throughput and internet access |
 | 2.4 GHz Wi-Fi | The PC detected a WPA2 access point. In a separate test, the driver accepted simultaneous AP and station interfaces while both were down. | Client association, DHCP and traffic through a repeater |
-| GPON | Six readings on the current image returned lane 0 mode `0x1f` (off), MAC version `0x11110320`, `RST_DONE=0` and `SOFT_RST=0`. | Physical lane and MAC initialization, optical activation, OMCI and GEM forwarding |
+| GPON | All six digital samples returned lane 0 mode `0x1f` (off), MAC version `0x11110320`, `RST_DONE=0` and `SOFT_RST=0`. | Physical lane and MAC initialization, optical activation, OMCI and GEM forwarding |
+| Clock and transmitter | Linux reported a 25 MHz reference. The digital clock-stop bit and the GPIO routing bits for TXDIS and TXPWR were clear. | GPON clock lock, pin polarity and physical transmitter inhibition |
 
 ## Local diagnostics
 
 After a verified RAM boot, run `uf-check` for Ethernet carrier, speed, duplex, packet and error counts, memory and Wi-Fi status. With the fiber disconnected and the radio off, run `uf-gpon diagnose` for the controller revision, port 5 flags and MAC reset state. For structured data, use `uf-gpon snapshot`. The [GPON guide](openwrt/gpon/README.md) explains what each reading can establish.
 
 Use [`uf-gpon init-check`](openwrt/gpon/README.md#check-the-startup-state) to read the physical lane 0 mode and MAC reset flags together. It leaves the controller unchanged.
+
+The [clock and transmitter checks](openwrt/gpon/README.md#clock-and-transmitter-checks) expose the pin routing, GPIO data, clock configuration and transmitter control bits. They do not verify optical power or clock lock.
 
 Run `uf-gpon test-reset` to exercise the [initialization code](openwrt/gpon/reset_writer.c) against a register model in RAM. It checks mode selection, the lane poll, reset assertion and release, completion and the downstream decoder. Hardware initialization still needs a verified clock, transmitter inhibition and board-specific lane preparation. See the [test plan](openwrt/gpon/README.md#testing-the-reset-writer).
 

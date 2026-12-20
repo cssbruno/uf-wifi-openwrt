@@ -94,6 +94,8 @@ The status check compares the live device tree, pin ownership and GPIO mask with
 - Add `--ethernet` only with a single direct Ethernet cable to the PC and `UF_NIC` set to that dedicated interface. The test checks the learned port and IPv6 link-local addresses before sending three local pings. It does not configure addresses, DHCP or routes.
 - Omit `--live` from the feature inventory to inspect only the image on the host.
 
+To compare clock settings and transmitter controls without driving the pins, follow the [clock and transmitter checks](gpon/README.md#clock-and-transmitter-checks). A successful digital read cannot establish GPON clock lock or optical power.
+
 ### Local identity
 
 After a RAM boot, use the board console with logging and local echo disabled. The [identity editor](uf-id) prompts for each value with echo off. Keep passwords, provider credentials and subscriber identifiers out of these fields.

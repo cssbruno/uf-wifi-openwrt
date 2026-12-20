@@ -4,6 +4,10 @@
 
 /* Native-endian switch-core words, not MIPS virtual addresses. */
 #define UF_MODEL         0x010000
+#define UF_IO_GPIO_EN    0x000038
+#define UF_DIG00         0x040030
+#define UF_DIG18         0x040090
+#define UF_DIG1D         0x0400a4
 #define UF_PORT(p)       (0x200 + 4 * (p))
 #define UF_FORCE(p)      (0x238 + 4 * (p))
 #define UF_SDS0          0x000270
@@ -120,6 +124,68 @@ static inline int uf_startup_read(void *ctx, uf_read_fn read, struct uf_startup 
 		.rst_done = !!(after & UF_RST_DONE),
 		.soft_rst = !!(after & UF_SOFT_RST)
 	};
+	return 0;
+}
+
+/* Three separate fixed digital queries. The analog page, interrupt
+ * latches, indirect engines and PON NIC blocks remain out of scope.
+ * A configuration bit cannot serve as a timing or safety interlock.
+ */
+enum uf_control_page { UF_MUX, UF_CLOCK, UF_TX };
+
+struct uf_control {
+	unsigned int mode, bits, extra;
+};
+
+static inline int uf_control_read(void *ctx, uf_read_fn read, enum uf_control_page page,
+				  struct uf_control *out)
+{
+	struct uf_startup before, after;
+	unsigned int reg, mask, a, b, c = 0, d = 0;
+	int err;
+
+	switch (page) {
+	case UF_MUX:
+		reg = UF_IO_GPIO_EN;
+		mask = 0x14;
+		break;
+	case UF_CLOCK:
+		reg = UF_DIG00;
+		mask = 0xdc3; /* analog, GPON and block reset fields, 155 MHz, TXDIS, stop */
+		break;
+	case UF_TX:
+		reg = UF_DIG18;
+		mask = 0x19c4; /* burst and TXDIS output enables, overrides and inversion */
+		break;
+	default:
+		return -EINVAL;
+	}
+	err = uf_startup_read(ctx, read, &before);
+	if (err)
+		return err;
+	if (before.soft_rst || (before.mode != UF_MODE_OFF && before.mode != UF_MODE_GPON))
+		return -EBUSY;
+	err = uf_word(ctx, read, reg, &a);
+	if (err)
+		return err;
+	if (page == UF_CLOCK) {
+		err = uf_word(ctx, read, UF_DIG1D, &c);
+		if (err)
+			return err;
+		err = uf_word(ctx, read, UF_DIG1D, &d);
+		if (err)
+			return err;
+	}
+	err = uf_word(ctx, read, reg, &b);
+	if (err)
+		return err;
+	err = uf_startup_read(ctx, read, &after);
+	if (err)
+		return err;
+	if (after.mode != before.mode || after.soft_rst || after.rst_done != before.rst_done ||
+	    ((a ^ b) & mask) || ((c ^ d) & 0x1f000))
+		return -EAGAIN;
+	*out = (struct uf_control){ before.mode, a & mask, c & 0x1f000 };
 	return 0;
 }
 

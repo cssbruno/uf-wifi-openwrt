@@ -89,6 +89,9 @@ grep -w regmap_update_bits_base "$ROOT/reset-writer-imports.txt"
 grep -w regmap_read "$ROOT/reset-writer-imports.txt"
 if grep -Ew 'uf_reset_mac|uf_init_mac' System.map; then echo 'Unexpected hardware writer in kernel' >&2; exit 1; fi
 grep -w uf_startup_show System.map
+for reader in uf_tx_gpio_show uf_clock_show uf_tx_show uf_mux_show; do
+    grep -w "$reader" System.map
+done
 grep -w uf_gtc_show System.map
 "${CROSS_COMPILE}nm" -u "$dsa/rtl9607c_gpon.o" | tee "$ROOT/imports.txt"
 grep -w regmap_read "$ROOT/imports.txt"

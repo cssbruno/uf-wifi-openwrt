@@ -6,18 +6,18 @@ The project maintains one RAM image. This report separates the host verification
 
 | Check | Result |
 | --- | --- |
-| Image | `UF-WIFI-RAM.uImage`, 4,127,995 bytes, CRC32 `c7b7030b` |
+| Image | `UF-WIFI-RAM.uImage`, 4,128,523 bytes, CRC32 `82537814` |
 | Device tree | `UF-WIFI.dtb`, 9,451 bytes. Its SHA-256 matches the tree used in the hardware session |
 | Rebuild | Image, device tree and [checksums](SHA256SUMS) matched byte for byte on a local rebuild |
 | Kernel | Linux 6.18.68 for big-endian MIPS32r2, with the read-only GPON monitor built into DSA |
 | Initramfs | 410 entries. Radio disabled, no embedded Wi-Fi key, no saved identity profile, no flash tools or remote administration server |
-| Hardware validation | Booted from RAM on the UF-WIFI. Verified the device tree, passive lane and MAC readings, on-board simulation and a local Ethernet link |
+| Hardware validation | Booted from RAM on the UF-WIFI. Verified the device tree, passive lane, MAC, clock and transmitter readings, CPU simulation and a local Ethernet link |
 
 The build checks the compiled monitor for the `regmap_read` dependency and rejects register write helpers. It also checks the compiled GPIO validation and the early return in the generic regmap debugfs registration function. The [image verifier](image.py) checks CRCs, the load addresses, the embedded kernel configuration, radio files, device tree and initramfs.
 
 ### Offline validation
 
-The source suite passed 70 tests and the full suite passed 90. A separate MIPS user-mode run passed 17 inventory, Wi-Fi and Ethernet tests and six GPON tests. These exercised the image's ucode interpreter and ubus daemon with synthetic driver data. A ready sample followed by an unconfirmed reset returned no stale downstream fields. Malformed input caused the service query to fail.
+The source suite passed 78 tests and the full suite passed 98. A separate MIPS user-mode run passed 17 inventory, Wi-Fi and Ethernet tests and seven GPON tests. These exercised the image's ucode interpreter and ubus daemon with synthetic driver data. A ready sample followed by an unconfirmed reset returned no stale downstream fields. Malformed input caused the service query to fail.
 
 In a separate [bridge test](test_bridge.py), the image's MIPS BusyBox changed the MAC twice on a running Linux bridge in an isolated network namespace. An independent kernel query confirmed each change and the restoration of the original address. This test simulated the board filesystem and LAN carrier readings. The new identity controls still need a hardware test on the UF-WIFI.
 
@@ -63,11 +63,11 @@ No hardware test has demonstrated wireless repeating, roaming, a DHCP lease over
 
 The Linux device tree contained 64 matching nodes. Only the initrd start and end properties were added under `/chosen`. GPIO mask `0x0000031f` was confirmed. Both I²C controllers were disabled. There was no `pon0`, direct GPIO or I²C device, `/dev/mem`, generic regmap register dump or pinmux selection file.
 
-Two captures on the current build, 57 seconds apart, each returned three identical startup observations. All six reported `sds0_mode=0x1f rst_done=0 soft_rst=0`. The ubus service agreed with the last MAC sample of each capture. The host correctly returned status 2 in both cases. The nine older readings confirmed the same MAC and reset flags but did not measure the selector.
+On the current build, all three startup readings after the simulation reported `sds0_mode=0x1f rst_done=0 soft_rst=0`. The local ubus service agreed with the final MAC reading. The host returned status 2 and skipped downstream optical fields. Six startup readings on the preceding build (CRC32 `c7b7030b`) had the same result. Nine earlier readings confirmed the same MAC and reset flags but did not measure the selector.
 
 The [factory code check](gpon/check_init.py) found an off selection (`0x1f`) followed by GPON (`0x08`) on lane 0 in both preparation paths on both firmware versions. This is a static comparison. The factory hardware session did not record the lane selector. The current observation identifies a missing prerequisite without proving why the lane is off or whether changing its mode would complete reset.
 
-The initialization simulation ran twice on the board's MIPS processor. The physical reset bits and switch masks matched before and after both runs. The simulation exercised a separate register model with the same initial mode and reset flags observed here. It did not request a physical reset.
+The initialization simulation ran on the board's MIPS processor between the two digital captures below. The physical reset bits and switch masks matched before and after the run. The simulation exercised a separate register model with the same initial mode and reset flags observed here. It did not request a physical reset.
 
 | Field | Original factory firmware | Native monitor |
 | --- | --- | --- |
@@ -78,3 +78,17 @@ The initialization simulation ran twice on the board's MIPS processor. The physi
 | ONU state | O1 with no fiber | Unavailable |
 
 The [driver notes](gpon/README.md) explain why the reader stops at this point and what the reset simulation checks. A link bit, a version number or an O1 observation cannot establish working GPON service.
+
+### Clock and transmitter readings
+
+The [collector](gpon/README.md#clock-and-transmitter-checks) first took three samples of the Linux clocks and pin settings. It then took two sets of three samples with digital SerDes readback enabled. The two digital reports were saved 47 seconds apart and matched apart from their timestamps. All nine samples agreed on the Linux clocks, reserved pins, lane selector, MAC reset flags and switch masks. The fiber stayed disconnected and the radio stayed off.
+
+| Source | Reading | Interpretation |
+| --- | --- | --- |
+| Linux clock framework | Reference 25 MHz, CPU 900 MHz, memory 600 MHz, LXB bus 200 MHz | The device tree supplies the reference rate. Linux did not report a GPON PLL lock indication |
+| Pin routing | GPIO 2 (TXDIS) and GPIO 4 (TXPWR) both had `gpio=0 dir=0 data=1` | Neither GPIO route was selected. Bank data cannot establish the electrical state of either signal |
+| Digital clock controls | `stop=0 force155=0 value155=0 force_clk=0 value_clk=0` | Clock stop and both overrides were clear. This gives no frequency or lock measurement |
+| Digital reset controls | `rstb=1 gpon_rstb=1 ana_rstb=1 inf_rstb=1 rx_rstb=1 tx_rstb=1` | These fields are separate from the MAC completion bit, which remained clear |
+| Transmitter controls | `txdis_sel=0 txdis_oe=0 txdis_inv=0 txdis_force=0 ben_oe=0 ben_inv=0` | The TX disable and burst enable output-enable bits were clear. The actual state of the optical transmitter remains unknown |
+
+The factory helper requests GPIO routing for both pins. The RAM session observed a different routing state. Applying the GPIO data bits to the peripheral signals would give an unsupported conclusion about the laser. The test left the pins, lane selection, clocks and reset controls untouched. Physical initialization still requires a verified clock source and independent evidence that the transmitter remains inhibited through startup. See [remaining bench work](gpon/README.md#remaining-bench-work).

@@ -24,7 +24,51 @@
  }
 --- a/drivers/gpio/gpio-realtek-otto.c
 +++ b/drivers/gpio/gpio-realtek-otto.c
-@@ -464,7 +464,25 @@
+@@ -1,6 +1,8 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ 
+ #include <linux/cpumask.h>
++#include <linux/debugfs.h>
++#include <linux/seq_file.h>
+ #include <linux/gpio/driver.h>
+ #include <linux/gpio/generic.h>
+ #include <linux/irq.h>
+@@ -359,6 +361,34 @@
+ };
+ MODULE_DEVICE_TABLE(of, realtek_gpio_of_match);
+ 
++/* Passive bank 0 readback. Do not claim reserved pins, change the mux,
++ * read interrupt latches or turn a DATA bit into a laser-state claim.
++ */
++static int uf_tx_gpio_show(struct seq_file *seq, void *unused)
++{
++	struct realtek_gpio_ctrl *ctrl = dev_get_drvdata(seq->private);
++	const u32 mask = BIT(2) | BIT(4);
++	u32 dir, data, dir2, data2;
++
++	if (!ctrl || ctrl->chip.gc.ngpio != 32 ||
++	    ctrl->bank_read != realtek_gpio_bank_read ||
++	    gpiochip_line_is_valid(&ctrl->chip.gc, 2) ||
++	    gpiochip_line_is_valid(&ctrl->chip.gc, 4))
++		return -ENODEV;
++	dir = ctrl->bank_read(ctrl->base + REALTEK_GPIO_REG_DIR);
++	data = ctrl->bank_read(ctrl->base + REALTEK_GPIO_REG_DATA);
++	data2 = ctrl->bank_read(ctrl->base + REALTEK_GPIO_REG_DATA);
++	dir2 = ctrl->bank_read(ctrl->base + REALTEK_GPIO_REG_DIR);
++	if (dir == ~0U || dir2 == ~0U || data == ~0U || data2 == ~0U)
++		return -EIO;
++	if (((dir ^ dir2) | (data ^ data2)) & mask)
++		return -EAGAIN;
++	seq_printf(seq, "dir2=%u data2=%u dir4=%u data4=%u\n",
++		   (dir >> 2) & 1, (data >> 2) & 1,
++		   (dir >> 4) & 1, (data >> 4) & 1);
++	return 0;
++}
++
+ static int realtek_gpio_probe(struct platform_device *pdev)
+ {
+ 	struct gpio_generic_chip_config config;
+@@ -464,7 +494,27 @@
  			cpumask_set_cpu(cpu, &ctrl->cpu_irq_maskable);
  	}
  
@@ -45,6 +89,8 @@
 +
 +		if (ngpios != 32 || reserved != (GENMASK(4, 0) | GENMASK(9, 8)))
 +			return dev_err_probe(dev, -EINVAL, "UF-WIFI GPIO mask mismatch\n");
++		platform_set_drvdata(pdev, ctrl);
++		debugfs_create_devm_seqfile(dev, "uf_tx_gpio", NULL, uf_tx_gpio_show);
 +		dev_info(dev, "UF-WIFI GPIO mask confirmed 0x%08x\n", reserved);
 +	}
 +	return 0;
