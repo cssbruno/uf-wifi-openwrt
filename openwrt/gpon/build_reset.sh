@@ -7,10 +7,13 @@ export STAGING_DIR="${sdk[0]}"
 prefix="$STAGING_DIR/bin/mips-openwrt-linux-musl-"
 flags=(-std=c11 -pedantic -Wall -Wextra -Werror -Os)
 mkdir -p work/gpon
-cc "${flags[@]}" -fsanitize=undefined -fsanitize-undefined-trap-on-error openwrt/gpon/test_reset.c -o work/gpon/check-reset
+cc "${flags[@]}" -fsanitize=undefined -fsanitize-undefined-trap-on-error openwrt/gpon/{test_reset,reset_writer}.c -o work/gpon/check-reset
 work/gpon/check-reset
-"${prefix}gcc" "${flags[@]}" -c openwrt/gpon/test_reset.c -o work/gpon/check-reset.o
-test "$("${prefix}nm" -u work/gpon/check-reset.o | awk '{print $NF}')" = $'memcpy\nputs'
+for source in test_reset reset_writer; do
+    "${prefix}gcc" "${flags[@]}" -c "openwrt/gpon/$source.c" -o "work/gpon/$source.o"
+done
+"${prefix}ld" -r work/gpon/{test_reset,reset_writer}.o -o work/gpon/check-reset.o
+test "$("${prefix}nm" -u work/gpon/check-reset.o | awk '{print $NF}')" = $'memcpy\nmemset\nputs'
 "${prefix}gcc" -s -Wl,--gc-sections work/gpon/check-reset.o -o work/gpon/check-reset-mips
 file work/gpon/check-reset-mips
-sha256sum work/gpon/check-reset-mips
+(cd work/gpon && sha256sum -c ../../openwrt/gpon/reset.sha256)

@@ -2,7 +2,8 @@
 /* RAM-only synthetic input. This executable takes no arguments or paths. */
 #include <errno.h>
 #include <stdio.h>
-#include "reset_flow.h"
+#include "test_regmap.h"
+#include "reset_writer.h"
 
 #define CHECK(x) do { if (!(x)) return 1; } while (0)
 
@@ -19,6 +20,228 @@ static int advance(struct uf_flow *f, unsigned int n)
 	*f = (struct uf_flow){ 0 };
 	for (i = 0; i < n; i++)
 		CHECK(!uf_step(f, &simulated, steps[i], words[i]));
+	return 0;
+}
+
+/* RAM-only implementation of the two regmap calls. A write can take
+ * effect and then return an error to model a lost acknowledgement.
+ */
+int regmap_read(struct regmap *m, unsigned int reg, unsigned int *value)
+{
+	m->reads++;
+	if (m->reads == m->fail_read)
+		return -EIO;
+	if (m->reads == m->bad_read) {
+		*value = ~0U;
+		return 0;
+	}
+	switch (reg) {
+	case UF_MODEL:
+		*value = m->model;
+		return 0;
+	case UF_VERSION:
+		*value = m->version;
+		return 0;
+	case UF_RESET:
+		if (m->writes == 2 && !(m->reset & UF_SOFT_RST) &&
+		    ++m->polls == m->complete_at)
+			m->reset |= UF_RST_DONE;
+		*value = m->reset;
+		return 0;
+	default:
+		return -EINVAL;
+	}
+}
+
+int regmap_update_bits(struct regmap *m, unsigned int reg,
+		       unsigned int mask, unsigned int value)
+{
+	unsigned int slot = m->writes++;
+
+	if (slot >= 2 || reg != UF_RESET || mask != UF_SOFT_RST ||
+	    value != (slot ? 0 : UF_SOFT_RST))
+		return -EINVAL;
+	m->targets[slot] = reg;
+	m->masks[slot] = mask;
+	m->attempted[slot] = value;
+	if (m->writes != m->ignored_write)
+		m->reset = (m->reset & ~mask) | value;
+	return m->writes == m->fail_write ? -EIO : 0;
+}
+
+/* Drive the existing downstream decoder with a disjoint synthetic record.
+ * Access before confirmed completion or use of any other offset is an error.
+ */
+static int downstream_read(void *ctx, unsigned int reg, unsigned int *value)
+{
+	struct regmap *m = ctx;
+
+	if (reg == UF_MODEL || reg == UF_VERSION || reg == UF_RESET)
+		return regmap_read(m, reg, value);
+	m->downstream++;
+	if ((m->reset & (UF_RST_DONE | UF_SOFT_RST)) != UF_RST_DONE)
+		return -EPERM;
+	switch (reg) {
+	case UF_STATE: *value = 1; return 0;
+	case UF_LOS: *value = 0x103; return 0;
+	case UF_SUPERFRAME: *value = 1234; return 0;
+	default: return -EINVAL;
+	}
+}
+
+struct rig {
+	struct uf_reset_tx tx;
+	struct regmap map;
+	struct uf_reset_guard guard;
+	unsigned int checks, revoke, backward, waits, wait_error;
+};
+
+static int observe(void *ctx, struct uf_conditions *c, unsigned long long *now)
+{
+	struct rig *r = ctx;
+
+	r->checks++;
+	*c = simulated;
+	if (r->checks == r->revoke)
+		c->tx_inhibited = 0;
+	*now = r->checks == r->backward ? 0 : r->checks;
+	return 0;
+}
+
+static int wait_tick(void *ctx, unsigned long long deadline)
+{
+	struct rig *r = ctx;
+
+	r->waits++;
+	if (deadline != r->guard.deadline)
+		return -EINVAL;
+	return r->wait_error ? -EIO : 0;
+}
+
+#define OTHER_BITS 0xa5000080U
+
+static int prepare(struct rig *r)
+{
+	*r = (struct rig){
+		.map = { .model = UF_9607C_A, .version = UF_GTC_V1,
+			 .reset = OTHER_BITS, .complete_at = 3 },
+		.guard = { .ctx = r, .observe = observe, .wait = wait_tick,
+			   .deadline = 200000 }
+	};
+	return advance(&r->tx.flow, 3);
+}
+
+static int run_writer(struct rig *r)
+{
+	return uf_reset_mac(&r->tx, &r->map, &r->guard);
+}
+
+static int stopped(struct rig *r, int error, unsigned int writes)
+{
+	unsigned int reads;
+
+	CHECK(run_writer(r) == error);
+	CHECK(r->tx.flow.phase == UF_STOPPED);
+	CHECK(r->map.writes == writes && !r->map.downstream);
+	reads = r->map.reads;
+	CHECK(run_writer(r) == error);
+	CHECK(r->map.reads == reads && r->map.writes == writes);
+	return 0;
+}
+
+static int test_writer(void)
+{
+	struct rig r;
+	struct uf_gtc snapshot;
+	unsigned int i, checks;
+
+	CHECK(!prepare(&r));
+	CHECK(!uf_read_gtc(&r.map, downstream_read, &snapshot));
+	CHECK(!snapshot.ready && !snapshot.valid && !r.map.downstream);
+	CHECK(!run_writer(&r));
+	CHECK(r.map.writes == 2 && r.map.polls == 3 && r.waits == 2);
+	CHECK(r.tx.effect == UF_COMPLETION_SEEN && r.tx.flow.phase == UF_MAC_CONFIRMED);
+	CHECK(r.map.reset == (OTHER_BITS | UF_RST_DONE));
+	for (i = 0; i < 2; i++) {
+		CHECK(r.map.targets[i] == UF_RESET && r.map.masks[i] == UF_SOFT_RST);
+		CHECK(r.map.attempted[i] == (i ? 0U : UF_SOFT_RST));
+	}
+	CHECK(!uf_read_gtc(&r.map, downstream_read, &snapshot));
+	CHECK(snapshot.ready && snapshot.valid && snapshot.state == 1);
+	CHECK(snapshot.optical == 7 && !snapshot.cdr && snapshot.superframe == 1234);
+	CHECK(r.map.downstream == 5);
+	checks = r.checks;
+	CHECK(run_writer(&r) == -EPROTO && r.map.writes == 2);
+
+	for (i = 0; i < 3; i++) {
+		CHECK(!prepare(&r));
+		CHECK(!advance(&r.tx.flow, i));
+		CHECK(!stopped(&r, -EPROTO, 0));
+	}
+	CHECK(!prepare(&r));
+	r.guard.observe = NULL;
+	CHECK(!stopped(&r, -EINVAL, 0));
+	CHECK(!prepare(&r));
+	r.map.model ^= 1;
+	CHECK(!stopped(&r, -ENODEV, 0));
+	CHECK(!prepare(&r));
+	r.map.version ^= 1;
+	CHECK(!stopped(&r, -ENODEV, 0));
+	CHECK(!prepare(&r));
+	r.map.reset |= UF_SOFT_RST;
+	CHECK(!stopped(&r, -EBUSY, 0));
+	CHECK(!prepare(&r));
+	r.map.reset |= UF_RST_DONE;
+	CHECK(!stopped(&r, -EALREADY, 0));
+
+	/* Drop an interlock or expire before every operation, including
+	 * between the last read and accepting completion. Never retry.
+	 */
+	for (i = 1; i <= checks; i++) {
+		unsigned int writes = i <= 3 ? 0 : (i <= 5 ? 1 : 2);
+
+		CHECK(!prepare(&r));
+		r.revoke = i;
+		CHECK(!stopped(&r, -EPERM, writes));
+		CHECK(!prepare(&r));
+		r.guard.deadline = i;
+		CHECK(!stopped(&r, -ETIMEDOUT, writes));
+	}
+	CHECK(!prepare(&r));
+	r.backward = 5;
+	CHECK(!stopped(&r, -EIO, 1));
+	CHECK(r.tx.effect == UF_ASSERT_SEEN);
+	for (i = 1; i <= 7; i++) {
+		unsigned int writes = i <= 3 ? 0 : (i == 4 ? 1 : 2);
+
+		CHECK(!prepare(&r));
+		r.map.fail_read = i;
+		CHECK(!stopped(&r, -EIO, writes));
+		CHECK(!prepare(&r));
+		r.map.bad_read = i;
+		CHECK(!stopped(&r, i <= 2 ? -ENODEV : -EIO, writes));
+	}
+	for (i = 1; i <= 2; i++) {
+		CHECK(!prepare(&r));
+		r.map.fail_write = i;
+		CHECK(!stopped(&r, -EIO, i));
+		CHECK(r.tx.effect == (i == 1 ? UF_ASSERT_UNCERTAIN : UF_RELEASE_UNCERTAIN));
+		CHECK(!prepare(&r));
+		r.map.ignored_write = i;
+		CHECK(!stopped(&r, -EAGAIN, i));
+		CHECK(r.tx.effect == (i == 1 ? UF_ASSERT_UNCERTAIN : UF_RELEASE_UNCERTAIN));
+	}
+	CHECK(!prepare(&r));
+	r.wait_error = 1;
+	CHECK(!stopped(&r, -EIO, 2));
+	CHECK(r.tx.effect == UF_RELEASE_SEEN);
+	CHECK(!prepare(&r));
+	r.map.complete_at = 0;
+	CHECK(!stopped(&r, -ETIMEDOUT, 2));
+	CHECK(r.map.polls == UF_MAX_POLLS && r.waits == UF_MAX_POLLS - 1);
+	CHECK(!prepare(&r));
+	r.map.complete_at = UF_MAX_POLLS;
+	CHECK(!run_writer(&r) && r.map.polls == UF_MAX_POLLS);
 	return 0;
 }
 
@@ -98,6 +321,8 @@ int main(void)
 		}
 		CHECK(f.attempts == UF_MAX_POLLS);
 	}
-	puts("UF SIM ONLY: guards=35 order=35 lane-limit=1000 poll-limit=65535 OK");
+	CHECK(!test_writer());
+	puts("Simulated MAC reset and downstream read passed. No hardware writes.");
+	puts("UF SIM ONLY: writes=2 guards=35 order=35 lane-limit=1000 poll-limit=65535 OK");
 	return 0;
 }

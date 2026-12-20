@@ -37,6 +37,15 @@ static inline int uf_stop(struct uf_flow *f, int reason)
 	return reason;
 }
 
+static inline int uf_conditions_ok(const struct uf_conditions *c)
+{
+	if (c->model != UF_9607C_A || c->version != UF_GTC_V1)
+		return -ENODEV;
+	if (c->isolated != 1 || c->tx_inhibited != 1 || c->clock_verified != 1)
+		return -EPERM;
+	return 0;
+}
+
 /* A caller must supply a separate time deadline for every waiting phase.
  * UF_MAX_POLLS is only a bound on accepted samples, not a clock duration.
  * Confirm a new reset cycle. A pre-existing DONE by itself is insufficient.
@@ -45,13 +54,13 @@ static inline int uf_step(struct uf_flow *f, const struct uf_conditions *c,
 			  enum uf_event ev, unsigned int sample)
 {
 	struct uf_gtc status = { 0 };
+	int err;
 
 	if (f->phase == UF_STOPPED)
 		return f->error;
-	if (c->model != UF_9607C_A || c->version != UF_GTC_V1)
-		return uf_stop(f, -ENODEV);
-	if (c->isolated != 1 || c->tx_inhibited != 1 || c->clock_verified != 1)
-		return uf_stop(f, -EPERM);
+	err = uf_conditions_ok(c);
+	if (err)
+		return uf_stop(f, err);
 	if (ev == UF_BUS_ERROR)
 		return uf_stop(f, -EIO);
 	if (ev == UF_DEADLINE)

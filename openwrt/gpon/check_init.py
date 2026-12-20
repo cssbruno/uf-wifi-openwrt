@@ -125,6 +125,11 @@ def scan(b):
         slots[name] = load & 0xffff
     tag = unique(references(b, 0x24050931), 'soft reset field')
     setter = tag-0x3c
+    # The setter saves the original argument and passes that same slot
+    # to reg_field_write. Confirm the range check and lack of inversion.
+    expect(b, setter+20, 0xafa40018)
+    require(branch(b, setter+24, 0x1078) == setter+44, 'Unexpected initialization guard')
+    expect(b, setter+44, 0x2c840002, 0x1080fffb, 0x24020001)
     expect(b, tag-4, 0x240404e3, 0x24050931, call(wr), 0x27a60018)
     vectors = (p-slots[GPON[1]] for p in references(b, BASE+setter))
     vector = unique((v for v in vectors if v > 0 and

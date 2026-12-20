@@ -62,9 +62,12 @@ For a local check with no host helper, use the board console after booting the R
 
 ```sh
 uf-check
+uf-gpon test-reset
 uf-gpon diagnose
 uf-gpon snapshot
 ```
+
+The reset test runs entirely in memory. A pass confirms the software sequence with synthetic input. The test leaves the physical controller alone, so a subsequent diagnostic can still report `RST_DONE=0`. The [GPON test plan](gpon/README.md#testing-the-reset-writer) includes the optional host check and failure cases.
 
 The GPON summary and JSON snapshot each request a fresh reading. Exit status 2 means the reader could not confirm MAC readiness. The driver withholds downstream fields in that case.
 

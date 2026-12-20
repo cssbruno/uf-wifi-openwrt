@@ -6,18 +6,20 @@ The project maintains one RAM image. This report separates the host verification
 
 | Check | Result |
 | --- | --- |
-| Image | `UF-WIFI-RAM.uImage`, 4,120,443 bytes, CRC32 `8c2389e4` |
+| Image | `UF-WIFI-RAM.uImage`, 4,124,571 bytes, CRC32 `cd1867ed` |
 | Device tree | `UF-WIFI.dtb`, 9,451 bytes. Its SHA-256 matches the tree used in the hardware session |
 | Rebuild | Image, device tree and [checksums](SHA256SUMS) matched byte for byte on a local rebuild |
 | Kernel | Linux 6.18.68 for big-endian MIPS32r2, with the read-only GPON monitor built into DSA |
-| Initramfs | 408 entries. Radio disabled, no embedded Wi-Fi key, no flash tools or remote administration server |
+| Initramfs | 409 entries. Radio disabled, no embedded Wi-Fi key, no flash tools or remote administration server |
 | Hardware validation | The current image has only been tested on the host |
 
 The build checks the compiled monitor for the `regmap_read` dependency and rejects register write helpers. It also checks the compiled GPIO validation and the early return in the generic regmap debugfs registration function. The [image verifier](image.py) checks CRCs, the load addresses, the embedded kernel configuration, radio files, device tree and initramfs.
 
 ### Offline validation
 
-The source suite passed 59 tests and the full suite passed 79. A separate MIPS user-mode run passed nine Wi-Fi and Ethernet tests and four GPON service tests. The latter exercised the image's ucode interpreter and ubus daemon with synthetic driver data. A ready sample followed by an unconfirmed reset returned no stale downstream fields. Malformed input caused the service query to fail.
+The source suite passed 59 tests and the full suite passed 79. A separate MIPS user-mode run passed nine Wi-Fi and Ethernet tests and five GPON tests. These exercised the image's ucode interpreter and ubus daemon with synthetic driver data. A ready sample followed by an unconfirmed reset returned no stale downstream fields. Malformed input caused the service query to fail.
+
+The packaged reset test passed with the two synthetic debugfs files removed. Its memory model recorded both masked updates and the downstream decoder returned the expected synthetic values. The kernel build compiled the [reset writer](gpon/reset_writer.c) against the Linux regmap API. The linked kernel contained no `uf_reset_mac` symbol and the live monitor still imported only the read operation from regmap.
 
 The C decoder and reset simulation also passed as big-endian MIPS executables. The offline factory-code check matched both preparation paths on 4.11.1 and 4.0.4. Reanalysis of the nine saved v3 readings still showed no reset completion. Those readings came from the earlier hardware run below.
 

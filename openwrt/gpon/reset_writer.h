@@ -1,0 +1,42 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#ifndef UF_RESET_WRITER_H
+#define UF_RESET_WRITER_H
+
+#include "reset_flow.h"
+
+struct regmap;
+
+/* No shell-facing arguments. A future board owner must provide fresh
+ * interlocks, exclusive access and an independently validated timing policy.
+ * observe() must fail on loss of mode or lane preparation. All times use
+ * the same monotonic clock. wait() must respect the supplied deadline.
+ */
+struct uf_reset_guard {
+	void *ctx;
+	int (*observe)(void *ctx, struct uf_conditions *out, unsigned long long *now);
+	int (*wait)(void *ctx, unsigned long long deadline);
+	unsigned long long deadline;
+};
+
+/* Preserve the last side effect on error. A failed bus transaction may
+ * have reached the device even when its acknowledgement was lost.
+ */
+enum uf_reset_effect {
+	UF_UNTOUCHED,
+	UF_ASSERT_UNCERTAIN,
+	UF_ASSERT_SEEN,
+	UF_RELEASE_UNCERTAIN,
+	UF_RELEASE_SEEN,
+	UF_COMPLETION_SEEN
+};
+
+struct uf_reset_tx {
+	struct uf_flow flow;
+	enum uf_reset_effect effect;
+	unsigned long long last_time;
+};
+
+int uf_reset_mac(struct uf_reset_tx *tx, struct regmap *map,
+		 const struct uf_reset_guard *guard);
+
+#endif

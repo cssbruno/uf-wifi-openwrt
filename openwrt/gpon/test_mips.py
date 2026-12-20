@@ -10,6 +10,7 @@ import unittest
 import monitor
 from mips_tools import extract_tools
 import serial_test as serial
+import replay_reset
 from test_monitor import PORTS, READY, BODY
 
 PENDING = b'version=0x11110320 ready=0 valid=0\nrst_done=0 soft_rst=0\n'
@@ -48,6 +49,19 @@ class TestMipsService(unittest.TestCase):
         proc = subprocess.run([*self.cmd,action], capture_output=True, timeout=4)
         self.assertEqual(proc.returncode,code,proc.stderr)
         return proc.stdout
+
+    def test_bundled_reset_writer(self):
+        # Run the packaged shell and RAM test. Redirect only the executable
+        # invocation through QEMU. Neither debugfs file needs to exist.
+        self.ports.unlink()
+        self.gtc.unlink()
+        script = (monitor.HERE/'uf-gpon').read_text().replace(
+            'exec /usr/bin/uf-reset-test', 'exec "$QEMU" -L "$GUEST" "$GUEST/uf-reset-test"')
+        cmd = [*self.runner,self.root/'busybox','ash','-c',script,'uf-gpon','test-reset']
+        env = dict(os.environ, QEMU=self.runner[0], GUEST=str(self.root))
+        result = subprocess.run(cmd, env=env, capture_output=True, check=True, timeout=5)
+        self.assertIn(replay_reset.SUCCESS, result.stdout.splitlines())
+        self.assertIn(b'No hardware writes.', result.stdout)
 
     def test_diagnose(self):
         self.assertIn(b'Downstream fields were not read', self.invoke('diagnose',2))

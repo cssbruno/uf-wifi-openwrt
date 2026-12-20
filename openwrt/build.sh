@@ -67,6 +67,7 @@ for f in regulatory.db regulatory.db.p7s; do
 done
 sha256sum -c "$here/wifi/radio.sha256"
 "${CROSS_COMPILE}gcc" -Os -Wall -Wextra -s -o phy-status "$here/wifi/phy-status.c"
+bash "$here/gpon/build_reset.sh"
 cc -O2 -o gen_init_cpio "$tree/usr/gen_init_cpio.c"
 python3 -B "$here/ramfs.py"
 ./gen_init_cpio -t 1797619815 initramfs.list | xz --check=crc32 --lzma2=dict=1MiB -c > ram.cpio.xz
@@ -75,11 +76,18 @@ cd "$tree"
 # MIPS vDSO debug paths feed the linker build ID, even in the stripped image.
 export KCFLAGS="-ffile-prefix-map=$tree=."
 export KAFLAGS="$KCFLAGS"
-cp "$here"/gpon/rtl9607c_gpon.{c,h} "$dsa/"
+cp "$here"/gpon/{rtl9607c_gpon.c,rtl9607c_gpon.h,reset_flow.h,reset_writer.c,reset_writer.h} "$dsa/"
 cp "$here/kernel.config" .config
 make olddefconfig
 cmp .config "$here/kernel.config"
 nice -n 12 make -j"${JOBS:-6}" vmlinuz.bin
+# Type-check the writer against this kernel without adding it to Kbuild's
+# driver list. Only the RAM-backed userspace test goes into the image.
+make -j"${JOBS:-6}" "$dsa/reset_writer.o"
+"${CROSS_COMPILE}nm" -u "$dsa/reset_writer.o" > "$ROOT/reset-writer-imports.txt"
+grep -w regmap_update_bits_base "$ROOT/reset-writer-imports.txt"
+grep -w regmap_read "$ROOT/reset-writer-imports.txt"
+if grep -w uf_reset_mac System.map; then echo 'Unexpected hardware reset writer in kernel' >&2; exit 1; fi
 grep -w uf_gtc_show System.map
 "${CROSS_COMPILE}nm" -u "$dsa/rtl9607c_gpon.o" | tee "$ROOT/imports.txt"
 grep -w regmap_read "$ROOT/imports.txt"

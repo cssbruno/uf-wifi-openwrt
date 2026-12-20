@@ -15,7 +15,7 @@ def extract_tools(root):
     for name, (mode, body, _) in files.items():
         path = Path(name)
         if name in ('bin/busybox', 'usr/bin/jsonfilter', 'sbin/uci', 'usr/sbin/wpad',
-                    'usr/bin/ucode', 'sbin/ubusd', 'bin/ubus'):
+                    'usr/bin/ucode', 'sbin/ubusd', 'bin/ubus', 'usr/bin/uf-reset-test'):
             dest = root / path.name
         elif name in ('usr/lib/ucode/fs.so', 'usr/lib/ucode/uloop.so', 'usr/lib/ucode/ubus.so'):
             dest = root / 'modules' / path.name

@@ -21,6 +21,8 @@ The RAM image passed offline tests and a byte-for-byte rebuild. Its device tree 
 
 After a verified RAM boot, run `uf-check` for Ethernet carrier, speed, duplex, packet and error counts, memory and Wi-Fi status. With the fiber disconnected and the radio off, run `uf-gpon diagnose` for the controller revision, port 5 flags and MAC reset state. For structured data, use `uf-gpon snapshot`. The [GPON guide](openwrt/gpon/README.md) explains what each reading can establish.
 
+Run `uf-gpon test-reset` to exercise the [MAC reset writer](openwrt/gpon/reset_writer.c) against a register model in RAM. It checks assertion, release, completion and the downstream decoder. The boot image exposes no hardware reset command. See the [test plan](openwrt/gpon/README.md#testing-the-reset-writer) for the remaining hardware work.
+
 ## Wi-Fi options
 
 The radio starts disabled. The same [console controller](openwrt/wifi/uf-ap) supports two ways to connect the access point to an upstream router.

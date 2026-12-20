@@ -61,42 +61,45 @@ class TestReplay(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp)/'sim'
             subprocess.run(['cc','-std=c11','-pedantic','-Wall','-Wextra','-Werror','-O2',
-                            HERE/'test_reset.c','-o',exe],check=True)
-            self.assertEqual(subprocess.check_output([exe],timeout=5).strip(),replay.SUCCESS)
+                            HERE/'test_reset.c',HERE/'reset_writer.c','-o',exe],check=True)
+            lines = subprocess.check_output([exe], timeout=5).splitlines()
+            self.assertIn(replay.SUCCESS, lines)
+            self.assertIn(b'No hardware writes.',lines[0])
 
-    def test_refuse_changes_and_non_tmpfs(self):
-        cmd = Mock(return_value=b'/dev/root /tmp squashfs ro 0 0')
-        with self.assertRaises(ValueError):
-            replay.stage(cmd,b'bad')
-        cmd.assert_not_called()
-        with patch.object(replay,'DIGEST',hashlib.sha256(b'test').hexdigest()):
-            with self.assertRaises(ValueError):
-                replay.stage(cmd,b'test')
-        self.assertEqual(cmd.call_count,1)
+    def test_require_verified_test_binary(self):
+        cmd = Mock(return_value=b'wrong digest')
+        with patch.object(replay, 'runtime'), self.assertRaisesRegex(ValueError, 'built-in RAM test'):
+            replay.run(cmd)
+        cmd.assert_called_once_with('sha256sum '+replay.TEST)
 
-    def test_stage_and_verify_only_in_temp(self):
-        blob = bytes(range(256))
-        with tempfile.TemporaryDirectory() as tmp:
-            dest = '/tmp/ufsim.X0y1Z9'
-            def cmd(query):
-                self.assertLess(len(query),240)
-                if query.startswith('grep '):
-                    return b'tmpfs /tmp tmpfs rw,nodev 0 0\n'
-                if query.startswith('mktemp '):
-                    return dest.encode()+b'\n'
-                self.assertIn(dest,query)
-                return subprocess.check_output(['sh','-ec',query.replace(dest,tmp)]).replace(
-                    tmp.encode(),dest.encode())
-            with patch.object(replay,'DIGEST',hashlib.sha256(blob).hexdigest()):
-                self.assertEqual(replay.stage(cmd,blob), dest+'/test')
-            self.assertEqual((Path(tmp)/'test').read_bytes(),blob)
+    def test_stable_board_state(self):
+        row = (replay.DIGEST+'  '+replay.TEST).encode()
+        ok = replay.SUCCESS+b'\nSIM_EXIT_OK\n'
+        for result, after, error in ((ok, 1, None), (ok, 0, 'Board state'),
+                                     (replay.SUCCESS, 1, 'simulation failed'), (b'SIM_EXIT_OK', 1, 'simulation failed')):
+            cmd = Mock(side_effect=[row,result])
+            with patch.object(replay,'runtime'), patch.object(replay,'snapshot',side_effect=[1,after]) as read:
+                if error:
+                    with self.assertRaisesRegex(ValueError,error):
+                        replay.run(cmd)
+                else:
+                    replay.run(cmd)
+                self.assertEqual(read.call_count,2)
+                self.assertEqual([c.args[0] for c in cmd.call_args_list],
+                                 ['sha256sum '+replay.TEST, 'uf-gpon test-reset && echo SIM_EXIT_OK'])
 
-    def test_corrupt_transfer_stops(self):
-        cmd=Mock(side_effect=[b'tmpfs /tmp tmpfs rw 0 0',b'/tmp/ufsim.Abc345',b'',b'bad'])
-        with patch.object(replay,'DIGEST',hashlib.sha256(b'test').hexdigest()):
-            with self.assertRaisesRegex(ValueError,'Transfer'):
-                replay.stage(cmd,b'test')
-        self.assertEqual(cmd.call_count,4)
+    def test_no_hardware_binding(self):
+        writer = (HERE/'reset_writer.c').read_text()
+        self.assertEqual(writer.count('regmap_update_bits('),2)
+        self.assertIn('regmap_update_bits(map, UF_RESET, UF_SOFT_RST, UF_SOFT_RST)',writer)
+        self.assertIn('regmap_update_bits(map, UF_RESET, UF_SOFT_RST, 0)',writer)
+        for name in ('rtl9607c_gpon.c','dsa.patch','ufiber.uc'):
+            contents = (HERE/name).read_text()
+            self.assertNotIn('uf_reset_mac',contents)
+            self.assertNotIn('reset_writer',contents)
+        for args in (['reset'],['write'],['test-reset','1'],['test-reset','--live']):
+            result = subprocess.run(['sh',HERE/'uf-gpon',*args],capture_output=True)
+            self.assertEqual(result.returncode,2)
 
     def test_init_signatures(self):
         self.assertEqual(init.branch(bytes.fromhex('1611ffff'),0,0x1611),0)
