@@ -1,0 +1,98 @@
+#!/bin/sh
+# Operate on the volatile UCI filesystem only.
+set -eu
+umask 077
+fail() {
+    echo "$1" >&2
+    exit 1
+}
+check_radio() {
+    phy=/sys/class/ieee80211/phy0
+    [ -d "$phy" ] || fail 'phy0 ausente. Confira PCIe e mt7603e pelo dmesg.'
+    [ "$(cat "$phy/device/vendor")" = 0x14c3 ] && [ "$(cat "$phy/device/device")" = 0x7603 ] ||
+        fail 'O radio encontrado difere do MT7603 esperado.'
+    base=/sys/kernel/debug/ieee80211/phy0/mt76
+    [ -r "$base/otp" ] && [ -r "$base/eeprom" ] || fail 'Dados da eFuse indisponiveis.'
+    # Use the actual chip ID, MAC and both 2 GHz power fields from mt7603/eeprom.h.
+    dump=$(hexdump -v -e '1/1 "%02x"' "$base/eeprom")
+    [ "${#dump}" = 2048 ] || fail 'Tamanho de EEPROM inesperado.'
+    case "$dump" in 0376*) ;; *) fail 'Identificador de calibracao invalido.' ;; esac
+    [ "$dump" = "$(hexdump -v -e '1/1 "%02x"' "$base/otp")" ] || fail 'A EEPROM difere da eFuse.'
+    mac=$(echo "$dump" | cut -c9-20)
+    actual=$(tr -d ':' < "$phy/macaddress")
+    [ "${#actual}" = 12 ] || fail 'Comprimento do MAC invalido.'
+    case "$actual" in *[!0-9a-f]*|000000000000|?[13579bdf]*) fail 'MAC do radio invalido.' ;; esac
+    case "$mac" in
+        000000000000|ffffffffffff) fail 'MAC ausente na eFuse.' ;;
+        ?[13579bdf]*)
+            # This board's eFuse address has the group bit set. mt76 uses
+            # a new locally administered unicast address at each boot.
+            case "$actual" in
+                ?[26ae]*) echo 'MAC unicast local do mt76 em uso nesta sessao.' ;;
+                *) fail 'MAC local do mt76 ausente.' ;;
+            esac ;;
+        *) [ "$mac" = "$actual" ] || fail 'O MAC da EEPROM diverge do radio.' ;;
+    esac
+    # MT_EE_TEMP_SENSOR_CAL, both target powers, CP_FT_VERSION,
+    # XTAL_FREQ_OFFSET and XTAL_WF_RFCAL, from mt7603/eeprom.h.
+    for range in 171-172 177-178 189-190 481-482 489-490 495-496; do
+        case "$(echo "$dump" | cut -c"$range")" in
+            00|ff) fail 'Calibracao da eFuse incompleta.' ;;
+        esac
+    done
+    for range in 173-176 185-188; do
+        case "$(echo "$dump" | cut -c"$range")" in
+            0000|ffff) fail 'Dados de potencia de 2,4 GHz incompletos.' ;;
+        esac
+    done
+    [ -d /sys/class/net/br-lan/bridge ] || fail 'Bridge br-lan ausente.'
+    echo 'MT7603, dados basicos de calibracao e br-lan encontrados.'
+}
+case "${1:-check}" in
+    check) check_radio ;;
+    off)
+        uci set wireless.radio0.disabled=1
+        uci -q delete wireless.ufiber.key || :
+        uci commit wireless
+        wifi down radio0
+        ;;
+    on)
+        check_radio
+        iw reg set BR
+        sleep 1
+        iw reg get | grep -q '^country BR:' || fail 'Dominio BR indisponivel.'
+        printf 'Senha WPA2 de 12 a 63 caracteres (letras, numeros, _ ou -): '
+        IFS= read -rs key
+        echo
+        case "$key" in *[!a-zA-Z0-9_-]*) fail 'Caractere invalido.' ;; esac
+        [ "${#key}" -ge 12 ] && [ "${#key}" -le 63 ] || fail 'Comprimento invalido.'
+        uci batch <<UCI
+set wireless.ufiber.key='$key'
+set wireless.radio0.disabled='0'
+commit wireless
+UCI
+        unset key
+        wifi up radio0
+        # The wifi command returns before netifd/hostapd finish applying UCI.
+        tries=0
+        while [ "$tries" -lt 15 ]; do
+            sleep 1
+            status=$(ubus call hostapd.phy0-ap0 get_status 2>/dev/null || :)
+            if [ -d /sys/class/net/br-lan/brif/phy0-ap0 ] &&
+               echo "$status" | grep -q '"status": "ENABLED"' &&
+               echo "$status" | grep -q '"ssid": "UFiber-AP"' &&
+               grep -qx 'wpa=2' /var/run/hostapd-phy0.conf &&
+               grep -qx 'wpa_pairwise=CCMP' /var/run/hostapd-phy0.conf; then
+                echo 'UFiber-AP ativo com WPA2-CCMP na br-lan.'
+                break
+            fi
+            tries=$((tries + 1))
+        done
+        [ "$tries" -lt 15 ] || fail 'AP nao confirmado. Confira logread e uf-check.'
+        iw dev
+        if ! grep -qsx 1 /sys/class/net/lan*/carrier; then
+            echo 'Sem sinal nas portas LAN. O Wi-Fi depende do roteador para DHCP e internet.'
+        fi
+        ;;
+    *) fail 'Uso: uf-ap check | on | off' ;;
+esac

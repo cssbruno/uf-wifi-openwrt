@@ -1,0 +1,169 @@
+"""Tests on the host only. No access to serial, stock data or radio hardware."""
+import os
+import hashlib
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+import zlib
+
+import boot
+import image
+import activate
+
+HERE = Path(__file__).resolve().parent
+AP = HERE / 'UF-WIFI-AP-RAM.uImage'
+
+
+class APImages(unittest.TestCase):
+    def test_images(self):
+        for variant in ([], ['--compact']):
+            with self.subTest(variant=variant):
+                subprocess.run([sys.executable, '-B', HERE / 'image.py', 'verify', *variant],
+                               check=True)
+
+    def test_corrupt_image(self):
+        blob = bytearray(AP.read_bytes())
+        blob[-1] ^= 1
+        with self.assertRaisesRegex(ValueError, 'payload CRC'):
+            image.check_image(blob, (HERE / 'UF-WIFI-AP.dtb').read_bytes())
+
+    def test_wrong_pcie_reset(self):
+        tree = (HERE / 'UF-WIFI-AP.dtb').read_bytes()
+        from verify import read_tree
+        gpio = read_tree(tree)['/pcie@18b20000']['reset-gpios']
+        broken = tree.replace(gpio, gpio[:-1] + b'\x00')
+        with self.assertRaisesRegex(ValueError, 'GPIO 40'):
+            image.verify_tree(broken, ap=True)
+
+    def test_serial_checksum_gate(self):
+        data = AP.read_bytes()
+        c = boot.Console(None, None)
+        valid = b'UF-WIFI AP RAM ONLY\r\nVerifying Checksum ... OK'
+        crc = ('%08x' % zlib.crc32(data)).encode()
+        for header, value in [(valid, crc), (valid, b'ffffffff'),
+                              (b'Other board: Checksum ... OK', crc), (b'bad', crc)]:
+            c.query = Mock(side_effect=[header, value])
+            if header == valid and value == crc:
+                c.verify(data)
+            else:
+                with self.assertRaises(SystemExit):
+                    c.verify(data)
+
+    def test_no_transfer_to_unexpected_receiver(self):
+        c = boot.Console(None, None)
+        c.query = Mock(return_value=b'ymodem')
+        c.receive = Mock(return_value=b'Unknown command\r\n' + boot.PROMPT)
+        with patch('boot.os.write') as write, patch('boot.subprocess.run') as run:
+            with self.assertRaises(SystemExit):
+                c.send(AP)
+            write.assert_called_once_with(None, b'loady 82000000\r')
+            run.assert_not_called()
+
+
+class Activation(unittest.TestCase):
+    def test_require_identified_usb_adapter(self):
+        for path in ('', '/dev/ttyUSB0', '/tmp/ttyUSB0', '/dev/serial/by-id/../other'):
+            with self.subTest(path=path), patch.dict(os.environ, UF_SERIAL=path), self.assertRaises(ValueError):
+                boot.serial_device()
+
+    def test_check_resolved_target(self):
+        with patch.dict(os.environ, UF_SERIAL='/dev/serial/by-id/example'), \
+             patch.object(Path, 'is_symlink', return_value=True), \
+             patch.object(Path, 'resolve', return_value=Path('/dev/ttyUSB7')) as resolve, \
+             patch.object(Path, 'is_char_device', return_value=True) as char:
+            self.assertEqual(boot.serial_device(), Path('/dev/ttyUSB7'))
+            char.return_value=False
+            with self.assertRaises(ValueError):
+                boot.serial_device()
+            char.return_value=True
+            resolve.return_value=Path('/dev/ttyS0')
+            with self.assertRaises(ValueError):
+                boot.serial_device()
+
+    def test_private_file_access(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "synthetic"
+            path.write_bytes(b'Wi-Fi password  fake-1234567890\nAdmin password  other\n')
+            path.chmod(0o600)
+            self.assertEqual(activate.read_wifi_key(path), b'fake-1234567890')
+            path.chmod(0o644)
+            with self.assertRaises(SystemExit):
+                activate.read_wifi_key(path)
+
+    def test_no_key_until_matching_password_prompt(self):
+        radio = Mock()
+        shell = activate.SHELL
+        verified = [b'', shell, b'Ubiquiti UFiber WiFi (UF-WIFI) AP RAM\n6.18.68\n' + shell,
+                    b''.join(hashlib.sha256((HERE / name).read_bytes()).hexdigest().encode()
+                             + b'  ' + dest + b'\n' for name, dest in
+                             [('uf-ap', b'/usr/bin/uf-ap'), ('wireless', b'/etc/config/wireless')])
+                    + shell, b'MT7603, dados basicos de calibracao e br-lan encontrados.' + shell]
+        for idx in (1, 2, 3, 4, 5):
+            radio.receive.side_effect = verified[:idx] + [b'wrong' + shell] + [b'']
+            with patch('activate.os.write') as w, patch('activate.read_wifi_key',
+                                                      return_value=b'fake-1234567890'):
+                with self.assertRaises(SystemExit):
+                    activate.activate(radio)
+                for call in w.call_args_list:
+                    self.assertNotIn(b'fake-', call.args[1])
+
+
+@unittest.skipUnless(shutil.which('hexdump'), 'needs hexdump')
+class RadioCheck(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        # Replace only sysfs paths in a temporary copy of the production shell script.
+        self.script = (HERE / 'uf-ap').read_text().replace('/sys/', str(root) + '/')
+        self.phy = root / 'class/ieee80211/phy0'
+        self.base = root / 'kernel/debug/ieee80211/phy0/mt76'
+        (self.phy / 'device').mkdir(parents=True)
+        (self.phy / 'device/vendor').write_text('0x14c3\n')
+        (self.phy / 'device/device').write_text('0x7603\n')
+        (root / 'class/net/br-lan/bridge').mkdir(parents=True)
+        self.base.mkdir(parents=True)
+        self.data = bytearray([1] * 1024)
+        self.data[:2] = bytes.fromhex('0376')
+        self.data[4:10] = bytes.fromhex('020000000001')
+
+    def check(self, expected, actual='02:00:00:00:00:01', otp=None):
+        (self.phy / 'macaddress').write_text(actual + '\n')
+        (self.base / 'eeprom').write_bytes(self.data)
+        (self.base / 'otp').write_bytes(self.data if otp is None else otp)
+        result = subprocess.run(['bash', '-c', self.script, 'uf-ap', 'check'],
+                                env={'PATH': os.defpath}, capture_output=True)
+        self.assertEqual(result.returncode == 0, expected, result.stderr)
+
+    def test_only_matching_unicast(self):
+        self.check(True)
+        self.check(False, '02:00:00:00:00:02')
+        self.check(False, '01:00:00:00:00:01')
+
+    def test_local_address_fallback(self):
+        self.data[4] = 1
+        self.check(True, 'fa:00:00:00:00:02')
+        self.check(False, '04:00:00:00:00:02')
+        self.check(False, 'ff:ff:ff:ff:ff:ff')
+        self.data[4:10] = bytes([255] * 6)
+        self.check(False)
+
+    def test_calibration(self):
+        self.check(False, otp=bytes(1024))
+        for index in (0x55, 0x58, 0x5e, 0xf0, 0xf4, 0xf7):
+            with self.subTest(index=index):
+                self.data[index] = 0
+                self.check(False)
+                self.data[index] = 1
+        self.data[0x56:0x58] = bytes(2)
+        self.check(False)
+        self.data = self.data[:-1]
+        self.check(False)
+
+
+if __name__ == '__main__':
+    unittest.main()

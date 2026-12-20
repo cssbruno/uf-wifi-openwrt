@@ -1,0 +1,46 @@
+#!/bin/sh
+set -eu
+sock=/run/bus
+case "$1" in
+    serve)
+        rm -f /run/stop
+        ubusd -s "$sock" &
+        bus=$!
+        app=''
+        finish() {
+            if [ -n "$app" ]; then kill "$app" 2>/dev/null || :; fi
+            kill "$bus" 2>/dev/null || :
+            wait || :
+            rm -f "$sock" /run/stop
+        }
+        trap finish EXIT
+        trap 'exit 0' INT TERM HUP
+        sleep 1
+        kill -0 "$bus"
+        ucode /uf-service.uc &
+        app=$!
+        while [ ! -e /run/stop ]; do
+            sleep 2
+            kill -0 "$bus" && kill -0 "$app" || exit 1
+        done
+        ;;
+    status)
+        ubus -s "$sock" call ufiber status
+        ;;
+    test)
+        . /etc/openwrt_release
+        [ "$DISTRIB_RELEASE" = 25.12.6 ]
+        [ "$(id -u)" = 65534 ]
+        [ ! -e /proc/mtd ] && [ ! -e /dev/mtd0 ] && [ ! -e /sys/class/net ] || exit 1
+        echo "OpenWrt $DISTRIB_RELEASE | $(uname -r) | uid=$(id -u)"
+        mkdir -p /tmp/test
+        echo 'config test check' > /tmp/test/hybrid
+        uci -c /tmp/test set hybrid.check.value=ram
+        uci -c /tmp/test commit hybrid
+        [ "$(uci -c /tmp/test get hybrid.check.value)" = ram ]
+        echo 'UCI_RAM_OK'
+        ubus -s "$sock" call ufiber status
+        echo 'UBUS_RAM_OK'
+        ;;
+    stop) touch /run/stop ;;
+esac

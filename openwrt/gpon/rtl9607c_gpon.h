@@ -1,0 +1,165 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#ifndef UF_RTL9607C_GPON_H
+#define UF_RTL9607C_GPON_H
+
+/* Native-endian switch-core words, not MIPS virtual addresses. */
+#define UF_MODEL         0x010000
+#define UF_PORT(p)       (0x200 + 4 * (p))
+#define UF_FORCE(p)      (0x238 + 4 * (p))
+#define UF_ACTIVE        0x00027c
+#define UF_RESET         0x70000c
+#define UF_VERSION       0x700010
+#define UF_STATE         0x701010
+#define UF_LOS           0x701040
+#define UF_SUPERFRAME    0x701048
+
+/* Restrict this experiment to the observed board revision and GPON MAC. */
+#define UF_9607C_A       0x96071800U
+#define UF_GTC_V1        0x11110320U
+#define UF_FRAME_MASK    0x3fffffffU
+#define UF_RST_DONE      (1U << 8)
+#define UF_SOFT_RST      (1U << 0)
+
+struct uf_switch {
+	unsigned int active;
+	unsigned int link;
+	unsigned int forced;
+};
+
+struct uf_gtc {
+	unsigned int version;
+	unsigned int rst_done;
+	unsigned int soft_rst;
+	unsigned int ready;
+	unsigned int valid;
+	unsigned int state;
+	unsigned int optical;
+	unsigned int cdr;
+	unsigned int filter;
+	unsigned int superframe;
+};
+
+typedef int (*uf_read_fn)(void *ctx, unsigned int reg, unsigned int *val);
+
+/* Only decode a value already read from GPON_RESET. No reset commands. */
+static inline int uf_decode_reset(unsigned int word, struct uf_gtc *s)
+{
+	if (word == ~0U)
+		return -EIO;
+	s->rst_done = !!(word & UF_RST_DONE);
+	s->soft_rst = !!(word & UF_SOFT_RST);
+	s->ready = s->rst_done && !s->soft_rst;
+	return 0;
+}
+
+static inline int uf_model(void *ctx, uf_read_fn read)
+{
+	unsigned int id;
+	int err = read(ctx, UF_MODEL, &id);
+
+	if (err)
+		return err;
+	return id == UF_9607C_A ? 0 : -ENODEV;
+}
+
+/* Only the four copper ports and port 5. Never infer optical sync from link. */
+static inline int uf_read_switch(void *ctx, uf_read_fn read, struct uf_switch *out)
+{
+	struct uf_switch s = { 0 };
+	unsigned int p, v;
+	int err;
+
+	err = uf_model(ctx, read);
+	if (err)
+		return err;
+	err = read(ctx, UF_ACTIVE, &v);
+	if (err)
+		return err;
+	s.active = (v >> 9) & 0x2f;
+	for (p = 0; p <= 5; p++) {
+		if (p == 4)
+			continue;
+		err = read(ctx, UF_PORT(p), &v);
+		if (err)
+			return err;
+		s.link |= ((v >> 4) & 1) << p;
+		err = read(ctx, UF_FORCE(p), &v);
+		if (err)
+			return err;
+		s.forced |= ((v >> 4) & 1) << p;
+	}
+	*out = s;
+	return 0;
+}
+
+/* Do not touch interrupt latches, counters with clear-on-read semantics,
+ * PLOAM queues, transmit controls or any indirect access engine.
+ * ONU_STATE is a software-controlled field, not proof of registration.
+ */
+static inline int uf_read_gtc(void *ctx, uf_read_fn read, struct uf_gtc *out)
+{
+	struct uf_gtc s = { 0 };
+	unsigned int v, state, los, check;
+	int err;
+
+	err = uf_model(ctx, read);
+	if (err)
+		return err;
+	err = read(ctx, UF_VERSION, &s.version);
+	if (err)
+		return err;
+	if (s.version != UF_GTC_V1) {
+		*out = s;
+		return 0;
+	}
+	err = read(ctx, UF_RESET, &v);
+	if (err)
+		return err;
+	err = uf_decode_reset(v, &s);
+	if (err)
+		return err;
+	if (!s.ready) {
+		*out = s;
+		return 0;
+	}
+	err = read(ctx, UF_STATE, &state);
+	if (err)
+		return err;
+	err = read(ctx, UF_LOS, &los);
+	if (err)
+		return err;
+	err = read(ctx, UF_SUPERFRAME, &v);
+	if (err)
+		return err;
+	s.superframe = v & UF_FRAME_MASK;
+	err = read(ctx, UF_LOS, &check);
+	if (err)
+		return err;
+	if ((check ^ los) & 0x51f)
+		return -EAGAIN;
+	err = read(ctx, UF_STATE, &check);
+	if (err)
+		return err;
+	if ((state ^ check) & 0xf)
+		return -EAGAIN;
+	err = read(ctx, UF_RESET, &check);
+	if (err)
+		return err;
+	if ((check & (UF_RST_DONE | UF_SOFT_RST)) != UF_RST_DONE ||
+	    state == ~0U || los == ~0U)
+		return -EAGAIN;
+
+	s.state = state & 0xf; /* Do not export ONU_ID in bits 15:8. */
+	s.optical = ((los >> 8) & 1) | ((los & 3) << 1);
+	s.cdr = ((los >> 10) & 1) | (((los >> 2) & 3) << 1);
+	s.filter = (los >> 4) & 1;
+	s.valid = 1;
+	*out = s;
+	return 0;
+}
+
+#ifdef __KERNEL__
+struct device;
+void rtl9607c_gpon_debugfs(struct device *dev);
+#endif
+#endif

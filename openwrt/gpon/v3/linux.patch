@@ -1,0 +1,53 @@
+--- a/drivers/base/regmap/regmap-debugfs.c
++++ b/drivers/base/regmap/regmap-debugfs.c
+@@ -547,6 +547,10 @@
+ 	 * all locking mechanisms, this is no longer the case. For safety:
+ 	 * don't create the debugfs entries if locking is disabled.
+ 	 */
++	/* This lab build provides fixed, on-demand queries instead of dumps. */
++	if (IS_ENABLED(CONFIG_RTL9607C_GPON_MONITOR))
++		return;
++
+ 	if (map->debugfs_disable) {
+ 		dev_dbg(map->dev, "regmap locking disabled - not creating debugfs entries\n");
+ 		return;
+--- a/drivers/pinctrl/pinmux.c
++++ b/drivers/pinctrl/pinmux.c
+@@ -795,6 +795,8 @@
+ 			    devroot, pctldev, &pinmux_functions_fops);
+ 	debugfs_create_file("pinmux-pins", 0444,
+ 			    devroot, pctldev, &pinmux_pins_fops);
++	if (IS_ENABLED(CONFIG_RTL9607C_GPON_MONITOR))
++		return;
+ 	debugfs_create_file("pinmux-select", 0200,
+ 			    devroot, pctldev, &pinmux_select_fops);
+ }
+--- a/drivers/gpio/gpio-realtek-otto.c
++++ b/drivers/gpio/gpio-realtek-otto.c
+@@ -464,7 +464,25 @@
+ 			cpumask_set_cpu(cpu, &ctrl->cpu_irq_maskable);
+ 	}
+ 
+-	return devm_gpiochip_add_data(dev, &ctrl->chip.gc, ctrl);
++	err = devm_gpiochip_add_data(dev, &ctrl->chip.gc, ctrl);
++	if (err)
++		return err;
++
++	/* Inspect gpiolib metadata only, never request or drive a pin. */
++	if (IS_ENABLED(CONFIG_RTL9607C_GPON_MONITOR) &&
++	    device_property_read_bool(dev, "ubnt,uf-wifi-check-gpio-mask")) {
++		u32 reserved = 0;
++		unsigned int i;
++
++		for (i = 0; i < ngpios; i++)
++			if (!gpiochip_line_is_valid(&ctrl->chip.gc, i))
++				reserved |= BIT(i);
++
++		if (ngpios != 32 || reserved != (GENMASK(4, 0) | GENMASK(9, 8)))
++			return dev_err_probe(dev, -EINVAL, "UF-WIFI GPIO mask mismatch\n");
++		dev_info(dev, "UF-WIFI GPIO mask confirmed 0x%08x\n", reserved);
++	}
++	return 0;
+ }
+ 
+ static struct platform_driver realtek_gpio_driver = {

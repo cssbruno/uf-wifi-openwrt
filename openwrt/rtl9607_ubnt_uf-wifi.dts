@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+// UF-WIFI rev 1.0, diagnostic initramfs only. No flash bus or optical interface.
+/dts-v1/;
+#include "rtl960x.dtsi"
+
+/ {
+	compatible = "ubnt,uf-wifi", "realtek,rtl9607c-soc";
+	model = "Ubiquiti UFiber WiFi (UF-WIFI) RAM test";
+
+	cpus {
+		frequency = <900000000>;
+	};
+
+	// Keep the first probe below the high-memory reservations in the stock log.
+	memory@0 {
+		reg = <0x0 0x08000000>;
+	};
+};
+
+&chosen {
+	bootargs = "earlycon console=ttyS0,115200n8 loglevel=7";
+	stdout-path = "serial0:115200n8";
+};
+
+// Both UARTs consume interrupts from the GIC. Neither is an interrupt controller.
+&uart0 { /delete-property/ #interrupt-cells; };
+&uart1 { /delete-property/ #interrupt-cells; };
+&gic { #address-cells = <0>; };
+
+&spi0 { status = "disabled"; };
+&snand { status = "disabled"; };
+&ecc0 { status = "disabled"; };
+&i2c_mst1 { status = "disabled"; };
+&i2c_mst2 { status = "disabled"; };
+
+// The vendor kernel locates the MT7603 on PCIe0. Do not drive an assumed
+// reset GPIO or power up the transmitter before calibration is identified.
+&pcie0 { status = "disabled"; };
+&pcie1 { status = "disabled"; };
+&pcie0_phy { status = "disabled"; };
+&pcie1_phy { status = "disabled"; };
+
+&mdio_ctrl {
+	PHY_C22(0, 0)
+	PHY_C22(1, 1)
+	PHY_C22(2, 2)
+	PHY_C22(3, 3)
+};
+
+// Logical PHY order only. Check each socket against link state on the bench.
+&switch0 {
+	ethernet-ports {
+		SWITCH_PORT(0, 1, internal)
+		SWITCH_PORT(1, 2, internal)
+		SWITCH_PORT(2, 3, internal)
+		SWITCH_PORT(3, 4, internal)
+	};
+};

@@ -1,0 +1,42 @@
+--- a/Kconfig
++++ b/Kconfig
+@@ -12,3 +12,10 @@
+ 	  are reached through the RTL960x MDIO driver
+ 	  (MDIO_REALTEK_OTTO_RTL960X), which is enabled by default on these
+ 	  SoCs.
++
++config RTL9607C_GPON_MONITOR
++	bool "UF-WIFI rev A GPON downstream monitor"
++	depends on NET_DSA_RTL960X=y && DEBUG_FS && OF
++	help
++	  Provide on-demand read-only GPON and link diagnostics for the
++	  UF-WIFI rev A. This does not start the GPON MAC or enable port 5.
+--- a/Makefile
++++ b/Makefile
+@@ -1,3 +1,4 @@
+ # SPDX-License-Identifier: GPL-2.0-only
+ obj-$(CONFIG_NET_DSA_RTL960X) += rtl960x.o
+ rtl960x-objs := rtl960x_dsa.o rtl960x_vlan.o rtl960x_l2.o
++rtl960x-$(CONFIG_RTL9607C_GPON_MONITOR) += rtl9607c_gpon.o
+--- a/rtl960x_dsa.c
++++ b/rtl960x_dsa.c
+@@ -21,6 +21,7 @@
+ #include <net/dsa.h>
+ 
+ #include "rtl960x_dsa.h"
++#include "rtl9607c_gpon.h"
+ #include "rtl960x_l2.h"
+ #include "rtl960x_vlan.h"
+ 
+@@ -1354,7 +1355,10 @@
+ 
+ 	platform_set_drvdata(pdev, priv);
+ 
+-	return dsa_register_switch(ds);
++	ret = dsa_register_switch(ds);
++	if (!ret && IS_ENABLED(CONFIG_RTL9607C_GPON_MONITOR))
++		rtl9607c_gpon_debugfs(dev);
++	return ret;
+ }
+ 
+ static void rtl960x_dsa_remove(struct platform_device *pdev)

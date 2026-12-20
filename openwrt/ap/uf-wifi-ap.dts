@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+#include "../rtl9607_ubnt_uf-wifi.dts"
+
+/ {
+    model = "Ubiquiti UFiber WiFi (UF-WIFI) AP RAM";
+    memory@0 { reg = <0 0x10000000>; };
+};
+
+// PCIe 0 matches stock BAR 0x1a000000 and GIC 49. Linux detected Rev A.
+// Stock PCIE_reset_pin selects GPIO 40. A low/high pulse on GPIO1[8]
+// brought up this board's MT7603 at 2.5 GT/s during the RAM test.
+&pcie0_phy {
+    compatible = "realtek,rtl9607c-revA-gen2x1-pcie-phy";
+    status = "okay";
+};
+&pcie0 {
+    reset-gpios = <&gpio1 8 GPIO_ACTIVE_LOW>;
+    status = "okay";
+};

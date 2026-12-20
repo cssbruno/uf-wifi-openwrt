@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""Compare UF-WIFI boot paths on the PC. No target access, loading or emulation."""
+import argparse
+from pathlib import Path
+import re
+import struct
+import subprocess
+import tempfile
+
+from check_map import BACKUP, DESC, FIELD, PUBLIC, descriptor_base, require, stock_kernel
+
+BASE = 0x80000000
+SLOTS = (0x80000, 0x1030000)
+GPON = ('gpon_init', 'gpon_resetState_set', 'gpon_resetDoneState_get')
+GPIO = ('gpio_mode_set', 'gpio_state_set', 'gpio_databit_set')
+MODE = 'ponmac_mode_set'
+
+
+def word(b, pos):
+    require(0 <= pos <= len(b)-4 and not pos % 4, 'Invalid kernel offset')
+    return struct.unpack_from('>I', b, pos)[0]
+
+
+def unique(items, label):
+    matches = list(items)
+    require(len(matches) == 1, 'Missing or ambiguous '+label)
+    return matches[0]
+
+
+def references(b, value):
+    pattern = re.escape(struct.pack('>I', value))
+    return (m.start() for m in re.finditer(pattern, b) if not m.start() % 4)
+
+
+def symbol(b, name):
+    # UF-WIFI Linux 3.18 stores big-endian (value, name) export pairs.
+    string = b'\0'+name.encode('ascii')+b'\0'
+    offsets = (m.start()+1 for m in re.finditer(re.escape(string), b))
+    return unique((addr for off in offsets for ref in references(b, BASE+off)
+                   if ref >= 4 and 0 < (addr := word(b, ref-4)-BASE) < min(off, 0x1000000)
+                   and not addr % 4), name)
+
+
+def call(target):
+    require(0 < target < 1 << 26 and not target % 4, 'Bad target')
+    return 0x0c000000 | (target >> 2)
+
+
+def callee(b, pos):
+    instr = word(b, pos)
+    require(instr >> 26 == 3, 'Expected direct MIPS call')
+    return (instr & 0x03ffffff) << 2
+
+
+def branch(b, pos, opcode):
+    w = word(b, pos)
+    require(w >> 16 == opcode, 'Unexpected branch')
+    return pos+4+4*struct.unpack_from('>h', b, pos+2)[0]
+
+
+def expect(b, pos, *words):
+    for i, value in enumerate(words):
+        require(word(b, pos+4*i) == value, 'Different UF-WIFI instruction sequence')
+
+
+def confirm_fields(b):
+    table = descriptor_base(b)
+    # This SDK uses register identifier 0x4c for descriptor zero.
+    for index, offset, fields in (
+        (0x04c, 0x108, [(0x109,10,1), (0x10f,0,3)]),
+        (0x1c5, 0x40e54, [(0x614,13,1)]),
+        (0x4e3, 0x70000c, [(0x930,8,1), (0x931,0,1)]),
+        (0x649, 0x40508, [(0xbf4,13,1), (0xbf5,12,1)])):
+        reg, n, step, first, last, ptr = DESC.unpack_from(b, table+(index-0x4c)*DESC.size)
+        pos = ptr-BASE
+        require(reg == offset and not (step or first or last) and 0 < n <= 32 and
+                0 <= pos <= len(b)-n*FIELD.size, 'Unknown field layout')
+        raw = b[pos:pos+n*FIELD.size]
+        tags = list(FIELD.iter_unpack(raw))
+        require(all(tags.count(f) == 1 for f in fields), 'Unexpected field identifier')
+
+
+def scan(b):
+    confirm_fields(b)
+    api = {name: symbol(b, 'rtk_'+name) for name in GPON + GPIO + (MODE,)}
+    rd, wr, ms, us = (symbol(b, name) for name in
+                      ('reg_field_read', 'reg_field_write', 'osal_time_mdelay', 'osal_time_udelay'))
+    # Mode selection must succeed before the GPON init call site.
+    site = unique(references(b, call(api['gpon_init'])), 'GPON caller')
+    expect(b, site-44, call(api[MODE]), 0x2021)
+    require(branch(b, site-36, 0x1440) == site+16, 'Mode failure path')
+    require(branch(b, site-24, 0x1300) == site, 'GPON entry path')
+
+    # Recover operation slots from their public API wrappers, then disambiguate
+    # the actual dispatch vector from a flat, address-sorted list of symbols.
+    slots = {}
+    for name, offset in api.items():
+        expect(b, offset+8, 0x8f180004)
+        load = word(b, offset+12)
+        require(load >> 16 in (0x8f18, 0x8f19), 'Unexpected DAL dispatch')
+        slots[name] = load & 0xffff
+    tag = unique(references(b, 0x24050931), 'soft reset field')
+    setter = tag-0x3c
+    expect(b, tag-4, 0x240404e3, 0x24050931, call(wr), 0x27a60018)
+    vectors = (p-slots[GPON[1]] for p in references(b, BASE+setter))
+    vector = unique((v for v in vectors if v > 0 and
+                     word(b, v+slots[GPON[0]]) > BASE and
+                     word(b, word(b, v+slots[GPON[0]])-BASE+32) == call(setter)), 'DAL vector')
+    dal = {name: word(b, vector+slot)-BASE for name, slot in slots.items()}
+    init, reset, done = (dal[name] for name in GPON)
+    expect(b, done+0x30, 0x240404e3, call(rd), 0x24050930)
+    expect(b, init+28, 0x24040001, call(reset))
+    expect(b, init+48, call(reset), 0x2021)
+    require(branch(b, init+40, 0x1440) == branch(b, init+56, 0x1440) > init+108,
+            'Reset failure path')
+    expect(b, init+60, 0x3410ffff)
+    expect(b, init+96, call(done), 0x27a4001c, 0x1040fff8, 0x2610ffff)
+    expect(b, init+76, 0x8fb8001c, 0x13110011, 0, 0x1200000d)
+
+    mode = dal[MODE]
+    path = branch(b, mode+0x90, 0x1240)
+    alternate = branch(b, path+8, 0x1458)
+    common = path+0x20
+    require(branch(b, alternate+8, 0x1040) == common, 'Different GPIO branch')
+    require(branch(b, path+24, 0x1440) < path, 'Unexpected mode error path')
+    for i, name in enumerate(GPIO):
+        expect(b, common+i*20, 0x24040004, call(dal[name]))
+    # Both revisions contain a switch reset field and SerDes timing calls.
+    for target, delta in ((path+16, 0x460), (alternate, 0x474)):
+        start = callee(b, target) + delta
+        for off, field in ((0,0x10f), (0x5c,0x109), (0x24,0xbf4), (0x40,0xbf5)):
+            reg = 0x4c if field < 0x200 else 0x649
+            expect(b, start+off, 0x24040000+reg, 0x24050000+field, 0x27a6002c, call(wr))
+        for off in (0x1c, 0x78):
+            expect(b, start+off, call(ms), 0x2404000a)
+        wait = start+0x17c
+        expect(b, wait-4, 0x241103e8, call(us), 0x240400c8, 0x240401c5,
+               0x24050614, call(rd), 0x27a6002c)
+        require(branch(b, wait+40, 0x1611) == wait, 'Unexpected SerDes polling loop')
+    return 'PON mode before MAC | 2 SerDes paths | switch reset | GPIO 4 | MAC reset and poll'
+
+
+def inspect_module(archive, *, trace=False):
+    def read_member(member):
+        p = subprocess.run(['7z','x','-so',str(archive),member],
+                           capture_output=True, timeout=15, check=True)
+        return p.stdout
+    script = read_member('etc/scripts/insert_europa.sh').replace(b'\\\n', b' ')
+    rows = [l for l in script.splitlines() if l.strip().startswith(b'insmod ')]
+    row = unique(rows, 'Europa module invocation')
+    names = (b'I2C_PORT',b'INTR_PIN',b'TXDIS_PIN',b'TXPWR_PIN')
+    for name, value in zip(names,(0,8,2,4)):
+        require(re.findall(rb'(?:^|\s)'+name+rb'=(\S+)',row) == [str(value).encode()],
+                'Unexpected Europa pin assignment')
+    module = read_member('lib/modules/europa_drv.ko')
+    require(module.startswith(b'\x7fELF\x01\x02') and all(b'\0'+s+b'\0' in module for s in
+            names+(b'rtk_gpio_databit_set',b'rtk_i2c_read')), 'Europa module mismatch')
+    if trace:
+        from check_europa import inspect_object
+        print(inspect_object(module))
+        if b'/lib/modules/europa_drv_8290.ko' in script:
+            print('Alternate module:',inspect_object(read_member('lib/modules/europa_drv_8290.ko')))
+    return 'Europa script and module parameters confirmed (I2C 0, INT 8, TXDIS 2, TXPWR 4)'
+
+
+def check_files(stock=False, trace=False):
+    print('Public v4.11.1', scan(PUBLIC.read_bytes()))
+    print(inspect_module(PUBLIC.with_name('onu.squashfs'),trace=trace))
+    if not stock:
+        return
+    require(BACKUP.stat().st_size == 32 << 20, 'Wrong NOR length')
+    with BACKUP.open('rb') as f:
+        first = stock_kernel(f, SLOTS[0])
+        require(first == stock_kernel(f, SLOTS[1]), 'Kernel slots differ')
+        print('Stock v4.0.4 k0/k1', scan(first))
+        # Only read the factory SquashFS, no writable config or calibration.
+        size = 0xbb0000
+        f.seek(SLOTS[0]+0x400000)
+        data = f.read(size)
+        f.seek(SLOTS[1]+0x400000)
+        require(data == f.read(size) and data[:4] == b'hsqs', 'Rootfs slots differ')
+        length = struct.unpack_from('<Q',data,40)[0]
+        require(96 < length <= size, 'SquashFS length')
+        with tempfile.TemporaryDirectory(dir=PUBLIC.parent) as tmp:
+            archive = Path(tmp)/'root.squashfs'
+            archive.write_bytes(data[:length])
+            print(inspect_module(archive,trace=trace))
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--stock',action='store_true',help='Compare both archived kernel and rootfs slots')
+    parser.add_argument('--europa',action='store_true',help='Compare compiled GPIO helper paths using readelf')
+    opts=parser.parse_args()
+    check_files(opts.stock,opts.europa)

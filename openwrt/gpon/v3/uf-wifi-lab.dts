@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+#include "../uf-wifi-gpon.dts"
+
+/ {
+	model = "Ubiquiti UFiber WiFi (UF-WIFI) GPON monitor v3 RAM";
+};
+
+/* Unavailable to Linux GPIO consumers. No direction or voltage assigned.
+ * 0/1 I2C0, 2/3 optical signals, 4 TXPWR, 8/9 INT and alternate I2C.
+ */
+&gpio0 {
+	gpio-reserved-ranges = <0 5>, <8 2>;
+	ubnt,uf-wifi-check-gpio-mask;
+};

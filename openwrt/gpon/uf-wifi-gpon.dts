@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+#include "../ap/uf-wifi-ap.dts"
+/ {
+	model = "Ubiquiti UFiber WiFi (UF-WIFI) GPON monitor v2 RAM";
+};
+&switch0 {
+	ubnt,gpon-read-only;
+};

@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* Userspace tests execute the same on-demand reads as the built-in driver. */
+#include <assert.h>
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+#include "rtl9607c_gpon.h"
+
+struct step {
+	unsigned int reg;
+	unsigned int value;
+};
+struct trace {
+	const struct step *steps;
+	unsigned int count, cursor, fail;
+};
+
+static int feed(void *data, unsigned int reg, unsigned int *value)
+{
+	struct trace *t = data;
+	unsigned int step = t->cursor++;
+
+	assert(step < t->count);
+	assert(t->steps[step].reg == reg);
+	if (step + 1 == t->fail)
+		return -EIO;
+	*value = t->steps[step].value;
+	return 0;
+}
+
+#define LEN(a) (sizeof(a) / sizeof((a)[0]))
+
+/* Only masked, non-identifying fields from the stock console, no fiber. */
+static const struct step stock[] = {
+	{0x10000, 0x96071800}, {0x700010, 0x11110320}, {0x70000c, 0x100},
+	{0x701010, 1}, {0x701040, 0x103}, {0x701048, 0},
+	{0x701040, 0x103}, {0x701010, 1}, {0x70000c, 0x100}
+};
+
+static int replay(struct step *a, unsigned int count, unsigned int fail, struct uf_gtc *s)
+{
+	struct trace t = {a, count, 0, fail};
+	int rc = uf_read_gtc(&t, feed, s);
+
+	assert(t.cursor == count);
+	return rc;
+}
+
+static void test_gtc(void)
+{
+	struct step a[LEN(stock)];
+	struct uf_gtc s = {0};
+	struct uf_gtc saved;
+	unsigned int i;
+
+	memcpy(a, stock, sizeof(a));
+	assert(replay(a, LEN(a), 0, &s) == 0);
+	assert(s.ready && s.valid && s.version == UF_GTC_V1);
+	assert(s.rst_done && !s.soft_rst);
+	assert(s.state == 1 && s.optical == 7 && !s.cdr && !s.filter && !s.superframe);
+	saved = s;
+	for (i = 1; i <= LEN(a); i++) {
+		assert(replay(a, i, i, &s) == -EIO);
+		assert(!memcmp(&s, &saved, sizeof(s)));
+	}
+	a[0].value ^= 1;
+	assert(replay(a, 1, 0, &s) == -ENODEV);
+	memcpy(a, stock, sizeof(a));
+	a[1].value ^= 1;
+	assert(!replay(a, 2, 0, &s) && !s.ready && !s.valid && !s.state);
+	memcpy(a, stock, sizeof(a));
+	a[2].value = 0;
+	assert(!replay(a, 3, 0, &s) && !s.ready && !s.valid);
+	assert(!s.rst_done && !s.soft_rst);
+	a[2].value = 1;
+	assert(!replay(a, 3, 0, &s) && !s.ready && !s.valid);
+	assert(!s.rst_done && s.soft_rst);
+	a[2].value = 0x101;
+	assert(!replay(a, 3, 0, &s) && !s.ready && !s.valid);
+	assert(s.rst_done && s.soft_rst);
+	a[2].value = ~0U;
+	assert(replay(a, 3, 0, &s) == -EIO);
+	for (i = 0; i < 65536; i++) {
+		assert(!uf_decode_reset(i, &s));
+		assert(s.rst_done == ((i >> 8) & 1));
+		assert(s.soft_rst == (i & 1));
+		assert(s.ready == ((i & 0x101) == 0x100));
+	}
+	memcpy(a, stock, sizeof(a));
+	a[6].value ^= 0x100;
+	assert(replay(a, 7, 0, &s) == -EAGAIN);
+	memcpy(a, stock, sizeof(a));
+	a[7].value = 2;
+	assert(replay(a, 8, 0, &s) == -EAGAIN);
+	memcpy(a, stock, sizeof(a));
+	a[8].value = 0;
+	assert(replay(a, LEN(a), 0, &s) == -EAGAIN);
+	memcpy(a, stock, sizeof(a));
+	/* Synthetic ID, unused frame bits and all 16 state codes. */
+	for (i = 0; i < 16; i++) {
+		a[3].value = a[7].value = 0xd300 | i;
+		a[5].value = 0xc0000012;
+		assert(!replay(a, LEN(a), 0, &s));
+		assert(s.state == i && s.superframe == 18);
+	}
+	for (i = 0; i < 2048; i++) {
+		a[4].value = a[6].value = i;
+		assert(!replay(a, LEN(a), 0, &s));
+		assert(s.optical == (!!(i & 256) + 2 * (i & 3)));
+		assert(s.cdr == (!!(i & 1024) + 2 * ((i & 12) / 4)));
+		assert(s.filter == !!(i & 16));
+	}
+}
+
+static void test_switch(void)
+{
+	/* Synthetic link on port 1, forced link flag on port 5. */
+	const struct step ports[] = {
+		{0x10000, 0x96071800}, {0x27c, 0xffe00},
+		{0x200, 0}, {0x238, 0}, {0x204, 0x17}, {0x23c, 0},
+		{0x208, 0}, {0x240, 1}, {0x20c, 2}, {0x244, 4},
+		{0x214, 0}, {0x24c, 0x10}
+	};
+	struct trace t = {ports, LEN(ports), 0, 0};
+	struct uf_switch sw = {0};
+	unsigned int i;
+
+	assert(!uf_read_switch(&t, feed, &sw));
+	assert(t.cursor == LEN(ports));
+	assert(sw.active == 0x2f && sw.link == 2 && sw.forced == 0x20);
+	for (i = 1; i <= LEN(ports); i++) {
+		t.cursor = 0;
+		t.fail = i;
+		assert(uf_read_switch(&t, feed, &sw) == -EIO);
+		assert(t.cursor == i && sw.active == 0x2f && sw.link == 2 && sw.forced == 0x20);
+	}
+}
+
+/* Synthetic MAC transitions only. The test never issues a reset. Reading
+ * any downstream field before the final sample would exhaust this trace.
+ */
+static void test_reset_sequence(void)
+{
+	struct step trace[LEN(stock)];
+	struct uf_gtc s = { 0 };
+	unsigned int i;
+	const unsigned int simulated[] = { 0x100, 0x101, 0x001, 0, 0, 0x100 };
+
+	memcpy(trace, stock, sizeof(trace));
+	for (i = 0; i < LEN(simulated); i++) {
+		int ready = simulated[i] == 0x100;
+
+		trace[2].value = simulated[i];
+		assert(!replay(trace, ready ? LEN(trace) : 3, 0, &s));
+		assert(s.valid == (unsigned int)ready);
+		if (ready) {
+			assert(s.state == 1 && s.optical == 7);
+		} else {
+			/* Do not return stale fields after losing readiness. */
+			assert(!s.state && !s.optical && !s.superframe);
+		}
+	}
+	/* No completion over a long sequence never promotes the sample. */
+	trace[2].value = 0;
+	for (i = 0; i < 1000; i++) {
+		assert(!replay(trace, 3, 0, &s));
+		assert(!s.ready && !s.valid);
+	}
+}
+
+int main(void)
+{
+	test_gtc();
+	test_switch();
+	test_reset_sequence();
+	puts("OK: GTC, LOS, frame mask, model, reset, switch, read errors and transitions");
+	return 0;
+}
