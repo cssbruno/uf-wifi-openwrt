@@ -125,6 +125,29 @@ class TestControls(unittest.TestCase):
                 self.assertRaisesRegex(ValueError,'changed'):
             controls.capture(self.reply,True)
 
+    def test_observe_simulation_requires_stable_hardware(self):
+        # Even a stable second capture must match the entire first one.
+        baseline = dict(stable=True, controller={'sds0_mode':31}, samples=[{'force125':1}]*3)
+        drift = dict(baseline, stable=False)
+        for before,after,expected in (
+                (drift,baseline,'Skipped'), (baseline,drift,'changed'),
+                (baseline,dict(baseline,controller={'sds0_mode':8}),'changed'),
+                (baseline,dict(baseline,samples=[{'force125':0}]*3),'changed'),
+                (baseline,baseline,None)):
+            records = []
+            cmd = Mock()
+            with patch('controls.capture',side_effect=[before,after]) as sample, \
+                    patch('controls.replay_reset.run') as run:
+                if expected:
+                    with self.assertRaisesRegex(ValueError,expected):
+                        controls.observe_simulation(cmd, records.append)
+                else:
+                    controls.observe_simulation(cmd, records.append)
+                self.assertEqual(records, [before,after] if before['stable'] else [before])
+                self.assertEqual(run.call_count, int(before['stable']))
+                self.assertEqual([entry.args for entry in sample.call_args_list],[(cmd,True)]*len(records))
+                cmd.assert_not_called()
+
     def test_private_report(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(controls.save({'samples':[]}, 'a'*64, Path(folder)))

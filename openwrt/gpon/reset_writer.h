@@ -32,9 +32,19 @@ enum uf_reset_effect {
 	UF_COMPLETION_SEEN
 };
 
+/* A successful clock handoff is distinct from MAC reset completion. */
+enum uf_clock_effect {
+	UF_CLOCK_UNCHECKED,
+	UF_CLOCK_UNCERTAIN,
+	UF_CLOCK_ALREADY_CLEAR,
+	UF_CLOCK_RELEASED
+};
+
 struct uf_reset_tx {
 	struct uf_flow flow;
 	enum uf_reset_effect effect;
+	enum uf_clock_effect clock_effect;
+	unsigned int clock_expected;
 	unsigned long long last_time;
 };
 

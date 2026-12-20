@@ -9,8 +9,8 @@ from verify import check
 
 DIGEST = (HERE/'reset.sha256').read_text().split()[0]
 TEST = '/usr/bin/uf-reset-test'
-SUCCESS = b'UF SIM ONLY: writes=2 guards=39 order=35 lane-limit=1000 poll-limit=65535 OK'
-INITIALIZED = b'UF INIT SIM ONLY: mode=8 lane=2 reset=done downstream=verified'
+SUCCESS = b'UF SIM ONLY: clock-updates=1 mac-updates=2 guards=39 order=35 lane-limit=1000 poll-limit=65535 OK'
+INITIALIZED = b'UF INIT SIM ONLY: mode=8 lane=2 clock=verified-in-ram reset=done downstream=verified'
 
 
 def snapshot(cmd):

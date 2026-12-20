@@ -48,6 +48,13 @@ int regmap_read(struct regmap *m, unsigned int reg, unsigned int *value)
 	case UF_SDS0:
 		*value = m->lane;
 		return 0;
+	case UF_DIG00:
+		if (!m->positive_at || m->lane_polls != m->positive_at)
+			return -EPROTO;
+		if (++m->clock_reads == m->clock_change_at)
+			m->clock_word ^= m->clock_change_mask;
+		*value = m->clock_word;
+		return 0;
 	case 0x040e54:
 		if ((m->lane & UF_MODE_MASK) != UF_MODE_GPON || m->writes)
 			return -EPROTO;
@@ -75,7 +82,24 @@ int regmap_read(struct regmap *m, unsigned int reg, unsigned int *value)
 int regmap_update_bits(struct regmap *m, unsigned int reg,
 		       unsigned int mask, unsigned int value)
 {
-	unsigned int slot = m->writes++;
+	unsigned int slot;
+
+	if (reg == UF_DIG00) {
+		if (m->clock_updates++ || m->writes || m->downstream ||
+		    m->clock_reads != 2 || (m->lane & 31) != 8 ||
+		    !m->positive_at || m->lane_polls != m->positive_at ||
+		    m->lane_polls >= 1000 || mask != 0x10 || value ||
+		    (m->clock_word & 0x31) != 0x30)
+			return -EPROTO;
+		if (m->clock_failure == 1)
+			return -EIO;
+		if (m->clock_failure != 2)
+			m->clock_word &= ~mask;
+		return m->clock_failure == 3 ? -EIO : 0;
+	}
+	if (m->positive_at && (m->clock_reads < 6 || (m->clock_word & 0x11)))
+		return -EPROTO;
+	slot = m->writes++;
 
 	if (slot >= 2 || reg != UF_RESET || mask != UF_SOFT_RST ||
 	    value != (slot ? 0 : UF_SOFT_RST))
@@ -139,6 +163,7 @@ static int wait_tick(void *ctx, unsigned long long deadline)
 static int prepare(struct rig *r)
 {
 	*r = (struct rig){
+		.tx = { .clock_effect = UF_CLOCK_ALREADY_CLEAR },
 		.map = { .model = UF_9607C_A, .version = UF_GTC_V1,
 			 .reset = OTHER_BITS, .complete_at = 3 },
 		.guard = { .ctx = r, .observe = observe, .wait = wait_tick,
@@ -294,7 +319,8 @@ static int finish_lane(void *ctx, unsigned long long deadline)
 	struct rig *r = ctx;
 
 	if (deadline != r->guard.deadline || r->finished++ ||
-	    r->map.lane_polls != r->map.positive_at || r->map.writes)
+	    r->map.lane_polls != r->map.positive_at || r->map.writes ||
+	    r->map.clock_reads != 4 || (r->map.clock_word & 0x11))
 		return -EINVAL;
 	if (r->lane_error == 5)
 		return -EIO;
@@ -308,7 +334,8 @@ static void cold_start(struct rig *r)
 	*r = (struct rig){
 		.map = { .model = UF_9607C_A, .version = UF_GTC_V1,
 			 .reset = OTHER_BITS, .complete_at = 3,
-			 .lane = 0x40 | UF_MODE_OFF, .positive_at = 2 },
+			 .lane = 0x40 | UF_MODE_OFF, .positive_at = 2,
+			 .clock_word = 0xd30 },
 		.guard = { .ctx = r, .observe = observe, .wait = wait_tick,
 			   .deadline = 200000 }
 	};
@@ -319,6 +346,63 @@ static int initialize(struct rig *r, struct uf_gtc *out)
 	static const struct uf_lane_ops lane = { select_lane, wait_lane, finish_lane };
 
 	return uf_init_mac(&r->tx, &r->map, &r->guard, &lane, out);
+}
+
+static int test_clock(void)
+{
+	struct rig r;
+	struct uf_gtc out = { .state = 77 };
+	unsigned int i, bit, saved_reads;
+
+	/* No polling success, no clock action, including on a late positive. */
+	for (i = 0; i <= 1; i++) {
+		cold_start(&r);
+		r.map.positive_at = i ? UF_LANE_POLLS : 0;
+		CHECK(initialize(&r, &out) == -ETIMEDOUT);
+		CHECK(!r.map.clock_reads && !r.map.clock_updates && !r.map.writes);
+	}
+	for (i = 1; i <= 3; i++) {
+		int expected = i == 2 ? -EAGAIN : -EIO;
+
+		cold_start(&r);
+		r.map.clock_failure = i;
+		CHECK(initialize(&r, &out) == expected);
+		CHECK(r.tx.clock_effect == UF_CLOCK_UNCERTAIN && !r.finished);
+		CHECK(r.map.clock_word == (i == 3 ? 0xd20U : 0xd30U));
+		saved_reads = r.map.reads;
+		CHECK(initialize(&r, &out) == expected && r.map.reads == saved_reads);
+		CHECK(r.map.clock_updates == 1 && !r.map.writes && !r.map.downstream);
+	}
+	for (i = 0; i < 2; i++) {
+		cold_start(&r);
+		r.map.clock_word = i ? 0xd31 : 0xd10;
+		CHECK(initialize(&r, &out) == -EAGAIN);
+		CHECK(!r.map.clock_updates && !r.map.writes && !r.finished);
+	}
+	/* Reject a changed bit even outside the selector mask. A change in
+	 * either final pair must withhold the downstream result as well.
+	 */
+	for (i = 2; i <= 10; i++) {
+		for (bit = 0; bit < 32; bit++) {
+			cold_start(&r);
+			r.map.clock_change_at = i;
+			r.map.clock_change_mask = 1U << bit;
+			CHECK(initialize(&r, &out) == -EAGAIN);
+			CHECK(!out.valid && out.state == 77);
+			CHECK(r.map.clock_updates == (i == 2 ? 0U : 1U));
+			CHECK(r.map.writes == (i <= 6 ? 0U : 2U));
+			CHECK(!r.map.downstream || i >= 9);
+		}
+	}
+	cold_start(&r);
+	r.map.clock_word = 0xd20;
+	CHECK(!initialize(&r, &out) && out.valid);
+	CHECK(r.tx.clock_effect == UF_CLOCK_ALREADY_CLEAR && !r.map.clock_updates);
+	CHECK(r.map.clock_reads == 10 && r.map.writes == 2);
+	CHECK(!prepare(&r));
+	r.tx.clock_effect = UF_CLOCK_UNCERTAIN;
+	CHECK(!stopped(&r, -EPROTO, 0));
+	return 0;
 }
 
 static int test_init(void)
@@ -333,6 +417,8 @@ static int test_init(void)
 	CHECK(r.map.lane == (0x40 | UF_MODE_GPON) && r.map.lane_polls == 2);
 	CHECK(r.prepared == 1 && r.finished == 1 && r.lane_waits == 2);
 	CHECK(r.map.writes == 2 && r.map.downstream == 5 && r.waits == 2);
+	CHECK(r.map.clock_word == 0xd20 && r.map.clock_updates == 1);
+	CHECK(r.map.clock_reads == 10 && r.tx.clock_effect == UF_CLOCK_RELEASED);
 	reads = r.map.reads;
 	checks = r.checks;
 	first_lock = r.first_lock_check;
@@ -363,7 +449,8 @@ static int test_init(void)
 			CHECK(initialize(&r, &out) == -EPERM && r.checks == i);
 			CHECK(!out.valid && out.state == 77);
 			if (i == first_lock)
-				CHECK(r.map.lane_polls == 2 && !r.finished && !r.map.writes);
+				CHECK(r.map.lane_polls == 2 && !r.finished && !r.map.writes &&
+				      !r.map.clock_updates);
 			CHECK(initialize(&r, &out) == -EPERM && r.checks == i);
 		}
 		cold_start(&r);
@@ -479,9 +566,10 @@ int main(void)
 		CHECK(f.attempts == UF_MAX_POLLS);
 	}
 	CHECK(!test_writer());
+	CHECK(!test_clock());
 	CHECK(!test_init());
 	puts("Simulated MAC reset and downstream read passed. No hardware writes.");
-	puts("UF INIT SIM ONLY: mode=8 lane=2 reset=done downstream=verified");
-	puts("UF SIM ONLY: writes=2 guards=39 order=35 lane-limit=1000 poll-limit=65535 OK");
+	puts("UF INIT SIM ONLY: mode=8 lane=2 clock=verified-in-ram reset=done downstream=verified");
+	puts("UF SIM ONLY: clock-updates=1 mac-updates=2 guards=39 order=35 lane-limit=1000 poll-limit=65535 OK");
 	return 0;
 }

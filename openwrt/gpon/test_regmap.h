@@ -13,6 +13,8 @@ struct regmap {
 	unsigned int fail_read, fail_write, ignored_write, bad_read;
 	unsigned int polls, complete_at, downstream;
 	unsigned int lane, lane_polls, positive_at;
+	unsigned int clock_word, clock_reads, clock_updates;
+	unsigned int clock_failure, clock_change_at, clock_change_mask;
 };
 
 int regmap_read(struct regmap *map, unsigned int reg, unsigned int *value);

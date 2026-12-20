@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Single MAC reset transaction. The kernel build checks this object without
+/* Clock handoff and MAC reset. The kernel build checks this object without
  * linking it into the switch driver. The executable uses a RAM regmap only.
  */
 #ifdef __KERNEL__
@@ -62,6 +62,7 @@ int uf_reset_mac(struct uf_reset_tx *tx, struct regmap *map,
 	if (!map || !guard || !guard->observe || !guard->wait || !guard->deadline)
 		return uf_stop(f, -EINVAL);
 	if (tx->effect != UF_UNTOUCHED || f->phase != UF_WAIT_ASSERT ||
+	    (tx->clock_effect != UF_CLOCK_RELEASED && tx->clock_effect != UF_CLOCK_ALREADY_CLEAR) ||
 	    !f->lane_attempts || f->lane_attempts >= UF_LANE_POLLS || f->attempts)
 		return uf_stop(f, -EPROTO);
 
@@ -152,6 +153,81 @@ static int uf_prepared(struct regmap *map)
 	return 0;
 }
 
+/* The observed off-lane baseline has the 125 MHz override selected. The
+ * two factory paths clear only its selector after an early positive poll.
+ * No board binding exists. The test map is the sole caller's backend.
+ */
+#define UF_FORCE_125    (1U << 4)
+#define UF_VALUE_125    (1U << 5)
+#define UF_STOP_CLOCK   (1U << 0)
+
+static int uf_clock_word(struct regmap *map, unsigned int *out)
+{
+	unsigned int a, b;
+	int err = uf_word(map, uf_map_read, UF_DIG00, &a);
+
+	if (!err)
+		err = uf_word(map, uf_map_read, UF_DIG00, &b);
+	if (err)
+		return err;
+	if (a != b || (a & UF_STOP_CLOCK))
+		return -EAGAIN;
+	*out = a;
+	return 0;
+}
+
+static int uf_clock_confirm(const struct uf_reset_tx *tx, struct regmap *map)
+{
+	unsigned int word;
+	int err = uf_clock_word(map, &word);
+
+	if (err)
+		return err;
+	return word == tx->clock_expected ? 0 : -EAGAIN;
+}
+
+static int uf_clock_handoff(struct uf_reset_tx *tx, struct regmap *map,
+			    const struct uf_reset_guard *guard)
+{
+	struct uf_conditions c;
+	unsigned int before;
+	int err;
+
+	if (tx->clock_effect != UF_CLOCK_UNCHECKED || tx->flow.phase != UF_WAIT_ASSERT ||
+	    !tx->flow.lane_attempts || tx->flow.lane_attempts >= UF_LANE_POLLS)
+		return -EPROTO;
+	err = uf_refresh(tx, guard, &c);
+	if (!err)
+		err = uf_prepared(map);
+	if (!err)
+		err = uf_clock_word(map, &before);
+	if (err)
+		return err;
+	if ((before & UF_FORCE_125) && !(before & UF_VALUE_125))
+		return -EAGAIN;
+	tx->clock_expected = before & ~UF_FORCE_125;
+	err = uf_refresh(tx, guard, &c);
+	if (err)
+		return err;
+	if (before & UF_FORCE_125) {
+		tx->clock_effect = UF_CLOCK_UNCERTAIN;
+		err = regmap_update_bits(map, UF_DIG00, UF_FORCE_125, 0);
+		if (err)
+			return err;
+	}
+	err = uf_refresh(tx, guard, &c);
+	if (!err)
+		err = uf_clock_confirm(tx, map);
+	if (!err)
+		err = uf_prepared(map);
+	if (!err)
+		err = uf_refresh(tx, guard, &c);
+	if (err)
+		return err;
+	tx->clock_effect = (before & UF_FORCE_125) ? UF_CLOCK_RELEASED : UF_CLOCK_ALREADY_CLEAR;
+	return 0;
+}
+
 int uf_init_mac(struct uf_reset_tx *tx, struct regmap *map,
 		const struct uf_reset_guard *guard, const struct uf_lane_ops *lane,
 		struct uf_gtc *result)
@@ -173,7 +249,8 @@ int uf_init_mac(struct uf_reset_tx *tx, struct regmap *map,
 	    !lane->finish)
 		return uf_stop(f, -EINVAL);
 	if (f->phase != UF_IDLE || f->attempts || f->lane_attempts || f->error ||
-	    tx->effect != UF_UNTOUCHED || tx->last_time)
+	    tx->effect != UF_UNTOUCHED || tx->clock_effect != UF_CLOCK_UNCHECKED ||
+	    tx->clock_expected || tx->last_time)
 		return uf_stop(f, -EPROTO);
 	err = uf_refresh(tx, guard, &c);
 	if (err)
@@ -217,26 +294,32 @@ int uf_init_mac(struct uf_reset_tx *tx, struct regmap *map,
 		if (err)
 			return err;
 	} while (f->phase == UF_WAIT_LANE);
-	err = uf_refresh(tx, guard, &c);
+	err = uf_clock_handoff(tx, map, guard);
 	if (!err)
 		err = lane->finish(guard->ctx, guard->deadline);
 	if (!err)
 		err = uf_refresh(tx, guard, &c);
 	if (!err)
 		err = uf_prepared(map);
+	if (!err)
+		err = uf_clock_confirm(tx, map);
 	if (err)
 		return uf_stop(f, err);
 	err = uf_reset_mac(tx, map, guard);
 	if (err)
 		return err;
 	/* Keep the result private until mode, reset and guards agree again. */
-	err = uf_read_gtc(map, uf_map_read, &sample);
+	err = uf_clock_confirm(tx, map);
+	if (!err)
+		err = uf_read_gtc(map, uf_map_read, &sample);
 	if (!err && !sample.valid)
 		err = -EAGAIN;
 	if (!err)
 		err = uf_startup_read(map, uf_map_read, &s);
 	if (!err && (s.mode != UF_MODE_GPON || s.soft_rst || !s.rst_done))
 		err = -EAGAIN;
+	if (!err)
+		err = uf_clock_confirm(tx, map);
 	if (!err)
 		err = uf_refresh(tx, guard, &c);
 	if (err)

@@ -166,11 +166,19 @@ def check_lane_poll(b, wait, us, rd, wr):
     # The delay slot stores zero into the field helper's argument slot.
     expect(b, positive+12, 0x2404012d, 0x24050000 | FRC_125M_EN, 0x27a6002c, call(wr), 0xafa0002c)
     require(branch(b, positive+32, 0x1440) == error, 'Unexpected error path')
-    # All-zero observations skip the same conditional operation as a first
-    # positive on poll 1000. Neither case is evidence of a working lane.
+    # On timeout the first half of the final argument is in the non-taken
+    # loop branch's delay slot. The jump's delay slot supplies the low half.
+    # The late-positive and early-success paths construct the same argument.
     common = last+4
-    require(word(b, wait+48) == 0x08000000 | (common >> 2), 'Unexpected exhausted path')
-    expect(b, common, 0x240406da, 0x240503a1, 0x27a6002c, call(wr))
+    expect(b, wait+44, 0x3c1800fd, 0x08000000 | (common >> 2), 0x3718a000)
+    expect(b, positive+8, 0x3c1800fd)
+    expect(b, positive+36, 0x3c1800fd, 0x3718a000)
+    # The PON_INBW_LBOUND helper's result survives to the return. An
+    # exhausted poll does not give this function a distinct timeout error.
+    expect(b, common, 0x240406da, 0x240503a1, 0x27a6002c, call(wr), 0xafb8002c,
+           0x08000000 | ((error+4) >> 2), 0x8fbf0044)
+    expect(b, error, 0x8fbf0044, 0x8fb30040, 0x8fb2003c, 0x8fb10038,
+           0x8fb00034, 0x03e00008, 0x27bd0048)
 
 
 def scan(b):
@@ -241,15 +249,20 @@ def scan(b):
         check_lane_poll(b, start+0x17c, us, rd, wr)
     return ('PON mode before MAC | 2 SerDes paths select SDS0 off then GPON | '
             'poll 1-999 positive clears 125 MHz override, poll 1000 skips it | '
+            'no separate timeout return from the lane helper | '
             'switch reset | GPIO 4 | MAC reset and poll')
 
 
-def inspect_module(archive, *, trace=False):
+def inspect_module(archive, *, trace=False, optical_files=None):
     def read_member(member):
         p = subprocess.run(['7z','x','-so',str(archive),member],
                            capture_output=True, timeout=15, check=True)
         return p.stdout
-    script = read_member('etc/scripts/insert_europa.sh').replace(b'\\\n', b' ')
+    raw = read_member('etc/scripts/insert_europa.sh')
+    if optical_files is not None:
+        from optics_metadata import selection
+        print('4.11.1 script selection for archived filenames:', selection(raw,optical_files))
+    script = raw.replace(b'\\\n', b' ')
     rows = [l for l in script.splitlines() if l.strip().startswith(b'insmod ')]
     row = unique(rows, 'Europa module invocation')
     names = (b'I2C_PORT',b'INTR_PIN',b'TXDIS_PIN',b'TXPWR_PIN')
@@ -267,9 +280,14 @@ def inspect_module(archive, *, trace=False):
     return 'Europa script and module parameters confirmed (I2C 0, INT 8, TXDIS 2, TXPWR 4)'
 
 
-def check_files(stock=False, trace=False):
+def check_files(stock=False, trace=False, metadata=False):
+    optical_files = None
+    if metadata:
+        from optics_metadata import inspect_backup
+        require(stock and trace, 'Use --stock and --europa with --optics-metadata')
+        optical_files = inspect_backup(BACKUP)
     print('Public v4.11.1', scan(PUBLIC.read_bytes()))
-    print(inspect_module(PUBLIC.with_name('onu.squashfs'),trace=trace))
+    print(inspect_module(PUBLIC.with_name('onu.squashfs'),trace=trace, optical_files=optical_files))
     if not stock:
         return
     require(BACKUP.stat().st_size == 32 << 20, 'Wrong NOR length')
@@ -295,5 +313,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--stock',action='store_true',help='Compare both archived kernel and rootfs slots')
     parser.add_argument('--europa',action='store_true',help='Compare compiled GPIO helper paths using readelf')
+    parser.add_argument('--optics-metadata',action='store_true',
+                        help='Compare JFFS2 driver filenames in the local backup with the 4.11.1 script')
     opts=parser.parse_args()
-    check_files(opts.stock,opts.europa)
+    check_files(opts.stock,opts.europa,opts.optics_metadata)

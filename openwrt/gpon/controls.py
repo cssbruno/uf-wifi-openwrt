@@ -101,17 +101,36 @@ def save(data, digest, folder=serial.REPORTS):
         return f.name
 
 
+def observe_simulation(cmd, record):
+    """Keep the physical readings separate from the in-memory transaction."""
+    before = capture(cmd, True)
+    record(before)
+    check(before['stable'], 'Unstable physical baseline. Skipped the memory test.')
+    replay_reset.run(cmd)
+    after = capture(cmd, True)
+    record(after)
+    check(after['stable'] and before == after,
+          'Physical readings changed during the memory test. Inspect the bench.')
+    print('All six physical control samples matched across the CPU-only simulation.')
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--digital',action='store_true',help='Also sample the three digital SerDes configuration words')
+    p.add_argument('--observe-simulation',action='store_true',
+                   help='Compare digital samples before and after the built-in CPU-only initialization test')
     p.add_argument('--save',action='store_true',help='Save only parsed readings to a private local file')
     args = p.parse_args()
     digest = hashlib.sha256(guarded.verify()).hexdigest()
+    def record(result):
+        print(json.dumps(result, indent=2))
+        if args.save:
+            print('Private report', save(result,digest))
     with serial.console() as cmd:
-        result = capture(cmd, args.digital)
-    print(json.dumps(result, indent=2))
-    if args.save:
-        print('Private report', save(result,digest))
+        if args.observe_simulation:
+            observe_simulation(cmd, record)
+        else:
+            record(capture(cmd, args.digital))
     print('Clock lock and transmitter inhibition require independent verification. No hardware initialization.')
     return 2
 

@@ -1,6 +1,7 @@
 """Local boot and simulation tests, without opening a device."""
 import copy
 import hashlib
+import io
 from pathlib import Path
 import struct
 import subprocess
@@ -10,6 +11,7 @@ from unittest.mock import Mock, patch
 
 import board_check as board
 import check_init as init
+import optics_metadata as optics
 import replay_reset as replay
 import serial_test as serial
 import guarded
@@ -59,6 +61,67 @@ class TestBoard(unittest.TestCase):
 
 
 class TestReplay(unittest.TestCase):
+    @staticmethod
+    def fsnode(kind,body):
+        head = struct.pack('>HHI',0x1985,kind|0x2000,12+len(body))
+        return head[:2]+struct.pack('>H',kind)+head[4:]+struct.pack('>I',optics.crc(head))+body
+
+    def entry(self, name=b'europa.data', *, version=2, ino=7, active=True):
+        body = struct.pack('>IIIIBB2x',1,version,ino,0,len(name),8)
+        head = self.fsnode(0xe001 if active else 0xc001,body+bytes(8)+name)[:32]
+        return (head+struct.pack('>II',optics.crc(head),optics.crc(name))+name).ljust(
+            (40+len(name)+3)&~3,b'\xff')
+
+    def inode(self):
+        body = bytearray(56)
+        struct.pack_into('>III',body,0,7,1,0o100600)
+        struct.pack_into('>I',body,16,16)
+        struct.pack_into('>II',body,36,16,16)
+        data = self.fsnode(0xe002,body+bytes(16))
+        return data[:64]+struct.pack('>I',optics.crc(data[:60]))+data[68:]
+
+    def test_optics_names_without_payload(self):
+        class MetadataOnly(io.BytesIO):
+            def read(self, size):
+                if self.tell() < 84 and self.tell()+size > 68:
+                    raise AssertionError('Attempted to read inode payload')
+                return super().read(size)
+        def names(*entries):
+            data = self.inode()+b''.join(entries)
+            return optics.filenames(MetadataOnly(data.ljust(4096,b'\xff')),0,4096)
+        self.assertEqual(names(self.entry()),{b'europa.data'})
+        self.assertEqual(names(self.entry(b'rtl8290b.data')),{b'rtl8290b.data'})
+        self.assertFalse(names(self.entry(active=False)))
+        self.assertFalse(names(self.entry(ino=0,version=3),self.entry()))
+        self.assertFalse(names(self.entry(),self.entry(ino=0,version=3)))
+        with self.assertRaisesRegex(ValueError,'Ambiguous'):
+            names(self.entry(),self.entry(ino=0))
+        with self.assertRaisesRegex(ValueError,'inode'):
+            names(self.entry(ino=8))
+
+    def test_reject_corrupt_optics_metadata(self):
+        block = (self.inode()+self.entry()).ljust(4096,b'\xff')
+        for offset in (0,2,7,11,12,23,31,51,67,84,99,112,116,120,124,300):
+            damaged = bytearray(block)
+            damaged[offset] ^= 1
+            with self.subTest(offset=offset),self.assertRaises(ValueError):
+                optics.filenames(io.BytesIO(damaged),0,4096)
+        with self.assertRaises(ValueError):
+            optics.filenames(io.BytesIO(block[:60]),0,4096)
+        with self.assertRaises(ValueError):
+            optics.selection(b'unrecognized', {b'europa.data'})
+        with self.assertRaises(ValueError):
+            init.check_files(metadata=True)
+
+    def test_optics_module_priority(self):
+        script = b'fixture'
+        with patch.object(optics,'SCRIPT',hashlib.sha256(script).hexdigest()):
+            self.assertEqual(optics.selection(script,{b'europa.data'}),'europa_drv_8290.ko')
+            self.assertEqual(optics.selection(script,set(optics.NAMES)),'europa_drv.ko')
+            for names in (set(), {b'other'}):
+                with self.assertRaises(ValueError):
+                    optics.selection(script,names)
+
     def test_startup_report(self):
         ports = b'active=0x2f link=0x04 forced=0x00\n'
         gtc = b'version=0x11110320 ready=0 valid=0\nrst_done=0 soft_rst=0\n'
@@ -125,13 +188,15 @@ class TestReplay(unittest.TestCase):
 
     def test_no_hardware_binding(self):
         writer = (HERE/'reset_writer.c').read_text()
-        self.assertEqual(writer.count('regmap_update_bits('),2)
+        self.assertEqual(writer.count('regmap_update_bits('),3)
+        self.assertIn('regmap_update_bits(map, UF_DIG00, UF_FORCE_125, 0)',writer)
         self.assertIn('regmap_update_bits(map, UF_RESET, UF_SOFT_RST, UF_SOFT_RST)',writer)
         self.assertIn('regmap_update_bits(map, UF_RESET, UF_SOFT_RST, 0)',writer)
         for name in ('rtl9607c_gpon.c','dsa.patch','ufiber.uc'):
             contents = (HERE/name).read_text()
             self.assertNotIn('uf_reset_mac',contents)
             self.assertNotIn('uf_init_mac',contents)
+            self.assertNotIn('uf_clock_handoff', contents)
             self.assertNotIn('reset_writer',contents)
         for args in (['reset'],['write'],['test-reset','1'],['test-reset','--live']):
             result = subprocess.run(['sh',HERE/'uf-gpon',*args],capture_output=True)
@@ -167,9 +232,9 @@ class TestReplay(unittest.TestCase):
     def test_lane_poll_control_flow(self):
         # Synthetic addresses and branch targets. The two exit paths share
         # a continuation only after the conditional operation.
-        wait, positive, common = 32, 112, 156
+        wait, positive, common, error = 48, 128, 172, 4
         us, rd, wr = 512, 516, 520
-        code = bytearray(200)
+        code = bytearray(208)
         def emit(offset, *words):
             struct.pack_into('>'+str(len(words))+'I', code, offset, *words)
         def branch(opcode, at, target):
@@ -177,13 +242,17 @@ class TestReplay(unittest.TestCase):
         emit(wait-8, 0x8021, 0x241103e8, init.call(us), 0x240400c8, 0x240401c5,
              0x24050614, init.call(rd), 0x27a6002c, branch(0x1440,wait+24,4), 0x8fb8002c,
              branch(0x1700,wait+32,positive), 0x26100001, branch(0x1611,wait+40,wait))
-        emit(wait+48, 0x08000000 | (common >> 2))
-        emit(positive, 0x241803e8, branch(0x1218,positive+4,common-4), 0,
+        emit(error, 0x8fbf0044, 0x8fb30040, 0x8fb2003c, 0x8fb10038,
+             0x8fb00034, 0x03e00008, 0x27bd0048)
+        emit(wait+44, 0x3c1800fd, 0x08000000 | (common >> 2), 0x3718a000)
+        emit(positive, 0x241803e8, branch(0x1218,positive+4,common-4), 0x3c1800fd,
              0x2404012d, 0x240503e1, 0x27a6002c, init.call(wr), 0xafa0002c,
-             branch(0x1440,positive+32,4))
-        emit(common, 0x240406da, 0x240503a1, 0x27a6002c, init.call(wr))
+             branch(0x1440,positive+32,error), 0x3c1800fd, 0x3718a000)
+        emit(common, 0x240406da, 0x240503a1, 0x27a6002c, init.call(wr),
+             0xafb8002c, 0x08000000 | ((error+4) >> 2), 0x8fbf0044)
         init.check_lane_poll(code,wait,us,rd,wr)
-        for pos in (wait-4,wait+24,wait+36,wait+40,wait+48,positive+4,positive+32,common):
+        for pos in (*range(error, error+28, 4), *range(wait-8,wait+56,4),
+                    *range(positive,common+28,4)):
             altered = code.copy()
             altered[pos+3] ^= 1
             with self.subTest(offset=pos), self.assertRaises(ValueError):

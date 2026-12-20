@@ -26,7 +26,7 @@ Use [`uf-gpon init-check`](openwrt/gpon/README.md#check-the-startup-state) to re
 
 The [clock and transmitter checks](openwrt/gpon/README.md#clock-and-transmitter-checks) expose the pin routing, GPIO data, clock configuration and transmitter control bits. They do not verify optical power or clock lock.
 
-Run `uf-gpon test-reset` to exercise the [initialization code](openwrt/gpon/reset_writer.c) against a register model in RAM. It checks mode selection, the lane poll, reset assertion and release, completion and the downstream decoder. Hardware initialization still needs a verified clock, transmitter inhibition and board-specific lane preparation. See the [test plan](openwrt/gpon/README.md#testing-the-reset-writer).
+Run `uf-gpon test-reset` to exercise the [initialization code](openwrt/gpon/reset_writer.c) against a register model in RAM. It checks lane selection, the poll, independent clock conditions, 125 MHz override release, MAC reset and the downstream decoder. Hardware initialization still needs a verified clock, transmitter inhibition and board-specific lane preparation. See the [test plan](openwrt/gpon/README.md#testing-the-reset-writer).
 
 ## Local identity
 
