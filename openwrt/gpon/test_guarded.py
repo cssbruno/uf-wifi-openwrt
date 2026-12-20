@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 
 import guarded
 import monitor
+from verify import GPIO, check_tree, read_tree
 import serial_test
 import check_europa
 
@@ -14,29 +15,28 @@ class TestGuarded(unittest.TestCase):
     def test_firmware(self):
         self.assertEqual(guarded.verify(),guarded.FILE.read_bytes())
 
-    def test_mixed_images(self):
-        with self.assertRaisesRegex(ValueError,'identity'):
-            monitor.validate(guarded.FILE.read_bytes(),guarded.TREE.read_bytes())
-        with self.assertRaisesRegex(ValueError,'identity'):
-            monitor.validate(monitor.FILE.read_bytes(),monitor.TREE.read_bytes(),
-                             name=guarded.NAME,board=guarded.MODEL)
+    def test_board_identity(self):
+        tree = read_tree(guarded.TREE.read_bytes())
+        tree['/']['model'] = b'Wrong board'
+        with self.assertRaisesRegex(ValueError, 'Model'):
+            check_tree(tree)
 
     def test_reservations_essential(self):
         for field in ('gpio-reserved-ranges','ubnt,uf-wifi-check-gpio-mask'):
-            tree=monitor.read_tree(guarded.TREE.read_bytes())
-            del tree[guarded.GPIO][field]
+            tree=read_tree(guarded.TREE.read_bytes())
+            del tree[GPIO][field]
             with self.assertRaises(ValueError):
-                guarded.check_tree(tree)
-        tree=monitor.read_tree(guarded.TREE.read_bytes())
-        tree[guarded.GPIO]['gpio-reserved-ranges']=bytes(16)
+                check_tree(tree)
+        tree=read_tree(guarded.TREE.read_bytes())
+        tree[GPIO]['gpio-reserved-ranges']=bytes(16)
         with self.assertRaises(ValueError):
-            guarded.check_tree(tree)
+            check_tree(tree)
 
     def test_no_extra_port(self):
-        tree=monitor.read_tree(guarded.TREE.read_bytes())
+        tree=read_tree(guarded.TREE.read_bytes())
         tree['/ethernet-switch@1b000000/ethernet-ports/port@5']={}
         with self.assertRaises(ValueError):
-            guarded.check_tree(tree)
+            check_tree(tree)
 
     @patch('board_check.inspect')
     def test_runtime_checks(self, inspect):

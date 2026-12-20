@@ -93,7 +93,7 @@ class TestReplay(unittest.TestCase):
     def test_corrupt_transfer_stops(self):
         cmd=Mock(side_effect=[b'tmpfs /tmp tmpfs rw 0 0',b'/tmp/ufsim.Abc345',b'',b'bad'])
         with patch.object(replay,'DIGEST',hashlib.sha256(b'test').hexdigest()):
-            with self.assertRaisesRegex(ValueError,'Transferência'):
+            with self.assertRaisesRegex(ValueError,'Transfer'):
                 replay.stage(cmd,b'test')
         self.assertEqual(cmd.call_count,4)
 

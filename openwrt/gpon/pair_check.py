@@ -16,9 +16,9 @@ def probe(cmd):
     def no_interfaces():
         response=cmd('for f in /sys/class/net/*/phy80211; do if test -e "$f"; then echo ACTIVE; fi; done; echo COMPLETE')
         return b'COMPLETE' in response.splitlines() and b'ACTIVE' not in response.splitlines()
-    check(no_interfaces(),'Já existem interfaces Wi-Fi')
+    check(no_interfaces(),'Wi-Fi interfaces already exist')
     for name in (STA,AP):
-        check(ok('test ! -e /sys/class/net/'+name),'Nome ocupado')
+        check(ok('test ! -e /sys/class/net/'+name),'Interface name in use')
     created=[]
     def down(name):
         value=cmd('cat /sys/class/net/'+name+'/flags')
@@ -30,30 +30,30 @@ def probe(cmd):
             prefix='iw phy phy0 interface add '+name+' type '+mode
             four=ok(prefix+options)
             check(four or (name==STA and ok('test ! -e /sys/class/net/'+name) and ok(prefix)),
-                  'A versão de iw ou o driver recusou a interface '+name)
+                  'iw or the driver rejected interface '+name)
             created.append(name)
-            check(down(name),'Interface inesperadamente ativa')
+            check(down(name),'Interface unexpectedly up')
             if name==STA:
-                print('Criação com quatro endereços aceita:',four)
+                print('Four-address mode accepted',four)
         for name,mode in ((STA,b'managed'),(AP,b'AP')):
             info=cmd("iw dev "+name+" info | grep -E '^[[:space:]]*type '")
             check(b'type '+mode in [line.strip() for line in info.splitlines()] and down(name),
-                  'Não foi possível confirmar o modo de '+name)
-        print('As duas interfaces coexistiram em phy0 com IFF_UP em zero.')
+                  'Could not verify the mode of '+name)
+        print('Both interfaces coexisted on phy0 with IFF_UP clear.')
     finally:
         failed=[]
         for name in reversed(created):
             if not ok('iw dev '+name+' del'):
                 failed.append(name)
-        check(not failed and no_interfaces(),'Confira as interfaces temporárias da bancada')
-        check(b'1' in cmd('uci -q get wireless.radio0.disabled').splitlines(),'Configuração do rádio alterada')
-        print('Interfaces de teste removidas. Rádio desativado.')
+        check(not failed and no_interfaces(),'Check the temporary test interfaces')
+        check(b'1' in cmd('uci -q get wireless.radio0.disabled').splitlines(),'Radio configuration changed')
+        print('Removed test interfaces. Radio disabled.')
 
 
 if __name__=='__main__':
     try:
         guarded.verify()
-        with guarded.serial.console(model=guarded.MODEL) as run:
+        with guarded.serial.console() as run:
             probe(run)
     except (OSError,ValueError) as error:
         sys.exit(str(error))

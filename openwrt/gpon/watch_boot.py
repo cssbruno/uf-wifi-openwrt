@@ -29,7 +29,7 @@ def countdown(buf):
 
 
 def listen(console, seconds, interrupt):
-    print('Captura aberta. Aguardando sinais da serial.',flush=True)
+    print('Listening for serial output.',flush=True)
     end = time.monotonic()+seconds
     buf = b''
     total = 0
@@ -45,9 +45,9 @@ def listen(console, seconds, interrupt):
                 print(marker.decode().strip(),flush=True)
                 markers.remove(marker)
         if interrupt and countdown(buf):
-            check(os.write(console.fd, b' ') == 1, 'Serial indisponível')
-            check(console.receive(4,boot.PROMPT).endswith(boot.PROMPT), 'Prompt não confirmado')
-            print('U-Boot identificado. Nenhum arquivo enviado.',flush=True)
+            check(os.write(console.fd, b' ') == 1, 'Serial port unavailable')
+            check(console.receive(4,boot.PROMPT).endswith(boot.PROMPT), 'Could not confirm the prompt')
+            print('U-Boot identified. No file sent.',flush=True)
             return 0
         if buf.endswith(boot.PROMPT) or b'login:' in buf or b'Please press Enter' in buf:
             return 0
@@ -55,7 +55,7 @@ def listen(console, seconds, interrupt):
             return 1
         if total >= 1024*1024:
             break
-    print('Fim da captura. Bytes recebidos',total,flush=True)
+    print('Capture complete. Bytes received',total,flush=True)
     return 2
 
 

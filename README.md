@@ -1,40 +1,51 @@
-# OpenWrt em RAM no Ubiquiti UF-WIFI
+# OpenWrt in RAM for the Ubiquiti UF-WIFI
 
-Projeto experimental para o **UFiber WiFi rev. 1.0, Realtek RTL9607C rev. A**. O Linux 6.18.68 iniciou pela serial em um aparelho real com 256 MiB de RAM, 32 MiB de flash NOR e rádio MediaTek MT7603. O projeto reúne os fontes, as alterações no kernel, os testes e as medições da bancada.
+This experimental port runs on the **UFiber WiFi rev. 1.0 with a Realtek RTL9607C rev. A**. One RAM image combines Linux 6.18.68, OpenWrt 25.12.6 userspace, a four-port Ethernet bridge, MediaTek MT7603 Wi-Fi and a read-only GPON monitor.
 
-> **Use somente em RAM, com a fibra desconectada do UF-WIFI.** O monitor GPON é de leitura. O registro em OLT e o tráfego óptico continuam pendentes. Não use os artefatos em sysupgrade, recuperação TFTP ou atualização web.
+> **Bench use only. Keep the fiber disconnected from the UF-WIFI.** The image does not register an ONU or carry GPON traffic. Do not write it to flash or use it with sysupgrade, web updates or TFTP recovery.
 
-[Compilação](openwrt/README.md) · [Driver em C](openwrt/gpon/rtl9607c_gpon.c) · [Relatório de bancada](openwrt/gpon/RESULTADO.md) · [Inventário de recursos](openwrt/gpon/RECURSOS.md)
+[Build and run](openwrt/README.md) · [Bench results](openwrt/BENCH.md) · [GPON driver](openwrt/gpon/README.md) · [Device tree](openwrt/uf-wifi.dts)
 
-## O que funciona hoje
+## Current status
 
-| Área | Resultado no aparelho | Falta testar ou implementar |
+The unified English build passed offline tests and a byte-for-byte rebuild. Its device tree matches the one tested on the board. **The new image still needs a hardware boot test.** The observations below come from earlier sessions on the same unit.
+
+| Component | Observed on hardware | Still unverified |
 | --- | --- | --- |
-| [Linux nativo v3](openwrt/gpon/v3/README.md) | Boot por YMODEM, console serial, quatro LANs na bridge e diagnóstico local por ubus | Persistência e recuperação de flash ficam fora do escopo das imagens |
-| Ethernet | A interface lógica `lan3` negociou 1 Gb/s full duplex e respondeu a 3 de 3 pings IPv6 locais na v3 | Mapear cada conector físico, medir vazão e testar acesso à internet |
-| [Wi-Fi de 2,4 GHz](openwrt/ap/README.md) | Na imagem AP compacta, o hostapd ativou a rede WPA2 e o computador detectou o SSID | Associação de cliente, DHCP e tráfego pela bridge |
-| Repetidor | O rádio aceitou criar interfaces de cliente e AP no mesmo canal, ambas inativas | Teste de tráfego com o cliente associado. O suporte a quatro endereços do outro lado também precisa ser verificado |
-| [Monitor GPON](openwrt/gpon/README.md) | Nove amostras da v3 confirmaram a versão `0x11110320`, com `RST_DONE=0` e `SOFT_RST=0` | Inicialização do MAC, SerDes, OMCI e transporte GEM |
-| [Modo híbrido](openwrt/hybrid/README.md) | Programas do OpenWrt em RAM sobre o Linux 3.18.24 de fábrica. UCI e ubus responderam. A ONU ficou em O1 sem fibra | Não houve registro nem teste em rede de operadora |
+| Boot | U-Boot accepted a RAM transfer over YMODEM. Linux detected 256 MiB of RAM. | Booting the unified build |
+| Ethernet | Logical port `lan3` negotiated 1 Gb/s full duplex. The bridge answered three local IPv6 pings. | Socket numbering, throughput and internet access |
+| 2.4 GHz Wi-Fi | The PC detected a WPA2 access point. In a separate test, the driver accepted simultaneous AP and station interfaces while both were down. | Client association, DHCP and traffic through a repeater |
+| GPON | Nine readings returned MAC version `0x11110320` with `RST_DONE=0` and `SOFT_RST=0`. The local ubus service agreed with the driver. | MAC initialization, optical activation, OMCI and GEM forwarding |
 
-## Testar sem equipamento
+## Try it without a board
 
-Em um PC Linux com Bash, Python 3.10+, GCC e `hexdump`, execute na raiz do projeto. Os testes usam dados sintéticos, arquivos temporários e pseudoterminais. Não precisam de internet, credenciais ou acesso ao UF-WIFI. O teste do receptor requer `/dev/shm` gravável.
+On Linux, run the source tests from the repository root with Bash, Python 3.10+, GCC and `hexdump`. These tests use synthetic data and pseudoterminals. They require no downloads, credentials or hardware.
 
 ```sh
 bash scripts/test.sh
 ```
 
-Para testar também as imagens de firmware, as árvores de dispositivos e o pacote híbrido, siga o [guia de compilação](openwrt/README.md). Os binários são gerados localmente. O repositório inclui os hashes das compilações de referência.
+To build the image, check the [host dependencies and radio database](openwrt/README.md) first. Run these commands from the repository root.
 
-## Limites da bancada
+```sh
+bash openwrt/build.sh --download
+bash scripts/test.sh --full
+```
 
-- A v3 mantém o rádio desativado. O [teste de inicialização](openwrt/gpon/INICIALIZACAO.md) usa uma simulação isolada e não aciona o transmissor.
-- A reserva de GPIOs no Linux não comprova o estado elétrico do circuito óptico. Mantenha a fibra em serviço no equipamento da operadora.
-- A configuração da placa é específica da revisão testada. Não há suporte oficial da Ubiquiti ou do OpenWrt para este projeto.
+The build produces `openwrt/UF-WIFI-RAM.uImage` and its device tree. The repository contains [reference hashes](openwrt/SHA256SUMS). Generated binaries stay local.
 
-## Contribuições
+## Project layout
 
-São úteis relatos com a revisão da placa, a variante da imagem, o resultado esperado e o resultado observado. Não publique logs brutos, MACs, números de série, senhas, arquivos de calibração, imagens de flash ou dados da operadora. As pastas `private/` e `work/` ficam fora do Git.
+| Path | Purpose |
+| --- | --- |
+| [build.sh](openwrt/build.sh) | Prepare pinned upstream sources and build the single RAM target |
+| [ramfs.py](openwrt/ramfs.py) | Assemble the temporary filesystem and network configuration |
+| [uf-ap](openwrt/wifi/uf-ap) | Radio checks and access point controls |
+| [rtl9607c_gpon.c](openwrt/gpon/rtl9607c_gpon.c) | Add read-only GPON and switch diagnostics to the Linux DSA driver |
+| [guarded.py](openwrt/gpon/guarded.py) | Verify the image, boot it in RAM or query an existing session |
 
-Os arquivos com identificadores SPDX mantêm as licenças indicadas neles. O monitor do kernel usa GPL-2.0-only. Consulte também os [avisos do firmware do rádio](openwrt/ap/LICENSE.mt7603).
+## Contributing
+
+Include the board revision, image hash, expected behavior and observed result. Keep raw logs, private keys, passwords, MAC addresses, serial numbers, calibration data and flash dumps out of issues and commits. The directories `private/` and `work/` are ignored by Git.
+
+This is an independent project. Files with SPDX identifiers retain their stated licenses. The kernel monitor uses GPL-2.0-only. See the [MediaTek firmware notice](openwrt/wifi/LICENSE.mt7603) for the radio firmware used during the build.

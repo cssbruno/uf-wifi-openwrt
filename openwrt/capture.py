@@ -69,7 +69,7 @@ MARKERS = {
     b"login:": "login prompt",
     b"SysRq": "unexpected SysRq output",
     b"input overrun": "input overrun",
-    b"UF-WIFI / RTL9607C diagnostic": "diagnostic shell",
+    b"UF-WIFI | OpenWrt in RAM": "diagnostic shell",
 }
 
 

@@ -2,7 +2,6 @@
 """V3 lab firmware. Fixed GPON reads, GPIO reservations and no raw regmap dumps."""
 import argparse
 from datetime import datetime
-import struct
 import subprocess
 import sys
 import time
@@ -10,34 +9,11 @@ import time
 import board_check
 import link_check
 import monitor
-from monitor import HERE, WORK, image, read_tree
+from monitor import FILE, TREE, verify
 import serial_test as serial
 from verify import check
 
-OUT = HERE/'v3'
-BUILD = WORK/'v3'
-NAME = b'UF-WIFI GPON MONITOR V3 RAM'
-MODEL = b'Ubiquiti UFiber WiFi (UF-WIFI) GPON monitor v3 RAM'
-FILE = OUT/'UF-WIFI-GPON-v3-RAM.uImage'
-TREE = OUT/'UF-WIFI-GPON-v3.dtb'
 MASK = b'UF-WIFI GPIO mask confirmed 0x0000031f'
-GPIO = '/soc/gpio-controller@3300'
-
-
-def check_tree(dt):
-    expected = read_tree(monitor.TREE.read_bytes())
-    expected['/']['model'] = MODEL+b'\0'
-    expected[GPIO]['gpio-reserved-ranges'] = struct.pack('>4I',0,5,8,2)
-    expected[GPIO]['ubnt,uf-wifi-check-gpio-mask'] = b''
-    check(dt == expected, 'Expected only v3 GPIO reservations and board identity')
-
-
-def verify():
-    data, tree = FILE.read_bytes(), TREE.read_bytes()
-    lines = f'{image.sha(data)}  {FILE.name}\n{image.sha(tree)}  {TREE.name}\n'
-    check((OUT/'SHA256SUMS').read_text()==lines,'v3 digest mismatch')
-    check_tree(read_tree(tree))
-    return monitor.validate(data, tree, name=NAME, board=MODEL)
 
 
 def runtime(cmd):
@@ -53,7 +29,7 @@ def runtime(cmd):
         check(response.splitlines()[-1:] == [b'END_CHECK'] and b'PRESENT' not in response.splitlines(),
               'Unexpected device or interface '+path)
     check(b'1' in cmd('uci -q get wireless.radio0.disabled').splitlines(),'Check Wi-Fi status')
-    print('v3. Máscara GPIO 0x31f confirmada. Acessos diretos testados ausentes. Rádio desativado.')
+    print('v3 confirmed GPIO mask 0x31f. No direct access interfaces found. Radio disabled.')
 
 
 def diagnose(cmd, ubus, ethernet, save):
@@ -72,14 +48,16 @@ def diagnose(cmd, ubus, ethernet, save):
     if ubus:
         serial.check_service(cmd, samples[-1])
     if save:
-        print('Arquivo privado', serial.save_report(samples,elapsed,bool(ubus),start,file=FILE,version='v3'))
+        print('Private file', serial.save_report(samples,elapsed,bool(ubus),start,file=FILE,version='v3'))
     code, result = serial.diagnosis(samples)
     if len({s['link_mask'] for s in samples}) == 1:
         copper = [f'lan{i+1}' for i in range(4) if samples[-1]['link_mask'] & (1<<i)]
-        print('LANs com sinal nas três amostras', ', '.join(copper) or 'nenhuma')
+        print('LAN ports with a link in all three samples', ', '.join(copper) or 'none')
     else:
-        print('A máscara de enlace mudou durante o teste.')
+        print('The link mask changed during the test.')
     print(result)
+    if code == 2:
+        print("Optical status unavailable. Keep fiber disconnected from the UF-WIFI.")
     if ethernet:
         link_check.test_link(cmd)
     return code
@@ -87,25 +65,23 @@ def diagnose(cmd, ubus, ethernet, save):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('action',choices=('build','recheck','verify','boot-ram','status'))
-    p.add_argument('--ubus',choices=('load','check'))
-    p.add_argument('--ethernet',action='store_true')
-    p.add_argument('--save',action='store_true')
+    p.add_argument('action', choices=('verify','boot-ram','status'),
+                   help='Check local files, boot from an idle U-Boot prompt, or query a running image')
+    p.add_argument('--ubus', choices=('load','check'),
+                   help='Start the RAM-only status service, or compare it with driver readings')
+    p.add_argument('--ethernet', action='store_true',
+                   help='Check a direct link on UF_NIC and send three local IPv6 pings')
+    p.add_argument('--save', action='store_true',
+                   help='Save the parsed samples in private/reports/')
     opts=p.parse_args()
     if opts.action != 'status' and (opts.ubus or opts.ethernet or opts.save):
         p.error('Use the additional options only with status')
-    if opts.action in ('build','recheck'):
-        out = OUT if opts.action=='build' else BUILD/'recheck'
-        image.build(linux=image.WORK/'linux-guarded',source_dtb=BUILD/'guarded.dtb',
-                    image_path=out/FILE.name,tree_path=out/TREE.name,name=NAME)
-        for f in (FILE,TREE,OUT/'SHA256SUMS'):
-            check((out/f.name).read_bytes()==f.read_bytes(),'Build differs: '+f.name)
     data = verify()
-    print('v3 verificada para a RAM. Monitor passivo.',flush=True)
+    print('Verified the v3 RAM image with the passive monitor.',flush=True)
     if opts.action=='boot-ram':
-        monitor.load(data,file=FILE)
+        monitor.load(data)
     if opts.action=='status':
-        with serial.console(model=MODEL) as cmd:
+        with serial.console() as cmd:
             return diagnose(cmd, opts.ubus, opts.ethernet, opts.save)
     return 0
 
@@ -114,4 +90,4 @@ if __name__=='__main__':
     try:
         sys.exit(main())
     except (OSError, ValueError, subprocess.SubprocessError) as error:
-        sys.exit(str(error) if isinstance(error,ValueError) else 'Falha na operação local. Verifique a serial e os arquivos da bancada.')
+        sys.exit(str(error) if isinstance(error,ValueError) else 'Local operation failed. Check the serial connection and the bench files.')

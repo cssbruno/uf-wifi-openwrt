@@ -8,45 +8,45 @@ fail() {
 }
 check_radio() {
     phy=/sys/class/ieee80211/phy0
-    [ -d "$phy" ] || fail 'phy0 ausente. Confira PCIe e mt7603e pelo dmesg.'
+    [ -d "$phy" ] || fail 'Missing phy0. Check the PCIe and mt7603e messages in dmesg.'
     [ "$(cat "$phy/device/vendor")" = 0x14c3 ] && [ "$(cat "$phy/device/device")" = 0x7603 ] ||
-        fail 'O radio encontrado difere do MT7603 esperado.'
+        fail 'Expected an MT7603 radio.'
     base=/sys/kernel/debug/ieee80211/phy0/mt76
-    [ -r "$base/otp" ] && [ -r "$base/eeprom" ] || fail 'Dados da eFuse indisponiveis.'
+    [ -r "$base/otp" ] && [ -r "$base/eeprom" ] || fail 'eFuse data unavailable.'
     # Use the actual chip ID, MAC and both 2 GHz power fields from mt7603/eeprom.h.
     dump=$(hexdump -v -e '1/1 "%02x"' "$base/eeprom")
-    [ "${#dump}" = 2048 ] || fail 'Tamanho de EEPROM inesperado.'
-    case "$dump" in 0376*) ;; *) fail 'Identificador de calibracao invalido.' ;; esac
-    [ "$dump" = "$(hexdump -v -e '1/1 "%02x"' "$base/otp")" ] || fail 'A EEPROM difere da eFuse.'
+    [ "${#dump}" = 2048 ] || fail 'Unexpected EEPROM size.'
+    case "$dump" in 0376*) ;; *) fail 'Invalid calibration ID.' ;; esac
+    [ "$dump" = "$(hexdump -v -e '1/1 "%02x"' "$base/otp")" ] || fail 'EEPROM and eFuse data differ.'
     mac=$(echo "$dump" | cut -c9-20)
     actual=$(tr -d ':' < "$phy/macaddress")
-    [ "${#actual}" = 12 ] || fail 'Comprimento do MAC invalido.'
-    case "$actual" in *[!0-9a-f]*|000000000000|?[13579bdf]*) fail 'MAC do radio invalido.' ;; esac
+    [ "${#actual}" = 12 ] || fail 'Invalid MAC address length.'
+    case "$actual" in *[!0-9a-f]*|000000000000|?[13579bdf]*) fail 'Invalid radio MAC address.' ;; esac
     case "$mac" in
-        000000000000|ffffffffffff) fail 'MAC ausente na eFuse.' ;;
+        000000000000|ffffffffffff) fail 'Missing eFuse MAC address.' ;;
         ?[13579bdf]*)
             # This board's eFuse address has the group bit set. mt76 uses
             # a new locally administered unicast address at each boot.
             case "$actual" in
-                ?[26ae]*) echo 'MAC unicast local do mt76 em uso nesta sessao.' ;;
-                *) fail 'MAC local do mt76 ausente.' ;;
+                ?[26ae]*) echo 'mt76 is using a locally administered unicast MAC address for this session.' ;;
+                *) fail 'Missing local mt76 MAC address.' ;;
             esac ;;
-        *) [ "$mac" = "$actual" ] || fail 'O MAC da EEPROM diverge do radio.' ;;
+        *) [ "$mac" = "$actual" ] || fail 'EEPROM and radio MAC addresses differ.' ;;
     esac
     # MT_EE_TEMP_SENSOR_CAL, both target powers, CP_FT_VERSION,
     # XTAL_FREQ_OFFSET and XTAL_WF_RFCAL, from mt7603/eeprom.h.
     for range in 171-172 177-178 189-190 481-482 489-490 495-496; do
         case "$(echo "$dump" | cut -c"$range")" in
-            00|ff) fail 'Calibracao da eFuse incompleta.' ;;
+            00|ff) fail 'Incomplete eFuse calibration.' ;;
         esac
     done
     for range in 173-176 185-188; do
         case "$(echo "$dump" | cut -c"$range")" in
-            0000|ffff) fail 'Dados de potencia de 2,4 GHz incompletos.' ;;
+            0000|ffff) fail 'Incomplete 2.4 GHz power data.' ;;
         esac
     done
-    [ -d /sys/class/net/br-lan/bridge ] || fail 'Bridge br-lan ausente.'
-    echo 'MT7603, dados basicos de calibracao e br-lan encontrados.'
+    [ -d /sys/class/net/br-lan/bridge ] || fail 'Missing br-lan bridge.'
+    echo 'Found MT7603, basic calibration data and br-lan.'
 }
 case "${1:-check}" in
     check) check_radio ;;
@@ -60,12 +60,12 @@ case "${1:-check}" in
         check_radio
         iw reg set BR
         sleep 1
-        iw reg get | grep -q '^country BR:' || fail 'Dominio BR indisponivel.'
-        printf 'Senha WPA2 de 12 a 63 caracteres (letras, numeros, _ ou -): '
+        iw reg get | grep -q '^country BR:' || fail 'BR regulatory domain unavailable.'
+        printf 'WPA2 passphrase (12 to 63 letters, digits, _ or -): '
         IFS= read -rs key
         echo
-        case "$key" in *[!a-zA-Z0-9_-]*) fail 'Caractere invalido.' ;; esac
-        [ "${#key}" -ge 12 ] && [ "${#key}" -le 63 ] || fail 'Comprimento invalido.'
+        case "$key" in *[!a-zA-Z0-9_-]*) fail 'Invalid character.' ;; esac
+        [ "${#key}" -ge 12 ] && [ "${#key}" -le 63 ] || fail 'Invalid length.'
         uci batch <<UCI
 set wireless.ufiber.key='$key'
 set wireless.radio0.disabled='0'
@@ -83,16 +83,16 @@ UCI
                echo "$status" | grep -q '"ssid": "UFiber-AP"' &&
                grep -qx 'wpa=2' /var/run/hostapd-phy0.conf &&
                grep -qx 'wpa_pairwise=CCMP' /var/run/hostapd-phy0.conf; then
-                echo 'UFiber-AP ativo com WPA2-CCMP na br-lan.'
+                echo 'UFiber-AP is active on br-lan with WPA2-CCMP.'
                 break
             fi
             tries=$((tries + 1))
         done
-        [ "$tries" -lt 15 ] || fail 'AP nao confirmado. Confira logread e uf-check.'
+        [ "$tries" -lt 15 ] || fail 'Could not verify AP startup. Check logread and uf-check.'
         iw dev
         if ! grep -qsx 1 /sys/class/net/lan*/carrier; then
-            echo 'Sem sinal nas portas LAN. O Wi-Fi depende do roteador para DHCP e internet.'
+            echo 'No LAN link. Wi-Fi clients need an upstream router for DHCP and internet access.'
         fi
         ;;
-    *) fail 'Uso: uf-ap check | on | off' ;;
+    *) fail 'Usage: uf-ap check | on | off' ;;
 esac

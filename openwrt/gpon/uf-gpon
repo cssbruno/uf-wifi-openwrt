@@ -3,5 +3,5 @@ set -eu
 case "${1:-help}" in
     ports) cat /sys/kernel/debug/uf_ports ;;
     status) cat /sys/kernel/debug/uf_gtc ;;
-    *) echo 'uf-gpon v2: ports | status   (leitura local, sem ativacao GPON)'; exit 2 ;;
+    *) echo 'uf-gpon: ports | status   (local read only, no GPON activation)'; exit 2 ;;
 esac

@@ -10,6 +10,7 @@ from contextlib import nullcontext, redirect_stdout
 import io
 
 import monitor
+import guarded
 import link_check
 import serial_test as serial
 import watch_boot as watch
@@ -36,18 +37,19 @@ class TestImage(unittest.TestCase):
         blob = bytearray(monitor.FILE.read_bytes())
         blob[128] ^= 1
         with self.assertRaisesRegex(ValueError,'payload CRC'):
-            monitor.validate(blob,monitor.TREE.read_bytes())
+            monitor.image.check_image(blob,monitor.TREE.read_bytes())
 
-    def test_ap_cannot_be_confused_with_monitor(self):
-        ap=HERE.parent/'ap/compact'
+    def test_foreign_image(self):
+        data = bytearray(monitor.FILE.read_bytes())
+        data[32] ^= 1
         with self.assertRaisesRegex(ValueError,'image identity'):
-            monitor.validate((ap/'UF-WIFI-AP-compact.uImage').read_bytes(),(ap/'UF-WIFI-AP.dtb').read_bytes())
+            monitor.image.check_image(data, monitor.TREE.read_bytes())
 
     def test_no_write_methods(self):
         adapter=(HERE/'rtl9607c_gpon.c').read_text()
         self.assertIn('regmap_read(ctx, reg, v)',adapter)
         self.assertNotRegex(adapter,r'regmap_(?!read\()|\b(write[lwbq]|iowrite|ioremap|regmap_update_bits)\b')
-        self.assertNotIn('SWITCH_PORT(5',(HERE/'uf-wifi-gpon.dts').read_text())
+        self.assertNotIn('SWITCH_PORT(5',(HERE.parent/'uf-wifi.dts').read_text())
 
     def test_cli(self):
         subprocess.run(['sh','-n',HERE/'uf-gpon'],check=True)
@@ -91,7 +93,7 @@ class TestReadout(unittest.TestCase):
         unknown=serial.decode(PORTS,prefix.replace(b'11110320',b'ffffffff'))
         self.assertEqual(serial.diagnosis([ready,ready])[0],0)
         self.assertEqual(serial.diagnosis([pending,ready])[0],2)
-        self.assertIn('mudaram',serial.diagnosis([pending,ready])[1])
+        self.assertIn('changed',serial.diagnosis([pending,ready])[1])
         self.assertIn('SOFT_RST=1',serial.diagnosis([held])[1])
         self.assertIn('RST_DONE=0',serial.diagnosis([pending,pending])[1])
         self.assertEqual(serial.diagnosis([unknown,ready])[0],2)
@@ -139,9 +141,9 @@ class TestReadout(unittest.TestCase):
             write.assert_called_once_with(c.fd,b' ')
 
     def test_serial_entrypoint(self):
-        p = subprocess.run(['python3','-B',HERE/'serial_test.py','--help'],
+        p = subprocess.run(['python3','-B',HERE/'guarded.py','--help'],
                            capture_output=True,check=True)
-        self.assertIn(b'--check-ubus',p.stdout)
+        self.assertIn(b'--ubus',p.stdout)
 
     def test_fields(self):
         sample=serial.decode(PORTS,READY+BODY)
@@ -157,15 +159,16 @@ class TestReadout(unittest.TestCase):
         self.assertFalse(data['valid'])
         self.assertNotIn('state_code',data)
 
-    def test_v2_unready_result_is_partial(self):
-        cmd=Mock(side_effect=[b'UF-WIFI GPON monitor ready',PORTS,
-                             b'version=0x11110320 ready=0 valid=0\nrst_done=0 soft_rst=0\n'])
-        with patch('serial_test.verify'), patch('serial_test.console',return_value=nullcontext(cmd)), \
-             patch('sys.argv',['serial_test.py']), redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(serial.main(),2)
-        self.assertIn('Estado óptico indisponível',out.getvalue())
-        self.assertIn('RST_DONE=0',out.getvalue())
-        self.assertNotIn('state_code',out.getvalue())
+    def test_unready_result_is_partial(self):
+        raw = b'version=0x11110320 ready=0 valid=0\nrst_done=0 soft_rst=0\n'
+        cmd = Mock(side_effect=[PORTS, raw]*3)
+        with patch('guarded.verify'), patch('guarded.runtime'), patch('guarded.time.sleep'), \
+             patch('serial_test.console', return_value=nullcontext(cmd)), \
+             patch('sys.argv', ['guarded.py','status']), redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(guarded.main(), 2)
+        self.assertIn('Optical status unavailable', out.getvalue())
+        self.assertIn('RST_DONE=0', out.getvalue())
+        self.assertNotIn('state_code', out.getvalue())
 
     def test_reset_bits(self):
         prefix=b'version=0x11110320 ready=0 valid=0\n'
@@ -182,7 +185,7 @@ class TestReadout(unittest.TestCase):
         c=monitor.boot.Console(None,None)
         c.receive=Mock(return_value=b'Linux version 6.18.68\nPlease press Enter')
         with patch('boot.os.write'), self.assertRaises(SystemExit):
-            c.boot(monitor=True)
+            c.boot()
 
     def test_malformed(self):
         for sample in (READY,READY+BODY+BODY,READY+BODY.replace(b'code=1',b'code=16'),

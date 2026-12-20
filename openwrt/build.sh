@@ -26,20 +26,26 @@ fetch() {
         mv "$1.part" "$1"
     fi
 }
+[[ $# -le 1 ]] || exit 2
 case ${1:-} in
     --download)
+        fetch mt76.tar.zst "https://sources.openwrt.org/mt76-2026.12.17~8ff5a5a1.tar.zst"
         fetch openwrt-source.tar.gz "https://codeload.github.com/openwrt/openwrt/tar.gz/$rev"
         fetch "$kernel.tar.xz" "https://cdn.kernel.org/pub/linux/kernel/v6.x/$kernel.tar.xz"
         fetch toolchain.tar.zst "$base/realtek/rtl838x/$sdk.tar.zst"
         fetch userspace.tar.gz "$base/malta/be/openwrt-25.12.6-malta-be-default-rootfs.tar.gz"
         ;;
-    '') ;;
-    *) echo 'Usage: bash openwrt/build.sh [--download]' >&2; exit 2 ;;
+    ''|--recheck) ;;
+    *) echo 'Usage: bash openwrt/build.sh [--download|--recheck]' >&2; exit 2 ;;
 esac
 sha256sum --check "$here/sources.sha256"
 if [[ ! -d $SRC ]]; then tar -xf openwrt-source.tar.gz; fi
 if [[ ! -d $sdk ]]; then tar -xf toolchain.tar.zst; fi
-if [[ ! -d $kernel ]]; then
+# Reapply the pinned patches from pristine sources when the patch set changes.
+stamp=$(cat "$here/sources.sha256" "$here/gpon/dsa.patch" "$here/gpon/linux.patch" | sha256sum | cut -c1-16)
+tree="$ROOT/uf-wifi-$stamp"
+dsa=drivers/net/dsa/rtl960x
+if [[ ! -d $tree ]]; then
     stage=$(mktemp -d "$ROOT/kernel.XXXXXXXX")
     tar -xf "$kernel.tar.xz" -C "$stage"
     for layer in generic/files realtek/files realtek/files-6.18; do
@@ -49,22 +55,49 @@ if [[ ! -d $kernel ]]; then
     for layer in generic/backport-6.18 generic/pending-6.18 generic/hack-6.18 realtek/patches-6.18; do
         "$SRC/scripts/patch-kernel.sh" "$stage/$kernel" "$SRC/target/linux/$layer"
     done > patch.log
-    mv "$stage/$kernel" "$kernel"
+    patch -d "$stage/$kernel/$dsa" --batch --fuzz=0 -p1 < "$here/gpon/dsa.patch"
+    patch -d "$stage/$kernel" --batch --fuzz=0 -p1 < "$here/gpon/linux.patch"
+    mv "$stage/$kernel" "$tree"
     rmdir "$stage"
 fi
-
-cc -O2 -o gen_init_cpio "$kernel/usr/gen_init_cpio.c"
-python3 "$here/ramfs.py"
+mkdir -p radio candidate
+tar xf mt76.tar.zst -C radio --strip-components=2 mt76-2026.12.17~8ff5a5a1/firmware/mt7603_e{1,2}.bin
+for f in regulatory.db regulatory.db.p7s; do
+    if [[ ! -f radio/$f ]]; then cp "/lib/firmware/$f" radio/; fi
+done
+sha256sum -c "$here/wifi/radio.sha256"
+"${CROSS_COMPILE}gcc" -Os -Wall -Wextra -s -o phy-status "$here/wifi/phy-status.c"
+cc -O2 -o gen_init_cpio "$tree/usr/gen_init_cpio.c"
+python3 -B "$here/ramfs.py"
 ./gen_init_cpio -t 1797619815 initramfs.list | xz --check=crc32 --lzma2=dict=1MiB -c > ram.cpio.xz
-cp "$here/kernel.config" "$kernel/.config"
-make -C "$kernel" olddefconfig
-nice -n 12 make -C "$kernel" -j"${JOBS:-3}" vmlinux
-cpp -nostdinc -undef -x assembler-with-cpp -D__DTS__ \
-    -I "$SRC/target/linux/realtek/dts" -I "$kernel/include" \
-    "$here/rtl9607_ubnt_uf-wifi.dts" > uf.dts
-mkdir -p candidate
-"$kernel/scripts/dtc/dtc" -I dts -O dtb -o candidate/UF-WIFI.dtb uf.dts
-export UF_OUTPUT="$ROOT/candidate"
-python3 "$here/pack.py"
-python3 "$here/verify.py" "$UF_OUTPUT"
-cp candidate/{UF-WIFI-RAM-ONLY.uImage,UF-WIFI.dtb,SHA256SUMS} "$here/"
+
+cd "$tree"
+# MIPS vDSO debug paths feed the linker build ID, even in the stripped image.
+export KCFLAGS="-ffile-prefix-map=$tree=."
+export KAFLAGS="$KCFLAGS"
+cp "$here"/gpon/rtl9607c_gpon.{c,h} "$dsa/"
+cp "$here/kernel.config" .config
+make olddefconfig
+cmp .config "$here/kernel.config"
+nice -n 12 make -j"${JOBS:-6}" vmlinuz.bin
+grep -w uf_gtc_show System.map
+"${CROSS_COMPILE}nm" -u "$dsa/rtl9607c_gpon.o" | tee "$ROOT/imports.txt"
+grep -w regmap_read "$ROOT/imports.txt"
+if grep -Eq 'regmap_(write|update|set|clear)|iowrite|writel' "$ROOT/imports.txt"; then exit 1; fi
+"${CROSS_COMPILE}nm" -u drivers/gpio/gpio-realtek-otto.o | grep -w gpiochip_line_is_valid
+# The generic debugfs registration must return immediately on this MIPS build.
+"${CROSS_COMPILE}objcopy" -O binary --only-section=.text.regmap_debugfs_init \
+    drivers/base/regmap/regmap-debugfs.o "$ROOT/regmap-init.bin"
+test "$(od -An -tx1 -v "$ROOT/regmap-init.bin" | tr -d ' \n')" = 03e0000800000000
+cpp -nostdinc -undef -x assembler-with-cpp -D__DTS__ -I "$SRC/target/linux/realtek/dts" \
+    -I include "$here/uf-wifi.dts" > "$ROOT/uf.dts"
+scripts/dtc/dtc -I dts -O dtb -o "$ROOT/uf.dtb" "$ROOT/uf.dts"
+python3 -B "$here/image.py" "$tree" "$ROOT/uf.dtb" "$ROOT/candidate"
+for file in UF-WIFI-RAM.uImage UF-WIFI.dtb SHA256SUMS; do
+    if [[ ${1:-} == --recheck ]]; then
+        cmp "$ROOT/candidate/$file" "$here/$file"
+    else
+        cp "$ROOT/candidate/$file" "$here/$file"
+    fi
+done
+python3 -B "$here/gpon/guarded.py" verify

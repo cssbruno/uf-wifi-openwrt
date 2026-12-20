@@ -1,4 +1,4 @@
 * text=auto eol=lf
 # Preserve context lines in kernel patches and the original vendor notice.
 *.patch -whitespace
-openwrt/ap/LICENSE.mt7603 -whitespace
+openwrt/wifi/LICENSE.mt7603 -whitespace

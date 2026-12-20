@@ -4,7 +4,6 @@ import hashlib
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -14,35 +13,22 @@ import boot
 import image
 import activate
 
-HERE = Path(__file__).resolve().parent
-AP = HERE / 'UF-WIFI-AP-RAM.uImage'
+HERE = image.WIFI
 
 
-class APImages(unittest.TestCase):
-    def test_images(self):
-        for variant in ([], ['--compact']):
-            with self.subTest(variant=variant):
-                subprocess.run([sys.executable, '-B', HERE / 'image.py', 'verify', *variant],
-                               check=True)
-
-    def test_corrupt_image(self):
-        blob = bytearray(AP.read_bytes())
-        blob[-1] ^= 1
-        with self.assertRaisesRegex(ValueError, 'payload CRC'):
-            image.check_image(blob, (HERE / 'UF-WIFI-AP.dtb').read_bytes())
-
+class BoardImage(unittest.TestCase):
     def test_wrong_pcie_reset(self):
-        tree = (HERE / 'UF-WIFI-AP.dtb').read_bytes()
+        tree = image.TREE.read_bytes()
         from verify import read_tree
         gpio = read_tree(tree)['/pcie@18b20000']['reset-gpios']
         broken = tree.replace(gpio, gpio[:-1] + b'\x00')
         with self.assertRaisesRegex(ValueError, 'GPIO 40'):
-            image.verify_tree(broken, ap=True)
+            image.verify_tree(broken)
 
     def test_serial_checksum_gate(self):
-        data = AP.read_bytes()
+        data = image.IMAGE.read_bytes()
         c = boot.Console(None, None)
-        valid = b'UF-WIFI AP RAM ONLY\r\nVerifying Checksum ... OK'
+        valid = image.NAME + b'\r\nVerifying Checksum ... OK'
         crc = ('%08x' % zlib.crc32(data)).encode()
         for header, value in [(valid, crc), (valid, b'ffffffff'),
                               (b'Other board: Checksum ... OK', crc), (b'bad', crc)]:
@@ -59,7 +45,7 @@ class APImages(unittest.TestCase):
         c.receive = Mock(return_value=b'Unknown command\r\n' + boot.PROMPT)
         with patch('boot.os.write') as write, patch('boot.subprocess.run') as run:
             with self.assertRaises(SystemExit):
-                c.send(AP)
+                c.send(image.IMAGE)
             write.assert_called_once_with(None, b'loady 82000000\r')
             run.assert_not_called()
 
@@ -94,14 +80,36 @@ class Activation(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 activate.read_wifi_key(path)
 
+    def checked_console(self):
+        shell = activate.SHELL
+        return [b'', shell, activate.MODEL + b'\n6.18.68\n' + shell,
+                b''.join(hashlib.sha256((HERE / name).read_bytes()).hexdigest().encode()
+                         + b'  ' + dest + b'\n' for name, dest in
+                         [('uf-ap', b'/usr/bin/uf-ap'), ('wireless', b'/etc/config/wireless')])
+                + shell, b'Found MT7603, basic calibration data and br-lan.' + shell]
+
+    def test_prompt_matches_embedded_controller(self):
+        radio = Mock()
+        radio.fd = 42
+        shell = activate.SHELL
+        controller = (HERE / 'uf-ap').read_bytes()
+        self.assertIn(b"printf '" + activate.ASK + b"'", controller)
+        success = b'UFiber-AP is active on br-lan with WPA2-CCMP.'
+        self.assertIn(success, controller)
+        radio.receive.side_effect = self.checked_console() + [
+            activate.ASK, success + b'\ntype AP\nchannel 1 (2412 MHz)\n' + shell,
+            *([b'\r\n0\r\n' + shell] * 4)]
+        with patch('activate.read_wifi_key',return_value=b'fake-1234567890'), \
+             patch('activate.os.write') as send, patch('builtins.print') as output:
+            activate.activate(radio)
+        sent = [c.args[1] for c in send.call_args_list]
+        self.assertEqual(sent.count(b'fake-1234567890\r'), 1)
+        self.assertNotIn('fake-', str(output.call_args_list))
+
     def test_no_key_until_matching_password_prompt(self):
         radio = Mock()
         shell = activate.SHELL
-        verified = [b'', shell, b'Ubiquiti UFiber WiFi (UF-WIFI) AP RAM\n6.18.68\n' + shell,
-                    b''.join(hashlib.sha256((HERE / name).read_bytes()).hexdigest().encode()
-                             + b'  ' + dest + b'\n' for name, dest in
-                             [('uf-ap', b'/usr/bin/uf-ap'), ('wireless', b'/etc/config/wireless')])
-                    + shell, b'MT7603, dados basicos de calibracao e br-lan encontrados.' + shell]
+        verified = self.checked_console()
         for idx in (1, 2, 3, 4, 5):
             radio.receive.side_effect = verified[:idx] + [b'wrong' + shell] + [b'']
             with patch('activate.os.write') as w, patch('activate.read_wifi_key',

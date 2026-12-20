@@ -2,19 +2,17 @@
 import hashlib, os, re, subprocess, tarfile
 from pathlib import Path
 root = Path(os.environ['ROOT']).resolve()
-ap = os.environ.get("UF_VARIANT") == "ap"
-ap_dir = Path(__file__).resolve().parent / "ap"
+wifi = Path(__file__).resolve().parent / "wifi"
 archive = root/'userspace.tar.gz'
 assert hashlib.sha256(archive.read_bytes()).hexdigest() == '75a54f56931936fafe0763f653f014a57ff49cefb47b5be1258e0cf9fae88ff9'
-temp=root/('ap-payloads' if ap else 'payloads')
+temp=root/'payloads'
 temp.mkdir(exist_ok=True)
 files={}
 def include(name):
-    if ap and os.environ.get('UF_COMPACT') == '1':
-        if name.startswith(('usr/lib/libblkid.so', 'usr/lib/libuuid.so', 'usr/lib/libz.so',
-                            'lib/libfstools.so', 'usr/lib/ucode/html.so')):
-            return False
-    if ap and (name.startswith(('usr/share/hostap/', 'usr/share/ucode/wifi/', 'lib/wifi/',
+    if name.startswith(('usr/lib/libblkid.so', 'usr/lib/libuuid.so', 'usr/lib/libz.so',
+                        'lib/libfstools.so', 'usr/lib/ucode/html.so')):
+        return False
+    if (name.startswith(('usr/share/hostap/', 'usr/share/ucode/wifi/', 'lib/wifi/',
                                 'usr/share/schema/wireless.wifi-',
                                 'usr/lib/libmbed', 'usr/lib/libiwinfo')) or
                name in ('etc/init.d/wpad', 'etc/rc.d/S19wpad', 'etc/rc.d/K21wpad',
@@ -49,8 +47,7 @@ with tarfile.open(archive) as tar:
             files[name]=('file',tar.extractfile(m).read(),m.mode)
 def add(name,body,mode=0o644):
     files[name]=('file',body.encode(),mode)
-# The distribution assumes a writable overlay and an installed Wi-Fi tool.
-# Neither is part of this first test. Keep its normal procd startup otherwise.
+# Keep the provided wireless profile and skip writable overlay setup.
 for path, lines in {
     'etc/init.d/boot': ('[ -f /proc/mounts ] || /sbin/mount_root', '[ -f /etc/board.json ] && /sbin/wifi config'),
     'etc/init.d/done': ('mount_root done',),
@@ -80,8 +77,6 @@ add('etc/config/system',"""config system
  option hostname 'uf-wifi-ram'
  option timezone 'UTC'
 """)
-add('etc/board.json','{"model":{"id":"ubnt,uf-wifi","name":"Ubiquiti UFiber WiFi RAM test"}}\n')
-add('etc/banner','\nUF-WIFI / RTL9607C diagnostic RAM boot\nOpenWrt 25.12.6 userspace + OpenWrt Linux 6.18.68\nNo flash, Wi-Fi, PON or remote management. Run uf-check on the console.\n\n')
 add('usr/bin/uf-check',"""#!/bin/sh
 uname -a
 cat /tmp/sysinfo/model
@@ -96,18 +91,15 @@ done
 [ ! -e /proc/mtd ] && echo 'No MTD subsystem'
 ubus call system board
 """,0o755)
-if ap:
-    for name in ('mt7603_e1.bin', 'mt7603_e2.bin', 'regulatory.db', 'regulatory.db.p7s'):
-        files['lib/firmware/'+name] = ('file', (root/'radio'/name).read_bytes(), 0o644)
-    add('etc/config/wireless', (ap_dir/'wireless').read_text(), 0o600)
-    add('usr/bin/uf-ap', (ap_dir/'uf-ap').read_text(), 0o755)
-    files['usr/bin/phy-status'] = ('file', (root/'phy-status').read_bytes(), 0o755)
-    add('etc/banner', '\nUFiber-AP | OpenWrt 25.12.6 + Linux 6.18.68 | RAM\nuf-check / uf-ap check / uf-ap on / uf-ap off\n\n')
-    add('etc/board.json','{"model":{"id":"ubnt,uf-wifi","name":"Ubiquiti UFiber WiFi AP (RAM)"}}\n')
-    add('usr/bin/uf-check', files['usr/bin/uf-check'][1].decode()+'\nuf-ap check\n', 0o755)
-    if os.environ.get('UF_GPON_MONITOR') == '1':
-        add('usr/bin/uf-gpon', (ap_dir.parent/'gpon/uf-gpon').read_text(), 0o755)
-        add('etc/banner', '\nUF-WIFI | GPON monitor | RAM | no optical activation\nuf-gpon ports / uf-gpon status\n\n')
+for name in ('mt7603_e1.bin', 'mt7603_e2.bin', 'regulatory.db', 'regulatory.db.p7s'):
+    files['lib/firmware/'+name] = ('file', (root/'radio'/name).read_bytes(), 0o644)
+add('etc/config/wireless', (wifi/'wireless').read_text(), 0o600)
+add('usr/bin/uf-ap', (wifi/'uf-ap').read_text(), 0o755)
+files['usr/bin/phy-status'] = ('file', (root/'phy-status').read_bytes(), 0o755)
+add('etc/board.json','{"model":{"id":"ubnt,uf-wifi","name":"Ubiquiti UFiber WiFi (RAM)"}}\n')
+add('usr/bin/uf-check', files['usr/bin/uf-check'][1].decode()+'\nuf-ap check\n', 0o755)
+add('usr/bin/uf-gpon', (wifi.parent/'gpon/uf-gpon').read_text(), 0o755)
+add('etc/banner', '\nUF-WIFI | OpenWrt in RAM | GPON read only | Wi-Fi off by default\nuf-check / uf-ap check / uf-gpon ports / uf-gpon status\n\n')
 for path in ['etc/openwrt_release','usr/lib/os-release']:
     if path in files and files[path][0]=='file':
         add(path,files[path][1].decode().replace('malta/be','realtek/rtl960x').replace("DISTRIB_TAINTS=''","DISTRIB_TAINTS='custom-ram-test'").replace('OPENWRT_TAINTS=""','OPENWRT_TAINTS="custom-ram-test"'))
@@ -138,4 +130,4 @@ for i,(name,(kind,content,mode)) in enumerate(sorted(files.items())):
     lines.append(f'{kind} /{name} {field} {mode:04o} 0 0')
 print('Files',len(files),'missing dependencies:',sorted(missing)[:20])
 if missing:raise SystemExit(1)
-(root/('ap.list' if ap else 'initramfs.list')).write_text('\n'.join(lines)+'\n')
+(root/'initramfs.list').write_text('\n'.join(lines)+'\n')

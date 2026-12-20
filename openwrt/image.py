@@ -8,18 +8,14 @@ import subprocess
 import sys
 import zlib
 
-HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent))
 from verify import check, verify_tree, verify_rootfs, read_cpio, get_initramfs
 
-WORK = HERE.parents[1] / 'work/uf-wifi-build'
-LINUX = WORK / 'linux-ap'
-COMPACT = sys.argv[2:] == ['--compact']
-OUTPUT = HERE/'compact' if COMPACT else HERE
-IMAGE = OUTPUT / ('UF-WIFI-AP-compact.uImage' if COMPACT else 'UF-WIFI-AP-RAM.uImage')
-TREE = OUTPUT / 'UF-WIFI-AP.dtb'
+HERE = Path(__file__).resolve().parent
+IMAGE = HERE / 'UF-WIFI-RAM.uImage'
+TREE = HERE / 'UF-WIFI.dtb'
+WIFI = HERE / 'wifi'
 HEADER = struct.Struct('>7I4B32s')
-NAME = b'UF-WIFI AP RAM ONLY'
+NAME = b'UF-WIFI GPON MONITOR V3 RAM'
 LOAD = 0x81000000
 KERNEL = 0x80100000
 STAGING = 0x82000000
@@ -29,19 +25,18 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def check_image(data, dtb, *, expected_name=NAME):
-    if COMPACT:
-        check(len(data)<=4*1024*1024, 'kernel partition size exceeded')
+def check_image(data, dtb):
+    check(len(data) <= 4 * 1024 * 1024, 'RAM image size limit exceeded')
     check(len(data) > HEADER.size, 'truncated image')
     magic, hcrc, _, size, addr, entry, crc, os_, cpu, kind, comp, name = HEADER.unpack_from(data)
-    check(magic == 0x27051956 and name.rstrip(b'\0') == expected_name, 'image identity')
+    check(magic == 0x27051956 and name.rstrip(b'\0') == NAME, 'image identity')
     check(zlib.crc32(data[:4]+bytes(4)+data[8:64]) == hcrc, 'header CRC')
     payload = data[64:]
     check(len(payload) == size and zlib.crc32(payload) == crc, 'payload CRC')
     check((os_,cpu,kind,comp) == (5,5,2,0), 'Linux MIPS with its own decompressor')
     check(entry == addr == LOAD and addr + size + 6*1024*1024 < STAGING, 'RAM ranges')
     check(payload.endswith(dtb) and len(dtb) < 1024*1024, 'appended DTB')
-    verify_tree(dtb, ap=True)
+    verify_tree(dtb)
     wrapper = payload[:-len(dtb)]
     offset = wrapper.index(bytes.fromhex('fd377a585a0000016922de36'))
     decoder = lzma.LZMADecompressor(lzma.FORMAT_XZ, memlimit=160*1024*1024)
@@ -51,28 +46,38 @@ def check_image(data, dtb, *, expected_name=NAME):
     check(tail[:4] == struct.pack('<I',len(kernel)) and not any(tail[4:]), 'ZBOOT size footer')
     check(len(kernel)%32 == 0 and KERNEL+len(kernel)+len(dtb) < LOAD, 'DTB destination')
     config = zlib.decompress(kernel[kernel.index(b'IKCFG_ST\x1f\x8b')+8:],31).decode().splitlines()
-    for feature in ('RTL960X','NET_DSA_RTL960X','NET_RTL960X_GMAC','BRIDGE','MAC80211',
+    for feature in ('RTL9607C_GPON_MONITOR','DEBUG_FS','RTL960X','NET_DSA_RTL960X','NET_RTL960X_GMAC','BRIDGE','MAC80211',
                     'CFG80211_REQUIRE_SIGNED_REGDB','CFG80211_USE_KERNEL_REGDB_KEYS',
                     'MT7603E','MAC80211_DEBUGFS','PCIE_REALTEK','PHY_RTK_PCIEPHY',
                     'RD_XZ','MIPS_RAW_APPENDED_DTB','MIPS_CMDLINE_FROM_DTB','SERIAL_8250_CONSOLE'):
         check('CONFIG_'+feature+'=y' in config, feature)
-    for feature in ('MTD','DEVMEM','MODULES'):
+    for feature in ('MTD','DEVMEM','MODULES','GPIO_SYSFS','GPIO_CDEV','I2C_CHARDEV'):
         check('# CONFIG_'+feature+' is not set' in config, feature)
+    check(b'UF-WIFI GPON monitor ready' in kernel and b'uf_gtc\0' in kernel, 'Driver not linked')
+    check(b'rst_done=%u soft_rst=%u\n' in kernel, 'Missing reset fields')
+    check(b'UF-WIFI GPIO mask confirmed 0x%08x' in kernel, 'Missing GPIO guard')
+    check(b'pinmux-select\0' not in kernel, 'Pinmux override present')
     files = read_cpio(get_initramfs(kernel))
-    verify_rootfs(files, ap=True)
-    for line in (HERE/'radio.sha256').read_text().splitlines():
+    verify_rootfs(files)
+    mode, cli, _ = files['usr/bin/uf-gpon']
+    check(cli == (HERE/'gpon/uf-gpon').read_bytes() and mode & 0o111, 'GPON CLI')
+    check(all(b'uf-gpon' not in body for path, (_,body,_) in files.items()
+              if path.startswith(('etc/rc.d/', 'etc/init.d/'))), 'Automatic read')
+    for line in (WIFI/'radio.sha256').read_text().splitlines():
         digest, path = line.split()
         check(sha(files['lib/firmware/'+Path(path).name][1]) == digest, path)
-    check(files['etc/config/wireless'][1] == (HERE/'wireless').read_bytes(), 'wireless settings')
-    check(files['usr/bin/uf-ap'][1] == (HERE/'uf-ap').read_bytes(), 'AP controller')
+    check(files['etc/config/wireless'][1] == (WIFI/'wireless').read_bytes(), 'wireless settings')
+    check(files['usr/bin/uf-ap'][1] == (WIFI/'uf-ap').read_bytes(), 'AP controller')
     check(b"option disabled '1'" in files['etc/config/wireless'][1], 'initial RF state')
     check(b'option key ' not in files['etc/config/wireless'][1], 'embedded password')
-    print(f'AP RAM check OK: {len(data)} bytes, Linux {len(kernel)} bytes, {len(files)} entries')
+    print(f'UF-WIFI RAM check OK: {len(data)} bytes, Linux {len(kernel)} bytes, {len(files)} entries')
     print(f'RAM CRC32 {zlib.crc32(data):08x} | load/entry {entry:#x} | Linux {KERNEL:#x}')
     return kernel
 
 
-def build(*, linux=LINUX, source_dtb=WORK/'ap.dtb', image_path=IMAGE, tree_path=TREE, name=NAME):
+def build(linux, source_dtb, output):
+    image_path = output / IMAGE.name
+    tree_path = output / TREE.name
     wrapper = (linux/'arch/mips/boot/vmlinuz.bin').read_bytes()
     dtb = source_dtb.read_bytes()
     elf = linux/'vmlinuz'
@@ -81,9 +86,9 @@ def build(*, linux=LINUX, source_dtb=WORK/'ap.dtb', image_path=IMAGE, tree_path=
     match = re.search(r'\.appended_dtb\s+NOBITS\s+([0-9a-f]+)',sections)
     check(match and int(match[1],16) == LOAD+len(wrapper), 'wrapper DTB symbol')
     payload = wrapper + dtb
-    header = HEADER.pack(0x27051956,0,1797619815,len(payload),LOAD,LOAD,zlib.crc32(payload),5,5,2,0,name)
+    header = HEADER.pack(0x27051956,0,1797619815,len(payload),LOAD,LOAD,zlib.crc32(payload),5,5,2,0,NAME)
     image = header[:4]+struct.pack('>I',zlib.crc32(header))+header[8:]+payload
-    raw = check_image(image,dtb,expected_name=name)
+    raw = check_image(image,dtb)
     check(raw == (linux/'arch/mips/boot/compressed/vmlinux.bin').read_bytes(), 'kernel mismatch')
     symbols = {p[2]:int(p[0],16) for line in (linux/'System.map').read_text().splitlines()
                if len(p:=line.split())==3 and p[2] in ('_text','__appended_dtb','_end','kernel_entry')}
@@ -98,12 +103,15 @@ def build(*, linux=LINUX, source_dtb=WORK/'ap.dtb', image_path=IMAGE, tree_path=
     (image_path.parent/'SHA256SUMS').write_text(f'{sha(image)}  {image_path.name}\n{sha(dtb)}  {tree_path.name}\n')
 
 
+def verify():
+    data, tree = IMAGE.read_bytes(), TREE.read_bytes()
+    lines = f'{sha(data)}  {IMAGE.name}\n{sha(tree)}  {TREE.name}\n'
+    check((HERE/'SHA256SUMS').read_text() == lines, 'SHA256 mismatch')
+    check_image(data, tree)
+    return data
+
+
 if __name__ == '__main__':
-    if sys.argv[1:] in (['build'], ['build','--compact']):
-        build()
-    elif sys.argv[1:] in (['verify'], ['verify','--compact']):
-        expected = ''.join(f'{sha(p.read_bytes())}  {p.name}\n' for p in (IMAGE,TREE))
-        check((OUTPUT/'SHA256SUMS').read_text() == expected, 'SHA256')
-        check_image(IMAGE.read_bytes(),TREE.read_bytes())
-    else:
-        sys.exit('Usage: image.py build|verify [--compact]')
+    if len(sys.argv) != 4:
+        sys.exit('Use bash openwrt/build.sh to build the RAM image.')
+    build(*map(Path, sys.argv[1:]))

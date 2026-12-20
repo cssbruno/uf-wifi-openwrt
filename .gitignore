@@ -34,5 +34,3 @@ __pycache__/
 *.tar.*
 *.xz
 *.zst
-openwrt/hybrid/receive-mips
-openwrt/gpon/check-reset-mips

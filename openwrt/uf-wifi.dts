@@ -1,19 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0-or-later OR MIT
-// UF-WIFI rev 1.0, diagnostic initramfs only. No flash bus or optical interface.
+// UF-WIFI rev 1.0, diagnostic initramfs only. No flash bus or active optical interface.
 /dts-v1/;
 #include "rtl960x.dtsi"
 
 / {
 	compatible = "ubnt,uf-wifi", "realtek,rtl9607c-soc";
-	model = "Ubiquiti UFiber WiFi (UF-WIFI) RAM test";
+	model = "Ubiquiti UFiber WiFi (UF-WIFI) GPON monitor v3 RAM";
 
 	cpus {
 		frequency = <900000000>;
 	};
 
-	// Keep the first probe below the high-memory reservations in the stock log.
 	memory@0 {
-		reg = <0x0 0x08000000>;
+		reg = <0x0 0x10000000>;
 	};
 };
 
@@ -33,12 +32,23 @@
 &i2c_mst1 { status = "disabled"; };
 &i2c_mst2 { status = "disabled"; };
 
-// The vendor kernel locates the MT7603 on PCIe0. Do not drive an assumed
-// reset GPIO or power up the transmitter before calibration is identified.
-&pcie0 { status = "disabled"; };
+// The on-board MT7603 uses the revision A PHY and active-low GPIO 40.
+&pcie0 {
+	reset-gpios = <&gpio1 8 GPIO_ACTIVE_LOW>;
+	status = "okay";
+};
 &pcie1 { status = "disabled"; };
-&pcie0_phy { status = "disabled"; };
+&pcie0_phy {
+	compatible = "realtek,rtl9607c-revA-gen2x1-pcie-phy";
+	status = "okay";
+};
 &pcie1_phy { status = "disabled"; };
+
+// Reserve optical signals without selecting a direction or voltage.
+&gpio0 {
+	gpio-reserved-ranges = <0 5>, <8 2>;
+	ubnt,uf-wifi-check-gpio-mask;
+};
 
 &mdio_ctrl {
 	PHY_C22(0, 0)
@@ -49,6 +59,7 @@
 
 // Logical PHY order only. Check each socket against link state on the bench.
 &switch0 {
+	ubnt,gpon-read-only;
 	ethernet-ports {
 		SWITCH_PORT(0, 1, internal)
 		SWITCH_PORT(1, 2, internal)

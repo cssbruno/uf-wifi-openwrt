@@ -8,7 +8,8 @@ import sys
 import zlib
 
 import guarded
-from monitor import image, read_cpio, get_initramfs
+from monitor import image
+from verify import read_cpio, get_initramfs
 from verify import check
 
 CLIENT = '/usr/sbin/wpa_supplicant'
@@ -23,7 +24,7 @@ TOOLS = ('usr/sbin/wpad','usr/sbin/hostapd',CLIENT[1:],'usr/sbin/iw',
 
 def offline():
     data = guarded.verify()
-    raw = image.check_image(data,guarded.TREE.read_bytes(),expected_name=guarded.NAME)
+    raw = image.check_image(data,guarded.TREE.read_bytes())
     cfg = zlib.decompress(raw[raw.index(b'IKCFG_ST\x1f\x8b')+8:],31).decode().splitlines()
     files = read_cpio(get_initramfs(raw))
     return dict(kernel={k: 'CONFIG_'+k+'=y' in cfg for k in OPTIONS},
@@ -37,7 +38,7 @@ def fields(reply,pattern):
 
 def numbers(reply,count):
     result=fields(reply,rb'-?[0-9]+')
-    check(len(result)==count,'Dados numéricos incompletos')
+    check(len(result)==count,'Incomplete numeric data')
     return [int(v) for v in result]
 
 
@@ -45,14 +46,14 @@ def capabilities(reply):
     result={}
     for k in FEATURES:
         rows=fields(reply,k.encode()+rb'=[01]')
-        check(len(rows)==1,'Resposta do wpad incompleta')
+        check(len(rows)==1,'Incomplete wpad response')
         result[k]=rows[0].endswith(b'=0')
     return result
 
 
 def radio(reply):
     m=re.search(rb'total <= (\d+), #channels <= (\d+)([^\n]*)',reply)
-    check(m and b'valid interface combinations:' in reply,'Combinação do rádio desconhecida')
+    check(m and b'valid interface combinations:' in reply,'Unknown radio interface combination')
     combo=reply.split(b'valid interface combinations:',1)[1].split(b'total <=',1)[0]
     same_group=any({b'managed',b'AP'} <= set(group.split(b', '))
                    for group in re.findall(rb'#\{ ([^}]+) \}',combo))
@@ -63,13 +64,13 @@ def radio(reply):
 
 def client(cmd,expected,prepare):
     check(expected.encode()+b'  /usr/sbin/wpad' in cmd('sha256sum /usr/sbin/wpad').splitlines(),
-          'wpad divergente')
+          'wpad checksum mismatch')
     def present():
         r=cmd('if test -L '+CLIENT+'; then readlink '+CLIENT+
               '; elif test -e '+CLIENT+'; then echo OTHER; else echo ABSENT; fi')
         if b'ABSENT' in r.splitlines():
             return False
-        check(b'wpad' in r.splitlines(),'Caminho já ocupado, nada alterado')
+        check(b'wpad' in r.splitlines(),'Path already in use. No changes made.')
         return True
     if present():
         return True
@@ -77,18 +78,18 @@ def client(cmd,expected,prepare):
         return False
     # One missing relative symlink from the OpenWrt wpad package. Never overwrite.
     mounts=cmd("""awk '$2=="/" || $2=="/usr" || $2=="/usr/sbin" {print $2,$3}' /proc/mounts""")
-    check(fields(mounts,rb'/\S* \S+')==[b'/ tmpfs'],'Sistema fora da RAM')
-    check(b'/usr/sbin' in cmd('readlink -f /usr/sbin').splitlines(),'Pasta inesperada')
+    check(fields(mounts,rb'/\S* \S+')==[b'/ tmpfs'],'Root filesystem is outside RAM')
+    check(b'/usr/sbin' in cmd('readlink -f /usr/sbin').splitlines(),'Unexpected directory')
     check(b'CREATED' in cmd('ln -s wpad '+CLIENT+' && echo CREATED').splitlines()
-          and present(),'Atalho temporário não confirmado')
+          and present(),'Could not verify the temporary symlink')
     return True
 
 
 def collect(cmd,expected,prepare=False):
     guarded.runtime(cmd)
     result={}
-    check(b'MT7603, dados basicos de calibracao e br-lan encontrados.' in cmd('uf-ap check').splitlines(),
-          'Não foi possível confirmar o rádio')
+    check(b'Found MT7603, basic calibration data and br-lan.' in cmd('uf-ap check').splitlines(),
+          'Could not verify the radio')
     result['radio']=radio(cmd('iw phy phy0 info | grep -E "valid interface|managed, AP|#channels|HT20/HT40|MCS rate"'))
     result['client_link']=client(cmd,expected,prepare)
     result['wpad']={}
@@ -102,7 +103,7 @@ def collect(cmd,expected,prepare=False):
     cpu=cmd("grep -E '^(core|processor)[[:space:]]' /proc/cpuinfo")
     result['cores']=len(set(re.findall(rb'(?m)^core\s*:\s*(\d+)$',cpu)))
     result['logical']=len(set(re.findall(rb'(?m)^processor\s*:\s*(\d+)$',cpu)))
-    check(0 < result['cores'] <= result['logical'],'CPU incompleta')
+    check(0 < result['cores'] <= result['logical'],'Incomplete CPU information')
     props=('vlan_filtering','multicast_snooping','stp_state')
     result['bridge']=dict(zip(props,numbers(cmd('(cd /sys/class/net/br-lan/bridge && cat '+' '.join(props)+' )'),3)))
     result['watchdog_open_by_init']=bool(fields(cmd(
@@ -115,21 +116,21 @@ def collect(cmd,expected,prepare=False):
         port=result['ports'][n]=dict(zip(keys,numbers(line,5)))
         if port['carrier']:
             port['speed_mbps']=numbers(cmd('cat /sys/class/net/'+n+'/speed'),1)[0]
-    check(b'1' in cmd('uci -q get wireless.radio0.disabled').splitlines(),'Rádio mudou de estado')
+    check(b'1' in cmd('uci -q get wireless.radio0.disabled').splitlines(),'Radio state changed')
     return result
 
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--live',action='store_true',help='Consultar v3 pela serial')
-    p.add_argument('--prepare-client',action='store_true',help='Repor apenas o atalho wpa_supplicant em RAM')
+    p.add_argument('--live',action='store_true',help='Query v3 over the serial console')
+    p.add_argument('--prepare-client',action='store_true',help='Restore only the wpa_supplicant symlink in RAM')
     opt=p.parse_args()
     if opt.prepare_client and not opt.live:
-        p.error('--prepare-client requer --live')
+        p.error('--prepare-client requires --live')
     data=offline()
     expected=data.pop('wpad_sha256')
     if opt.live:
-        with guarded.serial.console(model=guarded.MODEL) as cmd:
+        with guarded.serial.console() as cmd:
             data['live']=collect(cmd,expected,opt.prepare_client)
     print(json.dumps(data,indent=2,sort_keys=True))
 

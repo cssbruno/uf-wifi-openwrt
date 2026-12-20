@@ -12,31 +12,32 @@ import unittest
 
 import capture
 import verify
+import image as firmware
 
 
 class OfflineTests(unittest.TestCase):
     def test_built_image(self):
-        verify.verify(verify.HERE)
+        firmware.verify()
 
     def test_corruption(self):
-        data = (verify.HERE/'UF-WIFI-RAM-ONLY.uImage').read_bytes()
+        data = firmware.IMAGE.read_bytes()
         for i, msg in [(16, 'header CRC'), (71, 'payload CRC')]:
             with self.subTest(offset=i):
                 changed = bytearray(data)
                 changed[i] ^= 1
                 with self.assertRaisesRegex(ValueError, msg):
-                    verify.unpack_uimage(bytes(changed))
-        with self.assertRaisesRegex(ValueError, 'payload length'):
-            verify.unpack_uimage(data[:-1])
+                    firmware.check_image(bytes(changed),firmware.TREE.read_bytes())
+        with self.assertRaisesRegex(ValueError, 'payload CRC'):
+            firmware.check_image(data[:-1],firmware.TREE.read_bytes())
 
     def test_wrong_board(self):
-        original = (verify.HERE/'UF-WIFI.dtb').read_bytes()
+        original = firmware.TREE.read_bytes()
         with self.assertRaisesRegex(ValueError, 'board'):
-            verify.verify_tree(original.replace(b'ubnt,uf-wifi', b'ubnt,xx-wifi'))
+            verify.verify_tree(original.replace(b'ubnt,uf-wifi\0', b'ubnt,xx-wifi\0'))
 
     @unittest.skipUnless(shutil.which('sb') and shutil.which('rb'), 'lrzsz not installed')
     def test_local_ymodem(self):
-        image = verify.HERE/'UF-WIFI-RAM-ONLY.uImage'
+        image = firmware.IMAGE
         with tempfile.TemporaryDirectory() as dest:
             processes = []
             rx, to_rx = os.pipe()

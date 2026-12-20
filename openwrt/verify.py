@@ -6,37 +6,17 @@ import lzma
 import posixpath
 import stat
 import struct
-import sys
-import zlib
-from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
+MODEL = b'Ubiquiti UFiber WiFi (UF-WIFI) GPON monitor v3 RAM'
+GPIO = '/soc/gpio-controller@3300'
+# Pin every DT property to the tree previously checked on the board.
+TREE_SHA256 = '80a8c53fd2abaed26324b7f8f177231223f9abc0f82699b23a1704930d5114c2'
 MIB = 1 << 20
 
 
 def check(ok, message):
     if not ok:
         raise ValueError(message)
-
-
-def unpack_uimage(data):
-    check(77 < len(data) < 8*MIB, "image length")
-    magic, hcrc, _, size, load, entry, dcrc, os_id, arch, kind, comp, name = (
-        struct.unpack_from(">7I4B32s", data))
-    check(magic == 0x27051956, "legacy uImage magic")
-    check(zlib.crc32(data[:4]+bytes(4)+data[8:64]) == hcrc, "header CRC")
-    check((os_id, arch, kind, comp) == (5, 5, 2, 3), "not Linux/MIPS/kernel/LZMA")
-    check(name.rstrip(b'\0') == b'UF-WIFI RAM TEST ONLY', "image name")
-    body = data[64:]
-    check(len(body) == size, "payload length")
-    check(zlib.crc32(body) == dcrc, "payload CRC")
-    length = int.from_bytes(body[5:13], "little")
-    check(0 < length < 8*MIB, "LZMA length")
-    decoder = lzma.LZMADecompressor(lzma.FORMAT_ALONE, memlimit=32*MIB)
-    raw = decoder.decompress(body, max_length=8*MIB)
-    check(decoder.eof and not decoder.unused_data and len(raw) == length, "LZMA stream")
-    check(load == 0x80100000 and load < entry < load+length and not entry%4, "addresses")
-    return raw, load, entry
 
 
 def read_tree(blob):
@@ -74,24 +54,33 @@ def read_tree(blob):
     raise ValueError("missing DT end")
 
 
-def verify_tree(dtb, ap=False):
-    dt = read_tree(dtb)
+def verify_tree(dtb):
+    check_tree(read_tree(dtb))
+    check(hashlib.sha256(dtb).hexdigest() == TREE_SHA256, "Board tree differs from the bench reference")
+
+
+def check_tree(dt):
+    check(dt['/'].get('model') == MODEL + bytes(1), 'Model')
+    check(dt[GPIO].get('gpio-reserved-ranges') == struct.pack('>4I', 0, 5, 8, 2), 'Reserved GPIOs')
+    check(dt[GPIO].get('ubnt,uf-wifi-check-gpio-mask') == b'', 'GPIO mask check missing')
     check(dt['/']['compatible'] == b'ubnt,uf-wifi\0realtek,rtl9607c-soc\0', "board")
-    check(dt['/memory@0']['reg'] == struct.pack('>II', 0, (256 if ap else 128)*MIB), "RAM limit")
+    check(dt['/memory@0']['reg'] == struct.pack('>II', 0, 256*MIB), "RAM limit")
     check(dt['/aliases']['serial0'] == b'/soc/uart@2000\0', "UART mapping")
     check(dt['/chosen']['stdout-path'] == b'serial0:115200n8\0', "UART mode")
     check(dt['/chosen']['bootargs'] == b'earlycon console=ttyS0,115200n8 loglevel=7\0', "bootargs")
     sw = '/ethernet-switch@1b000000'
+    check(dt[sw].get('ubnt,gpon-read-only') == b'', 'Monitor disabled')
+    check(dt[sw]['reg'].hex() == '1b00000001000000', 'Switch map')
+    check(sw+'/ethernet-ports/port@5' not in dt, 'Unexpected PON interface')
     for path in ('/soc/spi@1200', '/soc/spi@1a400', '/soc/ecc@1a600',
                  '/pcie@18b20000', '/pcie@18b00000', '/phy@18b21000', '/phy@18b01000',
                  sw+'/i2c@b4', sw+'/i2c@b8'):
-        active = ap and path in ('/pcie@18b20000', '/phy@18b21000')
+        active = path in ('/pcie@18b20000', '/phy@18b21000')
         check(dt[path].get('status') == (b'okay\0' if active else b'disabled\0'), path)
-    if ap:
-        gpio1 = dt['/soc/gpio-controller@331c']['phandle']
-        check(dt['/pcie@18b20000'].get('reset-gpios') == gpio1 + struct.pack('>II', 8, 1),
-              'MT7603 reset must be GPIO 40 active low')
-        check(dt['/phy@18b21000']['compatible'] == b'realtek,rtl9607c-revA-gen2x1-pcie-phy\0', 'Rev A PHY')
+    gpio1 = dt['/soc/gpio-controller@331c']['phandle']
+    check(dt['/pcie@18b20000'].get('reset-gpios') == gpio1 + struct.pack('>II', 8, 1),
+          'MT7603 reset must be GPIO 40 active low')
+    check(dt['/phy@18b21000']['compatible'] == b'realtek,rtl9607c-revA-gen2x1-pcie-phy\0', 'Rev A PHY')
     for i in range(4):
         port = dt[f'{sw}/ethernet-ports/port@{i}']
         check(port['label'] == f'lan{i+1}\0'.encode(), "LAN label")
@@ -133,7 +122,7 @@ def read_cpio(buf):
         pos = (pos+length+3) & ~3
 
 
-def verify_rootfs(files, ap=False):
+def verify_rootfs(files):
     def resolve(name):
         for _ in range(12):
             mode, content, _ = files[name]
@@ -157,49 +146,14 @@ def verify_rootfs(files, ap=False):
     check(b"option proto 'none'" in files['etc/config/network'][1], 'LAN protocol')
     check(b'custom-ram-test' in resolve('etc/os-release')[1], 'custom build identifier')
     forbidden = {'sysupgrade','mtd','mount_root','fw_setenv','dropbear','sshd','telnetd',
-                 'uhttpd','dnsmasq','odhcpd','hostapd','wpad','flashcp','flash_erase'}
-    if ap:
-        forbidden -= {'hostapd', 'wpad'}
-        check(b'uci_load()' in files['lib/config/uci.sh'][1], 'UCI shell helpers')
-        for section in ('device', 'iface', 'station', 'vlan'):
-            schema = f'usr/share/schema/wireless.wifi-{section}.json'
-            check(json.loads(files[schema][1])['properties'], 'Wi-Fi schema '+section)
-        for path in ('usr/sbin/hostapd', 'sbin/wifi', 'usr/sbin/iw', 'usr/bin/hexdump', 'usr/bin/phy-status',
-                     'etc/rc.d/S19wpad', 'usr/bin/uf-ap', 'lib/netifd/wireless/mac80211.sh'):
-            mode, content = resolve(path)
-            check(stat.S_ISREG(mode) and mode & 0o111 and content, 'executable '+path)
+                 'uhttpd','dnsmasq','odhcpd','flashcp','flash_erase'}
+    check(b'uci_load()' in files['lib/config/uci.sh'][1], 'UCI shell helpers')
+    for section in ('device', 'iface', 'station', 'vlan'):
+        schema = f'usr/share/schema/wireless.wifi-{section}.json'
+        check(json.loads(files[schema][1])['properties'], 'Wi-Fi schema '+section)
+    for path in ('usr/sbin/hostapd', 'sbin/wifi', 'usr/sbin/iw', 'usr/bin/hexdump', 'usr/bin/phy-status',
+                 'etc/rc.d/S19wpad', 'usr/bin/uf-ap', 'lib/netifd/wireless/mac80211.sh'):
+        mode, content = resolve(path)
+        check(stat.S_ISREG(mode) and mode & 0o111 and content, 'executable '+path)
     for path in files:
         check(posixpath.basename(path) not in forbidden and not path.endswith('.ko'), path)
-
-
-def verify(directory):
-    entries = (directory/'SHA256SUMS').read_text().splitlines()
-    expected = {path: digest for digest, path in (line.split() for line in entries)}
-    data = (directory/'UF-WIFI-RAM-ONLY.uImage').read_bytes()
-    dtb = (directory/'UF-WIFI.dtb').read_bytes()
-    for name, blob in [('UF-WIFI-RAM-ONLY.uImage', data), ('UF-WIFI.dtb', dtb)]:
-        check(hashlib.sha256(blob).hexdigest() == expected[name], 'SHA256 '+name)
-    payload, load, entry = unpack_uimage(data)
-    check(payload.endswith(dtb) and entry < load+len(payload)-len(dtb), 'appended DTB')
-    verify_tree(dtb)
-    kernel = payload[:-len(dtb)]
-    start = kernel.index(b'IKCFG_ST\x1f\x8b')+8
-    embedded = zlib.decompress(kernel[start:], 31)
-    check(embedded == (HERE/'kernel.config').read_bytes(), 'embedded kernel configuration')
-    for opt in ('# CONFIG_MTD is not set', '# CONFIG_MODULES is not set', '# CONFIG_DEVMEM is not set',
-                '# CONFIG_CFG80211 is not set', 'CONFIG_RTL960X=y', 'CONFIG_MIPS_RAW_APPENDED_DTB=y',
-                'CONFIG_MIPS_CMDLINE_FROM_DTB=y', 'CONFIG_SERIAL_8250_CONSOLE=y', 'CONFIG_RD_XZ=y',
-                'CONFIG_NET_DSA_RTL960X=y', 'CONFIG_NET_RTL960X_GMAC=y'):
-        check(opt.encode() in embedded.splitlines(), opt)
-    files = read_cpio(get_initramfs(kernel))
-    verify_rootfs(files)
-    print(f"PASS offline only | {len(data)} bytes | {len(payload)} expanded | {len(files)} cpio entries")
-    print(f"Kernel load {load:#x}, entry {entry:#x}, appended DTB {load+len(kernel):#x}")
-    print("No physical boot or flash check performed.")
-
-
-if __name__ == '__main__':
-    try:
-        verify(Path(sys.argv[1]) if len(sys.argv) == 2 else HERE)
-    except (ValueError, OSError, KeyError, struct.error, lzma.LZMAError, zlib.error) as exc:
-        sys.exit(f'FAIL: {exc}')
