@@ -70,12 +70,13 @@ For a local check with no host helper, use the board console after booting the R
 
 ```sh
 uf-check
+uf-gpon init-check
 uf-gpon test-reset
 uf-gpon diagnose
 uf-gpon snapshot
 ```
 
-The reset test runs entirely in memory. A pass confirms the software sequence with synthetic input. The test leaves the physical controller alone, so a subsequent diagnostic can still report `RST_DONE=0`. The [GPON test plan](gpon/README.md#testing-the-reset-writer) includes the optional host check and failure cases.
+`uf-gpon init-check` reads the actual lane 0 mode and MAC reset flags. The [startup guide](gpon/README.md#check-the-startup-state) explains how to interpret each reading. The separate `test-reset` command runs controller initialization entirely in memory with synthetic input. Its success can coincide with `RST_DONE=0` on the physical controller. The [GPON test plan](gpon/README.md#testing-the-reset-writer) includes the optional host check and failure cases.
 
 The GPON summary and JSON snapshot each request a fresh reading. Exit status 2 means the reader could not confirm MAC readiness. The driver withholds downstream fields in that case.
 
@@ -88,7 +89,8 @@ python3 -B openwrt/gpon/features.py --live
 
 The status check compares the live device tree, pin ownership and GPIO mask with the expected values before taking three readings. It saves parsed readings under `private/reports/`. Exit status 2 indicates incomplete or unstable GPON readings. See the [field guide](gpon/README.md) for interpretation.
 
-- Add `--ubus load` to the status command once per boot to verify and start the optional service bundled in the RAM image. Use `--ubus check` for later comparisons.
+- Add `--init-check` to the status command to check lane 0 mode and compare the reset flags against each sample. The host saves the mode with `--save` and returns status 2 for a non-GPON or unstable mode.
+- Add `--ubus load` to the status command once per boot to verify and start the optional service bundled in the RAM image. Use `--ubus check` for later comparisons. The service omits the optional lane mode.
 - Add `--ethernet` only with a single direct Ethernet cable to the PC and `UF_NIC` set to that dedicated interface. The test checks the learned port and IPv6 link-local addresses before sending three local pings. It does not configure addresses, DHCP or routes.
 - Omit `--live` from the feature inventory to inspect only the image on the host.
 

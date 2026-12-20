@@ -10,6 +10,7 @@ from verify import check
 DIGEST = (HERE/'reset.sha256').read_text().split()[0]
 TEST = '/usr/bin/uf-reset-test'
 SUCCESS = b'UF SIM ONLY: writes=2 guards=35 order=35 lane-limit=1000 poll-limit=65535 OK'
+INITIALIZED = b'UF INIT SIM ONLY: mode=8 lane=2 reset=done downstream=verified'
 
 
 def snapshot(cmd):
@@ -27,8 +28,10 @@ def run(cmd):
     result = cmd('uf-gpon test-reset && echo SIM_EXIT_OK')
     after = snapshot(cmd)
     check(before == after, 'Board state changed between readings')
-    check(SUCCESS in result.splitlines() and b'SIM_EXIT_OK' in result.splitlines(),
+    check(INITIALIZED in result.splitlines() and SUCCESS in result.splitlines()
+          and b'SIM_EXIT_OK' in result.splitlines(),
           'RAM simulation failed')
+    print(INITIALIZED.decode())
     print(SUCCESS.decode())
     print('Reset bits and switch masks matched before and after the RAM test.')
     print('Simulation complete. No hardware reset requested.')

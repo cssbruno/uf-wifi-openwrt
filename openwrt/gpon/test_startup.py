@@ -11,6 +11,8 @@ from unittest.mock import Mock, patch
 import board_check as board
 import check_init as init
 import replay_reset as replay
+import serial_test as serial
+import guarded
 
 HERE = Path(__file__).resolve().parent
 
@@ -57,6 +59,37 @@ class TestBoard(unittest.TestCase):
 
 
 class TestReplay(unittest.TestCase):
+    def test_startup_report(self):
+        ports = b'active=0x2f link=0x04 forced=0x00\n'
+        gtc = b'version=0x11110320 ready=0 valid=0\nrst_done=0 soft_rst=0\n'
+        row = b'sds0_mode=0x1f rst_done=0 soft_rst=0\nUF_INIT_RC=2\n'
+        cmd = Mock(side_effect=[ports,gtc,row]*3)
+        with patch('guarded.runtime'), patch('serial_test.verify_service') as verify, \
+             patch('guarded.time.sleep'), patch('serial_test.save_report') as save, \
+             patch('serial_test.check_service') as service:
+            self.assertEqual(guarded.diagnose(cmd,'check',False,True,True),2)
+            verify.assert_called_once_with(cmd)
+            service.assert_called_once_with(cmd, serial.decode(ports,gtc))
+            samples = save.call_args.args[0]
+            self.assertEqual([s['sds0_mode'] for s in samples],[31]*3)
+            self.assertIn('lane 0 is off',serial.diagnosis(samples)[1])
+            samples[0]['sds0_mode'] = 8
+            self.assertIn('changed',serial.diagnosis(samples)[1])
+
+    def test_startup_cross_check(self):
+        row = b'sds0_mode=0x08 rst_done=1 soft_rst=0\nUF_INIT_RC=0\n'
+        ref = dict(version='11110320',ready=True,rst_done=1,soft_rst=0)
+        self.assertEqual(serial.startup(Mock(return_value=row),ref),8)
+        for bad in (b'', row*2, row.replace(b'08',b'ff'),row.replace(b'done=1',b'done=0'),
+                    row.replace(b'rst=0',b'rst=1'),row.replace(b'RC=0',b'RC=2'),
+                    row.replace(b'08',b'1f')):
+            with self.subTest(row=bad),self.assertRaises(ValueError):
+                serial.startup(Mock(return_value=bad),ref)
+        cmd = Mock()
+        with self.assertRaises(ValueError):
+            serial.startup(cmd,dict(version='00000000'))
+        cmd.assert_not_called()
+
     def test_reset_machine(self):
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp)/'sim'
@@ -64,6 +97,7 @@ class TestReplay(unittest.TestCase):
                             HERE/'test_reset.c',HERE/'reset_writer.c','-o',exe],check=True)
             lines = subprocess.check_output([exe], timeout=5).splitlines()
             self.assertIn(replay.SUCCESS, lines)
+            self.assertIn(replay.INITIALIZED, lines)
             self.assertIn(b'No hardware writes.',lines[0])
 
     def test_require_verified_test_binary(self):
@@ -74,8 +108,9 @@ class TestReplay(unittest.TestCase):
 
     def test_stable_board_state(self):
         row = (replay.DIGEST+'  '+replay.TEST).encode()
-        ok = replay.SUCCESS+b'\nSIM_EXIT_OK\n'
+        ok = replay.INITIALIZED+b'\n'+replay.SUCCESS+b'\nSIM_EXIT_OK\n'
         for result, after, error in ((ok, 1, None), (ok, 0, 'Board state'),
+                                     (replay.SUCCESS+b'\nSIM_EXIT_OK\n', 1, 'simulation failed'),
                                      (replay.SUCCESS, 1, 'simulation failed'), (b'SIM_EXIT_OK', 1, 'simulation failed')):
             cmd = Mock(side_effect=[row,result])
             with patch.object(replay,'runtime'), patch.object(replay,'snapshot',side_effect=[1,after]) as read:
@@ -96,6 +131,7 @@ class TestReplay(unittest.TestCase):
         for name in ('rtl9607c_gpon.c','dsa.patch','ufiber.uc'):
             contents = (HERE/name).read_text()
             self.assertNotIn('uf_reset_mac',contents)
+            self.assertNotIn('uf_init_mac',contents)
             self.assertNotIn('reset_writer',contents)
         for args in (['reset'],['write'],['test-reset','1'],['test-reset','--live']):
             result = subprocess.run(['sh',HERE/'uf-gpon',*args],capture_output=True)
@@ -109,6 +145,24 @@ class TestReplay(unittest.TestCase):
                 init.scan(case)
         with self.assertRaises(ValueError):
             init.unique([1,2], 'test')
+
+    def test_lane_mode_selection(self):
+        code = bytearray(512)
+        start, array_write = 448, 512
+        struct.pack_into('>I',code,0x7c,0x2411001f)
+        struct.pack_into('>9I',code,0x128,0x27b8002c,0xafb80010,0x240400f5,
+                         0x2821,0x2406ffff,0x2407033f,init.call(array_write),0xafb1002c,
+                         0x1440ffad)
+        struct.pack_into('>10I',code,start-72,0x27b8002c,0xafb80010,0x240400f5,0x24180008,
+                         0x2821,0x2406ffff,0x2407033f,init.call(array_write),0xafb8002c,
+                         0x1440ff98)
+        struct.pack_into('>I',code,start+20,0x1440ff8a)
+        init.check_mode_select(code,0,start,array_write)
+        for pos in (0x7c,*range(0x128,0x14c,4),*range(start-72,start-32,4),start+20):
+            mutated = code.copy()
+            mutated[pos+3] ^= 1
+            with self.subTest(offset=pos), self.assertRaises(ValueError):
+                init.check_mode_select(mutated,0,start,array_write)
 
     def test_lane_poll_control_flow(self):
         # Synthetic addresses and branch targets. The two exit paths share

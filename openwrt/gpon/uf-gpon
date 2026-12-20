@@ -5,8 +5,8 @@ case "$1" in
     test-reset) exec /usr/bin/uf-reset-test ;;
     ports) cat /sys/kernel/debug/uf_ports ;;
     status) cat /sys/kernel/debug/uf_gtc ;;
-    diagnose|snapshot|serve)
+    init-check|diagnose|snapshot|serve)
         exec /usr/bin/ucode /usr/share/uf-wifi/ufiber.uc "$1"
         ;;
-    *) echo 'Usage: uf-gpon ports | status | diagnose | snapshot | serve | test-reset'; exit 2 ;;
+    *) echo 'Usage: uf-gpon ports | status | init-check | diagnose | snapshot | serve | test-reset'; exit 2 ;;
 esac

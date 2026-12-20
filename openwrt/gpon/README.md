@@ -1,6 +1,6 @@
 # Read-only RTL9607C GPON monitor
 
-The [Linux driver](rtl9607c_gpon.c) adds two on-demand debugfs queries to the [RTL960x DSA switch driver](dsa.patch). It uses the existing switch regmap. The [decoder](rtl9607c_gpon.h) accepts only the expected chip revision and a fixed set of fields. It has no write method, arbitrary register input or periodic polling loop.
+The [Linux driver](rtl9607c_gpon.c) adds three on-demand debugfs queries to the [RTL960x DSA switch driver](dsa.patch). It uses the existing switch regmap. The [decoder](rtl9607c_gpon.h) accepts only the expected chip revision and a fixed set of fields. It has no write method, arbitrary register input or periodic polling loop.
 
 The [device tree](../uf-wifi.dts) selects read-only monitoring and keeps port 5 out of the Ethernet bridge. The [kernel patch](linux.patch) checks the reserved GPIO mask and removes generic register dumps and manual pin selection. GPIO reservations do not establish the voltage or physical state of the optical transmitter. Keep the fiber disconnected.
 
@@ -14,7 +14,8 @@ Use the verified RAM console with the fiber disconnected and Wi-Fi off. The driv
 | `uf-gpon snapshot` | One JSON sample using the same decoder as the local service |
 | `uf-gpon ports` | Raw port masks from the driver |
 | `uf-gpon status` | Raw MAC and reset fields from the driver |
-| `uf-gpon test-reset` | Exercise the MAC reset writer and downstream decoder with a RAM register model |
+| `uf-gpon init-check` | Read lane 0 mode and reset flags from the board. This never starts or resets the MAC |
+| `uf-gpon test-reset` | Exercise controller initialization, reset and downstream decoding against a RAM register model |
 | `uf-gpon serve` | Run the optional local ubus service in the foreground until interrupted |
 
 For `diagnose` and `snapshot`, exit status 0 means a complete reading, 2 means an unsupported revision or unconfirmed reset, and 1 means the driver data was missing or inconsistent. Exit status 0 makes no claim about internet access.
@@ -30,6 +31,26 @@ For `diagnose` and `snapshot`, exit status 0 means a complete reading, 2 means a
 | `opt_en`, `cdr_en`, `opt_pol`, `cdr_pol`, `filter` | Enable, polarity and filter fields observed in hardware |
 | `superframe` | A 30-bit counter. One reading cannot establish traffic |
 
+### Check the startup state
+
+Run `uf-gpon init-check` at the board console or use the following command on the host for three verified samples. Keep the fiber disconnected and Wi-Fi off.
+
+```sh
+python3 -B openwrt/gpon/guarded.py status --init-check --save
+```
+
+The driver verifies the chip and MAC revisions. It reads the five low bits of the first [SDS_CFG register](https://jameywine.github.io/realtek-registers/RTL9607C/register/SDS_CFG/) twice, with a GPON reset reading before and after. The driver rejects a bus error, an all-ones word or a change in the observed bits. The host compares the reset flags with each direct MAC reading. Normal status and ubus queries skip the extra mode read.
+
+| Observation | What it establishes |
+| --- | --- |
+| `sds0_mode=0x1f` | The lane mode selector is off. Check mode preparation before investigating the MAC reset loop |
+| `sds0_mode=0x08` | The selector is set to GPON. The lane clock and analog state remain unknown |
+| Any other selector value | It differs from the mode used by the two factory GPON paths. Leave the lane untouched |
+| `soft_rst=1` | A software reset request is active |
+| `rst_done=0 soft_rst=0` | Reset completion is unconfirmed and the software reset request is inactive |
+
+The console check exits with 0 only for mode 8 with reset done and software reset released. It returns 2 for other valid observations and 1 on missing or invalid data. The host also applies the consistency checks below. No result verifies optical power, transmission, registration or subscriber traffic.
+
 ### Three-sample check from the host
 
 [guarded.py](guarded.py) verifies the image and running board before reading three samples. The [serial helper](serial_test.py) checks for changes in the reset bits, state code, raw loss inputs, polarity, enables and filter settings. For short captures it computes adjacent superframe differences modulo 2³⁰, accounting for counter wrap. A jump of half the range or more is ambiguous. Intermittent advances, ambiguous jumps and changing signal fields return status 2. A stationary counter alone can still accompany a complete reset reading. None of these patterns proves traffic.
@@ -42,7 +63,7 @@ The [bench readings](../BENCH.md) showed `RST_DONE=0` and `SOFT_RST=0`. No softw
 
 The [register map check](check_map.py), [startup analysis](check_init.py) and [optical module check](check_europa.py) inspect local files without executing vendor binaries. The original investigation used firmware 4.11.1 and two identical 4.0.4 slots from a private backup. The duplicate slots count as one observation. None of these external files are needed for the build.
 
-- The factory control flow selects PON mode before initializing the MAC. An error path skips MAC initialization.
+- The factory control flow selects PON mode before initializing the MAC. An error path skips MAC initialization. On both releases the checker matches the array descriptor, lane index 0, field width, off and GPON selections, field write calls, delay slots and shared failure branch in both preparation paths.
 - Two SerDes preparation paths reference switch and SerDes reset fields. The code includes two 10 ms waits and a poll at 200 µs intervals for up to 1,000 attempts. The electrical role of `FEP_V2ANALOG` remains unverified.
 - In both versions, both SerDes paths increment the counter in the branch delay slot. A first positive poll at 1–999 reaches a conditional step. A first positive on poll 1,000 skips it, as does exhausting the loop with zero readings. The [offline checker](check_init.py) verifies the field descriptors, read-error branch and shared continuation. This finding describes the factory code. It does not establish the cause of the observed reset state.
 - The factory module parameters identify GPIO 4 as TXPWR, GPIO 2 as TXDIS, GPIO 8 as an interrupt and I²C bus 0. The RTL8290 code passes the same initial logical value to a GPIO helper for TXDIS and TXPWR. This does not reveal board polarity, startup state or physical inhibition.
@@ -52,15 +73,17 @@ A separate exploratory reader once lost the serial console before returning any 
 
 ## Testing the reset writer
 
-The [writer](reset_writer.c) implements the MAC reset transaction with Linux regmap calls. The [build](../build.sh) compiles it against the pinned MIPS kernel headers as a separate object and checks that the writer symbol is absent from the kernel. The running driver remains read-only. There is no device binding, register editor, boot hook or ubus reset method.
+The [writer](reset_writer.c) implements the MAC initialization and reset transactions with Linux regmap calls. The [build](../build.sh) compiles the source against the pinned MIPS kernel headers as a separate object. It rejects a kernel containing either `uf_init_mac` or `uf_reset_mac`. The running driver remains read-only. There is no device binding, register editor, boot hook or ubus reset method.
 
-The [RAM test](test_reset.c) compiles the **same writer** with a [memory-backed regmap](test_regmap.h). It starts at the observed `RST_DONE=0`, `SOFT_RST=0` combination. The mock supplies the subsequent register responses, including reset completion. Its synthetic downstream sample passes through the [driver decoder](rtl9607c_gpon.h).
+The [RAM test](test_reset.c) compiles the **same writer** with a [memory-backed regmap](test_regmap.h). It starts at the observed `RST_DONE=0`, `SOFT_RST=0` combination. Only the test supplies the board-specific lane preparation, wait and finish callbacks. It simulates an off lane followed by GPON selection, a positive observation on the second poll, and MAC reset completion. The controller verifies mode before entering the poll, during the poll, before reset and after downstream decoding. It returns a sample only after the final interlock check succeeds.
+
+There is no physical implementation of the lane callbacks. The test never writes the shared switch reset, analog configuration, transmitter pins or I²C bus. The live startup check never reads the analog poll register. The simulated lane flag is a control-flow input and cannot establish clock lock.
 
 ### Run the tests
 
 1. Run `bash scripts/test.sh` on the host to exercise the sequence and failure cases without a board.
 2. Build the image and run the [MIPS suite](../README.md#optional-mips-emulation). It runs the packaged `uf-gpon test-reset` command with both synthetic driver files absent, then checks the status service separately.
-3. On the verified RAM console with fiber disconnected, use `uf-gpon test-reset`. Expect a zero exit status and `UF SIM ONLY`. A failure terminates the test. No extra arguments are accepted.
+3. On the verified RAM console with fiber disconnected, use `uf-gpon test-reset`. Expect a zero exit status and both `UF INIT SIM ONLY` and `UF SIM ONLY`. In the simulation output, `lane=2` counts polls on lane 0. A failure terminates the test. No extra arguments are accepted.
 4. For a separate hardware observation, keep Wi-Fi disabled and run `python3 -B openwrt/gpon/replay_reset.py` from the configured host. It verifies the [test hash](reset.sha256) and compares reset bits and switch masks before and after the memory test. A change triggers an error. An unchanged reading cannot prove physical transmitter inhibition.
 
 ### What the writer checks
@@ -68,6 +91,7 @@ The [RAM test](test_reset.c) compiles the **same writer** with a [memory-backed 
 | Stage | Pass condition | Failure handling |
 | --- | --- | --- |
 | Preparation | Expected model and MAC revision, isolation, transmitter inhibition, verified clock, mode and lane observations, monotonic time within deadline | Stop before writing if a prerequisite is missing |
+| Lane preparation | Start from off or GPON. Confirm GPON selection, observe the poll flag before the last attempt and run the completion hook | Refuse takeover of other lane modes, failed hooks, mode drift and late responses before touching the MAC reset bit |
 | Assertion | Only the software reset bit changes. Readback confirms assertion and cleared completion | Reject pre-existing reset, already-ready hardware, lost writes and stale completion |
 | Release | The same bit clears. Subsequent reads show reset released | Stop on a failed transaction, contradictory readback or lost interlock |
 | Completion | A fresh completion arrives within the poll and time limits | Reject all-ones responses, backward time, read errors and timeout |
@@ -79,7 +103,13 @@ The [state machine](reset_flow.h) stops at SerDes poll 1,000 even on a first pos
 
 ### Remaining bench work
 
-The existing board readings establish the MAC revision and reset flags only. Independent verification of the board circuit, transmitter inhibition, clocks and switch dependencies is still missing. Keep the subscriber fiber on the provider modem. An isolated optical bench with a test OLT is needed to validate synchronization, registration, OMCI provisioning and GEM forwarding. The RAM test does not implement those services.
+All six [current board readings](../BENCH.md#gpon) show lane 0 off, with both reset flags clear. Keep the subscriber fiber on the provider modem. Before connecting the initialization code to hardware, establish the following on a suitable bench.
+
+1. Verify the revision-specific transmitter power and disable circuit. Independently confirm transmitter inhibition throughout startup. An unplugged fiber and reserved GPIOs cannot establish this.
+2. Validate the reference clock, lane preparation, timing and shared switch dependencies. Establish how to recover safely from an interrupted reset. The mode selector alone cannot confirm any of these.
+3. With independent checks in place, verify the selected mode, observed reset transition and subsequent stable downstream readings. Compare copper links and errors with the pre-test baseline.
+
+Optical synchronization, registration, OMCI provisioning and GEM forwarding require separate validation on an isolated optical bench with a test OLT. The RAM test does not implement those services.
 
 ## References
 

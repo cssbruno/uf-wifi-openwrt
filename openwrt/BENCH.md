@@ -6,28 +6,28 @@ The project maintains one RAM image. This report separates the host verification
 
 | Check | Result |
 | --- | --- |
-| Image | `UF-WIFI-RAM.uImage`, 4,125,995 bytes, CRC32 `13a19512` |
+| Image | `UF-WIFI-RAM.uImage`, 4,127,995 bytes, CRC32 `c7b7030b` |
 | Device tree | `UF-WIFI.dtb`, 9,451 bytes. Its SHA-256 matches the tree used in the hardware session |
 | Rebuild | Image, device tree and [checksums](SHA256SUMS) matched byte for byte on a local rebuild |
 | Kernel | Linux 6.18.68 for big-endian MIPS32r2, with the read-only GPON monitor built into DSA |
 | Initramfs | 410 entries. Radio disabled, no embedded Wi-Fi key, no saved identity profile, no flash tools or remote administration server |
-| Hardware validation | The current image has only been tested on the host |
+| Hardware validation | Booted from RAM on the UF-WIFI. Verified the device tree, passive lane and MAC readings, on-board simulation and a local Ethernet link |
 
 The build checks the compiled monitor for the `regmap_read` dependency and rejects register write helpers. It also checks the compiled GPIO validation and the early return in the generic regmap debugfs registration function. The [image verifier](image.py) checks CRCs, the load addresses, the embedded kernel configuration, radio files, device tree and initramfs.
 
 ### Offline validation
 
-The source suite passed 67 tests and the full suite passed 87. A separate MIPS user-mode run passed 17 inventory, Wi-Fi and Ethernet tests and five GPON tests. These exercised the image's ucode interpreter and ubus daemon with synthetic driver data. A ready sample followed by an unconfirmed reset returned no stale downstream fields. Malformed input caused the service query to fail.
+The source suite passed 70 tests and the full suite passed 90. A separate MIPS user-mode run passed 17 inventory, Wi-Fi and Ethernet tests and six GPON tests. These exercised the image's ucode interpreter and ubus daemon with synthetic driver data. A ready sample followed by an unconfirmed reset returned no stale downstream fields. Malformed input caused the service query to fail.
 
 In a separate [bridge test](test_bridge.py), the image's MIPS BusyBox changed the MAC twice on a running Linux bridge in an isolated network namespace. An independent kernel query confirmed each change and the restoration of the original address. This test simulated the board filesystem and LAN carrier readings. The new identity controls still need a hardware test on the UF-WIFI.
 
-The packaged reset test passed with the two synthetic debugfs files removed. Its memory model recorded both masked updates and the downstream decoder returned the expected synthetic values. The kernel build compiled the [reset writer](gpon/reset_writer.c) against the Linux regmap API. The linked kernel contained no `uf_reset_mac` symbol and the live monitor still imported only the read operation from regmap.
+The packaged initialization test passed with all synthetic debugfs files absent. Its memory model verified lane selection, polling and both masked reset updates. The decoder returned the expected synthetic downstream sample. The kernel build compiled the [initialization and reset code](gpon/reset_writer.c) against the Linux regmap API. The linked kernel contained neither `uf_init_mac` nor `uf_reset_mac`. The live monitor imported only the read operation from regmap.
 
 The C decoder and reset simulation also passed as big-endian MIPS executables. The offline factory-code check matched both preparation paths on 4.11.1 and 4.0.4. Reanalysis of the nine saved v3 readings still showed no reset completion. Those readings came from the earlier hardware run below.
 
 ## Hardware observations
 
-The original bench image was 4,117,147 bytes with CRC32 `6d5654a6`. The current image includes the WDS controller and the local GPON service and has a different checksum. The original transfer used YMODEM over a CP2102 at 115200 baud. U-Boot checked the image header and RAM CRC before launching Linux. The test did not write the NOR flash.
+The original bench image was 4,117,147 bytes with CRC32 `6d5654a6`. Both that image and the current build used YMODEM over a CP2102 at 115200 baud. U-Boot checked the image header and RAM CRC before launching Linux. Neither test wrote the NOR flash. The inventory below includes earlier observations on this unit.
 
 | Component | Observation |
 | --- | --- |
@@ -39,7 +39,9 @@ The original bench image was 4,117,147 bytes with CRC32 `6d5654a6`. The current 
 
 ### Ethernet
 
-The switch detected a single link on logical `lan3`. The bridge learned the PC address on that port. Both ends reported 1 Gb/s full duplex and no RX or TX errors. Three IPv6 link-local pings succeeded. During a later check the link was still active, but the host had lost its link-local address, so the program sent no more pings. The PC kept its normal internet route.
+On the current image the host verified the direct PC link on logical `lan3` at 1 Gb/s full duplex. The UF-WIFI answered three of three local IPv6 pings. The test left host addresses and routes unchanged.
+
+An earlier build also passed the ping test on `lan3` with no RX or TX errors. During a follow-up the link was still active, but the host had lost its link-local address, so the program sent no more pings.
 
 The four copper ports share `br-lan`. The kernel includes 802.1Q, VLAN filtering, IGMP snooping, IPv6 and FQ-CoDel. The bridge reported VLAN filtering, multicast snooping and STP disabled. Use a single uplink to avoid loops. The physical socket order, throughput and internet connectivity remain unverified.
 
@@ -61,11 +63,16 @@ No hardware test has demonstrated wireless repeating, roaming, a DHCP lease over
 
 The Linux device tree contained 64 matching nodes. Only the initrd start and end properties were added under `/chosen`. GPIO mask `0x0000031f` was confirmed. Both I²C controllers were disabled. There was no `pon0`, direct GPIO or I²C device, `/dev/mem`, generic regmap register dump or pinmux selection file.
 
-Three captures with three readings each returned the same MAC version and reset fields. The ubus status method agreed with the last sample in both captures that included the service.
+Two captures on the current build, 57 seconds apart, each returned three identical startup observations. All six reported `sds0_mode=0x1f rst_done=0 soft_rst=0`. The ubus service agreed with the last MAC sample of each capture. The host correctly returned status 2 in both cases. The nine older readings confirmed the same MAC and reset flags but did not measure the selector.
+
+The [factory code check](gpon/check_init.py) found an off selection (`0x1f`) followed by GPON (`0x08`) on lane 0 in both preparation paths on both firmware versions. This is a static comparison. The factory hardware session did not record the lane selector. The current observation identifies a missing prerequisite without proving why the lane is off or whether changing its mode would complete reset.
+
+The initialization simulation ran twice on the board's MIPS processor. The physical reset bits and switch masks matched before and after both runs. The simulation exercised a separate register model with the same initial mode and reset flags observed here. It did not request a physical reset.
 
 | Field | Original factory firmware | Native monitor |
 | --- | --- | --- |
 | GPON MAC version | `0x11110320` | `0x11110320` |
+| Lane 0 mode | No live measurement | `0x1f` (off) |
 | `RST_DONE` | 1 | 0 |
 | `SOFT_RST` | 0 | 0 |
 | ONU state | O1 with no fiber | Unavailable |

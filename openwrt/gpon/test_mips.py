@@ -36,9 +36,9 @@ class TestMipsService(unittest.TestCase):
         self.gtc.write_bytes(PENDING)
         self.socket = self.lab / 'bus.sock'
         program = self.lab / 'ufiber.uc'
-        # Redirect only the two driver files and the ubus socket.
+        # Redirect only the three driver files and the ubus socket.
         source = serial.SERVICE.read_text()
-        self.assertEqual(source.count('/sys/kernel/debug/'), 2)
+        self.assertEqual(source.count('/sys/kernel/debug/'), 3)
         self.assertEqual(source.count('ubus.connect()'), 1)
         source = source.replace('/sys/kernel/debug/', str(self.lab)+'/')
         source = source.replace('ubus.connect()', f'ubus.connect({json.dumps(str(self.socket))})')
@@ -61,7 +61,26 @@ class TestMipsService(unittest.TestCase):
         env = dict(os.environ, QEMU=self.runner[0], GUEST=str(self.root))
         result = subprocess.run(cmd, env=env, capture_output=True, check=True, timeout=5)
         self.assertIn(replay_reset.SUCCESS, result.stdout.splitlines())
+        self.assertIn(replay_reset.INITIALIZED, result.stdout.splitlines())
         self.assertIn(b'No hardware writes.', result.stdout)
+
+    def test_startup(self):
+        self.ports.unlink()
+        self.gtc.unlink()
+        path = self.lab/'uf_startup'
+        self.assertEqual(self.invoke('init-check',1),b'')
+        for mode,done,soft,code,msg in [
+                (31,0,0,2,b'lane 0 is off'), (12,1,0,2,b'not selected'),
+                (8,0,1,2,b'asserted'), (8,0,0,2,b'unconfirmed'),
+                (8,1,1,2,b'asserted'), (8,1,0,0,b'completion observed')]:
+            row = f'sds0_mode=0x{mode:02x} rst_done={done} soft_rst={soft}\n'.encode()
+            path.write_bytes(row)
+            result = self.invoke('init-check',code)
+            self.assertTrue(result.startswith(row))
+            self.assertIn(msg, result)
+        for invalid in (b'',row*2,row[:-1],row.replace(b'0x08',b'0x28'),row.replace(b'=1',b'=2')):
+            path.write_bytes(invalid)
+            self.assertEqual(self.invoke('init-check',1),b'')
 
     def test_diagnose(self):
         self.assertIn(b'Downstream fields were not read', self.invoke('diagnose',2))

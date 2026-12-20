@@ -80,6 +80,26 @@ def confirm_fields(b):
         raw = b[pos:pos+n*FIELD.size]
         tags = list(FIELD.iter_unpack(raw))
         require(all(tags.count(f) == 1 for f in fields), 'Unexpected field identifier')
+    # SDS_CFG is a three-word array. Match the exact field used by the DAL.
+    reg, n, step, first, last, ptr = DESC.unpack_from(b, table+(0xf5-0x4c)*DESC.size)
+    require((reg,n,step,first,last) == (0x270,4,0x200000,0,2<<16)
+            and 0 <= ptr-BASE <= len(b)-n*FIELD.size, 'Unexpected SDS_CFG layout')
+    fields = list(FIELD.iter_unpack(b[ptr-BASE:ptr-BASE+n*FIELD.size]))
+    require(fields.count((0x33f,0,5)) == 1, 'Unexpected SDS_CFG mode field')
+
+
+def check_mode_select(b, entry, start, array_write):
+    """Both paths select off before GPON, using the same lane and field."""
+    expect(b, entry+0x7c, 0x2411001f)  # s1 = 31, preserved across calls
+    expect(b, entry+0x128, 0x27b8002c, 0xafb80010, 0x240400f5, 0x2821,
+           0x2406ffff, 0x2407033f, call(array_write), 0xafb1002c)
+    off_error = branch(b, entry+0x148, 0x1440)
+    expect(b, start-72, 0x27b8002c, 0xafb80010, 0x240400f5, 0x24180008,
+           0x2821, 0x2406ffff, 0x2407033f, call(array_write), 0xafb8002c)
+    error = branch(b, start-36, 0x1440)
+    require(entry <= error < entry+0x7c and entry+0x148 < start-72 and
+            off_error == error == branch(b, start+20, 0x1440),
+            'Unexpected mode selection failure path')
 
 
 def check_lane_poll(b, wait, us, rd, wr):
@@ -146,6 +166,7 @@ def scan(b):
     expect(b, init+96, call(done), 0x27a4001c, 0x1040fff8, 0x2610ffff)
     expect(b, init+76, 0x8fb8001c, 0x13110011, 0, 0x1200000d)
 
+    array_write = symbol(b, 'reg_array_field_write')
     mode = dal[MODE]
     path = branch(b, mode+0x90, 0x1240)
     alternate = branch(b, path+8, 0x1458)
@@ -156,14 +177,16 @@ def scan(b):
         expect(b, common+i*20, 0x24040004, call(dal[name]))
     # Both revisions contain a switch reset field and SerDes timing calls.
     for target, delta in ((path+16, 0x460), (alternate, 0x474)):
-        start = callee(b, target) + delta
+        entry = callee(b, target)
+        start = entry + delta
+        check_mode_select(b, entry, start, array_write)
         for off, field in ((0,0x10f), (0x5c,0x109), (0x24,0xbf4), (0x40,0xbf5)):
             reg = 0x4c if field < 0x200 else 0x649
             expect(b, start+off, 0x24040000+reg, 0x24050000+field, 0x27a6002c, call(wr))
         for off in (0x1c, 0x78):
             expect(b, start+off, call(ms), 0x2404000a)
         check_lane_poll(b, start+0x17c, us, rd, wr)
-    return ('PON mode before MAC | 2 SerDes paths | poll 1000 skips conditional step | '
+    return ('PON mode before MAC | 2 SerDes paths select SDS0 off then GPON | poll 1000 skips conditional step | '
             'switch reset | GPIO 4 | MAC reset and poll')
 
 

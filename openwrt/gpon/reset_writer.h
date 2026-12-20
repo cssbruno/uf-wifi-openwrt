@@ -39,4 +39,18 @@ struct uf_reset_tx {
 int uf_reset_mac(struct uf_reset_tx *tx, struct regmap *map,
 		 const struct uf_reset_guard *guard);
 
+/* Controller bring-up owns a fresh transaction. Board-specific SerDes
+ * preparation and timing must be supplied by the owner of the lane.
+ * Only the RAM-backed test provides these hooks.
+ */
+struct uf_lane_ops {
+	int (*prepare)(void *ctx, unsigned long long deadline);
+	int (*wait_sample)(void *ctx, unsigned long long deadline);
+	int (*finish)(void *ctx, unsigned long long deadline);
+};
+
+int uf_init_mac(struct uf_reset_tx *tx, struct regmap *map,
+		const struct uf_reset_guard *guard, const struct uf_lane_ops *lane,
+		struct uf_gtc *result);
+
 #endif

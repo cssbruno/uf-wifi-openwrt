@@ -128,3 +128,119 @@ int uf_reset_mac(struct uf_reset_tx *tx, struct regmap *map,
 			return uf_stop(f, err);
 	}
 }
+
+/* Only reachable in the isolated RAM test. The factory poll precedes
+ * another conditional lane operation. It cannot establish clock safety.
+ */
+#define UF_LANE_STATUS 0x040e54
+#define UF_LANE_FLAG   (1U << 13)
+
+static int uf_map_read(void *ctx, unsigned int reg, unsigned int *value)
+{
+	return regmap_read(ctx, reg, value);
+}
+
+static int uf_prepared(struct regmap *map)
+{
+	struct uf_startup s;
+	int err = uf_startup_read(map, uf_map_read, &s);
+
+	if (err)
+		return err;
+	if (s.mode != UF_MODE_GPON || s.soft_rst || s.rst_done)
+		return -EAGAIN;
+	return 0;
+}
+
+int uf_init_mac(struct uf_reset_tx *tx, struct regmap *map,
+		const struct uf_reset_guard *guard, const struct uf_lane_ops *lane,
+		struct uf_gtc *result)
+{
+	struct uf_conditions c;
+	struct uf_startup s;
+	struct uf_gtc sample;
+	struct uf_flow *f;
+	unsigned int value;
+	int err;
+
+	if (!tx)
+		return -EINVAL;
+	f = &tx->flow;
+	if (f->phase == UF_STOPPED)
+		return f->error ? f->error : -EPROTO;
+	if (!map || !result || !guard || !guard->observe || !guard->wait ||
+	    !guard->deadline || !lane || !lane->prepare || !lane->wait_sample ||
+	    !lane->finish)
+		return uf_stop(f, -EINVAL);
+	if (f->phase != UF_IDLE || f->attempts || f->lane_attempts || f->error ||
+	    tx->effect != UF_UNTOUCHED || tx->last_time)
+		return uf_stop(f, -EPROTO);
+	err = uf_refresh(tx, guard, &c);
+	if (err)
+		return uf_stop(f, err);
+	err = uf_step(f, &c, UF_START, 0);
+	if (err)
+		return err;
+	err = uf_startup_read(map, uf_map_read, &s);
+	if (err)
+		return uf_stop(f, err);
+	if (s.soft_rst || s.rst_done)
+		return uf_stop(f, s.soft_rst ? -EBUSY : -EALREADY);
+	/* Never take over a lane already assigned to another protocol. */
+	if (s.mode != UF_MODE_GPON && s.mode != UF_MODE_OFF)
+		return uf_stop(f, -EBUSY);
+	err = uf_refresh(tx, guard, &c);
+	if (!err)
+		err = lane->prepare(guard->ctx, guard->deadline);
+	if (!err)
+		err = uf_refresh(tx, guard, &c);
+	if (!err)
+		err = uf_prepared(map);
+	if (err)
+		return uf_stop(f, err);
+	err = uf_step(f, &c, UF_MODE_OK, 0);
+	if (err)
+		return err;
+	do {
+		err = lane->wait_sample(guard->ctx, guard->deadline);
+		if (!err)
+			err = uf_refresh(tx, guard, &c);
+		if (!err)
+			err = uf_word(map, uf_map_read, UF_SDS0, &value);
+		if (!err && (value & UF_MODE_MASK) != UF_MODE_GPON)
+			err = -EAGAIN;
+		if (!err)
+			err = uf_word(map, uf_map_read, UF_LANE_STATUS, &value);
+		if (err)
+			return uf_stop(f, err);
+		err = uf_step(f, &c, UF_LANE_SAMPLE, !!(value & UF_LANE_FLAG));
+		if (err)
+			return err;
+	} while (f->phase == UF_WAIT_LANE);
+	err = uf_refresh(tx, guard, &c);
+	if (!err)
+		err = lane->finish(guard->ctx, guard->deadline);
+	if (!err)
+		err = uf_refresh(tx, guard, &c);
+	if (!err)
+		err = uf_prepared(map);
+	if (err)
+		return uf_stop(f, err);
+	err = uf_reset_mac(tx, map, guard);
+	if (err)
+		return err;
+	/* Keep the result private until mode, reset and guards agree again. */
+	err = uf_read_gtc(map, uf_map_read, &sample);
+	if (!err && !sample.valid)
+		err = -EAGAIN;
+	if (!err)
+		err = uf_startup_read(map, uf_map_read, &s);
+	if (!err && (s.mode != UF_MODE_GPON || s.soft_rst || !s.rst_done))
+		err = -EAGAIN;
+	if (!err)
+		err = uf_refresh(tx, guard, &c);
+	if (err)
+		return uf_stop(f, err);
+	*result = sample;
+	return 0;
+}

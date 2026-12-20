@@ -76,6 +76,30 @@ function diagnose(s) {
 	print('A single reading cannot establish synchronization or registration.\n');
 }
 
+// This opt-in check is separate from status and the local ubus service.
+if (ARGV[0] == 'init-check') {
+	let line = fs.readfile('/sys/kernel/debug/uf_startup');
+	let m = line && match(line, /^sds0_mode=0x([01][0-9a-f]) rst_done=([01]) soft_rst=([01])\n$/);
+	if (!m) {
+		warn('Missing or inconsistent startup reading.\n');
+		exit(1);
+	}
+	let mode = int(m[1], 16);
+	printf('%s', line);
+	if (mode != 8)
+		print(mode == 31 ? 'SerDes lane 0 is off.\n' : 'GPON mode is not selected on lane 0.\n');
+	else
+		print('GPON mode selected on lane 0.\n');
+	if (m[3] == '1')
+		print('Software reset is asserted.\n');
+	else if (m[2] == '0')
+		print('MAC reset completion is unconfirmed.\n');
+	else
+		print('MAC reset completion observed.\n');
+	print('Read only. Clock, transmitter and optical service remain unverified.\n');
+	exit(mode == 8 && m[2] == '1' && m[3] == '0' ? 0 : 2);
+}
+
 if (ARGV[0] == 'diagnose' || ARGV[0] == 'snapshot') {
 	let s = sample();
 	if (!s) {

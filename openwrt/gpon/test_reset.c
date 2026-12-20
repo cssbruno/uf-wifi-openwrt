@@ -42,6 +42,14 @@ int regmap_read(struct regmap *m, unsigned int reg, unsigned int *value)
 	case UF_VERSION:
 		*value = m->version;
 		return 0;
+	case UF_SDS0:
+		*value = m->lane;
+		return 0;
+	case 0x040e54:
+		if ((m->lane & UF_MODE_MASK) != UF_MODE_GPON || m->writes)
+			return -EPROTO;
+		*value = ++m->lane_polls == m->positive_at ? 0x2000U : 0x1000U;
+		return 0;
 	case UF_RESET:
 		if (m->writes == 2 && !(m->reset & UF_SOFT_RST) &&
 		    ++m->polls == m->complete_at)
@@ -49,7 +57,15 @@ int regmap_read(struct regmap *m, unsigned int reg, unsigned int *value)
 		*value = m->reset;
 		return 0;
 	default:
-		return -EINVAL;
+		m->downstream++;
+		if ((m->reset & (UF_RST_DONE | UF_SOFT_RST)) != UF_RST_DONE)
+			return -EPERM;
+		switch (reg) {
+		case UF_STATE: *value = 1; return 0;
+		case UF_LOS: *value = 0x103; return 0;
+		case UF_SUPERFRAME: *value = 1234; return 0;
+		default: return -EINVAL;
+		}
 	}
 }
 
@@ -69,24 +85,9 @@ int regmap_update_bits(struct regmap *m, unsigned int reg,
 	return m->writes == m->fail_write ? -EIO : 0;
 }
 
-/* Drive the existing downstream decoder with a disjoint synthetic record.
- * Access before confirmed completion or use of any other offset is an error.
- */
 static int downstream_read(void *ctx, unsigned int reg, unsigned int *value)
 {
-	struct regmap *m = ctx;
-
-	if (reg == UF_MODEL || reg == UF_VERSION || reg == UF_RESET)
-		return regmap_read(m, reg, value);
-	m->downstream++;
-	if ((m->reset & (UF_RST_DONE | UF_SOFT_RST)) != UF_RST_DONE)
-		return -EPERM;
-	switch (reg) {
-	case UF_STATE: *value = 1; return 0;
-	case UF_LOS: *value = 0x103; return 0;
-	case UF_SUPERFRAME: *value = 1234; return 0;
-	default: return -EINVAL;
-	}
+	return regmap_read(ctx, reg, value);
 }
 
 struct rig {
@@ -94,6 +95,7 @@ struct rig {
 	struct regmap map;
 	struct uf_reset_guard guard;
 	unsigned int checks, revoke, backward, waits, wait_error;
+	unsigned int prepared, finished, lane_waits, lane_error;
 };
 
 static int observe(void *ctx, struct uf_conditions *c, unsigned long long *now)
@@ -245,6 +247,132 @@ static int test_writer(void)
 	return 0;
 }
 
+/* Synthetic board hooks. No claim about hardware timing or laser state. */
+static int select_lane(void *ctx, unsigned long long deadline)
+{
+	struct rig *r = ctx;
+
+	if (deadline != r->guard.deadline || r->prepared++)
+		return -EINVAL;
+	if (r->lane_error == 1)
+		return -EIO;
+	if (r->lane_error != 2)
+		r->map.lane = (r->map.lane & ~UF_MODE_MASK) | UF_MODE_GPON;
+	return 0;
+}
+
+static int wait_lane(void *ctx, unsigned long long deadline)
+{
+	struct rig *r = ctx;
+
+	if (deadline != r->guard.deadline || r->prepared != 1 || r->finished)
+		return -EINVAL;
+	r->lane_waits++;
+	if (r->lane_error == 3)
+		return -EIO;
+	if (r->lane_error == 4)
+		r->map.lane = UF_MODE_OFF;
+	return 0;
+}
+
+static int finish_lane(void *ctx, unsigned long long deadline)
+{
+	struct rig *r = ctx;
+
+	if (deadline != r->guard.deadline || r->finished++ ||
+	    r->map.lane_polls != r->map.positive_at || r->map.writes)
+		return -EINVAL;
+	if (r->lane_error == 5)
+		return -EIO;
+	if (r->lane_error == 6)
+		r->map.lane = UF_MODE_OFF;
+	return 0;
+}
+
+static void cold_start(struct rig *r)
+{
+	*r = (struct rig){
+		.map = { .model = UF_9607C_A, .version = UF_GTC_V1,
+			 .reset = OTHER_BITS, .complete_at = 3,
+			 .lane = 0x40 | UF_MODE_OFF, .positive_at = 2 },
+		.guard = { .ctx = r, .observe = observe, .wait = wait_tick,
+			   .deadline = 200000 }
+	};
+}
+
+static int initialize(struct rig *r, struct uf_gtc *out)
+{
+	static const struct uf_lane_ops lane = { select_lane, wait_lane, finish_lane };
+
+	return uf_init_mac(&r->tx, &r->map, &r->guard, &lane, out);
+}
+
+static int test_init(void)
+{
+	struct rig r;
+	struct uf_gtc out = { 0 };
+	unsigned int i, reads, checks;
+
+	cold_start(&r);
+	CHECK(!initialize(&r, &out));
+	CHECK(out.valid && out.ready && out.state == 1 && out.superframe == 1234);
+	CHECK(r.map.lane == (0x40 | UF_MODE_GPON) && r.map.lane_polls == 2);
+	CHECK(r.prepared == 1 && r.finished == 1 && r.lane_waits == 2);
+	CHECK(r.map.writes == 2 && r.map.downstream == 5 && r.waits == 2);
+	reads = r.map.reads;
+	checks = r.checks;
+	CHECK(initialize(&r, &out) == -EPROTO && r.map.reads == reads);
+	out = (struct uf_gtc){ .state = 77 };
+	for (i = 1; i <= reads; i++) {
+		cold_start(&r);
+		r.map.fail_read = i;
+		CHECK(initialize(&r, &out) == -EIO && r.map.reads == i);
+		CHECK(initialize(&r, &out) == -EIO && r.map.reads == i);
+		CHECK(!out.valid && out.state == 77);
+		cold_start(&r);
+		r.map.bad_read = i;
+		CHECK(initialize(&r, &out) < 0 && r.map.reads == i);
+		CHECK(!out.valid && out.state == 77);
+	}
+	for (i = 1; i <= checks; i++) {
+		cold_start(&r);
+		r.revoke = i;
+		CHECK(initialize(&r, &out) == -EPERM && r.checks == i);
+		cold_start(&r);
+		r.guard.deadline = i;
+		CHECK(initialize(&r, &out) == -ETIMEDOUT && r.checks == i);
+		CHECK(!out.valid && out.state == 77);
+	}
+	for (i = 1; i <= 6; i++) {
+		cold_start(&r);
+		r.lane_error = i;
+		CHECK(initialize(&r, &out) == (i % 2 ? -EIO : -EAGAIN));
+		CHECK(!r.map.writes && !r.map.downstream);
+	}
+	for (i = 0; i <= UF_MODE_MASK; i++) {
+		if (i == UF_MODE_OFF || i == UF_MODE_GPON)
+			continue;
+		cold_start(&r);
+		r.map.lane = i;
+		CHECK(initialize(&r, &out) == -EBUSY && !r.prepared && !r.map.writes);
+	}
+	cold_start(&r);
+	r.map.reset |= UF_RST_DONE;
+	CHECK(initialize(&r, &out) == -EALREADY && !r.prepared);
+	cold_start(&r);
+	r.map.reset |= UF_SOFT_RST;
+	CHECK(initialize(&r, &out) == -EBUSY && !r.prepared);
+	cold_start(&r);
+	r.map.positive_at = UF_LANE_POLLS;
+	CHECK(initialize(&r, &out) == -ETIMEDOUT && !r.finished && !r.map.writes);
+	CHECK(r.lane_waits == UF_LANE_POLLS && !out.valid && out.state == 77);
+	cold_start(&r);
+	r.map.lane = UF_MODE_GPON;
+	r.map.positive_at = UF_LANE_POLLS - 1;
+	CHECK(!initialize(&r, &out) && r.map.writes == 2 && out.valid);
+	return 0;
+}
+
 int main(void)
 {
 	struct uf_flow f;
@@ -322,7 +450,9 @@ int main(void)
 		CHECK(f.attempts == UF_MAX_POLLS);
 	}
 	CHECK(!test_writer());
+	CHECK(!test_init());
 	puts("Simulated MAC reset and downstream read passed. No hardware writes.");
+	puts("UF INIT SIM ONLY: mode=8 lane=2 reset=done downstream=verified");
 	puts("UF SIM ONLY: writes=2 guards=35 order=35 lane-limit=1000 poll-limit=65535 OK");
 	return 0;
 }

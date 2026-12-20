@@ -12,6 +12,7 @@ struct regmap {
 	unsigned int reads, writes, attempted[2], masks[2], targets[2];
 	unsigned int fail_read, fail_write, ignored_write, bad_read;
 	unsigned int polls, complete_at, downstream;
+	unsigned int lane, lane_polls, positive_at;
 };
 
 int regmap_read(struct regmap *map, unsigned int reg, unsigned int *value);

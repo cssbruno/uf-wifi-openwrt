@@ -55,6 +55,22 @@ static int uf_gtc_show(struct seq_file *seq, void *unused)
 	return 0;
 }
 
+static int uf_startup_show(struct seq_file *seq, void *unused)
+{
+	struct rtl960x_dsa *sw = dev_get_drvdata(seq->private);
+	struct uf_startup s;
+	int err;
+
+	if (!sw)
+		return -ENODEV;
+	err = uf_startup_read(sw->map, uf_read, &s);
+	if (err)
+		return err;
+	seq_printf(seq, "sds0_mode=0x%02x rst_done=%u soft_rst=%u\n",
+		   s.mode, s.rst_done, s.soft_rst);
+	return 0;
+}
+
 void rtl9607c_gpon_debugfs(struct device *dev)
 {
 	if (!of_machine_is_compatible("ubnt,uf-wifi") ||
@@ -65,5 +81,6 @@ void rtl9607c_gpon_debugfs(struct device *dev)
 	/* No probe-time reads. devres removes the files before freeing sw. */
 	debugfs_create_devm_seqfile(dev, "uf_ports", NULL, uf_ports_show);
 	debugfs_create_devm_seqfile(dev, "uf_gtc", NULL, uf_gtc_show);
+	debugfs_create_devm_seqfile(dev, "uf_startup", NULL, uf_startup_show);
 	dev_info(dev, "UF-WIFI GPON monitor ready (read-only, on demand)\n");
 }

@@ -32,10 +32,12 @@ def runtime(cmd):
     print('v3 confirmed GPIO mask 0x31f. No direct access interfaces found. Radio disabled.')
 
 
-def diagnose(cmd, ubus, ethernet, save):
+def diagnose(cmd, ubus, ethernet, save, init_check=False):
     runtime(cmd)
     if ubus == 'load':
         serial.load_service(cmd)
+    if init_check:
+        serial.verify_service(cmd)
     start = datetime.now().astimezone().isoformat(timespec='seconds')
     t0 = time.monotonic()
     samples, elapsed = [], []
@@ -43,10 +45,12 @@ def diagnose(cmd, ubus, ethernet, save):
         if i:
             time.sleep(1)
         d = serial.decode(cmd('uf-gpon ports'),cmd('uf-gpon status'))
+        if init_check:
+            d['sds0_mode'] = serial.startup(cmd, d)
         samples.append(d)
         elapsed.append(round((time.monotonic()-t0)*1000))
     if ubus:
-        serial.check_service(cmd, samples[-1])
+        serial.check_service(cmd, {k:v for k,v in samples[-1].items() if k != 'sds0_mode'})
     if save:
         print('Private file', serial.save_report(samples,elapsed,bool(ubus),start,file=FILE,version='v3'))
     code, result = serial.diagnosis(samples)
@@ -73,8 +77,10 @@ def main():
                    help='Check a direct link on UF_NIC and send three local IPv6 pings')
     p.add_argument('--save', action='store_true',
                    help='Save the parsed samples in private/reports/')
+    p.add_argument('--init-check', action='store_true',
+                   help='Also check SerDes lane 0 mode and cross-check reset flags without writing')
     opts=p.parse_args()
-    if opts.action != 'status' and (opts.ubus or opts.ethernet or opts.save):
+    if opts.action != 'status' and (opts.ubus or opts.ethernet or opts.save or opts.init_check):
         p.error('Use the additional options only with status')
     data = verify()
     print('Verified the v3 RAM image with the passive monitor.',flush=True)
@@ -82,7 +88,7 @@ def main():
         monitor.load(data)
     if opts.action=='status':
         with serial.console() as cmd:
-            return diagnose(cmd, opts.ubus, opts.ethernet, opts.save)
+            return diagnose(cmd, opts.ubus, opts.ethernet, opts.save, opts.init_check)
     return 0
 
 

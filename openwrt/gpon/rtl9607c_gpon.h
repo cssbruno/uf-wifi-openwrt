@@ -6,6 +6,10 @@
 #define UF_MODEL         0x010000
 #define UF_PORT(p)       (0x200 + 4 * (p))
 #define UF_FORCE(p)      (0x238 + 4 * (p))
+#define UF_SDS0          0x000270
+#define UF_MODE_MASK     0x1fU
+#define UF_MODE_GPON     0x08U
+#define UF_MODE_OFF      0x1fU
 #define UF_ACTIVE        0x00027c
 #define UF_RESET         0x70000c
 #define UF_VERSION       0x700010
@@ -73,6 +77,50 @@ static inline int uf_model(void *ctx, uf_read_fn read)
 	if (err)
 		return err;
 	return id == UF_9607C_A ? 0 : -ENODEV;
+}
+
+struct uf_startup {
+	unsigned int mode;
+	unsigned int rst_done;
+	unsigned int soft_rst;
+};
+
+/* One on-demand switch configuration field, bracketed by reset reads.
+ * Neither the lane's analog bank nor any optical control is sampled.
+ * Publish nothing on a failed or inconsistent observation.
+ */
+static inline int uf_startup_read(void *ctx, uf_read_fn read, struct uf_startup *out)
+{
+	unsigned int version, before, after, first, last;
+	int err;
+
+	err = uf_model(ctx, read);
+	if (err)
+		return err;
+	err = uf_word(ctx, read, UF_VERSION, &version);
+	if (err || version != UF_GTC_V1)
+		return err ? err : -ENODEV;
+	err = uf_word(ctx, read, UF_RESET, &before);
+	if (err)
+		return err;
+	err = uf_word(ctx, read, UF_SDS0, &first);
+	if (err)
+		return err;
+	err = uf_word(ctx, read, UF_SDS0, &last);
+	if (err)
+		return err;
+	err = uf_word(ctx, read, UF_RESET, &after);
+	if (err)
+		return err;
+	if (((before ^ after) & (UF_SOFT_RST | UF_RST_DONE)) ||
+	    ((first ^ last) & UF_MODE_MASK))
+		return -EAGAIN;
+	*out = (struct uf_startup){
+		.mode = last & UF_MODE_MASK,
+		.rst_done = !!(after & UF_RST_DONE),
+		.soft_rst = !!(after & UF_SOFT_RST)
+	};
+	return 0;
 }
 
 /* Only the four copper ports and port 5. Never infer optical sync from link. */

@@ -8,20 +8,22 @@ This experimental port runs on the **UFiber WiFi rev. 1.0 with a Realtek RTL9607
 
 ## Current status
 
-The RAM image passed offline tests and a byte-for-byte rebuild. Its device tree matches the one tested on the board. **The new image still needs a hardware boot test.** The observations below come from earlier sessions on the same unit.
+The current image passed a byte-for-byte rebuild and booted on the UF-WIFI over serial. **The physical GPON lane is still off.** The initialization code passed its RAM simulation twice on the board's CPU. Wi-Fi observations come from earlier sessions on the same unit.
 
 | Component | Observed on hardware | Still unverified |
 | --- | --- | --- |
-| Boot | U-Boot accepted a RAM transfer over YMODEM. Linux detected 256 MiB of RAM. | Booting the current image |
+| Boot | U-Boot verified the RAM transfer over YMODEM. Linux booted with the expected device tree. | Other board revisions |
 | Ethernet | Logical port `lan3` negotiated 1 Gb/s full duplex. The bridge answered three local IPv6 pings. | Socket numbering, throughput and internet access |
 | 2.4 GHz Wi-Fi | The PC detected a WPA2 access point. In a separate test, the driver accepted simultaneous AP and station interfaces while both were down. | Client association, DHCP and traffic through a repeater |
-| GPON | Nine readings returned MAC version `0x11110320` with `RST_DONE=0` and `SOFT_RST=0`. The local ubus service agreed with the driver. | MAC initialization, optical activation, OMCI and GEM forwarding |
+| GPON | Six readings on the current image returned lane 0 mode `0x1f` (off), MAC version `0x11110320`, `RST_DONE=0` and `SOFT_RST=0`. | Physical lane and MAC initialization, optical activation, OMCI and GEM forwarding |
 
 ## Local diagnostics
 
 After a verified RAM boot, run `uf-check` for Ethernet carrier, speed, duplex, packet and error counts, memory and Wi-Fi status. With the fiber disconnected and the radio off, run `uf-gpon diagnose` for the controller revision, port 5 flags and MAC reset state. For structured data, use `uf-gpon snapshot`. The [GPON guide](openwrt/gpon/README.md) explains what each reading can establish.
 
-Run `uf-gpon test-reset` to exercise the [MAC reset writer](openwrt/gpon/reset_writer.c) against a register model in RAM. It checks assertion, release, completion and the downstream decoder. The boot image exposes no hardware reset command. See the [test plan](openwrt/gpon/README.md#testing-the-reset-writer) for the remaining hardware work.
+Use [`uf-gpon init-check`](openwrt/gpon/README.md#check-the-startup-state) to read the physical lane 0 mode and MAC reset flags together. It leaves the controller unchanged.
+
+Run `uf-gpon test-reset` to exercise the [initialization code](openwrt/gpon/reset_writer.c) against a register model in RAM. It checks mode selection, the lane poll, reset assertion and release, completion and the downstream decoder. Hardware initialization still needs a verified clock, transmitter inhibition and board-specific lane preparation. See the [test plan](openwrt/gpon/README.md#testing-the-reset-writer).
 
 ## Local identity
 

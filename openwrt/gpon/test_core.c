@@ -181,11 +181,47 @@ static void test_reset_sequence(void)
 	}
 }
 
+static void test_startup(void)
+{
+	struct step seq[] = {
+		{0x10000, 0x96071800}, {0x700010, 0x11110320}, {0x70000c, 0},
+		{0x270, 0x48}, {0x270, 8}, {0x70000c, 0x80}
+	};
+	struct uf_startup out;
+	struct trace t = {seq, LEN(seq), 0, 0};
+	unsigned int i, value;
+
+	for (i = 0; i < 32; ++i) {
+		t.cursor = 0;
+		seq[3].value = 0x40 | i;
+		seq[4].value = i;
+		seq[2].value = seq[5].value = (i & 1) | ((i & 2) << 7);
+		assert(!uf_startup_read(&t, feed, &out) && t.cursor == LEN(seq));
+		assert(out.mode == i && out.rst_done == ((i >> 1) & 1) && out.soft_rst == (i & 1));
+	}
+	for (i = 0; i < LEN(seq); ++i) {
+		out = (struct uf_startup){77, 77, 77};
+		value = seq[i].value;
+		t.cursor = 0;
+		t.fail = i+1;
+		assert(uf_startup_read(&t, feed, &out) == -EIO && t.cursor == i+1);
+		t.cursor = t.fail = 0;
+		seq[i].value = ~0U;
+		assert(uf_startup_read(&t, feed, &out) == -EIO && t.cursor == i+1);
+		t.cursor = 0;
+		seq[i].value = value ^ 1;
+		assert(uf_startup_read(&t, feed, &out) == (i < 2 ? -ENODEV : -EAGAIN));
+		assert(out.mode == 77 && out.rst_done == 77 && out.soft_rst == 77);
+		seq[i].value = value;
+	}
+}
+
 int main(void)
 {
 	test_gtc();
 	test_switch();
 	test_reset_sequence();
-	puts("OK: GTC, LOS, frame mask, model, reset, switch, read errors and transitions");
+	test_startup();
+	puts("OK: GTC, LOS, frame mask, model, reset, switch, SDS0, read errors and transitions");
 	return 0;
 }

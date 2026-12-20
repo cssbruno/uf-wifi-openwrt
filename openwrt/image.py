@@ -55,6 +55,8 @@ def check_image(data, dtb):
         check('# CONFIG_'+feature+' is not set' in config, feature)
     check(b'UF-WIFI GPON monitor ready' in kernel and b'uf_gtc\0' in kernel, 'Driver not linked')
     check(b'rst_done=%u soft_rst=%u\n' in kernel, 'Missing reset fields')
+    check(b'uf_startup\0' in kernel and b'sds0_mode=0x%02x rst_done=%u soft_rst=%u\n' in kernel,
+          'Missing GPON startup check')
     check(b'UF-WIFI GPIO mask confirmed 0x%08x' in kernel, 'Missing GPIO guard')
     check(b'pinmux-select\0' not in kernel, 'Pinmux override present')
     files = read_cpio(get_initramfs(kernel))

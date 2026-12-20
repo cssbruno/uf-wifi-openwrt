@@ -74,12 +74,32 @@ def decode(ports,gtc):
     return d
 
 
-def load_service(cmd):
-    check(b'\ntmpfs ' in cmd("grep ' /tmp tmpfs ' /proc/mounts"),'Missing RAM disk')
+def startup(cmd, ref):
+    check(ref['version'] == '11110320', 'Unrecognized GPON MAC revision')
+    data = cmd('uf-gpon init-check; echo UF_INIT_RC=$?')
+    rows = [line for line in data.splitlines() if line.startswith(b'sds0_mode=')]
+    rc = [line for line in data.splitlines() if line.startswith(b'UF_INIT_RC=')]
+    check(len(rows) == 1 and len(rc) == 1, 'Missing or duplicate startup response')
+    row = re.fullmatch(rb'sds0_mode=0x([01][0-9a-f]) rst_done=([01]) soft_rst=([01])',rows[0])
+    check(row, 'Invalid startup data')
+    mode = int(row[1], 16)
+    check((int(row[2]),int(row[3])) == (ref['rst_done'],ref['soft_rst']),
+          'Reset changed during the startup check')
+    ready = mode == 8 and ref['ready']
+    check(rc[0] == (b'UF_INIT_RC=0' if ready else b'UF_INIT_RC=2'), 'Inconsistent startup status')
+    return mode
+
+
+def verify_service(cmd):
     path = '/usr/share/uf-wifi/ufiber.uc'
     digest = hashlib.sha256(SERVICE.read_bytes()).hexdigest()
     check((digest+'  '+path).encode() in cmd('sha256sum '+path).splitlines(),
           'Unexpected built-in GPON service')
+
+
+def load_service(cmd):
+    check(b'\ntmpfs ' in cmd("grep ' /tmp tmpfs ' /proc/mounts"),'Missing RAM disk')
+    verify_service(cmd)
     check(b'ufiber' not in cmd('ubus list ufiber').splitlines(), 'Existing service, use --ubus check')
     cmd('uf-gpon serve </dev/null >/dev/null 2>&1 &')
     for _ in range(10):
@@ -105,6 +125,21 @@ def check_service(cmd,reference):
 
 def diagnosis(samples):
     """Keep mixed or partial captures distinct from a stable MAC response."""
+    code, summary = mac_diagnosis(samples)
+    modes = {s.get('sds0_mode') for s in samples}
+    if not modes or modes == {None}:
+        return code, summary
+    if len(modes) != 1:
+        return 2, 'SerDes mode changed or was missing. '+summary
+    mode = modes.pop()
+    if mode == 8:
+        return code, 'SerDes lane 0 selected GPON (0x08). '+summary
+    if mode == 31:
+        return 2, 'SerDes lane 0 is off (0x1f). '+summary
+    return 2, f'SerDes lane 0 mode 0x{mode:02x} differs from GPON (0x08). '+summary
+
+
+def mac_diagnosis(samples):
     if not samples or any(d['version']!='11110320' for d in samples):
         return 2, 'Controller version unconfirmed.'
     bits = {(d['rst_done'],d['soft_rst']) for d in samples}
