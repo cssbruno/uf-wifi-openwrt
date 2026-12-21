@@ -6,7 +6,7 @@ test -e /sys/class/net/pon0/onu_storage
 test ! -e /sys/class/net/pon0/master
 test "$(uci -q get network.gpon_wan.device)" = pon0.600
 if [ ! -e /sys/class/net/pon0.600 ]; then
-    ip link add link pon0 name pon0.600 type vlan id 600
+    ip link add link pon0 name pon0.600 type vlan id 600 loose_binding on
 fi
 test ! -e /sys/class/net/pon0.600/master
 grep -Eq '^pon0\.600[[:space:]]*\|[[:space:]]*600[[:space:]]*\|[[:space:]]*pon0[[:space:]]*$' /proc/net/vlan/config

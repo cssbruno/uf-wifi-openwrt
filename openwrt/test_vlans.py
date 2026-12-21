@@ -20,7 +20,7 @@ case "$*" in
   "link add link pon0 name pon0."*)
     name=$6
     vid=${10}
-    test "$*" = "link add link pon0 name pon0.$vid type vlan id $vid"
+    test "$*" = "link add link pon0 name pon0.$vid type vlan id $vid loose_binding on"
     mkdir "net/$name"
     echo 17 > "net/$name/iflink"
     echo 0x1002 > "net/$name/flags"
@@ -40,7 +40,8 @@ esac
         self.add(600)
 
     def add(self, vid):
-        subprocess.run([self.ip,'link','add','link','pon0','name',f'pon0.{vid}','type','vlan','id',str(vid)],
+        subprocess.run([self.ip,'link','add','link','pon0','name',f'pon0.{vid}','type','vlan','id',str(vid),
+                        'loose_binding','on'],
                        cwd=self.root,check=True)
 
     def reconcile(self, sample, policy=None):

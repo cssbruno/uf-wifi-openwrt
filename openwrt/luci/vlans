@@ -65,7 +65,9 @@ reconcile() {
     fi
     for v in $want; do
         [ "$v" = 600 ] && continue
-        if [ ! -e "$net/pon0.$v" ] && ip link add link pon0 name "pon0.$v" type vlan id "$v"; then
+        # A parent service restart must not open observation VLANs.
+        if [ ! -e "$net/pon0.$v" ] &&
+           ip link add link pon0 name "pon0.$v" type vlan id "$v" loose_binding on; then
             managed="$managed $v"
         fi
     done

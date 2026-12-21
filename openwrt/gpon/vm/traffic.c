@@ -40,6 +40,8 @@ static void exchange(int fd, unsigned int len, int vlan, unsigned int mode, int 
 	if (vlan) {
 		frame[12] = 0x81;
 		frame[13] = 0;
+		frame[14] = vlan >> 8;
+		frame[15] = vlan;
 	}
 	frame[start] = mode;
 	for (i = start + 1; i < len; i++)
@@ -57,8 +59,8 @@ static void exchange(int fd, unsigned int len, int vlan, unsigned int mode, int 
 		if (cmsg->cmsg_level == SOL_PACKET && cmsg->cmsg_type == PACKET_AUXDATA &&
 		    cmsg->cmsg_len >= CMSG_LEN(sizeof(aux)))
 			memcpy(&aux, CMSG_DATA(cmsg), sizeof(aux));
-	CHECK(!!(aux.tp_status & TP_STATUS_VLAN_VALID) == vlan);
-	CHECK(!vlan || aux.tp_vlan_tci == 600);
+	CHECK(!!(aux.tp_status & TP_STATUS_VLAN_VALID) == !!vlan);
+	CHECK(!vlan || aux.tp_vlan_tci == vlan);
 }
 
 int main(int argc, char **argv)
@@ -77,6 +79,12 @@ int main(int argc, char **argv)
 	if (argc == 2 && !strcmp(argv[1], "expired")) {
 		exchange(fd, 60, 0, 1, 0);
 		puts("Expired service blocked.");
+	} else if (argc == 2 && !strcmp(argv[1], "learn")) {
+		exchange(fd, 1518, 303, 1, 1);
+		exchange(fd, 128, 4094, 1, 1);
+		exchange(fd, 128, 202, 1, 1);
+		exchange(fd, 128, 304, 2, 0);
+		exchange(fd, 128, 305, 3, 0);
 	} else {
 		unsigned long baseline;
 		exchange(fd, 60, 0, 1, 1);
@@ -88,7 +96,7 @@ int main(int argc, char **argv)
 		CHECK(drops() == baseline + 1);
 		/* The packet tap gets the VLAN frame, but with no VLAN device
 		 * in this guest Linux can separately count an unhandled VLAN. */
-		exchange(fd, 1518, 1, 1, 1);
+		exchange(fd, 1518, 600, 1, 1);
 		puts("Guest pon0 RX/TX verified with Ethernet, VLAN, foreign stream and copper frames.");
 	}
 	close(fd);

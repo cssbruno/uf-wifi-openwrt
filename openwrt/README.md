@@ -58,13 +58,15 @@ The [bridge test](test_bridge.py) checks that only loopback exists in a separate
 
 The [driver test](gpon/test_vm.py) compiles the native ONU code with a synthetic switch into a temporary x86-64 guest module. It boots a diskless QEMU guest without a NIC, runs the image's MIPS BusyBox and console editor, and checks the kernel interface through sysfs and `ip link`. Only the guest loads the module. The test checks the controls and teardown without emulating the physical RTL9607C.
 
-Run as an ordinary user with `qemu-system-x86_64`, `qemu-mips-static`, GNU cpio, a C compiler, and a readable x86-64 Linux kernel with matching build headers. It uses `/boot/vmlinuz-$(uname -r)` and `/lib/modules/$(uname -r)/build` by default. Set `UF_GUEST_KERNEL` to another installed kernel release if needed. The guest kernel needs module loading, regmap, IRQ simulation (`CONFIG_IRQ_SIM=y`), IPv4 and network namespaces.
+Run as an ordinary user with `qemu-system-x86_64`, `qemu-mips-static`, GNU cpio, iproute2, kmod, a C compiler, and a readable x86-64 Linux kernel with matching build headers. It uses `/boot/vmlinuz-$(uname -r)` and `/lib/modules/$(uname -r)/build` by default. Set `UF_GUEST_KERNEL` to another installed kernel release if needed. The guest kernel needs module loading, regmap, IRQ simulation (`CONFIG_IRQ_SIM=y`), IPv4, network namespaces and 802.1Q. For modular 802.1Q the builder uses `modprobe --show-depends` to package the dependencies in the guest. The MIPS shell runs the image's VLAN worker. An x86-64 copy of `ip` handles the guest kernel's native-endian VLAN netlink attributes.
 
 ```sh
 UF_QEMU_MIPS="$(command -v qemu-mips-static)" python3 -B openwrt/gpon/test_vm.py
 ```
 
-Expect errors for an unset serial, attempts to open without a usable service, an address conflict and a loopback request during active traffic. The first session checks both explicit grant responses. The second uses another serial, a simulated interrupt and the built-in automatic PLOAM transport. It checks the six-word slot and both ONU-ID registers, rejects explicit grants and exercises 20 failure cases. It verifies Ethernet and VLAN frames through `pon0`, rejects the wrong stream and blocks TX after a simulated service expires. It runs two independent Linux IP stacks to exchange UDP and TCP payloads across the switch. Look for `Guest GTC verified`, `Guest pon0 RX/TX verified`, `Guest pon0 IP passed` and `UF_ONU_VM_OK`. The guest has no external network connection.
+Expect errors for an unset serial, attempts to open without a usable service, an address conflict and a loopback request during active traffic. The first session checks both explicit grant responses. The second uses another serial, a simulated interrupt and the built-in automatic PLOAM transport. It checks the six-word slot and both ONU-ID registers, rejects explicit grants and exercises 20 failure cases. It verifies Ethernet and VLAN frames through `pon0`, rejects the wrong stream and blocks TX after a simulated service expires.
+
+Two independent Linux IP stacks exchange UDP and TCP payloads over `pon0`, `pon0.600` and the learned `pon0.303`. The test also checks the VLAN worker before and after replacing the service. Look for `Guest pon0.600 IP passed` twice, `Guest pon0.303 IP passed`, `Guest verified VLAN learning` and `UF_ONU_VM_OK`. The guest has no external network connection.
 
 ## 3. Prepare a bench session
 

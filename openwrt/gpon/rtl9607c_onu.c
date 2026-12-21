@@ -10,6 +10,7 @@
 #include <linux/netdevice.h>
 #include <linux/rtnetlink.h>
 #include <linux/sysfs.h>
+#include <net/dsa.h>
 #include "rtl9607c_gpon.h"
 #include "rtl9607c_data.h"
 #include "onu_activation.h"
@@ -29,6 +30,7 @@ struct uf_onu {
 	uf_read_fn read;
 	struct uf_pon_provider *provider;
 	struct uf_pon_service service;
+	netdevice_tracker conduit_ref;
 	struct uf_table_lease lease;
 	struct notifier_block lower_events;
 	unsigned int retired_generation;
@@ -42,6 +44,7 @@ struct uf_onu {
 };
 
 static bool uf_service_live(struct net_device *ndev);
+static bool uf_valid_conduit(struct net_device *ndev, struct net_device *lower);
 
 /* RTNL serializes profile edits with ip link changes and unregister.
  * A blocking lock inside a sysfs callback could deadlock device removal.
@@ -392,7 +395,8 @@ static int uf_rx_frame(struct sk_buff *skb, struct net_device *ndev)
 /* Exercise both transformations locally with an independent switch-side
  * tag and a byte-for-byte payload check. Never enqueue a test skb.
  */
-static int uf_loop_frame(struct net_device *ndev, unsigned int len, bool vlan)
+static int uf_loop_frame(struct net_device *ndev, struct net_device *lower,
+			 unsigned int len, bool vlan)
 {
 	static const u8 tx[] = { 0x88, 0x99, 4, 0x20, 0, 0xb2, 0, 87 };
 	static const u8 rx[] = { 0x88, 0x99, 4, 204, 0x15, 0xc5, 0, 1 };
@@ -427,8 +431,11 @@ static int uf_loop_frame(struct net_device *ndev, unsigned int len, bool vlan)
 	    memcmp(skb->data + 12, tx, sizeof(tx)))
 		goto out;
 	memcpy(skb->data + 12, rx, sizeof(rx));
-	skb->protocol = eth_type_trans(skb, ndev);
-	if (uf_tag_rx(skb->data - 2, 86) != -EACCES ||
+	/* Use the same eth_type_trans path as GMAC RX. DSA selects
+	 * ETH_P_XDSA even though the switch bytes contain 0x8899. */
+	skb->protocol = eth_type_trans(skb, lower);
+	if (skb->protocol != htons(netdev_uses_dsa(lower) ? ETH_P_XDSA : ETH_P_REALTEK) ||
+	    uf_tag_rx(skb->data - 2, 86) != -EACCES ||
 	    uf_tag_rx(skb->data - 2, 87) || uf_rx_frame(skb, ndev) ||
 	    skb_network_header(skb) != skb->data || skb_transport_header(skb) != skb->data ||
 	    skb->mac_len != ETH_HLEN ||
@@ -438,6 +445,37 @@ static int uf_loop_frame(struct net_device *ndev, unsigned int len, bool vlan)
 out:
 	kfree(original);
 	kfree_skb(skb);
+	return err;
+}
+
+static int uf_loop_conduit(struct net_device *ndev)
+{
+	struct uf_onu *onu = netdev_priv(ndev);
+	struct net_device *lower = onu->provider->conduit;
+	int err;
+
+	/* A passive board has no active scheduler. Find the physical CPU
+	 * port under RTNL without claiming its handler or changing the LAN. */
+	ASSERT_RTNL();
+	if (!lower) {
+		struct net_device *dev;
+
+		for_each_netdev(dev_net(ndev), dev) {
+			if (netdev_uses_dsa(dev) && uf_valid_conduit(ndev, dev)) {
+				lower = dev;
+				break;
+			}
+		}
+	}
+	if (!lower || !uf_valid_conduit(ndev, lower))
+		return -ENODEV;
+	if (netdev_is_rx_handler_busy(lower) || lower->priv_flags & IFF_NO_RX_HANDLER)
+		return -EBUSY;
+	err = uf_loop_frame(ndev, lower, ETH_ZLEN, false);
+	if (!err)
+		err = uf_loop_frame(ndev, lower, ETH_FRAME_LEN, false);
+	if (!err)
+		err = uf_loop_frame(ndev, lower, VLAN_ETH_FRAME_LEN, true);
 	return err;
 }
 
@@ -451,11 +489,7 @@ static ssize_t onu_loopback_show(struct device *dev, struct device_attribute *at
 		return ret;
 	ret = uf_onu_idle(ndev);
 	if (!ret)
-		ret = uf_loop_frame(ndev, ETH_ZLEN, false);
-	if (!ret)
-		ret = uf_loop_frame(ndev, ETH_FRAME_LEN, false);
-	if (!ret)
-		ret = uf_loop_frame(ndev, VLAN_ETH_FRAME_LEN, true);
+		ret = uf_loop_conduit(ndev);
 	if (!ret)
 		ret = uf_onu_idle(ndev);
 	rtnl_unlock();
@@ -580,6 +614,28 @@ drop:
 	return RX_HANDLER_CONSUMED;
 }
 
+/* The UF-WIFI's GMAC0 is already the switch's DSA conduit. Only the
+ * matching CPU port on our own switch can deliver ApolloPro frames.
+ * The diskless guest uses a private Ethernet peer without a DSA tree.
+ */
+static bool uf_valid_conduit(struct net_device *ndev, struct net_device *lower)
+{
+#ifdef CONFIG_NET_DSA_TAG_RTL8_4AP
+	struct dsa_port *cpu = lower->dsa_ptr;
+#endif
+
+	/* The ONU MTU may increase again while the service is live. */
+	if (lower->mtu < ETH_DATA_LEN + UF_TAG_LEN)
+		return false;
+#ifdef CONFIG_NET_DSA_TAG_RTL8_4AP
+	return netdev_uses_dsa(lower) && dsa_port_is_cpu(cpu) && cpu->index == 9 &&
+		cpu->conduit == lower && cpu->ds && cpu->ds->dev == ndev->dev.parent &&
+		cpu->tag_ops && cpu->tag_ops->proto == DSA_TAG_PROTO_RTL8_4AP;
+#else
+	return !IS_ENABLED(CONFIG_MIPS) && !netdev_uses_dsa(lower);
+#endif
+}
+
 static int uf_resolve_service(struct net_device *ndev, struct uf_pon_service *s)
 {
 	struct uf_onu *onu = netdev_priv(ndev);
@@ -609,7 +665,7 @@ static int uf_resolve_service(struct net_device *ndev, struct uf_pon_service *s)
 	    s->lower->type != ARPHRD_ETHER || s->rx_sid > UF_MAX_SID || s->tx_sid > UF_MAX_SID ||
 	    s->generation <= onu->retired_generation ||
 	    !netif_running(s->lower) || !netif_carrier_ok(s->lower) ||
-	    !onu->provider->live(onu->ctx, s->generation))
+	    !uf_valid_conduit(ndev, s->lower) || !onu->provider->live(onu->ctx, s->generation))
 		return -ENOLINK;
 	err = uf_check_assignment(onu->ctx, onu->read, s->onu_id);
 	if (!err)
@@ -647,18 +703,19 @@ static int uf_onu_open(struct net_device *ndev)
 	struct uf_onu *onu = netdev_priv(ndev);
 	struct uf_pon_service s = {}, confirm = {};
 	int err = uf_resolve_service(ndev, &s);
-
 	if (err)
 		return err;
-	err = netdev_upper_dev_link(s.lower, ndev, NULL);
-	if (err)
-		return err;
+	/* DSA rejects unknown upper devices on a conduit. Pin the GMAC
+	 * while we own the RX handler, leaving its topology and the DSA
+	 * packet handler for every copper port intact.
+	 */
+	netdev_hold(s.lower, &onu->conduit_ref, GFP_KERNEL);
 	onu->service = s;
 	/* Before installing the RX handler, under RTNL after the old one drained. */
 	memset(&onu->vlans, 0, sizeof(onu->vlans));
 	err = netdev_rx_handler_register(s.lower, uf_onu_receive, ndev);
 	if (err)
-		goto unlink;
+		goto put_conduit;
 	err = onu->provider->reserve(onu->ctx, &s, &onu->lease);
 	if (err)
 		goto detach;
@@ -687,10 +744,10 @@ static int uf_onu_open(struct net_device *ndev)
 	return 0;
 detach:
 	netdev_rx_handler_unregister(s.lower);
-unlink:
+put_conduit:
 	memset(&onu->service, 0, sizeof(onu->service));
 	memset(&onu->lease, 0, sizeof(onu->lease));
-	netdev_upper_dev_unlink(s.lower, ndev);
+	netdev_put(s.lower, &onu->conduit_ref);
 	return err;
 }
 
@@ -703,7 +760,7 @@ static int uf_onu_stop(struct net_device *ndev)
 	netif_tx_disable(ndev);
 	netdev_rx_handler_unregister(lower);
 	uf_onu_release(onu, false);
-	netdev_upper_dev_unlink(lower, ndev);
+	netdev_put(lower, &onu->conduit_ref);
 	memset(&onu->service, 0, sizeof(onu->service));
 	return 0;
 }
@@ -744,17 +801,22 @@ static int uf_onu_lower_event(struct notifier_block *nb, unsigned long event, vo
 {
 	struct uf_onu *onu = container_of(nb, struct uf_onu, lower_events);
 	struct net_device *lower = netdev_notifier_info_to_dev(info);
-	struct net_device *pon;
+	struct net_device *pon = onu->provider->pon;
 
-	if (event != NETDEV_DOWN && event != NETDEV_UNREGISTER &&
+	/* Observation VLANs use loose binding to stay down across a parent
+	 * restart. Require a live service for an explicit open as well. */
+	if (event == NETDEV_PRE_UP && pon && is_vlan_dev(lower) &&
+	    vlan_dev_real_dev(lower) == pon && !uf_service_live(pon))
+		return notifier_from_errno(-ENOLINK);
+	if (event != NETDEV_DOWN && event != NETDEV_UNREGISTER && event != NETDEV_CHANGEMTU &&
 	    (event != NETDEV_CHANGE || netif_carrier_ok(lower)))
 		return NOTIFY_DONE;
-	pon = onu->provider->pon;
 	if (event == NETDEV_UNREGISTER && lower == onu->provider->conduit) {
 		onu->provider->disconnect(onu->ctx);
 		return NOTIFY_DONE;
 	}
-	if (pon && lower == onu->service.lower && netif_running(pon))
+	if (pon && lower == onu->service.lower && netif_running(pon) &&
+	    (event != NETDEV_CHANGEMTU || !uf_valid_conduit(pon, lower)))
 		dev_close(pon);
 	return NOTIFY_DONE;
 }

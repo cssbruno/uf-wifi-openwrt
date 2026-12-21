@@ -4,7 +4,9 @@
 
 ## Abrir o LuCI sem USB
 
-A imagem `9c457380` reúne o kernel, o OpenWrt e o LuCI em um único arquivo. O UF-WIFI oferece o painel e endereços DHCP para a bancada. Deixe a fibra desconectada e use uma conexão Ethernet direta. Não conecte essa LAN a outra rede com DHCP.
+A imagem instalada `9c457380` reúne o kernel, o OpenWrt e o LuCI em um único arquivo. A versão `478ba677` é para testes em RAM. Ela verifica o caminho até o switch e impede que a retomada do serviço ative todas as VLANs. Ao desligar, a placa volta à versão instalada na próxima partida. Use o utilitário da versão instalada para salvar o perfil, pois ele confere o conteúdo do banco antes de gravar.
+
+O UF-WIFI oferece o painel e endereços DHCP para a bancada. Deixe a fibra desconectada e use uma conexão Ethernet direta. Não conecte essa LAN a outra rede com DHCP.
 
 1. Ligue a unidade e conecte o cabo a uma porta LAN. O Wi-Fi inicia desligado.
 2. Use IPv4 automático no dispositivo de acesso. Se necessário, configure temporariamente `192.168.58.2/24` sem gateway.
@@ -60,7 +62,7 @@ O modo Auto implementa parte do protocolo OMCI básico, com um T-CONT e uma port
 
 A imagem configura a VLAN **600** em `pon0.600` a cada partida. A interface `gpon_wan` fica fora da rede local, sem IP e com início desativado até existir serviço GPON. Os quatro conectores Ethernet continuam na LAN.
 
-No LuCI, em **Rede / GPON → VLANs da WAN**, informe até oito IDs adicionais de 1 a 4094 separados por espaços ou vírgulas. **Aplicar VLANs** guarda a lista em RAM. Aguarde cinco segundos e clique em **Atualizar** para conferir as interfaces criadas. Deixe a lista vazia para remover as extras manuais.
+No LuCI, em **Rede / GPON → VLANs da WAN**, informe até oito IDs adicionais de 1 a 4094 separados por espaços ou vírgulas. **Aplicar VLANs** guarda a lista em RAM. Aguarde cinco segundos e clique em **Atualizar** para conferir as interfaces criadas. Deixe a lista vazia para remover as extras manuais. O driver do switch reserva os IDs de 4084 a 4094 para uso interno das bridges. O Linux pode criar essas interfaces, mas o encaminhamento físico delas não foi validado.
 
 **Automática e manual** é a opção inicial. A cada cinco segundos, o serviço combina a lista com até oito VLANs vistas nos quadros de uma sessão GPON ativa. Ao encerrar a sessão, o serviço remove as interfaces inativas que criou somente por detecção. **Somente manual** conserva as extras da lista e a 600. O serviço não escolhe a VLAN de internet, não solicita IP e não une a WAN à LAN. As extras e a opção manual não fazem parte do perfil gravado por USB.
 

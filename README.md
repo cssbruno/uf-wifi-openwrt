@@ -12,9 +12,9 @@ Connect a single computer directly to the LAN using DHCP. Open [LuCI](https://19
 
 ## Current status
 
-The [current RAM image](openwrt/BENCH.md#current-build) (`9c457380`) passed a byte-for-byte rebuild. The [dedicated management channel](openwrt/gpon/README.md#management-gem-and-omci) was exercised with virtual queues. It includes the [native RX/TX handler](openwrt/gpon/README.md#native-rx-and-tx) and the [switch interrupt binding](openwrt/gpon/README.md#switch-interrupt-on-the-uf-wifi). The [virtual kernel test](openwrt/README.md#optional-virtual-kernel-test) exercised the GPON interrupt gate, automatic serial response, ONU-ID updates, OMCI and bidirectional UDP and TCP before and after a service change. The guest supplied the register bus and line controls.
+The [current RAM image](openwrt/BENCH.md#current-build) (`478ba677`) passed a byte-for-byte rebuild. The installed image remains `9c457380`. The RAM build checks the switch's DSA conduit and keeps learned VLANs inactive across service changes. It includes the [native RX/TX handler](openwrt/gpon/README.md#native-rx-and-tx) and the [switch interrupt binding](openwrt/gpon/README.md#switch-interrupt-on-the-uf-wifi). The [virtual kernel test](openwrt/README.md#optional-virtual-kernel-test) exercises the GPON interrupt gate, automatic serial response, ONU-ID updates, OMCI and bidirectional UDP and TCP. The guest supplies the register bus, [management queues](openwrt/gpon/README.md#management-gem-and-omci) and line controls.
 
-The [UF-WIFI bench test](openwrt/BENCH.md#auto-on-the-uf-wifi) booted `75934572` from RAM and verified both OLT modes. A LAN link event reached Linux IRQ 28 twice in two test runs. Serial and MAC editing, cancellation, restoration, local loopback and LAN3 connectivity passed. The GPON lane remained off. The table includes earlier Wi-Fi measurements.
+The [latest UF-WIFI bench test](openwrt/BENCH.md#dsa-and-vlan-handoff) booted `478ba677` from RAM. It verified the saved profile, CPU port and tagger, local RX/TX frame handling, LuCI VLAN edits and LAN3 connectivity. The GPON lane remained off. The table includes earlier Wi-Fi measurements.
 
 | Component | Observed on hardware | Still unverified |
 | --- | --- | --- |

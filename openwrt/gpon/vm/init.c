@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Init for the diskless x86-64 guest. Run each applet with the image's
- * big-endian MIPS BusyBox, without registering binfmt handlers on the host.
+/* Init for the diskless x86-64 guest. Run the linked applets with the
+ * image's big-endian MIPS BusyBox without host binfmt handlers.
  */
 #define _GNU_SOURCE
 #include <fcntl.h>
@@ -29,15 +29,23 @@ static int applet(int argc, char **argv)
 
 static int run_tests(void)
 {
+	FILE *list = fopen("/modules", "r");
 	pid_t child;
 	int status, fd;
+	char path[64];
 
-	fd = open("/onu_lab.ko", O_RDONLY | O_CLOEXEC);
-	if (fd < 0 || syscall(SYS_finit_module, fd, "", 0)) {
-		perror("guest module load");
+	if (!list)
 		return 1;
+	while (fscanf(list, "%63s", path) == 1) {
+		fd = open(path, O_RDONLY | O_CLOEXEC);
+		if (fd < 0 || syscall(SYS_finit_module, fd, "", 0)) {
+			perror(path);
+			return 1;
+		}
+		close(fd);
 	}
-	close(fd);
+	if (ferror(list) || fclose(list))
+		return 1;
 	child = fork();
 	if (!child) {
 		setenv("PATH", "/bin", 1);

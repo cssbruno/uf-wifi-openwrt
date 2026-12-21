@@ -82,11 +82,14 @@ reject_event() {
 }
 accept_event() {
     echo "$1" > "$event"
-    [ -e "$p/lower_ufpeer0" ] && [ -e /sys/class/net/ufpeer0/upper_pon0 ] || exit 16
+    [ ! -e "$p/lower_ufpeer0" ] && [ ! -e /sys/class/net/ufpeer0/upper_pon0 ] || exit 16
     [ "$(cat "$p/carrier")" = 1 ]
 }
 reject_event 7
 reject_event 10
+ip link set dev ufpeer0 mtu 1500
+reject_event 8
+ip link set dev ufpeer0 mtu 1508
 accept_event 8
 accept_event 8
 if echo bench > "$p/onu_profile" 2>/dev/null; then exit 27; fi
@@ -150,17 +153,59 @@ reject_event 7
 # Withdraw the upstream ID between table reservation and publication.
 reject_event 20
 reject_event 20
+# The fixed and manual VLANs exist before service on the board.
+run=/tmp/uf-luci
+mkdir -p "$run"
+echo 'auto 101 202' > "$run/vlans"
+ip link add link pon0 name pon0.600 type vlan id 600 loose_binding on
+if ip link set dev pon0.600 up; then exit 32; fi
+ash /vlans once
+[ "$(cat "$run/active")" = '600 101 202' ]
+vlans_down() {
+    for vid in "$@"; do
+        [ "$(cat "/sys/class/net/pon0.$vid/flags")" = 0x1002 ] || exit 31
+    done
+}
 accept_event 18
+vlans_down 600 101 202
 echo 'Guest verified table programming and rollback on a changed assignment.'
 echo 'Guest GTC reactivated with the edited serial and rejected stale grants.'
 echo 'Guest verified threaded GTC IRQ, automatic serial slot and hardware request history.'
 echo 'Guest verified two distinct serial templates, 13 FIFO messages and registration batch.'
 /ip-test
+# Exercise the worker against kernel counters while an independent
+# Linux stack owns the other end.
+ip link set dev ufwan0 up
+vlan_ip() {
+    ip link add link ufwan0 name "ufwan0.$1" type vlan id "$1"
+    /ip-test "$1"
+    ip link del dev "ufwan0.$1"
+    ip link set dev "pon0.$1" down
+}
+vlan_ip 600
+/traffic learn
+cat "$p/onu_vlans"
+ash /vlans once
+[ "$(cat "$run/active")" = '600 101 202 303 4094' ]
+[ ! -e /sys/class/net/pon0.304 ] && [ ! -e /sys/class/net/pon0.305 ] || exit 28
+vlan_ip 303
 accept_event 22
 echo 'Guest verified OMCI deletion, stale retry rejection and service restoration.'
 echo 'Guest verified the dedicated OMCC stream, isolation and fourteen scheduled replies.'
+vlans_down 600 101 202 303 4094
+ash /vlans once
+[ "$(cat "$run/active")" = '600 101 202' ]
+[ ! -e /sys/class/net/pon0.303 ] && [ ! -e /sys/class/net/pon0.4094 ] || exit 29
+vlan_ip 600
 /ip-test
+/traffic learn
+ash /vlans once
+[ "$(cat "$run/active")" = '600 101 202 303 4094' ]
 reject_event 19
+ash /vlans once
+[ "$(cat "$run/active")" = '600 101 202' ]
+[ ! -e /sys/class/net/pon0.303 ] && [ ! -e /sys/class/net/pon0.4094 ] || exit 30
+echo 'Guest verified VLAN learning, manual coexistence and withdrawal.'
 if ip link set dev pon0 up; then exit 19; fi
 echo 'Guest closed pon0 on withdrawal through the controller FIFO.'
 echo 21 > "$event"

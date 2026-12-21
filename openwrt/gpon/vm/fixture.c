@@ -141,6 +141,7 @@ static int reprovision(void)
 	u8 next[48];
 
 	if (!netif_running(ctl->net.pon) || !hw.published ||
+	    rtnl_dereference(gmac->rx_handler_data) != ctl->net.pon ||
 	    exchange_omci(bound_epoch, bound_revision, 0x1ab, del, 48, &reply) ||
 	    memcmp(reply.bytes, deleted, 48) ||
 	    exchange_omci(bound_epoch, bound_revision, 0x1ab, del, 48, &reply) ||
@@ -148,7 +149,7 @@ static int reprovision(void)
 	    exchange_omci(bound_epoch, bound_revision, 0x1ab, create, 48, &reply) ||
 	    reply.bytes[8] || ctl->gtc.path.created || maps != n + 1 ||
 	    ctl->offer(ctl, &old) != -ESTALE || hw.published || hw.reserved ||
-	    ctl->online || netif_running(ctl->net.pon))
+	    ctl->online || netif_running(ctl->net.pon) || rtnl_dereference(gmac->rx_handler))
 		return -EPROTO;
 	memcpy(next, create, 48);
 	next[1] = 12;
@@ -1047,6 +1048,8 @@ static int __init lab_init(void)
 		SET_NETDEV_DEV(peer, root);
 		strscpy(peer->name, "ufpeer0", IFNAMSIZ);
 		peer->netdev_ops = &dummy_ops;
+		peer->max_mtu = 1508;
+		peer->mtu = 1508;
 		peer->priv_flags |= IFF_NO_QUEUE;
 		eth_hw_addr_set(peer, reserved);
 		err = devm_register_netdev(root, peer);

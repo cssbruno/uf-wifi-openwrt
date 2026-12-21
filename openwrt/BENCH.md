@@ -8,7 +8,8 @@ Run `python3 -B scripts/bench_kit.py` from the repository root to assemble the R
 
 | Check | Result |
 | --- | --- |
-| Image | `UF-WIFI-RAM.uImage`, 4,110,823 bytes, CRC32 `9c457380` |
+| RAM image | `UF-WIFI-RAM.uImage`, 4,111,639 bytes, CRC32 `478ba677` |
+| Installed image | Bank 0, 4,110,823 bytes, CRC32 `9c457380` |
 | Device tree | `UF-WIFI.dtb`, 9,511 bytes. Compared with `fadc6046`, only the switch interrupt parent, input and name changed |
 | Rebuild | Image, device tree and [checksums](SHA256SUMS) matched byte for byte on a local rebuild |
 | Kernel | Linux 6.18.68 for big-endian MIPS32r2, with the read-only GPON monitor and native ONU driver including the automatic serial slot and threaded GTC interrupt handler |
@@ -16,6 +17,18 @@ Run `python3 -B scripts/bench_kit.py` from the repository root to assemble the R
 | Hardware validation | `9c457380` passed the bank 0 trial and two automatic startups. The profile and VLAN 600 loaded. HTTPS login worked after the old image was removed. LAN3 answered 3/3 local pings at 1 Gb/s full duplex. No optical service. |
 
 The build checks the compiled monitor for the `regmap_read` dependency and rejects register write helpers. It also checks the compiled GPIO validation and the early return in the generic regmap debugfs registration function. The [image verifier](image.py) checks CRCs, the load addresses, the embedded kernel configuration, radio files, device tree and initramfs.
+
+### DSA and VLAN handoff
+
+The installed board reported the `rtl8_4ap` tagger on `eth0` with MTU 1508. Both `pon0` and `pon0.600` had MTU 1500. The RAM driver now checks the CPU port, switch parent, tagger, MTU and RX handler availability when running the three-frame local loopback. It classifies each synthetic frame with the GMAC's network device while holding RTNL. The packets stay in local memory.
+
+On December 21, 2026, the UF-WIFI booted `478ba677` over UART after U-Boot verified the RAM CRC. The saved profile matched the previous session. The DSA loopback passed twice. With the certificate pinned over UART, the host logged into LuCI, added 101 and 202 alongside 600, checked the VLAN table and inactive flags, then restored Auto with only VLAN 600 and logged out. LAN3 negotiated 1,000 Mb/s full duplex and returned all three local IPv6 pings. No flash or boot selection changes were made.
+
+Three digital samples matched those from the previous boot. Lane 0 stayed off (`0x1f`), both reset bits were zero, the burst override was selected and the GTC channel remained unavailable. This test did not measure optical power, register with an OLT or carry traffic over fiber.
+
+The diskless guest reproduced a restart that automatically brought every VLAN up and prevented the worker from removing stale interfaces. The fixed and extra devices now use `loose_binding on`. The driver rejects attempts to open a VLAN without a live service. In the guest, VLANs 600, 101 and 202 stayed down during activation. The worker learned 303 and 4094, deduplicated 202, and ignored 304 and 305 from other paths. Replacing the service and withdrawing it both removed the learned devices. The three configured interfaces remained.
+
+Independent guest IP stacks exchanged ARP, 1,472-byte UDP payloads and 32,768-byte TCP payloads in each direction on VLAN 600 before and after reprovisioning. They also passed the same checks on VLAN 303 after discovery and explicit activation inside the guest. Only the Linux interfaces and the synthetic switch carried that traffic. The guest did not use a subscriber line.
 
 ### LuCI and VLAN administration
 

@@ -19,7 +19,7 @@
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "IP test line %d: %s\n", __LINE__, #x); \
 	perror("ip"); exit(1); } } while (0)
 
-static void move_wan(int target)
+static void move_wan(const char *name, int target)
 {
 	struct {
 		struct nlmsghdr header;
@@ -29,7 +29,7 @@ static void move_wan(int target)
 	} request = {
 		.header = { .nlmsg_len = sizeof(request), .nlmsg_type = RTM_NEWLINK,
 			    .nlmsg_flags = NLM_F_REQUEST | NLM_F_ACK, .nlmsg_seq = 1 },
-		.link = { .ifi_index = if_nametoindex("ufwan0") },
+		.link = { .ifi_index = if_nametoindex(name) },
 		.ns = { .rta_type = IFLA_NET_NS_FD, .rta_len = RTA_LENGTH(sizeof(int)) },
 		.fd = target,
 	};
@@ -79,27 +79,41 @@ static void transfer(int src, int dst, size_t len, int seed)
 	CHECK(!memcmp(tx, rx, len));
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+	const char *local = "pon0", *wan = "ufwan0", *a = "192.0.2.1", *b = "192.0.2.2";
 	struct sockaddr_in client = { .sin_family = AF_INET, .sin_port = htons(41234) };
 	struct sockaddr_in server = { .sin_family = AF_INET, .sin_port = htons(41235) };
 	int base, remote, udp, peer, tcp, listener, accepted;
 
 	alarm(20);
 	CHECK(!access("/sys/devices/uf-virtual-rtl9607c", F_OK));
-	CHECK(inet_pton(AF_INET, "192.0.2.1", &client.sin_addr) == 1);
-	CHECK(inet_pton(AF_INET, "192.0.2.2", &server.sin_addr) == 1);
+	if (argc == 2 && !strcmp(argv[1], "600")) {
+		local = "pon0.600";
+		wan = "ufwan0.600";
+		a = "198.51.100.1";
+		b = "198.51.100.2";
+	} else if (argc == 2 && !strcmp(argv[1], "303")) {
+		local = "pon0.303";
+		wan = "ufwan0.303";
+		a = "203.0.113.1";
+		b = "203.0.113.2";
+	} else {
+		CHECK(argc == 1);
+	}
+	CHECK(inet_pton(AF_INET, a, &client.sin_addr) == 1);
+	CHECK(inet_pton(AF_INET, b, &server.sin_addr) == 1);
 	base = open("/proc/self/ns/net", O_RDONLY);
 	CHECK(base >= 0 && !unshare(CLONE_NEWNET));
 	remote = open("/proc/self/ns/net", O_RDONLY);
 	CHECK(remote >= 0 && !setns(base, CLONE_NEWNET));
-	move_wan(remote);
-	CHECK(!if_nametoindex("ufwan0"));
-	udp = endpoint("pon0", &client, SOCK_DGRAM);
-	tcp = endpoint("pon0", &client, SOCK_STREAM);
+	move_wan(wan, remote);
+	CHECK(!if_nametoindex(wan));
+	udp = endpoint(local, &client, SOCK_DGRAM);
+	tcp = endpoint(local, &client, SOCK_STREAM);
 	CHECK(!setns(remote, CLONE_NEWNET) && !if_nametoindex("pon0"));
-	peer = endpoint("ufwan0", &server, SOCK_DGRAM);
-	listener = endpoint("ufwan0", &server, SOCK_STREAM);
+	peer = endpoint(wan, &server, SOCK_DGRAM);
+	listener = endpoint(wan, &server, SOCK_STREAM);
 	CHECK(!listen(listener, 1));
 	CHECK(!connect(peer, (struct sockaddr *)&client, sizeof(client)));
 	CHECK(!setns(base, CLONE_NEWNET));
@@ -118,10 +132,10 @@ int main(void)
 	close(udp);
 	close(peer);
 	CHECK(!setns(remote, CLONE_NEWNET));
-	move_wan(base);
+	move_wan(wan, base);
 	CHECK(!setns(base, CLONE_NEWNET));
 	close(remote);
 	close(base);
-	puts("Guest pon0 IP passed: ARP, UDP 1472 and TCP 32768 bytes each way.");
+	printf("Guest %s IP passed: ARP, UDP 1472 and TCP 32768 bytes each way.\n", local);
 	return 0;
 }
