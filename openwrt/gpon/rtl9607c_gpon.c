@@ -6,6 +6,7 @@
 #include <linux/seq_file.h>
 #include "rtl960x_dsa.h"
 #include "rtl9607c_gpon.h"
+#include "rtl9607c_controller.h"
 
 static int uf_read(void *ctx, unsigned int reg, unsigned int *v)
 {
@@ -114,20 +115,33 @@ static int uf_clock_show(struct seq_file *seq, void *unused)
 static int uf_tx_show(struct seq_file *seq, void *unused)
 {
 	struct uf_control s;
+	unsigned int output;
 	int err = uf_control_query(seq, UF_TX, &s);
 
 	if (err)
 		return err;
+	output = s.tx.output;
 	seq_printf(seq, "mode=0x%02x txdis_oe=%u txdis_inv=%u txdis_force=%u ben_oe=%u ben_inv=%u\n",
-		   s.mode, (s.bits >> 11) & 1, (s.bits >> 8) & 1, (s.bits >> 6) & 3,
-		   (s.bits >> 12) & 1, (s.bits >> 2) & 1);
+		   s.mode, (output >> 11) & 1, (output >> 8) & 1, (output >> 6) & 3,
+		   (output >> 12) & 1, (output >> 2) & 1);
 	seq_printf(seq, "txsd_force=%u txsd_inv=%u\n",
-		   (s.bits >> 3) & 3, (s.bits >> 5) & 1);
+		   (output >> 3) & 3, (output >> 5) & 1);
+	seq_printf(seq, "ben_force_mode=%u ben_force_value=%u txdis_delay=%u\n",
+		   s.tx.force & UF_BEN_MODE, (s.tx.force >> 1) & 1, s.tx.delay >> 4);
+	seq_printf(seq, "ben_sync=%u ben_pdown=%u ben_pdown_inv=%u silent_ini=%u\n",
+		   (s.tx.burst >> 11) & 1, (s.tx.burst >> 10) & 1,
+		   (s.tx.burst >> 9) & 1, (s.tx.burst >> 8) & 1);
+	seq_printf(seq, "opt_los_force=%u opt_los_value=%u opt_los_inv=%u cdr_los_inv=%u\n",
+		   (output >> 14) & 1, (output >> 13) & 1, (output >> 10) & 1,
+		   (output >> 9) & 1);
 	return 0;
 }
 
 void rtl9607c_gpon_debugfs(struct device *dev)
 {
+	struct rtl960x_dsa *sw = dev_get_drvdata(dev);
+	int err;
+
 	if (!of_machine_is_compatible("ubnt,uf-wifi") ||
 	    !of_device_is_compatible(dev->of_node, "realtek,rtl9607c-switch") ||
 	    !of_property_read_bool(dev->of_node, "ubnt,gpon-read-only"))
@@ -141,4 +155,11 @@ void rtl9607c_gpon_debugfs(struct device *dev)
 	debugfs_create_devm_seqfile(dev, "uf_sds_clock", NULL, uf_clock_show);
 	debugfs_create_devm_seqfile(dev, "uf_sds_tx", NULL, uf_tx_show);
 	dev_info(dev, "UF-WIFI GPON monitor ready (read-only, on demand)\n");
+
+	/* Registration does not attach a scheduler or consume any FIFO. */
+	err = rtl9607c_controller_register(dev, sw->map, &sw->gpon);
+	if (err)
+		dev_err(dev, "UF-WIFI pon0 registration failed: %d\n", err);
+	else if ((err = uf_irq_bind(dev, sw->gpon)))
+		dev_err(dev, "UF-WIFI switch IRQ unavailable: %d\n", err);
 }

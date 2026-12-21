@@ -60,6 +60,9 @@
 // Logical PHY order only. Check each socket against link state on the bench.
 &switch0 {
 	ubnt,gpon-read-only;
+	interrupt-parent = <&gic>;
+	interrupts = <GIC_SHARED 15 IRQ_TYPE_LEVEL_HIGH>;
+	interrupt-names = "switch";
 	ethernet-ports {
 		SWITCH_PORT(0, 1, internal)
 		SWITCH_PORT(1, 2, internal)

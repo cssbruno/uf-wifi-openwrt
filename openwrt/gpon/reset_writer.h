@@ -45,6 +45,8 @@ struct uf_reset_tx {
 	enum uf_reset_effect effect;
 	enum uf_clock_effect clock_effect;
 	unsigned int clock_expected;
+	struct uf_tx_settings tx_expected;
+	unsigned int tx_captured;
 	unsigned long long last_time;
 };
 

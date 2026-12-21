@@ -23,23 +23,28 @@ PAGES = {
                     ('rstb', 'gpon_rstb', 'ana_rstb', 'inf_rstb', 'rx_rstb', 'tx_rstb', 'txdis_sel'),
                     ('force125', 'value125', 'force_gmii', 'value_gmii', 'ben_cfg_inv')),
     'tx-check': (('mode', 'txdis_oe', 'txdis_inv', 'txdis_force', 'ben_oe', 'ben_inv'),
-                 ('txsd_force', 'txsd_inv')),
+                 ('txsd_force', 'txsd_inv'),
+                 ('ben_force_mode', 'ben_force_value', 'txdis_delay'),
+                 ('ben_sync', 'ben_pdown', 'ben_pdown_inv', 'silent_ini'),
+                 ('opt_los_force', 'opt_los_value', 'opt_los_inv', 'cdr_los_inv')),
 }
-TYPES = {'mode': rb'0x(?:1f|08)', 'txdis_force': rb'[0-3]', 'txsd_force': rb'[0-3]'}
+TYPES = {'mode': rb'0x(?:1f|08)', 'txdis_force': rb'[0-3]', 'txsd_force': rb'[0-3]',
+         'txdis_delay': rb'[0-7]'}
 
 
 def page(cmd, name, expected_mode):
     layout = PAGES[name]
     reply = cmd('uf-gpon '+name+'; echo UF_PAGE_RC=$?')
     lines = reply.splitlines()
-    check([s for s in lines if s.startswith(b'UF_PAGE_RC=')] == [b'UF_PAGE_RC=0'],
+    check([s for s in lines if s.startswith(b'UF_PAGE_RC=')] == [b'UF_PAGE_RC=0'] and
+          lines[-1] == b'UF_PAGE_RC=0',
           'Incomplete digital control query')
+    rows = [s for s in lines if re.match(rb'^[a-z][a-z0-9_]*=',s)]
+    check(len(rows) == len(layout), 'Missing or duplicate control reading')
     result = {}
-    for keys in layout:
+    for keys,row in zip(layout,rows):
         pattern = b' '.join(k.encode()+b'=('+TYPES.get(k,rb'[01]')+b')' for k in keys)
-        rows = [s for s in lines if s.startswith(keys[0].encode()+b'=')]
-        check(len(rows) == 1, 'Missing or duplicate control reading')
-        match = re.fullmatch(pattern, rows[0])
+        match = re.fullmatch(pattern, row)
         check(match, 'Malformed control reading')
         result.update((k,int(v,0)) for k,v in zip(keys,match.groups()))
     check(result.pop('mode') == expected_mode, 'Lane changed during the control check')
@@ -80,6 +85,11 @@ def capture(cmd, digital):
         if digital:
             sample['clock_control'] = page(cmd,'clock-check',expected)
             sample['tx_control'] = page(cmd,'tx-check',expected)
+            # Separate debugfs queries can straddle a clock or pin change.
+            for name, section in (('clock-check','clock_control'), ('pin-check','pins')):
+                again = page(cmd,name,expected)
+                changed = [key for key,value in again.items() if value != sample[section][key]]
+                check(not changed, ', '.join(changed)+' changed across the transmitter query')
         check(baseline(cmd) == start, 'MAC, link or mode changed during capture')
         samples.append(sample)
 
@@ -106,6 +116,8 @@ def observe_simulation(cmd, record):
     before = capture(cmd, True)
     record(before)
     check(before['stable'], 'Unstable physical baseline. Skipped the memory test.')
+    check(not before['samples'][0]['tx_control']['ben_force_mode'],
+          'Burst override selected. Keep fiber disconnected. Skipped the memory test.')
     replay_reset.run(cmd)
     after = capture(cmd, True)
     record(after)
@@ -114,9 +126,36 @@ def observe_simulation(cmd, record):
     print('All six physical control samples matched across the CPU-only simulation.')
 
 
+def describe(result):
+    """Summarize digital settings without interpreting the physical laser level."""
+    if not result['stable']:
+        return 'Controls changed between samples. No single baseline.'
+    sample = result['samples'][0]
+    if 'tx_control' not in sample:
+        return 'No SerDes digital controls sampled.'
+    tx = sample['tx_control']
+    # Values passed to field helpers by both factory builds, at different
+    # stages of initialization. They are not targets for hardware writes.
+    factory = {'ben_pdown':0, 'txdis_delay':2, 'ben_force_mode':0}
+    differences = [f'{k} read {tx[k]}, factory argument {v}'
+                   for k,v in factory.items() if tx[k] != v]
+    notes = []
+    if result['controller']['sds0_mode'] == 31:
+        notes.append('GPON lane 0 is off.')
+    if tx['ben_force_mode']:
+        notes.append('Burst override selected. Keep fiber disconnected.')
+    if tx['opt_los_force']:
+        notes.append('Optical loss input is overridden.')
+    if differences:
+        notes.append('Differences from the factory startup sequence include '+', '.join(differences)+'.')
+    else:
+        notes.append('Three digital values match factory startup arguments.')
+    return ' '.join(notes)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--digital',action='store_true',help='Also sample the three digital SerDes configuration words')
+    p.add_argument('--digital',action='store_true',help='Also sample the six digital SerDes configuration words')
     p.add_argument('--observe-simulation',action='store_true',
                    help='Compare digital samples before and after the built-in CPU-only initialization test')
     p.add_argument('--save',action='store_true',help='Save only parsed readings to a private local file')
@@ -124,6 +163,7 @@ def main():
     digest = hashlib.sha256(guarded.verify()).hexdigest()
     def record(result):
         print(json.dumps(result, indent=2))
+        print(describe(result))
         if args.save:
             print('Private report', save(result,digest))
     with serial.console() as cmd:

@@ -20,7 +20,10 @@ CLOCK = (b'mode=0x1f stop=0 force155=1 value155=0 force_clk=0 value_clk=0\n'
          b'force125=0 value125=1 force_gmii=1 value_gmii=0 ben_cfg_inv=1\n'
          b'UF_PAGE_RC=0\n')
 TX = (b'mode=0x1f txdis_oe=1 txdis_inv=0 txdis_force=2 ben_oe=0 ben_inv=1\n'
-      b'txsd_force=3 txsd_inv=1\nUF_PAGE_RC=0\n')
+      b'txsd_force=3 txsd_inv=1\n'
+      b'ben_force_mode=0 ben_force_value=1 txdis_delay=2\n'
+      b'ben_sync=1 ben_pdown=0 ben_pdown_inv=1 silent_ini=0\n'
+      b'opt_los_force=0 opt_los_value=1 opt_los_inv=0 cdr_los_inv=1\nUF_PAGE_RC=0\n')
 
 
 class TestControls(unittest.TestCase):
@@ -43,6 +46,43 @@ class TestControls(unittest.TestCase):
         with self.assertRaises(KeyError):
             controls.page(cmd,'write',31)
         cmd.assert_not_called()
+
+    def test_tx_timing_and_override_fields(self):
+        for delay in range(8):
+            raw = TX.replace(b'delay=2',f'delay={delay}'.encode())
+            row = controls.page(Mock(return_value=raw),'tx-check',31)
+            self.assertEqual(row['txdis_delay'],delay)
+            self.assertEqual((row['ben_force_mode'],row['ben_force_value']),(0,1))
+        for bad in (TX.replace(b'delay=2',b'delay=8'), TX.replace(b'mode=0 ',b'mode=2 '),
+                    TX.replace(b'opt_los_force=0',b'opt_los_force=2'),
+                    TX.replace(b'ben_sync=1',b'ben_sync=2'),
+                    TX + b'ben_force_mode=1\n', b'ben_force_value=0\n'+TX,
+                    b'\n'.join(TX.splitlines()[:2]+[b'UF_PAGE_RC=0'])):
+            with self.assertRaises(ValueError):
+                controls.page(Mock(return_value=bad),'tx-check',31)
+
+    def test_describe_controls(self):
+        tx = controls.page(Mock(return_value=TX),'tx-check',31)
+        data = dict(stable=True, controller=dict(sds0_mode=31), samples=[dict(tx_control=tx)]*3)
+        self.assertIn('lane 0 is off',controls.describe(data))
+        self.assertIn('match factory startup arguments',controls.describe(data))
+        tx.update(ben_force_mode=1, opt_los_force=1, txdis_delay=0)
+        summary = controls.describe(data)
+        self.assertIn('Burst override selected',summary)
+        self.assertIn('Optical loss input is overridden',summary)
+        self.assertIn('txdis_delay read 0, factory argument 2',summary)
+        self.assertIn('No single baseline',controls.describe(dict(data,stable=False)))
+        self.assertIn('No SerDes',controls.describe(dict(data,samples=[{}]*3)))
+
+    @patch('controls.guarded.runtime')
+    @patch('controls.serial.verify_service')
+    def test_drift_across_transmitter_query(self, service, runtime):
+        for key, original, changed in [('clock-check',CLOCK,CLOCK.replace(b'stop=0',b'stop=1')),
+                                       ('pin-check',PIN,PIN.replace(b'dir2=0',b'dir2=1'))]:
+            responses = iter((original,changed))
+            field = 'stop' if key == 'clock-check' else 'dir2'
+            with self.assertRaisesRegex(ValueError,field+' changed across the transmitter'):
+                controls.capture(lambda q: next(responses) if key in q else self.reply(q),True)
 
     def reply(self, query):
         if query == 'sha256sum '+replay_reset.TEST:
@@ -127,7 +167,8 @@ class TestControls(unittest.TestCase):
 
     def test_observe_simulation_requires_stable_hardware(self):
         # Even a stable second capture must match the entire first one.
-        baseline = dict(stable=True, controller={'sds0_mode':31}, samples=[{'force125':1}]*3)
+        baseline = dict(stable=True, controller={'sds0_mode':31},
+                        samples=[{'force125':1, 'tx_control':{'ben_force_mode':0}}]*3)
         drift = dict(baseline, stable=False)
         for before,after,expected in (
                 (drift,baseline,'Skipped'), (baseline,drift,'changed'),
@@ -147,6 +188,17 @@ class TestControls(unittest.TestCase):
                 self.assertEqual(run.call_count, int(before['stable']))
                 self.assertEqual([entry.args for entry in sample.call_args_list],[(cmd,True)]*len(records))
                 cmd.assert_not_called()
+
+    def test_stable_burst_override_stops_before_simulation(self):
+        for value in (0,1):
+            sample = dict(tx_control=dict(ben_force_mode=1,ben_force_value=value))
+            baseline = dict(stable=True, samples=[sample]*3)
+            record = Mock()
+            with patch('controls.capture',return_value=baseline), patch('controls.replay_reset.run') as run, \
+                    self.assertRaisesRegex(ValueError,'Burst override'):
+                controls.observe_simulation(Mock(),record)
+            record.assert_called_once_with(baseline)
+            run.assert_not_called()
 
     def test_private_report(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -201,15 +253,21 @@ class TestControls(unittest.TestCase):
                 check_europa.check_disable_helper(data,0x8000,check(lo),check(hi))
 
     def test_check_lane_references(self):
-        mock = bytearray(832)
+        mock = bytearray(896)
         expected = [(0x150,0x12f,0x3e8), (0x170,0x130,0x3f0), (0x280,0x14a,0x41b),
-                    (0x29c,0x14a,0x41b), (0x2b8,0x14a,0x41c), (0x2d4,0x14a,0x41c), (0x2f0,0x145,0x40d)]
+                    (0x29c,0x14a,0x41b), (0x2b8,0x14a,0x41c), (0x2d4,0x14a,0x41c),
+                    (0x2f0,0x145,0x40d), (0x33c,0x15a,0x44d)]
         for pos,reg,field in expected:
             struct.pack_into('>4I',mock,pos,0x24040000+reg,0x24050000+field,0x27a6002c,call(1024))
+        values = {0x160:0xafa0002c,0x16c:0x24180002,0x180:0xafb8002c,0x34c:0xafa0002c}
+        for pos in (0x214,0x164,0x184,0x350):
+            values[pos] = 0x14400000 | ((-pos//4 - 1) & 0xffff)
+        for pos,word in values.items():
+            struct.pack_into('>I',mock,pos,word)
         check_lane_controls(mock,0,0x200,1024)
-        for pos,_,_ in expected:
+        for pos in [p+4 for p,_,_ in expected] + list(values):
             altered = mock.copy()
-            altered[pos+7] ^= 1
+            altered[pos+3] ^= 1
             with self.assertRaises(ValueError):
                 check_lane_controls(altered,0,0x200,1024)
 

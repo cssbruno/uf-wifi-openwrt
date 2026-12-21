@@ -68,6 +68,10 @@ done
 sha256sum -c "$here/wifi/radio.sha256"
 "${CROSS_COMPILE}gcc" -Os -Wall -Wextra -s -o phy-status "$here/wifi/phy-status.c"
 bash "$here/gpon/build_reset.sh"
+cc -std=c11 -pedantic -O2 -Wall -Wextra -Werror "$here"/gpon/{test_activation,onu_activation}.c -o check-activation
+./check-activation
+cc -std=c11 -pedantic -O2 -Wall -Wextra -Werror "$here"/gpon/{test_channel,onu_activation}.c -o check-channel
+./check-channel
 cc -O2 -o gen_init_cpio "$tree/usr/gen_init_cpio.c"
 python3 -B "$here/ramfs.py"
 ./gen_init_cpio -t 1797619815 initramfs.list | xz --check=crc32 --lzma2=dict=1MiB -c > ram.cpio.xz
@@ -76,7 +80,14 @@ cd "$tree"
 # MIPS vDSO debug paths feed the linker build ID, even in the stripped image.
 export KCFLAGS="-ffile-prefix-map=$tree=."
 export KAFLAGS="$KCFLAGS"
-cp "$here"/gpon/{rtl9607c_gpon.c,rtl9607c_gpon.h,reset_flow.h,reset_writer.c,reset_writer.h} "$dsa/"
+cp "$here"/gpon/{rtl9607c_gpon.c,rtl9607c_gpon.h,rtl9607c_onu.c,rtl9607c_data.h,rtl9607c_ploam.h,rtl9607c_channel.h,onu_identity.h,onu_activation.c,onu_activation.h,reset_flow.h,reset_writer.c,reset_writer.h} "$dsa/"
+cp "$here"/gpon/rtl9607c_service.h "$dsa/"
+cp "$here"/gpon/rtl9607c_mib.h "$dsa/"
+cp "$here"/gpon/onu_storage.h "$dsa/"
+cp "$here"/gpon/rtl9607c_tables.c "$dsa/"
+cp "$here"/gpon/rtl9607c_controller.{c,h} "$dsa/"
+cp "$here"/gpon/rtl9607c_rxtx.c "$dsa/"
+cp "$here"/gpon/rtl9607c_irq.c "$dsa/"
 cp "$here/kernel.config" .config
 make olddefconfig
 cmp .config "$here/kernel.config"
@@ -93,6 +104,39 @@ for reader in uf_tx_gpio_show uf_clock_show uf_tx_show uf_mux_show; do
     grep -w "$reader" System.map
 done
 grep -w uf_gtc_show System.map
+grep -w rtl9607c_onu_register System.map
+grep -w rtl9607c_controller_register System.map
+for entry in uf_rxtx_start uf_rxtx_irq uf_rxtx_prepare uf_rxtx_word uf_irq_bind uf_irq_copper; do
+    grep -w "$entry" System.map
+done
+grep -w uf_ctl_drain System.map
+grep -w uf_ctl_offer System.map
+grep -w uf_ctl_dequeue System.map
+grep -w uf_ctl_configure System.map
+grep -w uf_omcc_rx System.map
+grep -w uf_tables_management System.map
+grep -w uf_onu_refresh System.map
+grep -w uf_onu_begin System.map
+grep -w uf_channel_grant System.map
+grep -w uf_channel_rx System.map
+grep -w uf_channel_omci System.map
+grep -w uf_tables_install System.map
+grep -w uf_tables_remove System.map
+grep -w onu_channel_show System.map
+grep -w onu_profile_store System.map
+grep -w onu_storage_show System.map
+grep -w uf_activation_ploam System.map
+grep -w uf_activation_grant System.map
+"${CROSS_COMPILE}nm" -u "$dsa/rtl9607c_onu.o" "$dsa/onu_activation.o" > "$ROOT/onu-imports.txt"
+grep -w devm_register_netdev "$ROOT/onu-imports.txt"
+grep -w __dev_queue_xmit "$ROOT/onu-imports.txt"
+grep -w netdev_rx_handler_register "$ROOT/onu-imports.txt"
+grep -w dev_open "$ROOT/onu-imports.txt"
+grep -w dev_close "$ROOT/onu-imports.txt"
+if grep -Eq 'regmap_|iowrite|writel|ioremap|gpiod_|i2c_' "$ROOT/onu-imports.txt"; then
+    echo 'Unexpected raw hardware dependency in ONU driver' >&2
+    exit 1
+fi
 "${CROSS_COMPILE}nm" -u "$dsa/rtl9607c_gpon.o" | tee "$ROOT/imports.txt"
 grep -w regmap_read "$ROOT/imports.txt"
 if grep -Eq 'regmap_(write|update|set|clear)|iowrite|writel' "$ROOT/imports.txt"; then exit 1; fi

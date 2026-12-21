@@ -15,6 +15,9 @@ struct regmap {
 	unsigned int lane, lane_polls, positive_at;
 	unsigned int clock_word, clock_reads, clock_updates;
 	unsigned int clock_failure, clock_change_at, clock_change_mask;
+	unsigned int tx_force, tx_reads, tx_change_at, tx_change_mask, tx_change_reg;
+	unsigned int reads_at_write[2], clock_at_write[2], tx_at_write[2];
+	unsigned int clock_at_downstream;
 };
 
 int regmap_read(struct regmap *map, unsigned int reg, unsigned int *value);

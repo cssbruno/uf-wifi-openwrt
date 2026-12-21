@@ -12,6 +12,8 @@ from check_map import BACKUP, DESC, FIELD, PUBLIC, descriptor_base, require, sto
 BASE = 0x80000000
 SLOTS = (0x80000, 0x1030000)
 GPON = ('gpon_init', 'gpon_resetState_set', 'gpon_resetDoneState_get')
+PLOAM = ('gpon_dsPloam_get', 'gpon_usAutoPloam_set')
+ACK = 'gpon_usPloam_set'
 GPIO = ('gpio_mode_set', 'gpio_state_set', 'gpio_databit_set')
 MODE = 'ponmac_mode_set'
 # SDK field identifier for WSDS_DIG_00 bit 4, distinct from its paired value at bit 5.
@@ -73,15 +75,29 @@ def confirm_fields(b):
         (0x12d, 0x40030, [(0x3da,11,1), (0x3db,10,1), (0x3dd,8,1),
                           (0x3de,7,1), (0x3df,6,1), (0x3e0,5,1), (FRC_125M_EN,4,1),
                           (0x3e2,3,1), (0x3e3,2,1), (0x3e4,1,1), (0x3e5,0,1)]),
-        (0x12f, 0x40038, [(0x3e8,10,1)]),
+        (0x12f, 0x40038, [(0x3e7,11,1), (0x3e8,10,1), (0x3e9,9,1), (0x3ea,8,1)]),
         (0x130, 0x4003c, [(0x3f0,4,3)]),
-        (0x145, 0x40090, [(0x40d,12,1), (0x40e,11,1), (0x411,8,1), (0x412,6,2),
+        (0x145, 0x40090, [(0x40b,14,1), (0x40c,13,1), (0x40d,12,1), (0x40e,11,1),
+                          (0x40f,10,1), (0x410,9,1), (0x411,8,1), (0x412,6,2),
                           (0x413,5,1), (0x414,3,2), (0x415,2,1)]),
         (0x14a, 0x400a4, [(0x41b,16,1), (0x41c,15,1), (0x41d,14,1), (0x41e,13,1),
                           (0x41f,12,1), (0x422,5,1)]),
+        (0x15a, 0x400e4, [(0x44c,1,1), (0x44d,0,1)]),
         (0x6da, 0x23288, [(0x3a1,0,24)]),
         (0x1c5, 0x40e54, [(0x614,13,1)]),
         (0x4e3, 0x70000c, [(0x930,8,1), (0x931,0,1)]),
+        (0x4f4, 0x701080, [(0x977,5,1), (0x978,4,1), (0x979,0,1)]),
+        (0x4f6, 0x7010c0, [(0x97b,15,1), (0x97c,14,1), (0x97d,13,1),
+                            (0x97e,8,2), (0x97f,0,5)]),
+        (0x4f7, 0x7010c4, [(0x980,0,12)]),
+        (0x4f8, 0x7010cc, [(0x981,0,12)]),
+        (0x4f9, 0x701100, [(0x982,15,1), (0x983,14,1), (0x984,13,1),
+                            (0x985,8,2), (0x986,0,7)]),
+        (0x4fa, 0x701104, [(0x987,0,12)]),
+        (0x4fb, 0x70110c, [(0x988,0,12)]),
+        (0x546, 0x705008, [(0xa04,7,1), (0xa05,5,1), (0xa06,2,1)]),
+        (0x552, 0x7050c0, [(0xa1f,8,3), (0xa21,4,1), (0xa22,0,1)]),
+        (0x55a, 0x705200, [(0xa2e,1,1), (0xa2f,0,1)]),
         (0x649, 0x40508, [(0xbf4,13,1), (0xbf5,12,1)])):
         reg, n, step, first, last, ptr = DESC.unpack_from(b, table+(index-0x4c)*DESC.size)
         pos = ptr-BASE
@@ -96,6 +112,14 @@ def confirm_fields(b):
             and 0 <= ptr-BASE <= len(b)-n*FIELD.size, 'Unexpected SDS_CFG layout')
     fields = list(FIELD.iter_unpack(b[ptr-BASE:ptr-BASE+n*FIELD.size]))
     require(fields.count((0x33f,0,5)) == 1, 'Unexpected SDS_CFG mode field')
+    for index, offset, tag, width in ((0x523, 0x701400, 0x9c4, 5),
+                                      (0x575, 0x706400, 0xa66, 12)):
+        reg,n,step,first,last,ptr = DESC.unpack_from(b, table+(index-0x4c)*DESC.size)
+        pos = ptr-BASE
+        require((reg,n,step,first,last) == (offset,2,32<<16,127<<16,0)
+                and 0 <= pos <= len(b)-2*FIELD.size, 'Unexpected GEM table shape')
+        require(list(FIELD.iter_unpack(b[pos:pos+2*FIELD.size])) ==
+                [(0,width,32-width), (tag,0,width)], 'Unexpected GEM table field')
     # IO_GPIO_EN precedes the anchor. It is a packed one-bit array, unlike SDS_CFG.
     gpio = table+(0x13-0x4c)*DESC.size
     require(gpio >= 0, 'Missing IO_GPIO_EN descriptor')
@@ -134,6 +158,14 @@ def check_lane_controls(b, entry, start, write):
             (start+0xb8,0x14a,0x41c), (start+0xd4,0x14a,0x41c),
             (start+0xf0,0x145,0x40d)):
         expect(b, pos, 0x24040000+reg, 0x24050000+field, 0x27a6002c, call(write))
+    # Match the actual argument slots, including the store in each delay slot.
+    expect(b, entry+0x160, 0xafa0002c)  # REG_EN_PDOWN_BEN
+    expect(b, entry+0x16c, 0x24180002)  # delay code, units unknown
+    expect(b, entry+0x180, 0xafb8002c)
+    expect(b, start+0x13c, 0x2404015a, 0x2405044d, 0x27a6002c, call(write), 0xafa0002c)
+    error = branch(b, start+20, 0x1440)
+    for pos in (entry+0x164, entry+0x184, start+0x150):
+        require(branch(b, pos, 0x1440) == error, 'Different burst setting failure path')
 
 
 def check_mode_select(b, entry, start, array_write):
@@ -181,9 +213,98 @@ def check_lane_poll(b, wait, us, rd, wr):
            0x8fb00034, 0x03e00008, 0x27bd0048)
 
 
+def check_ploam_layout(b, dal):
+    """Check word order, downstream acknowledgement and the automatic SN template."""
+    table = descriptor_base(b)
+    for index, offset, tag in ((0x4f5, 0x7010a0, 0x97a), (0x553, 0x7050e0, 0xa23)):
+        reg, n, step, first, last, ptr = DESC.unpack_from(b, table+(index-0x4c)*DESC.size)
+        pos = ptr-BASE
+        require((reg, n, step, first, last) == (offset, 2, 0x200000, 7 << 16, 0)
+                and 0 <= pos <= len(b)-2*FIELD.size, 'Unexpected PLOAM data array')
+        require(list(FIELD.iter_unpack(b[pos:pos+2*FIELD.size])) == [(0,16,16), (tag,0,16)],
+                'Unexpected PLOAM data width')
+
+    down, up = (dal[name] for name in PLOAM)
+    write = call(symbol(b, 'reg_write'))
+    # The empty bit gates the read. The preceding dequeue level does not.
+    expect(b, down+0x3c, 0x240404f4, 0x24050977, call(symbol(b,'reg_field_read')),
+           0x27a60020, 0x14400028, 0x8fb80020, 0x13000008)
+    # Six reads of consecutive data fields. Each iteration stores the
+    # high byte first and the low byte in the loop branch's delay slot.
+    expect(b, down+0x38, 0x00808021)
+    expect(b, down+0x78, 0x00008821, 0x24120006, 0x27b8001c, 0x02203021,
+           0xafb80010, 0x240404f5, 0x2405ffff, call(symbol(b,'reg_array_field_read')),
+           0x2407097a, 0x14400014, 0x26310001, 0x8fb8001c, 0x26100002,
+           0x00181202, 0xa202fffe, 0x1632fff2, 0xa218ffff)
+    # Two complete control writes with the same stack slot. The stores
+    # in the delay slots supply zero, then one. A failed low skips high.
+    expect(b, down+0xbc, 0x240404f4, 0x27a50018, write, 0xafa00018,
+           0x14400008, 0x24180001, 0x240404f4, 0x27a50018, write, 0xafb80018)
+    # The automatic upstream PLOAM path forms the inverse word from
+    # two unsigned bytes and advances the source pointer by two.
+    expect(b, up+0x40, 0x00a08021)
+    expect(b, up+0xc8, 0x00008821, 0x24120006, 0x92180000, 0x92020001,
+           0x02203021, 0x0018c200, 0x0302c025, 0x24040553, 0x2405ffff,
+           0x27a70018, call(symbol(b,'reg_array_write')), 0xafb80018,
+           0x1440ffdf, 0x26310001, 0x1632fff3, 0x26100002)
+    check_auto_serial(b, up)
+    check_ack(b, dal[ACK])
+
+
+def check_ack(b, entry):
+    # Identify the upstream ACK builder by the message ID and layout,
+    # independently of the downstream message and the assigned ONU ID.
+    api = symbol(b, 'rtk_'+ACK)
+    site = unique((p for p in references(b, call(api))
+                   if word(b, p-0x90) == 0x24030009), 'upstream ACK caller')
+    expect(b, site-0xa0, 0x24a50002, 0x27a4003d, 0x24060007, 0xa3a30038,
+           0x24030009, 0xafa0003c, 0xa3a30039, 0xa3b8003a, 0xa3b8003c,
+           0xa3a2003b, 0xafa00040, call(symbol(b, 'memcpy')), 0xa3a00044)
+    expect(b, site-4, 0x24040001, call(api), 0x27a50038)
+    # Select urgent queue, set ENQ low, check urgent FULL, write the
+    # six high-byte-first words and set ENQ high using the same image.
+    put = call(symbol(b, 'reg_write'))
+    field = call(callee(b, entry+0x6c))
+    expect(b, entry+0x5c, 0x24040552, 0x24050a1f, 0x02603021, 0x02403821,
+           field, 0xafb80010, 0x14400027, 0x24110a21, 0x24040552,
+           0x24050a22, 0x02603021, 0x02403821, field, 0xafa00010,
+           0x1440001f, 0x24040552, put, 0x02402821, 0x1440001b,
+           0x24040552, 0x02202821, call(symbol(b, 'reg_field_read')),
+           0x27a60018, 0x14400016, 0x8fb80018, 0x13000016)
+    expect(b, entry+0x11c, 0x00008821, 0x24140006, 0x92180000, 0x92020001,
+           0x02203021, 0x0018c200, 0x0302c025, 0x24040553, 0x2405ffff,
+           0x27a70018, call(symbol(b, 'reg_array_write')), 0xafb80018,
+           0x1440fff1, 0x26310001, 0x1634fff3, 0x26100002,
+           0x24180001, 0x24040552, 0x24050a22, 0x02603021, 0x02403821,
+           field, 0xafb80010, 0x1440ffe6, 0x24040552, put, 0x02402821)
+
+
+def check_auto_serial(b, up):
+    # Identify the SN call by its type and packet pointer, independently
+    # of any device-specific serial. Other automatic messages differ.
+    api = symbol(b, 'rtk_gpon_usAutoPloam_set')
+    site = unique((p for p in references(b, call(api))
+                   if word(b, p-4) == 0x24040001 and word(b, p+4) == 0x27a50038),
+                  'automatic SN call')
+    # The 13-byte buffer starts at SP+56. Both length-four copies
+    # populate octets 2..9. The caller leaves delay octet 10 at zero.
+    copy = call(symbol(b,'memcpy'))
+    expect(b, site-0xbc, 0x00002821, 0x00808021, 0x2406000d, call(symbol(b,'memset')),
+           0x27a40038, 0x2418ffff, 0x27a4003a, 0x2605000c, 0xa3b80038,
+           0x24060004, 0x24180001, copy, 0xa3b80039, 0x27a4003e,
+           0x26050010, copy, 0x24060004, 0x92180090)
+    expect(b, site-0x44, 0x33180003, 0x37180004)
+    expect(b, site-8, 0xa3b80043, 0x24040001, call(api), 0x27a50038)
+    # The DAL dispatches type 1 to its automatic serial slot.
+    expect(b, up+8, 0x24030001, 0x13030003)
+    require(branch(b, up+0x44, 0x1098) == up+0x140, 'Unknown automatic SN branch')
+    expect(b, up+0x140, 0x24180006, 0x08000000 | ((up+0x5c) >> 2), 0xafb80010)
+    expect(b, up+0x5c, 0x24040552, 0x24050a1f, 0x27a60010)
+
+
 def scan(b):
     confirm_fields(b)
-    api = {name: symbol(b, 'rtk_'+name) for name in GPON + GPIO + (MODE,)}
+    api = {name: symbol(b, 'rtk_'+name) for name in GPON + PLOAM + GPIO + (MODE, ACK)}
     rd, wr, ms, us = (symbol(b, name) for name in
                       ('reg_field_read', 'reg_field_write', 'osal_time_mdelay', 'osal_time_udelay'))
     # Mode selection must succeed before the GPON init call site.
@@ -213,6 +334,7 @@ def scan(b):
                      word(b, v+slots[GPON[0]]) > BASE and
                      word(b, word(b, v+slots[GPON[0]])-BASE+32) == call(setter)), 'DAL vector')
     dal = {name: word(b, vector+slot)-BASE for name, slot in slots.items()}
+    check_ploam_layout(b, dal)
     init, reset, done = (dal[name] for name in GPON)
     expect(b, done+0x30, 0x240404e3, call(rd), 0x24050930)
     expect(b, init+28, 0x24040001, call(reset))
@@ -250,14 +372,42 @@ def scan(b):
     return ('PON mode before MAC | 2 SerDes paths select SDS0 off then GPON | '
             'poll 1-999 positive clears 125 MHz override, poll 1000 skips it | '
             'no separate timeout return from the lane helper | '
-            'switch reset | GPIO 4 | MAC reset and poll')
+            'burst power-down enable 0, TXDIS delay code 2, burst force mode 0 | '
+            'switch reset | GPIO 4 | MAC reset and poll | T-CONT and GEM tables | '
+            'PLOAM 6 high-byte-first words | '
+            'RX dequeue edge | automatic SN template | urgent ACK queue')
 
 
-def inspect_module(archive, *, trace=False, optical_files=None):
+def profile_evidence(ui, server):
+    """Verify the stock settings UI only. A compiled option says nothing about OLT acceptance."""
+    require(len(ui) <= 2 << 20 and server.startswith(b'\x7fELF\x01\x02'), 'Unexpected web components')
+    for field in (b'vendorSelection', b'oltvendor.id'):
+        require(server.count(b'\0'+field+b'\0') == 1, 'Missing or ambiguous server feature')
+    require(ui.count(b'.features.vendorSelection') == 2 and
+            ui.count(b'hasVendorSelection:function(){return this._featureVendorSelection}') == 1 and
+            re.search(rb'_featureVendorSelection=\w+\.isDefined\((\w+)\.features\.vendorSelection\)'
+                      rb'\?\1\.features\.vendorSelection:!1\b', ui), 'Missing feature flag or default')
+    gate = unique(re.finditer(rb'if\(!\w+\.hwInfo\.hasVendorSelection\(\)\)return;', ui),
+                  'vendor settings gate')
+    require(b'.navigation.addItem(' in ui[gate.end():gate.end()+300] and
+            b'name:"gpon"' in ui[gate.end():gate.end()+300], 'Missing GPON navigation guard')
+    names = re.findall(rb'(is\w+):function\(\)\{return this\.get\("oltvendor"\)==(\d+)\}', ui)
+    require(names == [(b'isUbnt', b'1'), (b'isHuawei', b'2'), (b'isFiberHome', b'3'), (b'isZte', b'4')],
+            'Unexpected OLT profile identifiers')
+    menu = unique(re.findall(rb'<select name="oltvendor"[^>]*>(.{1,600}?)</select>', ui), 'profile menu')
+    require(re.findall(rb'<option value="(\d+)">Profile \1</option>', menu) == [v for _,v in names],
+            'Profile menu mismatch')
+    return ('GPON settings require vendorSelection. Four compiled options. '
+            'Runtime flag, optical operation and OLT compatibility unknown.')
+
+
+def inspect_module(archive, *, trace=False, optical_files=None, profiles=False):
     def read_member(member):
         p = subprocess.run(['7z','x','-so',str(archive),member],
                            capture_output=True, timeout=15, check=True)
         return p.stdout
+    if profiles:
+        print(profile_evidence(read_member('www/require_main.built.js'), read_member('bin/ubnt-webd')))
     raw = read_member('etc/scripts/insert_europa.sh')
     if optical_files is not None:
         from optics_metadata import selection
@@ -280,18 +430,21 @@ def inspect_module(archive, *, trace=False, optical_files=None):
     return 'Europa script and module parameters confirmed (I2C 0, INT 8, TXDIS 2, TXPWR 4)'
 
 
-def check_files(stock=False, trace=False, metadata=False):
+def check_files(stock=False, trace=False, metadata=False, *, profiles=False, archive_root=None):
+    public = PUBLIC if archive_root is None else archive_root/'work/uf-wifi-build/public-kernel.bin'
+    backup = BACKUP if archive_root is None else archive_root/'private/stock-v4.0.4/UF-WIFI-32MiB-nor.bin'
     optical_files = None
     if metadata:
         from optics_metadata import inspect_backup
         require(stock and trace, 'Use --stock and --europa with --optics-metadata')
-        optical_files = inspect_backup(BACKUP)
-    print('Public v4.11.1', scan(PUBLIC.read_bytes()))
-    print(inspect_module(PUBLIC.with_name('onu.squashfs'),trace=trace, optical_files=optical_files))
+        optical_files = inspect_backup(backup)
+    print('Public v4.11.1', scan(public.read_bytes()))
+    print(inspect_module(public.with_name('onu.squashfs'), trace=trace,
+                         optical_files=optical_files, profiles=profiles))
     if not stock:
         return
-    require(BACKUP.stat().st_size == 32 << 20, 'Wrong NOR length')
-    with BACKUP.open('rb') as f:
+    require(backup.stat().st_size == 32 << 20, 'Wrong NOR length')
+    with backup.open('rb') as f:
         first = stock_kernel(f, SLOTS[0])
         require(first == stock_kernel(f, SLOTS[1]), 'Kernel slots differ')
         print('Stock v4.0.4 k0/k1', scan(first))
@@ -303,17 +456,19 @@ def check_files(stock=False, trace=False, metadata=False):
         require(data == f.read(size) and data[:4] == b'hsqs', 'Rootfs slots differ')
         length = struct.unpack_from('<Q',data,40)[0]
         require(96 < length <= size, 'SquashFS length')
-        with tempfile.TemporaryDirectory(dir=PUBLIC.parent) as tmp:
+        with tempfile.TemporaryDirectory() as tmp:
             archive = Path(tmp)/'root.squashfs'
             archive.write_bytes(data[:length])
-            print(inspect_module(archive,trace=trace))
+            print(inspect_module(archive, trace=trace, profiles=profiles))
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--archive-root',type=Path,help='Local workspace containing work/ and private/ archives')
+    parser.add_argument('--profiles',action='store_true',help='Verify GPON profile menu and feature checks offline')
     parser.add_argument('--stock',action='store_true',help='Compare both archived kernel and rootfs slots')
     parser.add_argument('--europa',action='store_true',help='Compare compiled GPIO helper paths using readelf')
     parser.add_argument('--optics-metadata',action='store_true',
                         help='Compare JFFS2 driver filenames in the local backup with the 4.11.1 script')
     opts=parser.parse_args()
-    check_files(opts.stock,opts.europa,opts.optics_metadata)
+    check_files(opts.stock,opts.europa,opts.optics_metadata, profiles=opts.profiles, archive_root=opts.archive_root)

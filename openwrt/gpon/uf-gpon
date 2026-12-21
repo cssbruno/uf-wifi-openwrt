@@ -1,7 +1,98 @@
 #!/bin/sh
 set -eu
+
+identity_usage() {
+    echo 'Usage: uf-gpon identity [status | set [serial|mac|both] | restore | test]' >&2
+    exit 2
+}
+
+identity() {
+    export LC_ALL=C
+    pon=/sys/class/net/pon0
+    action=${1:-status}
+    case "$action" in
+        status|restore|test) [ "$#" -le 1 ] || identity_usage ;;
+        set)
+            [ "$#" -le 2 ] || identity_usage
+            field=${2:-both}
+            case "$field" in serial|mac|both) ;; *) identity_usage ;; esac ;;
+        *) identity_usage ;;
+    esac
+    [ -f "$pon/onu_identity" ] && [ -f "$pon/onu_status" ] ||
+        { echo 'Native RTL9607C ONU driver unavailable.' >&2; exit 1; }
+    case "$action" in
+        status) cat "$pon/onu_status"; return ;;
+        test)
+            cat "$pon/onu_test" ||
+                { echo 'Check the driver and configure a GPON serial first.' >&2; exit 1; }
+            return ;;
+        restore) request=restore ;;
+        set)
+            request=$field
+            if [ "$field" != mac ]; then
+                printf 'Assigned GPON serial (hidden): '
+                IFS= read -rs sn
+                echo
+                printf '%s\n' "$sn" | grep -Eq '^[a-zA-Z0-9]{4}[a-fA-F0-9]{8}$' ||
+                    { echo 'Use four vendor characters and eight hex digits.' >&2; exit 1; }
+                sn=$(printf '%s\n' "$sn" | awk '{print substr($0,1,4) toupper(substr($0,5))}')
+                request="$request $sn"
+            fi
+            if [ "$field" != serial ]; then
+                printf 'Assigned pon0 MAC (hidden): '
+                IFS= read -rs mac
+                echo
+                mac=$(printf '%s' "$mac" | tr A-F a-f)
+                [ "$mac" != 00:00:00:00:00:00 ] &&
+                    printf '%s\n' "$mac" | grep -Eq '^[a-f0-9][02468ace](:[a-f0-9]{2}){5}$' ||
+                    { echo 'Use six colon-separated unicast MAC pairs.' >&2; exit 1; }
+                # The kernel checks live Ethernet devices. Also respect
+                # addresses staged for Wi-Fi, Ethernet WAN or restoration.
+                for profile in /root/.uf-id/lan-mac /root/.uf-id/wan-mac /root/.uf-id/ap-mac /sys/class/ieee80211/phy0/macaddress; do
+                    [ -f "$profile" ] || continue
+                    while IFS= read -r reserved; do
+                        [ "$mac" != "$reserved" ] ||
+                            { echo 'MAC reserved by another interface.' >&2; exit 1; }
+                    done < "$profile"
+                done
+                request="$request $mac"
+            fi ;;
+    esac
+    # A single sysfs write commits both fields under the kernel network lock.
+    if ! printf '%s\n' "$request" > "$pon/onu_identity"; then
+        echo 'Driver refused the edit. Check the lane, reset and address conflicts.' >&2
+        exit 1
+    fi
+    read -r actual_sn actual_mac < "$pon/onu_identity"
+    [ "$actual_mac" = "$(cat "$pon/address")" ] ||
+        { echo 'pon0 MAC readback failed.' >&2; exit 1; }
+    if [ "$action" = restore ]; then
+        [ "$actual_sn" = - ] && grep -q 'serial=unset mac=random ' "$pon/onu_status" ||
+            { echo 'Could not confirm restoration.' >&2; exit 1; }
+    else
+        { [ "$field" = mac ] || [ "$actual_sn" = "$sn" ]; } &&
+            { [ "$field" = serial ] || [ "$actual_mac" = "$mac" ]; } ||
+            { echo 'Driver readback did not match.' >&2; exit 1; }
+    fi
+    echo 'Native ONU settings verified in RAM. Driver TX disabled. Registration not attempted.'
+}
+
+if [ "${1:-}" = identity ]; then
+    shift
+    identity "$@"
+    exit 0
+fi
 [ "$#" -eq 1 ] || { echo 'Expected one uf-gpon command.' >&2; exit 2; }
 case "$1" in
+    irq-test)
+        irq=/sys/class/net/pon0/device/uf_switch_irq
+        printf 'link\n' > "$irq" || { echo 'Switch IRQ test unavailable or failed.' >&2; exit 1; }
+        cat "$irq" ;;
+    irq-status) cat /sys/class/net/pon0/device/uf_switch_irq ;;
+    activation-check)
+        cat /sys/class/net/pon0/onu_preflight || exit 1
+        echo 'Keep fiber disconnected. This build cannot register with the OLT.'
+        exit 2 ;;
     test-reset) exec /usr/bin/uf-reset-test ;;
     ports) cat /sys/kernel/debug/uf_ports ;;
     status) cat /sys/kernel/debug/uf_gtc ;;
@@ -18,5 +109,5 @@ case "$1" in
     init-check|diagnose|snapshot|serve)
         exec /usr/bin/ucode /usr/share/uf-wifi/ufiber.uc "$1"
         ;;
-    *) echo 'Usage: uf-gpon ports | status | init-check | pin-check | clock-check | tx-check | diagnose | snapshot | serve | test-reset'; exit 2 ;;
+    *) echo 'Usage: uf-gpon identity | activation-check | ports | status | init-check | pin-check | clock-check | tx-check | diagnose | snapshot | serve | test-reset'; exit 2 ;;
 esac

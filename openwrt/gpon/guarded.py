@@ -83,7 +83,7 @@ def main():
     if opts.action != 'status' and (opts.ubus or opts.ethernet or opts.save or opts.init_check):
         p.error('Use the additional options only with status')
     data = verify()
-    print('Verified the v3 RAM image with the passive monitor.',flush=True)
+    print('Verified the v3 RAM image with the passive monitor and native pon0 driver.',flush=True)
     if opts.action=='boot-ram':
         monitor.load(data)
     if opts.action=='status':

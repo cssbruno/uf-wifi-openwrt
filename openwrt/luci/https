@@ -1,0 +1,17 @@
+#!/bin/sh
+set -eu
+umask 077
+dir=/tmp/uf-luci
+mkdir -p "$dir"
+# No RTC. Set a floor before creating an ephemeral key and certificate.
+if [ "$(date +%s)" -lt 1797619815 ]; then
+    date -s @1797619815 >/dev/null
+fi
+if [ ! -s "$dir/cert" ] || [ ! -s "$dir/key" ]; then
+    px5g selfsigned -der -days 3650 -newkey ec -pkeyopt ec_paramgen_curve:P-256 \
+        -keyout "$dir/key" -out "$dir/cert" -subj /O=OpenWrt/CN=UF-WIFI \
+        -addext extendedKeyUsage=serverAuth -addext subjectAltName=IP:192.168.58.1
+fi
+# One CGI at a time, no plaintext HTTP, no ubus bridge and no wildcard listener.
+exec /usr/sbin/uhttpd -f -h /www -S -R -n 1 -N 8 -t 25 -T 15 \
+    -x /cgi-bin -s 192.168.58.1:443 -K "$dir/key" -C "$dir/cert"

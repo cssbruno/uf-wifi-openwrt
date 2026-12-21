@@ -1,0 +1,23 @@
+{%
+    http.prepare_content('text/html; charset=UTF-8');
+    http.header('Cache-Control', 'no-store');
+    http.header('Referrer-Policy', 'no-referrer');
+    http.header('X-Content-Type-Options', 'nosniff');
+    http.header('Content-Security-Policy', "default-src 'none'; style-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+-%}
+<!doctype html>
+<html lang="pt-BR"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UF-WIFI · GPON · LuCI</title>
+<link rel="icon" href="{{ media }}/logo.svg">
+<link rel="stylesheet" href="{{ media }}/cascade.css">
+<link rel="stylesheet" href="{{ media }}/mobile.css" media="(max-width: 854px)">
+<link rel="stylesheet" href="{{ media }}/uf.css">
+</head><body>
+<header><a class="brand" href="/cgi-bin/luci/">UF-WIFI</a>
+{% if (ctx.authsession): %}
+<ul class="nav"><li class="active"><a href="/cgi-bin/luci/admin/network/gpon">Rede / GPON</a></li></ul>
+<form method="post" action="/cgi-bin/luci/admin/logout" class="uf-out">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}"><button>Sair</button></form>
+{% endif %}
+</header>

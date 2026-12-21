@@ -9,8 +9,8 @@ import struct
 
 MODEL = b'Ubiquiti UFiber WiFi (UF-WIFI) GPON monitor v3 RAM'
 GPIO = '/soc/gpio-controller@3300'
-# Pin every DT property to the tree previously checked on the board.
-TREE_SHA256 = '80a8c53fd2abaed26324b7f8f177231223f9abc0f82699b23a1704930d5114c2'
+# Pin the bench tree including the switch's interrupt resource.
+TREE_SHA256 = '165a7f1f481afd0eafda51b4c2d3cef7c5157bd3b8fd56f674b59fbac6335b9c'
 MIB = 1 << 20
 
 
@@ -70,6 +70,9 @@ def check_tree(dt):
     check(dt['/chosen']['bootargs'] == b'earlycon console=ttyS0,115200n8 loglevel=7\0', "bootargs")
     sw = '/ethernet-switch@1b000000'
     check(dt[sw].get('ubnt,gpon-read-only') == b'', 'Monitor disabled')
+    check(dt[sw].get('interrupt-parent') == dt['/interrupt-controller@1fbc0000']['phandle']
+          and dt[sw].get('interrupts') == struct.pack('>III', 0, 15, 4)
+          and dt[sw].get('interrupt-names') == b'switch\0', 'Switch IRQ route')
     check(dt[sw]['reg'].hex() == '1b00000001000000', 'Switch map')
     check(sw+'/ethernet-ports/port@5' not in dt, 'Unexpected PON interface')
     for path in ('/soc/spi@1200', '/soc/spi@1a400', '/soc/ecc@1a600',
@@ -143,10 +146,25 @@ def verify_rootfs(files):
             resolve(path)
     check(stat.S_ISCHR(files['dev/console'][0]) and files['dev/console'][2] == [5, 1], 'console')
     check(b'ttyS0::askfirst:/usr/libexec/login.sh' in files['etc/inittab'][1], 'serial shell')
-    check(b"option proto 'none'" in files['etc/config/network'][1], 'LAN protocol')
+    check(b"option device 'br-lan'\n option proto 'static'\n option ipaddr '192.168.58.1'" in
+          files['etc/config/network'][1], 'Management LAN')
+    for path in ('www/cgi-bin/luci', 'usr/sbin/uhttpd', 'usr/sbin/px5g', 'usr/sbin/dnsmasq',
+                 'sbin/rpcd', 'etc/rc.d/S12rpcd', 'etc/rc.d/S96uf-luci', 'usr/libexec/uf-luci', 'usr/libexec/uf-vlans'):
+        mode, body = resolve(path)
+        check(mode & 0o111 and body, 'LuCI executable '+path)
+    check(b"-s 192.168.58.1:443" in files['usr/libexec/uf-luci'][1] and
+          b" --port=0 " in files['etc/init.d/uf-luci'][1] and
+          b"--interface=br-lan" in files['etc/init.d/uf-luci'][1], 'Local HTTPS and LAN leases')
+    login = files['etc/config/rpcd']
+    check(login[0] & 0o777 == 0o600 and login[1].count(b"config login") == 1 and
+          b"option password '$6$" in login[1], 'Hashed LuCI login')
+    check(not any(name.endswith(('.key', '.pem', '/slid')) or name.startswith('tmp/')
+                  for name in files), 'Private data in image')
+    check([path for path in files if path.startswith('www/cgi-bin/')] == ['www/cgi-bin/luci'],
+          'Unexpected web endpoint')
     check(b'custom-ram-test' in resolve('etc/os-release')[1], 'custom build identifier')
     forbidden = {'sysupgrade','mtd','mount_root','fw_setenv','dropbear','sshd','telnetd',
-                 'uhttpd','dnsmasq','odhcpd','flashcp','flash_erase'}
+                 'odhcpd','flashcp','flash_erase'}
     check(b'uci_load()' in files['lib/config/uci.sh'][1], 'UCI shell helpers')
     for section in ('device', 'iface', 'station', 'vlan'):
         schema = f'usr/share/schema/wireless.wifi-{section}.json'

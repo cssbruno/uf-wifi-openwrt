@@ -7,11 +7,14 @@ store=/root/.uf-id
 lock=/var/run/uf-ap.lock
 net=/sys/class/net
 template=/usr/share/uf-wifi/wireless
+network=/etc/config/network
+base=/usr/share/uf-wifi/network
 
 fail() { echo "$1" >&2; exit 1; }
 usage() {
-    echo 'Usage: uf-id status | set FIELD | get FIELD | clear FIELD | random lan-mac | random ap-mac'
-    echo 'Fields: serial, label, lan-mac, ap-mac, ssid'
+    echo 'Usage: uf-id status | set FIELD | get FIELD | clear FIELD | random MAC-FIELD | apply wan-mac'
+    echo 'Fields: serial, label, lan-mac, wan-mac, ap-mac, ssid'
+    echo 'Applying wan-mac dedicates logical lan4 to Ethernet WAN. Clear restores the LAN port.'
     echo 'Serial is an inventory tag only. Changes last until reboot.'
     exit 2
 }
@@ -29,18 +32,26 @@ validate() {
         ssid|label)
             case "$2" in ''|' '*|*' '|*[!a-zA-Z0-9._\ -]*) return 1 ;; esac
             [ "${#2}" -le 32 ] ;;
-        lan-mac|ap-mac)
+        lan-mac|wan-mac|ap-mac)
             valid_address "$2" && case "$2" in ?[26ae]:*) true ;; *) false ;; esac ;;
         *) return 1 ;;
     esac
 }
 
-# The first line holds the requested value. The second LAN line preserves
-# the original bridge address through any number of successful edits.
+# The first line holds the requested value. LAN saves its original address
+# on line two. An applied WAN saves its active and original addresses too.
 read_field() {
     [ -f "$store/$1" ] && [ ! -L "$store/$1" ] || fail 'Field unavailable.'
     IFS= read -r saved < "$store/$1" || fail 'Unreadable profile.'
     validate "$1" "$saved" || fail 'Invalid stored profile.'
+    if [ "$1" = wan-mac ]; then
+        active=$(sed -n '2p' "$store/wan-mac")
+        original=$(sed -n '3p' "$store/wan-mac")
+        if [ -n "$active$original" ]; then
+            validate wan-mac "$active" && valid_address "$original" ||
+                fail 'Invalid Ethernet WAN restore data.'
+        fi
+    fi
 }
 
 check_idle() {
@@ -61,18 +72,17 @@ check_unique() {
     for file in "$net"/*/address /sys/class/ieee80211/phy0/macaddress; do
         [ -f "$file" ] || continue
         [ "$field" = lan-mac ] && [ "$file" = "$net/br-lan/address" ] && continue
+        if [ "$field" = wan-mac ] && [ "$file" = "$net/lan4/address" ] &&
+           [ "$value" = "$active" ]; then continue; fi
         [ "$(cat "$file")" != "$value" ] || fail 'Address already in use on this unit.'
     done
-    other=lan-mac
-    [ "$field" != lan-mac ] || other=ap-mac
-    if [ -f "$store/$other" ]; then
-        read_field "$other"
-        [ "$saved" != "$value" ] || fail 'Use distinct LAN and AP addresses.'
-        if [ "$other" = lan-mac ]; then
-            [ "$(sed -n '2p' "$store/$other")" != "$value" ] ||
-                fail 'Address reserved for bridge restoration.'
+    for other in lan-mac wan-mac ap-mac; do
+        [ "$field" != "$other" ] && [ -f "$store/$other" ] || continue
+        (read_field "$other") || exit 1
+        if grep -Fqx "$value" "$store/$other"; then
+            fail 'Address already configured or reserved for restoration.'
         fi
-    fi
+    done
 }
 
 apply_mac() {
@@ -81,12 +91,87 @@ apply_mac() {
         [ "$(cat "$net/br-lan/address")" = "$1" ]
 }
 
+# Only the exact four-port image profile and its dedicated lan4 variant
+# are managed here. No DHCP client, default route or packet forwarding.
+render_network() {
+    if [ -z "$1" ]; then cat "$base"; return; fi
+    sed "/^ list ports 'lan4'$/d" "$base"
+    cat <<EOF
+
+config device 'wan_port'
+ option name 'lan4'
+ option macaddr '$1'
+
+config interface 'wan'
+ option device 'lan4'
+ option proto 'none'
+EOF
+}
+
+wan_matches() {
+    [ "$(cat "$net/lan4/address" 2>/dev/null)" = "$2" ] || return 1
+    for port in lan1 lan2 lan3; do
+        [ -d "$net/br-lan/brif/$port" ] || return 1
+    done
+    if [ -n "$1" ]; then
+        [ ! -e "$net/lan4/master" ] && [ ! -e "$net/br-lan/brif/lan4" ]
+    else
+        [ -d "$net/br-lan/brif/lan4" ]
+    fi
+}
+
+reload_network() {
+    ubus call network reload >/dev/null 2>&1 || return 1
+    attempts=5
+    while [ "$attempts" -gt 0 ]; do
+        if wan_matches "$1" "$2" &&
+           [ "$(cat "$net/br-lan/address" 2>/dev/null)" = "$bridge_mac" ] &&
+           [ "$(cat "$net/lan4/carrier" 2>/dev/null)" = 0 ]; then return 0; fi
+        sleep 1
+        attempts=$((attempts - 1))
+    done
+    return 1
+}
+
+change_wan() {
+    check_idle
+    [ -f "$base" ] && [ -f "$network" ] && [ ! -L "$network" ] ||
+        fail 'Missing RAM network profile.'
+    changes=$(uci changes network) && [ -z "$changes" ] &&
+        changes=$(uci changes wireless) && [ -z "$changes" ] ||
+        fail 'Check pending network and wireless UCI changes first.'
+    backup=$(mktemp -d "$store/.network.XXXXXX")
+    render_network "$active" > "$backup/old"
+    cmp -s "$backup/old" "$network" || fail 'Network profile changed externally.'
+    bridge_mac=$(cat "$net/br-lan/address")
+    valid_address "$bridge_mac" || fail 'Invalid bridge address.'
+    if [ -z "$active" ]; then
+        original=$(cat "$net/lan4/address")
+        valid_address "$original" || fail 'Invalid lan4 address.'
+    fi
+    wan_matches "$active" "${active:-$original}" ||
+        fail 'Unexpected port membership or Ethernet WAN address.'
+    render_network "$1" > "$backup/new"
+    [ "$(cat "$net/lan4/carrier" 2>/dev/null)" = 0 ] ||
+        fail 'Disconnect logical lan4 before changing its Ethernet WAN role or address.'
+    restore=wan
+    mv -f "$backup/new" "$network"
+    reload_network "$1" "${1:-$original}" || fail 'Could not verify Ethernet WAN change.'
+}
+
 finish() {
     rc=$?
     trap - EXIT
     trap '' HUP INT TERM
     if [ "$restore" = 1 ]; then
         apply_mac "$current" || echo 'Could not verify rollback. Check the isolated bridge.' >&2
+    elif [ "$restore" = wan ]; then
+        mv -f "$backup/old" "$network" && reload_network "$active" "${active:-$original}" ||
+            echo 'Could not verify rollback. Keep lan4 disconnected and reboot the RAM image.' >&2
+    fi
+    if [ -n "$backup" ]; then
+        rm -f "$backup/old" "$backup/new"
+        rmdir "$backup"
     fi
     if [ -n "$tmp" ]; then rm -f "$tmp"; fi
     rmdir "$lock"
@@ -99,7 +184,7 @@ field=${2:-}
 case "$action" in
     status)
         [ "$#" -le 1 ] || usage
-        for name in serial label lan-mac ap-mac ssid; do
+        for name in serial label lan-mac wan-mac ap-mac ssid; do
             state=default
             case "$name" in serial|label) state='unset' ;; esac
             if [ -f "$store/$name" ]; then
@@ -112,6 +197,12 @@ case "$action" in
                         else
                             state='address changed since setup'
                         fi ;;
+                    wan-mac)
+                        if [ -z "$active" ]; then state='staged for Ethernet lan4'
+                        elif ! wan_matches "$active" "$active"; then state='check lan4 configuration'
+                        elif [ "$saved" != "$active" ]; then state='active on lan4, new value staged'
+                        else state='active on Ethernet lan4'
+                        fi ;;
                     ap-mac|ssid) state='configured for uf-ap' ;;
                 esac
             fi
@@ -120,7 +211,8 @@ case "$action" in
         exit 0 ;;
     get|set|clear|random)
         [ "$#" = 2 ] || usage
-        case "$field" in serial|label|lan-mac|ap-mac|ssid) ;; *) usage ;; esac ;;
+        case "$field" in serial|label|lan-mac|wan-mac|ap-mac|ssid) ;; *) usage ;; esac ;;
+    apply) [ "$#" = 2 ] && [ "$field" = wan-mac ] || usage ;;
     *) usage ;;
 esac
 if [ "$action" = get ]; then
@@ -132,6 +224,8 @@ fi
     fail 'Expected the UF-WIFI RAM image.'
 mkdir "$lock" 2>/dev/null || fail 'Another network setup is running.'
 tmp=
+backup=
+active=
 restore=0
 trap finish EXIT
 trap 'exit 1' HUP INT TERM
@@ -140,6 +234,7 @@ path=$store/$field
 [ ! -L "$path" ] || fail 'Unexpected profile field.'
 case "$field" in
     serial|label) ;;
+    wan-mac) if [ -f "$path" ]; then read_field wan-mac; fi ;;
     *) check_idle ;;
 esac
 if [ "$field" = lan-mac ]; then
@@ -163,8 +258,11 @@ case "$action" in
             *-mac) value=$(printf '%s' "$value" | tr 'A-F' 'a-f') ;;
         esac ;;
     random)
-        case "$field" in lan-mac|ap-mac) ;; *) usage ;; esac
+        case "$field" in lan-mac|wan-mac|ap-mac) ;; *) usage ;; esac
         value=02$(hexdump -n 5 -v -e '1/1 ":%02x"' /dev/urandom) ;;
+    apply)
+        [ -f "$path" ] || fail 'Set wan-mac before applying it.'
+        value=$saved ;;
     clear)
         [ -f "$path" ] || fail 'Already at the default.'
         if [ "$field" = lan-mac ]; then value=$original; fi ;;
@@ -182,6 +280,16 @@ if [ "$action" != clear ]; then
     tmp=$(mktemp "$store/.change.XXXXXX")
     printf '%s\n' "$value" > "$tmp"
     if [ "$field" = lan-mac ]; then printf '%s\n' "$original" >> "$tmp"; fi
+    if [ "$field" = wan-mac ]; then
+        if [ "$action" = apply ]; then
+            change_wan "$value"
+            printf '%s\n' "$value" "$original" >> "$tmp"
+        elif [ -n "$active" ]; then
+            printf '%s\n' "$active" "$original" >> "$tmp"
+        fi
+    fi
+elif [ "$field" = wan-mac ] && [ -n "$active" ]; then
+    change_wan ''
 fi
 if [ "$field" = lan-mac ]; then
     check_bridge
@@ -201,5 +309,11 @@ restore=0
 case "$field" in
     serial|label) echo 'Inventory updated in RAM. Factory and GPON identities are unchanged.' ;;
     lan-mac) echo 'LAN bridge address verified.' ;;
+    wan-mac)
+        case "$action" in
+            apply) echo 'Ethernet WAN address verified on lan4. IP routing is disabled.' ;;
+            clear) echo 'Ethernet WAN override cleared.' ;;
+            *) echo 'Saved in RAM. Run uf-id apply wan-mac to dedicate lan4 to Ethernet WAN.' ;;
+        esac ;;
     *) echo 'Wi-Fi profile updated for the next uf-ap start.' ;;
 esac

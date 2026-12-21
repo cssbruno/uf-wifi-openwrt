@@ -1,0 +1,18 @@
+{
+  "admin": {
+    "title": "Administração", "action": {"type": "firstchild", "recurse": true},
+    "auth": {"methods": ["cookie:sysauth_https"], "login": true}
+  },
+  "admin/network": {
+    "title": "Rede", "order": 10, "action": {"type": "firstchild", "recurse": true}
+  },
+  "admin/network/gpon": {
+    "title": "GPON", "order": 10, "action": {"type": "template", "path": "gpon"}
+  },
+  "admin/network/gpon/apply": {
+    "action": {"type": "function", "module": "luci.controller.ufgpon", "function": "apply", "post": true}
+  },
+  "admin/logout": {
+    "action": {"type": "function", "module": "luci.controller.ufgpon", "function": "logout", "post": true}
+  }
+}

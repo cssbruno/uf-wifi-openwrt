@@ -1,33 +1,158 @@
 # UF-WIFI bench results
 
-The project maintains one RAM image. This report separates the host verification of the English build from measurements made on the same board during development. The UF-WIFI had no fiber connected during any of these tests.
+This bench UF-WIFI boots OpenWrt with LuCI from bank 0. Only one firmware image is installed. The original is in a private PC backup. GPON events, optical power and OLT registration remain unverified.
 
 ## Current build
 
+Run `python3 -B scripts/bench_kit.py` from the repository root to assemble the RAM image and USB tools. It verifies the extracted files and runs the image checker without a device. The [Portuguese bench guide](gpon/BANCADA.md) is included in the archive.
+
 | Check | Result |
 | --- | --- |
-| Image | `UF-WIFI-RAM.uImage`, 4,130,091 bytes, CRC32 `7fc2adf8` |
-| Device tree | `UF-WIFI.dtb`, 9,451 bytes. Its SHA-256 matches the tree used in the hardware session |
+| Image | `UF-WIFI-RAM.uImage`, 4,110,823 bytes, CRC32 `9c457380` |
+| Device tree | `UF-WIFI.dtb`, 9,511 bytes. Compared with `fadc6046`, only the switch interrupt parent, input and name changed |
 | Rebuild | Image, device tree and [checksums](SHA256SUMS) matched byte for byte on a local rebuild |
-| Kernel | Linux 6.18.68 for big-endian MIPS32r2, with the read-only GPON monitor built into DSA |
-| Initramfs | 410 entries. Radio disabled, no embedded Wi-Fi key, no saved identity profile, no flash tools or remote administration server |
-| Hardware validation | Booted from RAM on the UF-WIFI. Verified the device tree, passive lane, MAC, clock and transmitter readings, CPU simulation and a local Ethernet link |
+| Kernel | Linux 6.18.68 for big-endian MIPS32r2, with the read-only GPON monitor and native ONU driver including the automatic serial slot and threaded GTC interrupt handler |
+| Initramfs | 459 entries. Radio disabled, no embedded Wi-Fi key, identity or flash tools. LuCI over HTTPS on the management LAN, with DHCP leases and no gateway or DNS advertisement |
+| Hardware validation | `9c457380` passed the bank 0 trial and two automatic startups. The profile and VLAN 600 loaded. HTTPS login worked after the old image was removed. LAN3 answered 3/3 local pings at 1 Gb/s full duplex. No optical service. |
 
 The build checks the compiled monitor for the `regmap_read` dependency and rejects register write helpers. It also checks the compiled GPIO validation and the early return in the generic regmap debugfs registration function. The [image verifier](image.py) checks CRCs, the load addresses, the embedded kernel configuration, radio files, device tree and initramfs.
 
+### LuCI and VLAN administration
+
+The installer checked the current flash against the local backups, wrote the inactive kernel in 16 blocks, compared the result with RAM and booted it before changing the default. After a second working HTTPS login on automatic startup, it removed the previous kernel. A final comparison verified the primary image, both profile slots and the factory data. The bootloader remained in place. The board-specific flash procedure is outside the distributable tools.
+
+On the final boot, three digital samples showed lane 0 off (`0x1f`), both MAC reset flags clear, burst override selected, and no GTC sample. Both copies of the 1600-byte optical file in each private backup passed their internal CRC checks. File integrity cannot establish the calibration of the optical transmitter. The software frame loopback used three frames and 3092 bytes per direction.
+
+The single-image build includes the official LuCI dispatcher, Bootstrap styles, rpcd login and server-rendered GPON templates. Tests used a direct LAN3 connection. The host checked the TLS certificate digest over the USB console, then tested the HTTPS session, CSRF guard, RAM-only test SLID and logout. The profile is separate from the web credentials.
+
+The LuCI form created VLANs 101 and 202 alongside 600. The host compared each response with the actual VLAN table over UART, removed 101 and then 202, checked rejection of 4095 and restored automatic mode. With synthetic driver counters on the disconnected device, the worker created manual VLANs 101 and 202, learned 303 and 4094, and returned to the fixed VLAN 600. No Ethernet tag was received from an OLT. The [recovery notes](RECUPERACAO.md) describe the single-image layout and the two private backups.
+
+### VLAN on the UF-WIFI (9d037919)
+
+On December 21 the original firmware was temporarily selected for recovery while the second kernel was updated. All 16 chunks passed readback. The kernel and mapped flash passed checksum and byte comparisons. The second rootfs including the saved profile, original firmware, configuration, bootloader and factory data matched the corresponding pre-update checks. The trial and automatic restarts verified the UCI configuration and boot script, the lower interface and inherited MAC of `pon0.600`, no bridge membership, and no stale VLAN observations. The configured serial and MAC were checked again privately. The supplied label calls the address MAC without specifying a WAN interface.
+
+The physical switch interrupt test passed on IRQ 28 and the LAN3 link ran at 1,000 Mb/s full duplex with three out of three local IPv6 replies. The internal loopback passed with three frames and 3,092 bytes in each direction including a synthetic VID 600 frame. The GPON channel remained unavailable. The detector did not report VID 600 as observed on the physical link. No Internet path, optical power, subscriber authentication or OLT provisioning was demonstrated.
+
+### VLAN and registration in the virtual kernel
+
+The kernel guest detected VID 600 on the active data stream and returned no observations after service expiry. The automatic controller delivered a directed O5 authentication request to the threaded handler. The synthetic provider checked the full response and the three-copy batch before simulated service setup. Host tests covered a short credential, a replaced epoch, a failed resample, a rejected queue, foreign and broadcast IDs, both dequeue failures and an ineligible service. No operator credential was used.
+
+### Management build in the virtual kernel
+
+Build `75934572` includes the [management channel](gpon/README.md#management-gem-and-omci). The second activation used a dedicated management stream with a simulated queue owner and verified fourteen scheduled replies. The test rejected an incorrect session, stream, GEM port, length and CRC. It rejected both RX and TX data assignments overlapping the management stream. Service deletion and recreation retained the management allocation. The register fixture also checked the global selector and both direct table attributes. The guest transferred TCP and UDP both ways before and after the service change. All OLT transactions in this test used a virtual controller.
+
+### Auto on the UF-WIFI
+
+The December 21, 2026 USB transfer passed U-Boot CRC verification with `75934572`. Linux matched all 64 device tree nodes and two additional initrd properties. Both profile modes were read back through USB, first with the boot defaults and then with synthetic serial and MAC values. The interface retained the same identifiers across mode changes. Editing each field independently, interrupting an edit, simulation, restoration and local loopback all passed. The port, reset, clock, pin and transmitter readings matched before and after. The switch IRQ 28 count advanced twice. LAN3 returned to 1,000 Mb/s full duplex and three of three local IPv6 pings succeeded.
+
+The board CPU also ran the [protocol tests](gpon/test_channel.c) from a temporary RAM file. The simulated controller passed OMCI discovery, snapshot, reset, retransmission, alternate ordering and MIB synchronization checks. The file was removed. These checks did not exercise optical signals or a physical OLT.
+
+### Persistent boot on this unit (e1dbd81f)
+
+An earlier long SPI read stalled before installation. After a power cycle, reads of at most 256 KiB and independent mapped checks verified both stock firmware banks. The mutable configuration already differed from the older backup and was compared against two fresh readings.
+
+Only the inactive 4 MiB kernel partition received the new image. All 16 blocks passed SPI readback, the complete partition matched the staged bytes and the loader verified the image. A trial via the factory bank 1 command reached the Linux console and passed the driver checks before the selection was saved. The original kernel and root filesystem, factory data, bootloader and current configuration retained their checksums. The first reset returned briefly to the loader prompt and its capture ended early. Two further uninterrupted restarts both loaded `95030000` and reached the matching Linux console with Auto, empty profile storage and three local frames each way. No post-installation power removal was observed. See [recovery](RECUPERACAO.md).
+
+### Persistent profile test (e1dbd81f)
+
+Two 64 KiB blocks in the unused bank 1 rootfs tail were blank before testing. The first synthetic serial and WAN MAC returned in Auto after restart. A delayed console check confirmed the pair after an early monitor query failed. The writer now waits for late boot messages. Switching to bench mode produced generation 2 with the same pair and passed automatic readback. Restoring the empty profile cleared both copies. An independent read compared the entire second rootfs against the original backup, rechecked the bootloader, bank 0, configuration, hardware data and installed kernel, and confirmed both erased sectors. Linux again reported generation 0 in Auto with no serial and a random WAN MAC. LAN3 negotiated 1 Gb/s full duplex, answered three out of three local IPv6 pings and triggered switch IRQ 28. This check did not use a fiber link.
+
+### Switch IRQ build on the UF-WIFI
+
+On December 21, 2026, the bench UF-WIFI restarted from `fadc6046` with its fiber disconnected. U-Boot checked the image header and returned CRC32 `fa67eed4` for the RAM transfer. The live tree matched all 64 nodes with the two additional initrd properties. The kernel reported GPIO mask `0x31f`, disabled I²C controllers and no MTD interface. The board stayed in the new RAM session.
+
+The driver mapped the switch to Linux IRQ 28. The first preflight reported active high, a pending link event and a zero interrupt mask. The [test](gpon/rtl9607c_irq.c) temporarily enabled link-change notifications and observed the threaded handler on two runs. The counter advanced from 0 to 1 to 2, the mask returned to zero and the GPON source stayed masked. These runs can use the same latched event. The GPON child IRQs were exercised only in the virtual kernel.
+
+Combined and separate changes to synthetic serials and MACs, cancellation, simulated activation and restoration passed. Local loopback processed three frames totaling 3,092 bytes each way per run. The driver finished with the original random MAC, no serial and `pon0` down. The sampled port, reset, clock, GPIO and transmitter fields stayed unchanged. After restoring the PC's temporary Ethernet profile, LAN3 negotiated 1,000 Mb/s full duplex and the bridge replied to three out of three link-local IPv6 pings.
+
+A separate MIPS executable ran from the board's tmpfs and passed the 82 RX and 38 TX read checks, 39 automatic-mode filter faults, and OMCI reply, error and retry tests. The bus in this executable was synthetic. The test files were removed after the run. No optical calibration data was installed and no flash write was made.
+
+### OMCI on the UF-WIFI processor
+
+On December 20, 2026 the board executed [test_channel.c](gpon/test_channel.c) and [onu_activation.c](gpon/onu_activation.c) as a static MIPS test binary under the existing RAM kernel. The PC checked SHA-256 after copying the executable to tmpfs over USB. The tests used memory-backed registers and synthetic frames. They verified the 48-byte Set, Create and Delete responses, every single-bit change in one 48-byte request, stale sessions, individual priority retries, both ways to clear the allocation and a changed upstream ONU-ID. The temporary executable and transfer files were removed. The board stayed in the same boot session with `pon0` down and no flash interface.
+
+### Controller build on the UF-WIFI
+
+On December 20, 2026, the previous `ba71d75a` bench session had no identity profile, no GPON service and one copper link. The PC restarted that session, stopped the matching U-Boot countdown and sent the new image by YMODEM. U-Boot checked the RAM image header and reported CRC32 `fadc6046`, matching the host. Linux 6.18.68 started on the RTL9607C. The board matched the 64 device tree nodes and two extra initrd properties. The reserved GPIO mask was `0x31f`. The radio was disabled and the flash subsystem absent.
+
+| Board test | Result |
+| --- | --- |
+| Native `pon0` | Bound to `rtl960x-switch`, down and outside the LAN bridge |
+| Temporary identities | Combined and independent serial and MAC edits passed. The kernel and Linux address agreed. An interruption at the MAC prompt preserved the previous pair. |
+| Protocol exercise | Both test serials passed simulated activation and recovery on the board CPU. |
+| Ethernet loopback | Four runs, at boot, after each of two test pairs and after restoration. Each processed three frames totaling 3,092 bytes per direction, including one VLAN frame. All frames stayed in the driver. |
+| Cleanup | Test identities removed, serial unset and original random MAC restored. The checked port, reset, clock, pin and TX fields were unchanged. No kernel warning or fault was detected. |
+| Physical LAN | LAN3 negotiated 1,000 Mb/s full duplex again. The board answered three out of three direct IPv6 pings. |
+
+The board remained in the RAM session. No flash write was requested. The GPON lane remained off during these checks. The register queue transactions and table writes below were tested only against a simulated bus.
+
 ### Offline validation
 
-The source suite passed 85 tests and the full suite passed 105. A separate MIPS user-mode run passed 17 inventory, Wi-Fi and Ethernet tests and seven GPON tests. These exercised the image's ucode interpreter and ubus daemon with synthetic driver data. A ready sample followed by an unconfirmed reset returned no stale downstream fields. Malformed input caused the service query to fail.
+The source suite passed 120 tests and the full suite passed 140. A separate MIPS user-mode run passed 22 inventory, Wi-Fi and Ethernet tests and ten GPON tests. These exercised the image's shell, ucode interpreter and ubus daemon with synthetic driver data. A ready sample followed by an unconfirmed reset returned no stale downstream fields. Malformed input caused the service query to fail.
 
-In a separate [bridge test](test_bridge.py), the image's MIPS BusyBox changed the MAC twice on a running Linux bridge in an isolated network namespace. An independent kernel query confirmed each change and the restoration of the original address. This test simulated the board filesystem and LAN carrier readings. The new identity controls still need a hardware test on the UF-WIFI.
+The [common profile](gpon/README.md#common-baseline-profile) passed independent Get, Upload, Upload Next and Reset request/reply vectors, a snapshot across a service change, sequence expiry, unsupported attribute masks, sync wrap and failures during reset. The virtual kernel verified Auto at boot, refusal of session entry in bench mode, and refusal to change modes on a live mapping. Two simulated OLT sequences exercised reset-first and audit-first discovery. No physical OLT interoperability was measured.
 
-The packaged initialization test passed with all synthetic debugfs files absent. Its memory model verified lane selection, polling, one masked clock update and two masked reset updates. It also tested all 288 single-bit clock changes between readbacks and both lost and ignored updates. The decoder returned the expected synthetic downstream sample. The kernel build compiled the [initialization and reset code](gpon/reset_writer.c) against the Linux regmap API. A positive lane poll with no independent lock evidence stopped the test before its finish callback or any MAC write. The linked kernel contained none of the clock or MAC writer functions. The live monitor imported only the read operation from regmap.
+The [assignment tests](gpon/test_core.c) checked all 256 ONU-ID values and bus errors at all 35 reads. The tests passed on the host, under address and undefined behavior sanitizers and on emulated big-endian MIPS. The local archives matched all 29 register groups, including both ONU-ID fields. The [profile check](gpon/README.md#olt-profile-visibility) confirmed the stock menu condition on both firmware versions.
+
+The [GTC tests](gpon/test_channel.c) injected a bus error and an all-ones value at each of 82 RX and 38 TX reads. The automatic receive path rejected 39 cases involving alarms, missing filters and unsafe clock or output settings. The simulated controller rejected expired and repeated grants, unrequested assignments, lost signal and uncertain completions. The suite passed on the host, with address and undefined behavior sanitizers and on emulated big-endian MIPS.
+
+The [PC editor tests](gpon/test_native_id.py) used a virtual serial port and synthetic identifiers. The image's MIPS shell also ran through a pseudoterminal. It echoed neither identifier and submitted no change when interrupted at the MAC prompt. The [RTL9607C codec](gpon/rtl9607c_ploam.h) matched both archived kernels' message layout. It passed the host, sanitizer and big-endian MIPS tests.
+
+The [activation tests](gpon/test_activation.c) passed on the host, with address and undefined behavior sanitizers, and on emulated big-endian MIPS. They checked expected response bytes, each single-bit error in one assignment and one grant, foreign identifiers, timing boundaries, signal loss, recovery, deactivation and emergency stop. The preflight tests injected a read error at every step in the ready sequence.
+
+### RX and TX in the virtual kernel
+
+The guest runs the [RTL9607C controller](gpon/rtl9607c_controller.c) used in the MIPS image. Its simulated regmap supplies FIFO contents and records dequeue and enqueue writes. A separate scheduler fixture supplies grant windows and resource slots. The guest rejected a missing scheduler, an incomplete callback set, duplicate attachment, old session events and a stale expiration during a replacement service.
+
+The driver queued seven independently checked O5 acknowledgements across two sessions. The fixture tested a bus error at each of the eight writes, a full queue both before and after staging the message, a changed upstream ID and an expired epoch. A final full queue after a downstream dequeue invalidated the session and blocked a second attempt. The physical U-Boot transfer and the software tests give no measurement of optical power or timing.
+
+Two sessions used different serials entered through the console editor. The first consumed explicit grants, crossed the superframe counter wrap and rejected duplicate grants. The second used the [threaded interrupt handler](gpon/rtl9607c_rxtx.c) with a simulated interrupt domain. It consumed the seventh FIFO slot, staged the serial in the automatic slot, verified the two ONU-ID registers and rejected all explicit grants. Both sessions received management and allocation assignments, then processed baseline OMCI messages to configure a T-CONT and create a bidirectional GEM network CTP.
+
+The switch IRQ test rejected an existing mask and inverted polarity. Each GPON interrupt cleared only its own status bit and preserved a link-change event. The [interrupt tests](gpon/vm/fixture.c) ended 20 failed sessions without a second submission. Eight cases interrupted serial-slot writes. Five exercised signal loss, two upstream alarms, loss of the line interlock and activation timeout. Seven more tested failed or lost writes to either ONU-ID register, failure to resume, and missing or ambiguous request history. These tests check controller decisions using a synthetic bus. They provide no optical measurements.
+
+The [virtual kernel test](gpon/test_vm.py) ran the image's MIPS shell against the native driver compiled for an x86-64 Linux 7.3.9 guest. Local loopback checked three frames totaling 3,092 bytes in each direction without queuing packets. The simulated registration test left the original preflight output unchanged. Even with the GPON selector, completed reset and state code 5, the driver refused link-up until a virtual controller supplied a valid service.
+
+In each round the [packet socket test](gpon/vm/traffic.c) sent five frames. Three came back on `pon0` with the expected contents, including Ethernet frames of 60 and 1,514 bytes and a 1,518-byte frame with VLAN ID 37. The driver dropped a frame from a different stream and left a copper-port frame for the lower interface. The guest refused local loopback while active and counted a TX drop immediately after invalidation.
+
+The guest opened `pon0` on the native controller's event without a manual link-up. Repeated notifications kept the same mapping. After withdrawal, the guest rejected the retired mapping and recovered on new streams. Incorrect upstream assignment, an O6 transition, stream changes within one generation and loss of the lower Ethernet link all prevented continued use of the previous mapping. Restoring Ethernet carrier alone did not reopen the service.
+
+A direct replacement of a live service changed both streams in one event. The fourth round brought the counters to 20 TX and 12 RX packets. The [IP test](gpon/vm/ip.c) then used independent network namespaces on opposite sides of the switch. Linux performed ARP resolution and transferred a 1,472-byte UDP payload and a 32,768-byte TCP payload in each direction. The receiver compared every byte. The test caught a receive offset error that packet sockets had missed. The driver resets the network and transport offsets after removing the switch tag.
+
+A low-priority OMCI Delete released the live GEM mapping and closed `pon0`. A duplicate Delete returned the original response. Retrying the earlier high-priority Create left the interface down. A fresh Create and new stream generation restored the service. The second IP test verified the same payloads in both directions.
+
+The [register bus in the guest](gpon/vm/tables.h) exercised the same Linux regmap table code as the MIPS build. It injected an error at each transfer in an install and remove cycle, then checked stale reads, a timeout, conflicting entries, a changed allocation, out-of-range slots and preservation of the management allocation. Seven services reached publication. One additional transaction rolled back after an upstream ONU-ID change during setup. An allocation withdrawal in the downstream queue closed the interface without a separate Ethernet event. The guest finished with `UF_ONU_VM_OK`.
+
+The guest confirmed combined and separate updates, MAC changes through Linux, synthetic serial messages, boot-default restoration and driver removal. A duplicate MAC, malformed requests, unexpected chip or controller revisions, an active lane, either set reset bit and an injected read error all left the previous pair unchanged. The guest used an in-memory register bus throughout.
+
+### Other offline checks
+
+In a separate [bridge test](test_bridge.py), the image's MIPS BusyBox changed the MAC twice on a running Linux bridge in an isolated network namespace. An independent kernel query confirmed each change and the restoration of the original address. This test simulated the board filesystem and LAN carrier readings. The physical identity test below covered only the GPON serial and `pon0` MAC.
+
+The packaged initialization test passed with all synthetic debugfs files absent. Its memory model verified lane selection, polling, one masked clock update and two masked reset updates. It rejected both values of a selected burst override before lane preparation. The tests injected 992 clock changes (32 bits at 31 positions) and 990 changes to transmitter settings (22 bits at 45 positions). The writer stopped on drift, including between assertion and release. A failed transaction never returned a downstream sample or retried a failed write.
+
+The kernel build compiled the [initialization and reset code](gpon/reset_writer.c) against the Linux regmap API. A positive lane poll with no independent lock evidence stopped the test before its finish callback or any MAC write. The linked kernel contained none of the clock or MAC writer functions. The live monitor imported only the read operation from regmap.
 
 The C decoder and reset simulation also passed as big-endian MIPS executables. The offline factory-code check matched both preparation paths on 4.11.1 and 4.0.4. It also identified the [software zero path](gpon/README.md#why-a-zero-tx-reading-is-inconclusive) in all three RTL8290 module files. Reanalysis of the nine saved v3 readings still showed no reset completion. Those readings came from the earlier hardware run below.
 
 ## Hardware observations
 
-The original bench image was 4,117,147 bytes with CRC32 `6d5654a6`. Both that image and the current build used YMODEM over a CP2102 at 115200 baud. U-Boot checked the image header and RAM CRC before launching Linux. Neither test wrote the NOR flash. The inventory below includes earlier observations on this unit.
+### Native ONU identity
+
+On December 20, 2026, U-Boot verified the header and RAM CRC32 `cd8d87dd` after a USB YMODEM transfer. Linux 6.18.68 started with the expected 64 device tree nodes and two additional initrd properties. The host verified the console tool, reserved GPIO mask and disabled radio. The native `pon0` bound to `rtl960x-switch` and remained down outside the bridge. The session left NOR flash unchanged.
+
+| Test on the UF-WIFI | Result |
+| --- | --- |
+| Set both fields over USB | The driver returned the expected eight-byte serial in text form. The MAC agreed with the independent Linux interface address. Neither input echoed to the terminal. |
+| Change only the serial, then only the MAC | Each change preserved the other value. |
+| Interrupt at the second prompt | Both previously configured values remained intact. |
+| Run the protocol test with both serials | Both simulations passed on the board CPU. No exchange with an OLT took place. |
+| Restore and reconnect the PC editor | The serial was unset and the MAC matched the original random address from this boot. |
+
+Sampled link masks, pin routing, clock and transmitter controls matched before and after editing. Three digital samples matched the earlier monitor readings. Both sets of three startup readings, before editing and after restoration, showed lane 0 off and both reset flags clear. The controller did not report a downstream state. These discrete readings cannot establish physical transmitter inhibition.
+
+### Earlier hardware builds
+
+The original bench image was 4,117,147 bytes with CRC32 `6d5654a6`. The later monitor image was 4,131,467 bytes with CRC32 `184b264e`. Both used YMODEM over a CP2102 at 115200 baud. U-Boot checked the image header and RAM CRC before launching Linux. Neither test wrote the NOR flash. The inventory below includes earlier observations on this unit.
 
 | Component | Observation |
 | --- | --- |
@@ -39,9 +164,11 @@ The original bench image was 4,117,147 bytes with CRC32 `6d5654a6`. Both that im
 
 ### Ethernet
 
-The current image negotiated 1 Gb/s full duplex on logical `lan3` and replied to three of three local IPv6 pings. The peer address matched before and after the test.
+After restoring the native ONU identity on the earlier build (`cd8d87dd`), `lan3` negotiated 1 Gb/s full duplex. The direct PC link received three of three IPv6 replies. GPON readiness remained unconfirmed, so the combined diagnostic returned status 2.
 
-On the preceding build the first host test could not verify the Ethernet neighbor after sending its pings. The cause is unknown. The next check matched the neighbor to the bridge, received three replies and found zero RX and TX errors. The [link test](gpon/link_check.py) now rejects a conflicting neighbor before sending pings and requires a resolved matching address after the test. The updated test received three of three replies. The host retained its addresses and routes.
+The monitor image (`184b264e`) negotiated 1 Gb/s full duplex on logical `lan3` and replied to three of three local IPv6 pings. The peer address matched before and after the test.
+
+On an earlier build the first host test could not verify the Ethernet neighbor after sending its pings. The cause is unknown. The next check matched the neighbor to the bridge, received three replies and found zero RX and TX errors. The [link test](gpon/link_check.py) now rejects a conflicting neighbor before sending pings and requires a resolved matching address after the test. The updated test received three of three replies. The host retained its addresses and routes.
 
 An earlier build also passed the ping test on `lan3` with no RX or TX errors. During a follow-up the link was still active, but the host had lost its link-local address, so the program sent no more pings.
 
@@ -63,13 +190,13 @@ No hardware test has demonstrated wireless repeating, roaming, a DHCP lease over
 
 ### GPON
 
-The Linux device tree contained 64 matching nodes. Only the initrd start and end properties were added under `/chosen`. GPIO mask `0x0000031f` was confirmed. Both I²C controllers were disabled. There was no `pon0`, direct GPIO or I²C device, `/dev/mem`, generic regmap register dump or pinmux selection file.
+The earlier monitor image had 64 matching device tree nodes. Only the initrd start and end properties were added under `/chosen`. GPIO mask `0x0000031f` was confirmed. Both I²C controllers were disabled. That build lacked `pon0`. Both the earlier monitor and the current image excluded direct GPIO or I²C devices, `/dev/mem`, generic regmap register dumps and pinmux selection files.
 
-On the current build, all three startup readings after the simulation reported `sds0_mode=0x1f rst_done=0 soft_rst=0`. The local ubus service agreed with the final MAC reading. The host returned status 2 and skipped downstream optical fields. The three preceding builds (CRC32 `521a7926`, `82537814` and `c7b7030b`) returned the same selector and reset flags. Nine earlier readings confirmed the same MAC and reset flags but did not measure the selector.
+On the monitor image (`184b264e`), all three startup readings during the Ethernet test reported `sds0_mode=0x1f rst_done=0 soft_rst=0`. The local ubus service agreed with the final MAC reading. The host returned status 2 and skipped downstream optical fields. The preceding builds (CRC32 `7fc2adf8`, `521a7926`, `82537814` and `c7b7030b`) returned the same selector and reset flags. Nine earlier readings confirmed the same MAC and reset flags but did not measure the selector.
 
 The [factory code check](gpon/check_init.py) found an off selection (`0x1f`) followed by GPON (`0x08`) on lane 0 in both preparation paths on both firmware versions. This is a static comparison. The factory hardware session did not record the lane selector. The current observation identifies a missing prerequisite without proving why the lane is off or whether changing its mode would complete reset.
 
-The initialization simulation ran on the board's MIPS processor between the two digital captures below. The physical reset bits and switch masks matched before and after the run. The simulation used an independent register model with the same initial mode, reset flags and 125 MHz override observed here. Only the model cleared the clock selector and performed the two MAC reset updates. It did not request a physical reset.
+On the preceding build (`7fc2adf8`), the initialization simulation ran on the board's MIPS processor. The physical reset bits and switch masks matched before and after the run. That build did not sample the separate burst force register. Only the model cleared the clock selector and performed the two MAC reset updates.
 
 | Field | Original factory firmware | Native monitor |
 | --- | --- | --- |
@@ -83,7 +210,9 @@ The [driver notes](gpon/README.md) explain why the reader stops at this point an
 
 ### Clock and transmitter readings
 
-The [paired comparison](gpon/README.md#compare-the-hardware-across-a-simulation) took three digital samples before the initialization simulation and three afterward. The two reports were saved seven seconds apart. They matched apart from the timestamps. All six samples also agreed with the digital readings on the preceding build (CRC32 `521a7926`). The fiber stayed disconnected and the radio stayed off.
+The first attempt stopped when a clock or pin reading differed across a transmitter query. The original error did not identify the field. The collector now names each changed field. Six follow-up groups showed no variation. The cause of the first mismatch remains unknown.
+
+The [paired comparison](gpon/README.md#compare-the-hardware-across-a-simulation) then recorded three consistent samples and stopped before running the simulation because the burst override was selected. A separate three-sample digital check after the Ethernet test matched the first saved group. The private reports were 51 seconds apart and agreed apart from their timestamps. The fiber stayed disconnected and the radio stayed off.
 
 | Source | Reading | Interpretation |
 | --- | --- | --- |
@@ -93,8 +222,13 @@ The [paired comparison](gpon/README.md#compare-the-hardware-across-a-simulation)
 | Other clock controls | `stop=0 force155=0 value155=0 force_clk=0 value_clk=0 force_gmii=0 value_gmii=0` | Clock stop and the other three overrides were clear. This gives no frequency or lock measurement |
 | Digital reset controls | `rstb=1 gpon_rstb=1 ana_rstb=1 inf_rstb=1 rx_rstb=1 tx_rstb=1` | These fields are separate from the MAC completion bit, which remained clear |
 | Transmitter controls | `txdis_sel=0 txdis_oe=0 txdis_inv=0 txdis_force=0 ben_oe=0 ben_inv=0 ben_cfg_inv=0 txsd_force=0 txsd_inv=0` | The TX disable and burst enable output-enable bits were clear. The actual state of the optical transmitter remains unknown |
+| Burst override | `ben_force_mode=1 ben_force_value=0` | The override selector was set despite the clear burst output enable. The value bit cannot establish optical power |
+| Burst and TX disable settings | `ben_sync=1 ben_pdown=1 ben_pdown_inv=0 silent_ini=1 txdis_delay=4` | The delay field is a code. Its timing units remain unknown |
+| Loss input controls | `opt_los_force=0 opt_los_value=0 opt_los_inv=0 cdr_los_inv=0` | No selected optical loss override. The monitor withheld downstream data because reset was incomplete |
 
-**The 125 MHz override remained selected throughout the RAM test.** Both factory versions contain a conditional step that clears this selector after a positive lane poll before the last attempt. The monitor found lane 0 off, so it could not observe that transition. The reading establishes a baseline for comparison. It cannot establish the cause of the incomplete MAC reset or justify forcing a clock change.
+**The 125 MHz override was selected in every saved sample.** Both factory versions contain a conditional step that clears this selector after a positive lane poll before the last attempt. The monitor found lane 0 off, so it could not observe that transition.
+
+The [factory startup check](gpon/check_init.py) found three differences. In both releases, both preparation routines pass 0 for burst power-down enable, 2 for the TX disable delay code and 0 for burst force mode. The idle board read 1, 4 and 1 respectively. Those arguments occur at different stages of startup. The differences do not establish the cause of the incomplete reset or justify applying the factory arguments to an idle board.
 
 The [offline metadata check](gpon/README.md#identify-the-driver-selected-by-the-factory-script) matched the RTL8290 module selection in the 4.11.1 startup script. This predicts the branch for the backup’s file names and leaves the physical chip revision unconfirmed.
 

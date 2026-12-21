@@ -121,10 +121,34 @@ def inspect_object(module):
     expect(text,g+0x34,0x24050001)
     expect(text,g+0x40,0x02002021)
     expect(text,g+0x4c,0x2821)
+    # Pin the layout used by the two-copy offline reader. The third
+    # initialization call receives length byte 512 and data at 513.
+    param = function(b'parameter_init')
+    require_ref(param+0x7c, b'flash_data')
+    require_ref(param+0x90, b'patch_code_a4_init')
+    require_ref(param+0x98, b'flash_data')
+    expect(text, param+0x84, 0x92250200)
+    expect(text, param+0x94, 0x0300f809, 0x24c60201)
+    for obj, length in ((b'local_a4_reg',125), (b'flash_data',2000)):
+        pat = rb'(?m)^\s*\d+: [\da-f]+\s+(\d+) OBJECT\s+GLOBAL\s+DEFAULT\s+\d+ '+obj+rb'$'
+        require(int(unique(re.findall(pat, out), obj.decode())) == length, 'Unknown object size')
+    # Verify the 8-bit I2C device selectors and the common read helper.
+    get = function(b'getReg')
+    require_ref(get+0x54, b'rtk_i2c_read')
+    expect(text, get+0x58, 0x0300f809, 0x27a70010)
+    expect(text, get+0x98, 0x24050051, 0x2606fe00, 0x30c6ffff, 0x2cd80100,
+           0x1700ffe7, 0x24050054, 0x2606fd00, 0x30c6ffff)
+    expect(text, get+0xbc, 0x24050055)
+    require_ref(function(b'drv_getAsicRegBits')+0x44, b'getReg')
+    for kind, reg in ((b'tx',0x166), (b'rx',0x168)):
+        mon = function(b'ddmi_diagnostic_monitor_'+kind+b'_power')
+        require_ref(mon+0x1c, b'setReg')
+        expect(text, mon+0x20, 0x24040000+reg, 0x0200f809, 0x7e253a00,
+               0x322500ff, 0x0200f809, 0x24040001+reg)
     target = check_power_path(text, function(b'rtl8290_tx_power_get'),
                               function(b'ddmi_diagnostic_monitor_tx_power'), require_ref, require_hi)
     if b' _rtl8290_is_tx_disabled\n' in out:
         require(function(b'_rtl8290_is_tx_disabled') == target, 'Unexpected named disable helper')
     check_disable_helper(text, target, require_ref, require_hi)
     return ('RTL8290 TXDIS and TXPWR use mode 1, GPIO enable 1, data 0. Polarity unknown. '
-            'TX power can return software zeros. Power diagnostics contain register setters.')
+            'TX power can return software zeros. DDMI RX/TX mirror writes and I2C selectors verified.')

@@ -1,13 +1,17 @@
 """Exercise the packaged GPON service on a private Unix socket with synthetic data."""
+import io
 import json
 import os
 from pathlib import Path
+import pty
 import subprocess
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 import monitor
+import native_id
 from mips_tools import extract_tools
 import serial_test as serial
 import replay_reset
@@ -63,6 +67,121 @@ class TestMipsService(unittest.TestCase):
         self.assertIn(replay_reset.SUCCESS, result.stdout.splitlines())
         self.assertIn(replay_reset.INITIALIZED, result.stdout.splitlines())
         self.assertIn(b'No hardware writes.', result.stdout)
+
+    def identity_script(self):
+        # Keep the sysfs readback separate from the single request written by ash.
+        script = (monitor.HERE/'uf-gpon').read_text().replace('/sys/class/net/pon0', str(self.lab))
+        script = script.replace('/root/.uf-id', str(self.lab)).replace('/sys/class/ieee80211', str(self.lab))
+        return script.replace('> "$pon/onu_identity"', '> "$pon/request"')
+
+    def test_interactive_identity(self):
+        # Drive the image's real ash read -rs through a terminal. An interrupted
+        # second prompt must return to the shell without submitting the pair.
+        sn, mac = 'LabS01ab00ff', '02:00:00:CA:FE:01'
+        pair = 'LabS01AB00FF 02:00:00:ca:fe:01'
+        (self.lab/'onu_status').touch()
+        (self.lab/'onu_identity').write_text(pair+'\n')
+        (self.lab/'address').write_text(mac.lower()+'\n')
+        request = self.lab/'request'
+        script = ('IFS= read -r line || exit 2\n'
+                  'trap \'echo UF_NATIVE_RC=$?; printf "root@uf-wifi-ram:~# "\' EXIT\n'
+                  + self.identity_script())
+        for stop in (True, False):
+            master, slave = pty.openpty()
+            self.addCleanup(os.close, master)
+            self.addCleanup(os.close, slave)
+            transcript = io.BytesIO()
+            uart = monitor.boot.Console(master, transcript)
+
+            def cmd(line, until=serial.PROMPT):
+                os.write(master, line.encode()+b'\r')
+                data = uart.receive(4, until)
+                self.assertTrue(data.endswith(until), data)
+                if stop and until == native_id.FIELDS['mac'][0]:
+                    raise KeyboardInterrupt
+                return data[:-len(until)].replace(b'\r', b'')
+
+            with subprocess.Popen([*self.runner, self.root/'busybox', 'ash', '-c', script,
+                                   'uf-gpon', 'identity', 'set', 'both'], stdin=slave,
+                                  stdout=slave, stderr=slave) as proc, \
+                    patch('native_id.getpass.getpass', side_effect=[sn, mac]):
+                try:
+                    if stop:
+                        with self.assertRaises(KeyboardInterrupt):
+                            native_id.set_fields(cmd, 'both')
+                        self.assertEqual(proc.wait(3), 1)
+                        self.assertFalse(request.exists())
+                    else:
+                        self.assertIn(native_id.SUCCESS, native_id.set_fields(cmd, 'both'))
+                        self.assertEqual(proc.wait(3), 0)
+                        self.assertEqual(request.read_text(), 'both '+pair+'\n')
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+            for private in (sn, mac):
+                self.assertNotIn(private.lower().encode(), transcript.getvalue().lower())
+
+    def test_native_identity(self):
+        script = self.identity_script()
+        cmd = [*self.runner, self.root/'busybox', 'ash', '-c', script, 'uf-gpon', 'identity']
+        request = self.lab/'request'
+        serial_number = 'LabS01AB00FF'
+        mac = '02:00:00:ca:fe:01'
+        pair = f'{serial_number}\n{mac}\n'
+
+        def invoke(action, data='', code=0):
+            result = subprocess.run([*cmd, *action.split()], input=data, text=True,
+                                    capture_output=True, timeout=5)
+            self.assertEqual(result.returncode, code, result.stderr)
+            for private in (serial_number, mac):
+                self.assertNotIn(private.lower(), (result.stdout+result.stderr).lower())
+            return result.stdout
+
+        invoke('set', pair, 1)
+        (self.lab/'onu_status').write_text('serial=unset mac=random driver_tx=disabled registration=unsupported\n')
+        (self.lab/'onu_test').write_text('Synthetic test passed\n')
+        (self.lab/'onu_identity').write_text(f'{serial_number} {mac}\n')
+        (self.lab/'address').write_text(mac+'\n')
+        self.assertIn('tx=disabled', invoke(''))
+        self.assertIn('Synthetic test passed', invoke('test'))
+        invoke('set serial extra', code=2)
+        for data in ('LabS01AB00FZ\n', serial_number+'\n', pair.replace('02:', '03:'),
+                     pair.replace(mac, '00:00:00:00:00:00')):
+            invoke('set', data, 1)
+        for name in ('ap-mac', 'lan-mac', 'wan-mac'):
+            (self.lab/name).write_text(f'02:00:00:00:00:02\n{mac}\n')
+            invoke('set', pair, 1)
+            (self.lab/name).unlink()
+        self.assertFalse(request.exists())
+        for field, data, expected in (
+                ('', 'LabS01ab00ff\n'+mac.upper()+'\n', f'both {serial_number} {mac}'),
+                ('both', pair, f'both {serial_number} {mac}'),
+                ('serial', serial_number+'\n', f'serial {serial_number}'),
+                ('mac', mac+'\n', f'mac {mac}')):
+            self.assertIn('verified in RAM', invoke('set '+field, data))
+            self.assertEqual(request.read_text(), expected+'\n')
+        (self.lab/'address').write_text('02:00:00:00:00:02\n')
+        invoke('set', pair, 1)
+        (self.lab/'address').write_text(mac+'\n')
+        (self.lab/'onu_identity').write_text(f'- {mac}\n')
+        invoke('set', pair, 1)
+        invoke('restore')
+        self.assertEqual(request.read_text(), 'restore\n')
+        request.unlink()
+        request.mkdir()
+        invoke('set', pair, 1)
+
+    def test_activation_check(self):
+        script = (monitor.HERE/'uf-gpon').read_text().replace('/sys/class/net/pon0', str(self.lab))
+        cmd = [*self.runner, self.root/'busybox', 'ash', '-c', script, 'uf-gpon', 'activation-check']
+        self.assertEqual(subprocess.run(cmd, capture_output=True, timeout=4).returncode, 1)
+        row = b'lane=off mode=0x1f reset=unconfirmed\nregistration=unsupported\n'
+        (self.lab/'onu_preflight').write_bytes(row)
+        p = subprocess.run(cmd, capture_output=True, timeout=4)
+        self.assertEqual(p.returncode, 2)
+        self.assertTrue(p.stdout.startswith(row))
+        self.assertIn(b'Keep fiber disconnected', p.stdout)
+        self.assertNotIn(b'lane=off', subprocess.run([*cmd, 'enable'], capture_output=True, timeout=4).stdout)
 
     def test_passive_controls(self):
         script = (monitor.HERE/'uf-gpon').read_text().replace('/sys/kernel/debug/',str(self.lab)+'/')

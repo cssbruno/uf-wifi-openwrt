@@ -48,6 +48,15 @@ int regmap_read(struct regmap *m, unsigned int reg, unsigned int *value)
 	case UF_SDS0:
 		*value = m->lane;
 		return 0;
+	case UF_FORCE_BEN:
+	case UF_DIG02:
+	case UF_DIG03:
+	case UF_DIG18:
+		m->tx_reads++;
+		*value = reg == UF_FORCE_BEN ? m->tx_force : 0;
+		if (m->tx_change_at && m->tx_reads >= m->tx_change_at && reg == m->tx_change_reg)
+			*value ^= m->tx_change_mask;
+		return 0;
 	case UF_DIG00:
 		if (!m->positive_at || m->lane_polls != m->positive_at)
 			return -EPROTO;
@@ -67,6 +76,8 @@ int regmap_read(struct regmap *m, unsigned int reg, unsigned int *value)
 		*value = m->reset;
 		return 0;
 	default:
+		if (!m->downstream)
+			m->clock_at_downstream = m->clock_reads;
 		m->downstream++;
 		if ((m->reset & (UF_RST_DONE | UF_SOFT_RST)) != UF_RST_DONE)
 			return -EPERM;
@@ -105,6 +116,9 @@ int regmap_update_bits(struct regmap *m, unsigned int reg,
 	    value != (slot ? 0 : UF_SOFT_RST))
 		return -EINVAL;
 	m->targets[slot] = reg;
+	m->reads_at_write[slot] = m->reads;
+	m->clock_at_write[slot] = m->clock_reads;
+	m->tx_at_write[slot] = m->tx_reads;
 	m->masks[slot] = mask;
 	m->attempted[slot] = value;
 	if (m->writes != m->ignored_write)
@@ -163,8 +177,10 @@ static int wait_tick(void *ctx, unsigned long long deadline)
 static int prepare(struct rig *r)
 {
 	*r = (struct rig){
-		.tx = { .clock_effect = UF_CLOCK_ALREADY_CLEAR },
+		.tx = { .clock_effect = UF_CLOCK_ALREADY_CLEAR, .tx_captured = 1,
+			.clock_expected = 0xd20 },
 		.map = { .model = UF_9607C_A, .version = UF_GTC_V1,
+			 .positive_at = 1, .lane_polls = 1, .lane = UF_MODE_GPON, .clock_word = 0xd20,
 			 .reset = OTHER_BITS, .complete_at = 3 },
 		.guard = { .ctx = r, .observe = observe, .wait = wait_tick,
 			   .deadline = 200000 }
@@ -193,13 +209,16 @@ static int stopped(struct rig *r, int error, unsigned int writes)
 static int test_writer(void)
 {
 	struct rig r;
+	struct regmap completed;
 	struct uf_gtc snapshot;
 	unsigned int i, checks;
 
 	CHECK(!prepare(&r));
 	CHECK(!uf_read_gtc(&r.map, downstream_read, &snapshot));
 	CHECK(!snapshot.ready && !snapshot.valid && !r.map.downstream);
+	r.map.reads = 0;
 	CHECK(!run_writer(&r));
+	completed = r.map;
 	CHECK(r.map.writes == 2 && r.map.polls == 3 && r.waits == 2);
 	CHECK(r.tx.effect == UF_COMPLETION_SEEN && r.tx.flow.phase == UF_MAC_CONFIRMED);
 	CHECK(r.map.reset == (OTHER_BITS | UF_RST_DONE));
@@ -219,6 +238,9 @@ static int test_writer(void)
 		CHECK(!advance(&r.tx.flow, i));
 		CHECK(!stopped(&r, -EPROTO, 0));
 	}
+	CHECK(!prepare(&r));
+	r.tx.tx_captured = 0;
+	CHECK(!stopped(&r, -EPROTO, 0));
 	CHECK(!prepare(&r));
 	r.guard.observe = NULL;
 	CHECK(!stopped(&r, -EINVAL, 0));
@@ -252,15 +274,15 @@ static int test_writer(void)
 	r.backward = 5;
 	CHECK(!stopped(&r, -EIO, 1));
 	CHECK(r.tx.effect == UF_ASSERT_SEEN);
-	for (i = 1; i <= 7; i++) {
-		unsigned int writes = i <= 3 ? 0 : (i == 4 ? 1 : 2);
+	for (i = 1; i <= completed.reads; i++) {
+		unsigned int writes = (i > completed.reads_at_write[0]) + (i > completed.reads_at_write[1]);
 
 		CHECK(!prepare(&r));
 		r.map.fail_read = i;
 		CHECK(!stopped(&r, -EIO, writes));
 		CHECK(!prepare(&r));
 		r.map.bad_read = i;
-		CHECK(!stopped(&r, i <= 2 ? -ENODEV : -EIO, writes));
+		CHECK(!stopped(&r, -EIO, writes));
 	}
 	for (i = 1; i <= 2; i++) {
 		CHECK(!prepare(&r));
@@ -352,8 +374,15 @@ static int test_clock(void)
 {
 	struct rig r;
 	struct uf_gtc out = { .state = 77 };
+	struct regmap completed;
 	unsigned int i, bit, saved_reads;
 
+	cold_start(&r);
+	CHECK(!initialize(&r, &out) && out.valid);
+	completed = r.map;
+	CHECK(completed.clock_at_write[1] > completed.clock_at_write[0]);
+	CHECK(completed.clock_reads > completed.clock_at_downstream);
+	out = (struct uf_gtc){ .state = 77 };
 	/* No polling success, no clock action, including on a late positive. */
 	for (i = 0; i <= 1; i++) {
 		cold_start(&r);
@@ -382,7 +411,7 @@ static int test_clock(void)
 	/* Reject a changed bit even outside the selector mask. A change in
 	 * either final pair must withhold the downstream result as well.
 	 */
-	for (i = 2; i <= 10; i++) {
+	for (i = 2; i <= completed.clock_reads; i++) {
 		for (bit = 0; bit < 32; bit++) {
 			cold_start(&r);
 			r.map.clock_change_at = i;
@@ -390,18 +419,70 @@ static int test_clock(void)
 			CHECK(initialize(&r, &out) == -EAGAIN);
 			CHECK(!out.valid && out.state == 77);
 			CHECK(r.map.clock_updates == (i == 2 ? 0U : 1U));
-			CHECK(r.map.writes == (i <= 6 ? 0U : 2U));
-			CHECK(!r.map.downstream || i >= 9);
+			CHECK(r.map.writes == (unsigned int)((i > completed.clock_at_write[0]) +
+							     (i > completed.clock_at_write[1])));
+			CHECK(!r.map.downstream || i > completed.clock_at_downstream);
 		}
 	}
 	cold_start(&r);
 	r.map.clock_word = 0xd20;
 	CHECK(!initialize(&r, &out) && out.valid);
 	CHECK(r.tx.clock_effect == UF_CLOCK_ALREADY_CLEAR && !r.map.clock_updates);
-	CHECK(r.map.clock_reads == 10 && r.map.writes == 2);
+	CHECK(r.map.clock_reads == completed.clock_reads && r.map.writes == 2);
 	CHECK(!prepare(&r));
 	r.tx.clock_effect = UF_CLOCK_UNCERTAIN;
 	CHECK(!stopped(&r, -EPROTO, 0));
+	return 0;
+}
+
+static int test_transmitter(void)
+{
+	const unsigned int regs[] = { UF_FORCE_BEN, UF_DIG02, UF_DIG03, UF_DIG18 };
+	const unsigned int masks[] = { 3, 0xf00, 0x70, 0x7ffc };
+	struct uf_gtc out = { .state = 77 };
+	struct regmap completed;
+	struct rig r;
+	unsigned int i, offset, bit;
+
+	for (i = 1; i <= 3; i += 2) {
+		cold_start(&r);
+		r.map.tx_force = i;
+		CHECK(initialize(&r, &out) == -EPERM);
+		CHECK(!r.prepared && !r.map.clock_updates && !r.map.writes && !out.valid);
+	}
+	cold_start(&r);
+	CHECK(!initialize(&r, &out) && out.valid);
+	completed = r.map;
+	CHECK(completed.tx_at_write[0] > 8 && completed.tx_at_write[1] > completed.tx_at_write[0]);
+	CHECK(completed.tx_reads > completed.tx_at_write[1] && !(completed.tx_reads % 8));
+	out = (struct uf_gtc){ .state = 77 };
+	/* Each group contains four forward and four reverse reads. Inject a
+	 * persistent change between groups and mid-pair through final delivery.
+	 */
+	for (i = 1; i <= completed.tx_reads; i++) {
+		offset = (i - 1) % 8;
+		if (offset < 4 && i <= 4)
+			continue; /* The initial sample establishes the baseline. */
+		if (offset >= 4)
+			offset = 7 - offset;
+		for (bit = 1; bit <= masks[offset]; bit <<= 1) {
+			unsigned int writes;
+			int err;
+
+			if (!(bit & masks[offset]))
+				continue;
+			cold_start(&r);
+			r.map.tx_change_reg = regs[offset];
+			r.map.tx_change_at = i;
+			r.map.tx_change_mask = bit;
+			err = initialize(&r, &out);
+			CHECK(err == -EAGAIN || (offset == 0 && bit == 1 && err == -EPERM));
+			writes = (i > completed.tx_at_write[0]) + (i > completed.tx_at_write[1]);
+			CHECK(r.map.writes == writes && out.state == 77 && !out.valid);
+			CHECK(r.tx.flow.phase == UF_STOPPED);
+			CHECK(initialize(&r, &out) == err && r.map.writes == writes);
+		}
+	}
 	return 0;
 }
 
@@ -418,7 +499,7 @@ static int test_init(void)
 	CHECK(r.prepared == 1 && r.finished == 1 && r.lane_waits == 2);
 	CHECK(r.map.writes == 2 && r.map.downstream == 5 && r.waits == 2);
 	CHECK(r.map.clock_word == 0xd20 && r.map.clock_updates == 1);
-	CHECK(r.map.clock_reads == 10 && r.tx.clock_effect == UF_CLOCK_RELEASED);
+	CHECK(r.map.clock_reads > 10 && r.tx.clock_effect == UF_CLOCK_RELEASED);
 	reads = r.map.reads;
 	checks = r.checks;
 	first_lock = r.first_lock_check;
@@ -567,6 +648,7 @@ int main(void)
 	}
 	CHECK(!test_writer());
 	CHECK(!test_clock());
+	CHECK(!test_transmitter());
 	CHECK(!test_init());
 	puts("Simulated MAC reset and downstream read passed. No hardware writes.");
 	puts("UF INIT SIM ONLY: mode=8 lane=2 clock=verified-in-ram reset=done downstream=verified");

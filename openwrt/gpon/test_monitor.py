@@ -30,6 +30,23 @@ class TestImage(unittest.TestCase):
                             HERE/'test_core.c','-o',binary],check=True)
             subprocess.run([binary],check=True)
 
+    def test_activation(self):
+        self.run_protocol_test('activation')
+
+    def test_channel(self):
+        self.run_protocol_test('channel')
+
+    def test_storage(self):
+        self.run_protocol_test('storage')
+
+    def run_protocol_test(self, name):
+        with tempfile.TemporaryDirectory() as folder:
+            binary = Path(folder)/name
+            subprocess.run(['cc', '-std=c11', '-pedantic', '-Wall', '-Wextra', '-Werror', '-O2',
+                            HERE/f'test_{name}.c', HERE/'onu_activation.c', '-o', binary],
+                           check=True)
+            subprocess.run([binary], check=True)
+
     def test_image(self):
         monitor.verify()
 

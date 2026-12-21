@@ -121,6 +121,7 @@ class WifiModes(unittest.TestCase):
         for n in range(1, 5):
             port = self.net / f'lan{n}'
             port.mkdir()
+            (self.net/'br-lan/brif'/port.name).mkdir()
             (port / 'carrier').write_text('0\n')
         (self.lab / 'proc/mounts').write_text('tmpfs / tmpfs rw 0 0\n')
         (self.lab / 'usr/sbin/wpa_supplicant').touch(mode=0o700)
@@ -138,6 +139,14 @@ class WifiModes(unittest.TestCase):
         self.original = ':'.join(['00','11','22','33','44','55'])
         self.mac = ':'.join(['02','1a','2b','3c','4d','5e'])
         self.address.write_text(self.original+'\n')
+        self.port = self.net/'lan4'
+        self.member = self.net/'br-lan/brif/lan4'
+        self.port_mac = self.original[:-1]+'6'
+        (self.port/'address').write_text(self.port_mac+'\n')
+        self.default_network = (image.HERE/'network').read_bytes()
+        self.network = self.lab/'etc/config/network'
+        self.network.write_bytes(self.default_network)
+        (self.lab/'usr/share/uf-wifi/network').write_bytes(self.default_network)
         identity = (image.HERE/'uf-id').read_text()
         script = (image.WIFI / 'uf-ap').read_text()
         for prefix in ('/sys/', '/etc/', '/proc/', '/var/', '/usr/', '/root/'):
@@ -149,6 +158,34 @@ ip() {
     echo change >> "$LAB/events"
     [ "$FAULT" = ignored ] || echo "$6" > "$LAB/sys/class/net/br-lan/address"
     [ "$FAULT" != failure ]
+}
+sleep() { :; }
+uci() {
+    case "$*" in
+        'changes network'|'changes wireless')
+            if [ "$FAULT" = "$2-pending" ]; then echo pending; fi ;;
+        *) return 1 ;;
+    esac
+}
+ubus() {
+    [ "$*" = 'call network reload' ] || return 1
+    echo reload >> "$LAB/events"
+    if grep -q "config interface 'wan'" "$network"; then
+        rmdir "$net/br-lan/brif/lan4" 2>/dev/null || :
+        grep 'option macaddr' "$network" | cut -d "'" -f 2 > "$net/lan4/address"
+    else
+        mkdir -p "$net/br-lan/brif/lan4"
+        echo "$PORT_MAC" > "$net/lan4/address"
+    fi
+    if [ ! -e "$LAB/fault" ]; then
+        touch "$LAB/fault"
+        case "$FAULT" in
+            failure) return 1 ;;
+            ignored) echo "$PORT_MAC" > "$net/lan4/address" ;;
+            enslaved) mkdir -p "$net/br-lan/brif/lan4" ;;
+            signal) kill -TERM "$$" ;;
+        esac
+    fi
 }
 """
         tool = self.lab/'uf-id'
@@ -191,13 +228,15 @@ ip() {
         if field:
             cmd.append(field)
         result = subprocess.run(cmd, input=value+'\n', text=True, capture_output=True,
-                                env=dict(PATH=os.defpath, LAB=str(self.lab), FAULT=fault), timeout=5)
+                                env=dict(PATH=os.defpath, LAB=str(self.lab), FAULT=fault,
+                                         PORT_MAC=self.port_mac), timeout=5)
         out = result.stdout + result.stderr
         if value and len(value) > 5:
             self.assertNotIn(value, out)
         self.assertEqual(result.returncode == 0, success, out)
         self.assertFalse((self.lab/'var/run/uf-ap.lock').exists())
         self.assertFalse(list(self.store.glob('.change.*')))
+        self.assertFalse(list(self.store.glob('.network.*')))
         return out.strip()
 
     def test_inventory(self):
@@ -269,11 +308,109 @@ ip() {
         self.identity('clear','lan-mac',success=False)
         self.assertEqual(self.identity('get','lan-mac'),self.mac)
 
+    def test_wan_stage_apply_edit_clear(self):
+        self.identity('apply','wan-mac',success=False)
+        self.identity('apply','lan-mac',success=False)
+        self.identity('set','wan-mac',self.mac.upper())
+        self.assertEqual(self.identity('get','wan-mac'),self.mac)
+        self.assertIn('wan-mac  staged',self.identity('status'))
+        self.assertEqual(self.network.read_bytes(),self.default_network)
+        self.assertFalse((self.lab/'events').exists())
+        self.identity('clear','wan-mac')
+        self.assertFalse((self.lab/'events').exists())
+        self.identity('set','wan-mac',self.mac)
+        self.identity('apply','wan-mac')
+        self.assertFalse(self.member.exists())
+        status = self.identity('status')
+        self.assertIn('wan-mac  active on Ethernet lan4',status)
+        self.assertNotIn(self.mac,status)
+        self.assertEqual((self.port/'address').read_text().strip(),self.mac)
+        self.assertEqual(self.network.stat().st_mode & 0o777,0o600)
+        self.assertNotIn("list ports 'lan4'",self.network.read_text())
+        self.assertIn("option device 'lan4'\n option proto 'none'",self.network.read_text())
+        self.assertEqual(self.address.read_text().strip(),self.original)
+        new = self.mac[:-1]+'7'
+        self.identity('set','wan-mac',new)
+        self.assertIn('new value staged',self.identity('status'))
+        self.assertEqual((self.port/'address').read_text().strip(),self.mac)
+        self.identity('apply','wan-mac')
+        self.assertEqual((self.port/'address').read_text().strip(),new)
+        self.identity('clear','wan-mac')
+        self.assertTrue(self.member.is_dir())
+        self.assertEqual((self.port/'address').read_text().strip(),self.port_mac)
+        self.assertEqual(self.network.read_bytes(),self.default_network)
+        self.assertIn('wan-mac  default',self.identity('status'))
+
+    def test_wan_address_guards(self):
+        for value in ('bad',self.mac+"'",self.mac[:-1],'03'+self.mac[2:],'00'+self.mac[2:]):
+            self.identity('set','wan-mac',value,False)
+        self.identity('set','ap-mac',self.mac)
+        self.identity('set','wan-mac',self.mac,False)
+        self.identity('clear','ap-mac')
+        self.identity('set','wan-mac',self.mac)
+        for field in ('ap-mac','lan-mac'):
+            self.identity('set',field,self.mac,False)
+        (self.net/'lan1/address').write_text(self.mac)
+        self.identity('apply','wan-mac',success=False)
+        self.assertFalse((self.lab/'events').exists())
+
+    def test_wan_network_guards(self):
+        self.identity('set','wan-mac',self.mac)
+        for carrier in ('1','','unknown'):
+            (self.port/'carrier').write_text(carrier)
+            self.identity('apply','wan-mac',success=False)
+        (self.port/'carrier').write_text('0')
+        for fault in ('wireless-pending','network-pending'):
+            self.identity('apply','wan-mac',success=False,fault=fault)
+        self.profile.write_text('# busy')
+        self.identity('apply','wan-mac',success=False)
+        self.profile.write_bytes(self.template)
+        self.member.rmdir()
+        self.identity('apply','wan-mac',success=False)
+        self.member.mkdir()
+        self.network.write_text('# external edits\n')
+        self.identity('apply','wan-mac',success=False)
+        self.assertEqual(self.network.read_text(),'# external edits\n')
+        self.assertFalse((self.lab/'events').exists())
+
+    def test_wan_failed_apply_and_restore(self):
+        self.identity('set','wan-mac',self.mac)
+        for fault in ('failure','ignored','signal','enslaved'):
+            self.identity('apply','wan-mac',success=False,fault=fault)
+            (self.lab/'fault').unlink()
+            self.assertEqual(self.network.read_bytes(),self.default_network)
+            self.assertTrue(self.member.is_dir())
+            self.assertEqual((self.port/'address').read_text().strip(),self.port_mac)
+            self.assertIn('wan-mac  staged',self.identity('status'))
+        self.identity('apply','wan-mac')
+        active = self.network.read_bytes()
+        (self.lab/'fault').unlink()
+        self.identity('clear','wan-mac',success=False,fault='failure')
+        self.assertEqual(self.network.read_bytes(),active)
+        self.assertFalse(self.member.exists())
+        self.assertIn('wan-mac  active',self.identity('status'))
+        (self.port/'address').write_text(self.port_mac)
+        self.assertIn('check lan4',self.identity('status'))
+        self.identity('clear','wan-mac',success=False)
+        self.assertEqual(self.network.read_bytes(),active)
+
+    def test_wan_is_not_a_lan_uplink(self):
+        self.identity('set','wan-mac',self.mac)
+        self.identity('apply','wan-mac')
+        (self.port/'carrier').write_text('1')
+        self.ap.update(freq=2412)
+        self.assertIn('No LAN link',self.run_ap('on'))
+        (self.net/'lan3/carrier').write_text('1')
+        self.assertNotIn('No LAN link',self.run_ap('status'))
+        self.run_ap('off')
+        self.identity('clear','wan-mac',success=False)
+
     @unittest.skipUnless(shutil.which('hexdump'), 'requires hexdump')
     def test_random_address(self):
-        self.identity('random','ap-mac')
-        self.assertRegex(self.identity('get','ap-mac'),r'^02(:[0-9a-f]{2}){5}$')
-        self.identity('clear','ap-mac')
+        for field in ('ap-mac','wan-mac'):
+            self.identity('random',field)
+            self.assertRegex(self.identity('get',field),r'^02(:[0-9a-f]{2}){5}$')
+            self.identity('clear',field)
 
     def test_custom_access_point(self):
         name = 'Test lab AP'

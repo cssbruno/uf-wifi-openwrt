@@ -10,6 +10,10 @@ The build checks the [source archive hashes](sources.sha256) before extraction. 
 
 ## 2. Build and verify on the host
 
+The first build uses the host OpenSSL CLI and generates a unique local LuCI password in `private/UF-WIFI-LuCI.txt` (mode 0600, outside the release). Preserve this file for byte-for-byte rebuilds. Only the salted password hash enters the firmware. The router generates a fresh TLS key and certificate in RAM on each boot. The LuCI dispatcher, rpcd, HTTPS server and Bootstrap styles come from the pinned rootfs. Only the GPON menu and logout are exposed. The image omits the BPF syscall, BPF JIT and System V IPC to fit the 4 MiB bank.
+
+Use a direct management cable and [LuCI](https://192.168.58.1/). The bridge provides leases in 192.168.58.100–149 with neither a default gateway nor DNS. The HTTPS server binds to 192.168.58.1. The VLAN device stays separate. See [the setup guide](gpon/BANCADA.md).
+
 From the repository root, run the following commands. No serial device or live network interface on the UF-WIFI is needed.
 
 ```sh
@@ -50,6 +54,18 @@ UF_QEMU_MIPS="$(command -v qemu-mips-static)" bash scripts/test.sh --bridge
 
 The [bridge test](test_bridge.py) checks that only loopback exists in a separate network namespace before creating a temporary bridge. The image's MIPS BusyBox changes its MAC twice and restores the initial address. The host's `ip` tool runs inside that namespace to verify each result. The test uses simulated board paths and carrier readings. It has no access to the PC's network interfaces.
 
+### Optional virtual kernel test
+
+The [driver test](gpon/test_vm.py) compiles the native ONU code with a synthetic switch into a temporary x86-64 guest module. It boots a diskless QEMU guest without a NIC, runs the image's MIPS BusyBox and console editor, and checks the kernel interface through sysfs and `ip link`. Only the guest loads the module. The test checks the controls and teardown without emulating the physical RTL9607C.
+
+Run as an ordinary user with `qemu-system-x86_64`, `qemu-mips-static`, GNU cpio, a C compiler, and a readable x86-64 Linux kernel with matching build headers. It uses `/boot/vmlinuz-$(uname -r)` and `/lib/modules/$(uname -r)/build` by default. Set `UF_GUEST_KERNEL` to another installed kernel release if needed. The guest kernel needs module loading, regmap, IRQ simulation (`CONFIG_IRQ_SIM=y`), IPv4 and network namespaces.
+
+```sh
+UF_QEMU_MIPS="$(command -v qemu-mips-static)" python3 -B openwrt/gpon/test_vm.py
+```
+
+Expect errors for an unset serial, attempts to open without a usable service, an address conflict and a loopback request during active traffic. The first session checks both explicit grant responses. The second uses another serial, a simulated interrupt and the built-in automatic PLOAM transport. It checks the six-word slot and both ONU-ID registers, rejects explicit grants and exercises 20 failure cases. It verifies Ethernet and VLAN frames through `pon0`, rejects the wrong stream and blocks TX after a simulated service expires. It runs two independent Linux IP stacks to exchange UDP and TCP payloads across the switch. Look for `Guest GTC verified`, `Guest pon0 RX/TX verified`, `Guest pon0 IP passed` and `UF_ONU_VM_OK`. The guest has no external network connection.
+
 ## 3. Prepare a bench session
 
 **Keep the fiber disconnected.** Use only a verified board revision, a previously validated UART connection and the original power supply. Do not power the board from the USB serial adapter or handle an exposed board while it is energized. This project does not establish the electrical state of the optical transmitter.
@@ -62,7 +78,7 @@ The USB serial adapter must have a stable symlink under `/dev/serial/by-id/` poi
 python3 -B openwrt/gpon/guarded.py boot-ram
 ```
 
-The [loader](boot.py) checks the U-Boot version, memory map and autostart setting. It transfers the image with YMODEM, checks the header and RAM CRC, and boots from RAM. A normal restart without interrupting U-Boot returns to the installed firmware. Never use this image to update flash.
+The [loader](boot.py) checks the U-Boot version, memory map and autostart setting. It transfers the image with YMODEM, checks the header and RAM CRC, and boots from RAM. A normal restart without interrupting U-Boot returns to the installed firmware. This bench unit uses bank 0 and has no second bootable image. See the [recovery notes](RECUPERACAO.md). Do not use this file with sysupgrade or the vendor updater.
 
 ## 4. Inspect the running board
 
@@ -94,7 +110,27 @@ The status check compares the live device tree, pin ownership and GPIO mask with
 - Add `--ethernet` only with a single direct Ethernet cable to the PC and `UF_NIC` set to that dedicated interface. The test checks the learned port and IPv6 link-local addresses before sending three local pings. It does not configure addresses, DHCP or routes.
 - Omit `--live` from the feature inventory to inspect only the image on the host.
 
-To compare clock settings and transmitter controls without driving the pins, follow the [clock and transmitter checks](gpon/README.md#clock-and-transmitter-checks). A successful digital read cannot establish GPON clock lock or optical power.
+To compare clock settings and transmitter controls without driving the pins, run `python3 -B openwrt/gpon/controls.py --digital --save` on the host. It compares three settings with the arguments found in both factory startup routines. The [clock and transmitter checks](gpon/README.md#clock-and-transmitter-checks) explain how to interpret differences. A successful digital read cannot establish GPON clock lock or optical power.
+
+### GPON serial and MAC
+
+Use the [native ONU driver](gpon/README.md#native-onu-identity) at the OpenWrt board console with the fiber disconnected, Wi-Fi off and terminal logging disabled. It has no stock firmware dependency.
+
+```sh
+uf-gpon identity set
+uf-gpon identity status
+uf-gpon identity test
+```
+
+The prompts take the assigned ONU serial first and the `pon0` MAC second. Add `serial` or `mac` after `set` to change just one. Use `uf-gpon identity restore` to return to the boot defaults. Console edits are staged in RAM. On this installed bench unit, save from the PC with `python3 -B openwrt/gpon/native_id.py salvar` or use the [persistent editor](gpon/BANCADA.md). The test simulates serial assignment and ranging while the link stays down.
+
+To use the [PC editor](gpon/README.md#edit-from-the-bench-pc) instead, close the terminal on the serial port and run `python3 -B openwrt/gpon/native_id.py set` on the host. The PC verifies the RAM image, board and driver before asking for the two values.
+
+For a [read-only hardware check](gpon/README.md#check-the-controller-and-test-the-serial), run `uf-gpon activation-check`. It shows the lane, reset, clock and burst settings. Expect exit status 2 even after a successful read. This build cannot register or carry traffic on fiber.
+
+### RX and TX in RAM
+
+The [local frame test](gpon/README.md#test-rx-and-tx) requires build `f4bf1f71` or a later build containing `onu_loopback`. The earlier identity image `cd8d87dd` lacks this test. With fiber disconnected and the new image already running, close the serial terminal and run `python3 -B openwrt/gpon/native_id.py rx-tx` from the PC. Leave the serial and MAC unset if you only want to test frame handling. Expect three frames and 3,092 bytes in each direction inside the driver.
 
 ### Local identity
 
@@ -148,7 +184,7 @@ Use the board console with logging and local echo disabled. Both modes use the s
 
 ### Ethernet uplink
 
-Use one LAN cable to an upstream router that provides DHCP, DNS and internet access. Run `uf-ap on` and enter a new passphrase for the local AP. Its default network name is `UFiber-AP`.
+Before any upstream bridge or repeater test, stop the local DHCP and HTTPS services with `/etc/init.d/uf-luci stop` over the UART and check that `pidof dnsmasq` returns no PID. Disconnect the upstream network before rebooting. Then use one LAN cable to an upstream router that provides DHCP, DNS and internet access. Run `uf-ap on` and enter a new passphrase for the local AP. Its default network name is `UFiber-AP`.
 
 The [host helper](activate.py) is optional for wired mode. It uses `uf-ap on --default` and stops before sending the passphrase if you configured a custom SSID or AP MAC. It expects a private, owner-only file at `private/UFiber-AP.txt` containing one line starting with `Wi-Fi password`, two spaces and a 12–63 character key made of ASCII letters, digits, underscores or hyphens. Keep this file private. You can use the board prompt instead to avoid saving the key.
 

@@ -18,28 +18,29 @@ REPORTS = HERE.parents[1]/'private/reports'
 
 
 @contextmanager
-def console():
+def console(*, transport=False):
     path = boot.serial_device()
     check(re.fullmatch('/dev/ttyUSB[0-9]+',str(path)),'Unexpected adapter')
     check(subprocess.run(['fuser','-s',path]).returncode==1, 'Serial busy')
     with boot.serial_port(path, transmit=True) as fd, open(os.devnull,'wb') as log:
         c = boot.Console(fd,log)
-        def cmd(s, delay=4):
+        def cmd(s, delay=4, *, until=PROMPT):
             payload=s.encode('ascii')+b'\r'
             check(len(payload)<=240 and os.write(fd,payload)==len(payload),'Serial write')
-            reply=c.receive(delay,PROMPT)
-            check(reply.endswith(PROMPT),'Expected OpenWrt console missing')
-            return reply[:-len(PROMPT)].replace(b'\r',b'')
+            reply=c.receive(delay,until)
+            check(reply.endswith(until),'Expected OpenWrt console prompt missing')
+            return reply[:-len(until)].replace(b'\r',b'')
         check(not c.receive(0.6),'Unexpected UART output')
         cmd('',6)
         check(MODEL in cmd('cat /proc/device-tree/model; echo') and
               b'\n6.18.68\n' in cmd('uname -r'),'Expected lab image only')
         digest=hashlib.sha256((HERE/'uf-gpon').read_bytes()).hexdigest().encode()
-        check(digest+b'  /usr/bin/uf-gpon' in cmd('sha256sum /usr/bin/uf-gpon'),'Unexpected CLI')
+        check(cmd('sha256sum /usr/bin/uf-gpon').splitlines().count(digest+b'  /usr/bin/uf-gpon') == 1,
+              'The running monitor differs from this build. Boot the matching OpenWrt RAM image first.')
         check(b'NO_MTD_OK' in cmd("test ! -e /proc/mtd && echo NO_MTD_OK").split(b'\n')[1:],
               'Flash subsystem detected or unreadable response')
         print('UF-WIFI Linux 6.18.68, monitor CLI verified, no /proc/mtd',flush=True)
-        yield cmd
+        yield (cmd, c) if transport else cmd
 
 
 def decode(ports,gtc):

@@ -65,6 +65,13 @@ no_cables() {
     done
 }
 
+lan_link() {
+    for port in lan1 lan2 lan3 lan4; do
+        [ -d "$bridge/$port" ] && grep -qsx 1 "/sys/class/net/$port/carrier" && return 0
+    done
+    return 1
+}
+
 read_identity() {
     ap_ssid=UFiber-AP
     ap_mac=
@@ -125,7 +132,7 @@ show_status() {
         else
             echo 'Custom access point is active on br-lan with WPA2-CCMP.'
         fi
-        if ! grep -qsx 1 /sys/class/net/lan*/carrier; then
+        if ! lan_link; then
             echo 'No LAN link. Wi-Fi clients need an upstream router for DHCP and internet access.'
         fi
     fi

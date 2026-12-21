@@ -48,29 +48,55 @@ def check_image(data, dtb):
     config = zlib.decompress(kernel[kernel.index(b'IKCFG_ST\x1f\x8b')+8:],31).decode().splitlines()
     for feature in ('RTL9607C_GPON_MONITOR','DEBUG_FS','RTL960X','NET_DSA_RTL960X','NET_RTL960X_GMAC','BRIDGE','MAC80211',
                     'CFG80211_REQUIRE_SIGNED_REGDB','CFG80211_USE_KERNEL_REGDB_KEYS',
-                    'MT7603E','MAC80211_DEBUGFS','PCIE_REALTEK','PHY_RTK_PCIEPHY',
+                    'MT7603E','MAC80211_DEBUGFS','PCIE_REALTEK','PHY_RTK_PCIEPHY','VLAN_8021Q',
                     'RD_XZ','MIPS_RAW_APPENDED_DTB','MIPS_CMDLINE_FROM_DTB','SERIAL_8250_CONSOLE'):
         check('CONFIG_'+feature+'=y' in config, feature)
     for feature in ('MTD','DEVMEM','MODULES','GPIO_SYSFS','GPIO_CDEV','I2C_CHARDEV'):
         check('# CONFIG_'+feature+' is not set' in config, feature)
     check(b'UF-WIFI GPON monitor ready' in kernel and b'uf_gtc\0' in kernel, 'Driver not linked')
+    check(all(tag in kernel for tag in (b'uf_switch_irq\0', b'uf-wifi-link-test\0',
+          b'uf-wifi-gtc\0', b'UF-WIFI switch IRQ %d mapped')), 'Missing switch IRQ driver')
+    check(b'rtl9607c-onu-v1 serial=' in kernel and
+          all(name+b'\0' in kernel for name in (b'onu_identity', b'onu_profile', b'onu_storage', b'onu_status', b'onu_test', b'onu_preflight',
+                                                b'onu_loopback', b'onu_channel', b'onu_vlans'))
+          and b'Simulated O1-O5' in kernel and b'controller_state_code=unavailable' in kernel,
+          'Missing native pon0 driver')
     check(b'rst_done=%u soft_rst=%u\n' in kernel, 'Missing reset fields')
     check(b'uf_startup\0' in kernel and b'sds0_mode=0x%02x rst_done=%u soft_rst=%u\n' in kernel,
           'Missing GPON startup check')
     check(b'UF-WIFI GPIO mask confirmed 0x%08x' in kernel, 'Missing GPIO guard')
+    check(b'ben_force_mode=%u ben_force_value=%u txdis_delay=%u\n' in kernel and
+          b'opt_los_force=%u opt_los_value=%u opt_los_inv=%u cdr_los_inv=%u\n' in kernel,
+          'Missing burst or loss override fields')
     for endpoint in (b'uf_tx_mux', b'uf_tx_gpio', b'uf_sds_clock', b'uf_sds_tx'):
         check(endpoint+b'\0' in kernel, 'Missing read-only control endpoint')
     check(b'pinmux-select\0' not in kernel, 'Pinmux override present')
     files = read_cpio(get_initramfs(kernel))
     verify_rootfs(files)
+    from luci.package import LOCAL, OFFICIAL
+    check(OFFICIAL <= files.keys(), 'Missing LuCI runtime')
+    for path, local in LOCAL.items():
+        check(files[path][1] == (HERE/'luci'/local).read_bytes(), 'LuCI module '+path)
     mode, cli, _ = files['usr/bin/uf-gpon']
     check(cli == (HERE/'gpon/uf-gpon').read_bytes() and mode & 0o111, 'GPON CLI')
+    network = (HERE/'network').read_bytes()
+    vlan = (b"config interface 'gpon_wan'\n option device 'pon0.600'\n"
+            b" option proto 'none'\n option auto '0'\n")
+    check(network.endswith(vlan) and b'pon0' not in network[:-len(vlan)] and
+          files['etc/rc.local'][1] == (HERE/'gpon/rc.local').read_bytes() and
+          b'sh /etc/rc.local' in files['etc/init.d/done'][1], 'Isolated WAN VLAN 600')
+    check(b'/sys/class/net/pon0' in cli and b'/bin/diag' not in cli and
+          'usr/bin/onu-id' not in files,
+          'Expected native-only GPON settings and an isolated pon0')
     mode, simulator, _ = files['usr/bin/uf-reset-test']
     expected = (HERE/'gpon/reset.sha256').read_text().split()[0]
     check(mode & 0o111 and sha(simulator) == expected, 'RAM reset test')
     check(files['usr/share/uf-wifi/ufiber.uc'][1] == (HERE/'gpon/ufiber.uc').read_bytes(), 'GPON service')
     mode, identity, _ = files['usr/bin/uf-id']
     check(mode & 0o111 and identity == (HERE/'uf-id').read_bytes(), 'Identity editor')
+    check(network.count(b" list ports 'lan4'\n") == 1 and b"'wan'" not in network and
+          all(files[path][1] == network for path in ('etc/config/network', 'usr/share/uf-wifi/network')),
+          'Default bridge and Ethernet WAN rollback template')
     check(not any(name == 'root/.uf-id' or name.startswith('root/.uf-id/') for name in files),
           'Embedded local identity')
     check(files['usr/bin/uf-check'][1] == (HERE/'uf-check').read_bytes(), 'Board summary')

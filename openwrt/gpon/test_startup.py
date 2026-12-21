@@ -258,6 +258,23 @@ class TestReplay(unittest.TestCase):
             with self.subTest(offset=pos), self.assertRaises(ValueError):
                 init.check_lane_poll(altered,wait,us,rd,wr)
 
+    def test_profile_evidence(self):
+        server = b'\x7fELF\x01\x02\0vendorSelection\0oltvendor.id\0'
+        ui = (b'_featureVendorSelection=x.isDefined(d.features.vendorSelection)?d.features.vendorSelection:!1,'
+              b'hasVendorSelection:function(){return this._featureVendorSelection},'
+              b'if(!x.hwInfo.hasVendorSelection())return;x.navigation.addItem(y,{name:"gpon"});')
+        for i, name in enumerate((b'Ubnt',b'Huawei',b'FiberHome',b'Zte'), 1):
+            ui += b'is%s:function(){return this.get("oltvendor")==%d},' % (name, i)
+        ui += b'<select name="oltvendor">' + b''.join(
+            b'<option value="%d">Profile %d</option>' % (i,i) for i in range(1,5)) + b'</select>'
+        self.assertIn('Runtime flag', init.profile_evidence(ui, server))
+        for field in (b'hasVendorSelection', b'!1', b'name:"gpon"', b'isZte', b'Profile 3'):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                init.profile_evidence(ui.replace(field,b'_'), server)
+        for bad in (server[:-3], server+server):
+            with self.assertRaises(ValueError):
+                init.profile_evidence(ui, bad)
+
     def test_europa_script_mismatch(self):
         script = b'insmod $EUROPADRV I2C_PORT=0 INTR_PIN=8 TXDIS_PIN=2 TXPWR_PIN=4'
         module = b'\x7fELF\x01\x02\0I2C_PORT\0INTR_PIN\0TXDIS_PIN\0TXPWR_PIN\0rtk_gpio_databit_set\0rtk_i2c_read\0'

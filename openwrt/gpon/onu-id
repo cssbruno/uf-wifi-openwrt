@@ -1,0 +1,178 @@
+#!/bin/sh
+# Temporary technician settings on stock UF-WIFI. Never run during activation.
+set -eu
+umask 077
+export LC_ALL=C
+diag=/bin/diag
+net=/sys/class/net
+state=/var/run/uf-onu-id
+lock=$state.lock
+
+fail() { echo "$1" >&2; exit 1; }
+usage() {
+    echo 'Usage: onu-id status | set [serial|mac|both] | restore' >&2
+    exit 2
+}
+action=${1:-status}
+field=${2:-both}
+case "$action" in
+    status|restore) [ "$#" -le 1 ] || usage ;;
+    set)
+        [ "$#" -le 2 ] || usage
+        case "$field" in serial|mac|both) ;; *) usage ;; esac ;;
+    *) usage ;;
+esac
+
+serial_ok() {
+    [ "${#1}" = 12 ] &&
+        printf '%s\n' "$1" | grep -Eq '^[a-zA-Z0-9]{4}[0-9A-F]{8}$'
+}
+mac_ok() {
+    [ "${#1}" = 17 ] && [ "$1" != 00:00:00:00:00:00 ] &&
+        printf '%s\n' "$1" | grep -Eq '^[0-9a-f][02468ace](:[0-9a-f]{2}){5}$'
+}
+read_serial() {
+    reply=$("$diag" gpon get serialnumber 2>/dev/null) || return 1
+    sn=$(printf '%s\n' "$reply" | sed -n 's/^serial number: *\([^[:space:]]*\)[[:space:]]*$/\1/p')
+    serial_ok "$sn" || return 1
+    printf '%s\n' "$sn"
+}
+read_mac() {
+    addr=$(cat "$net/pon0/address") || return 1
+    mac_ok "$addr" || return 1
+    printf '%s\n' "$addr"
+}
+offline() {
+    [ "$(cat "$net/pon0/operstate")" = down ] || return 1
+    onu=$("$diag" gpon get onu-state 2>/dev/null) || return 1
+    rx=$("$diag" pon get transceiver rx-power 2>/dev/null) || return 1
+    [ "$(printf '%s\n' "$onu" | sed -n '/^ONU state:/s/[[:space:]]*$//p')" = 'ONU state: Initial State(O1)' ] &&
+        [ "$(printf '%s\n' "$rx" | sed -n '/^Rx Power:/s/[[:space:]]//gp')" = 'RxPower:-infdBm' ]
+}
+write_serial() {
+    "$diag" gpon set serialnumber "$1" >/dev/null 2>&1 &&
+        [ "$(read_serial)" = "$1" ]
+}
+write_mac() {
+    /bin/ip link set dev pon0 address "$1" >/dev/null 2>&1 &&
+        [ "$(read_mac)" = "$1" ]
+}
+finish() {
+    rc=$?
+    trap - EXIT
+    trap '' HUP INT TERM
+    if [ "$undo_mac" = 1 ]; then
+        [ "$(read_mac)" = "$old_mac" ] || { offline && write_mac "$old_mac"; } ||
+            echo 'MAC rollback unconfirmed. Keep fiber disconnected and reboot.' >&2
+    fi
+    if [ "$undo_sn" = 1 ]; then
+        [ "$(read_serial)" = "$old_sn" ] || { offline && write_serial "$old_sn"; } ||
+            echo 'Serial rollback unconfirmed. Keep fiber disconnected and reboot.' >&2
+    fi
+    rm -r "$lock"
+    exit "$rc"
+}
+
+[ "$(cat /etc/version)" = v4.0.4.1137-c37.190905.1243 ] &&
+    grep -q '^Linux version 3\.18\.24 ' /proc/version &&
+    grep -q '^/dev/root / squashfs ro,' /proc/mounts &&
+    grep -q '^tmpfs /var tmpfs rw,' /proc/mounts &&
+    grep -q '^europa_drv ' /proc/modules && grep -q '^omcidrv ' /proc/modules &&
+    [ -d "$net/pon0" ] || fail 'Expected stock UF-WIFI v4.0.4 with GPON drivers.'
+
+undo_sn=0
+undo_mac=0
+mkdir "$lock" 2>/dev/null || fail 'Another identity edit is running or the RAM directory is unavailable.'
+trap finish EXIT
+trap 'exit 1' HUP INT TERM
+[ ! -L "$state" ] || fail 'Unexpected identity path.'
+# A dash means we have never changed this field. Keep the first original
+# and the last verified setting across edits, including individual edits.
+base_sn=- last_sn=- base_mac=- last_mac=-
+if [ -e "$state" ]; then
+    [ -f "$state" ] && read -r base_sn last_sn base_mac last_mac < "$state" &&
+        { [ "$base_sn:$last_sn" = -:- ] || { serial_ok "$base_sn" && serial_ok "$last_sn"; }; } &&
+        { [ "$base_mac:$last_mac" = -:- ] || { mac_ok "$base_mac" && mac_ok "$last_mac"; }; } ||
+        fail 'Invalid RAM record. Keep fiber disconnected and reboot.'
+fi
+if [ "$action" = status ]; then
+    for name in serial mac; do
+        if [ "$name" = serial ]; then
+            expected=$last_sn
+            actual=$(read_serial) || actual=
+        else
+            expected=$last_mac
+            actual=$(read_mac) || actual=
+        fi
+        if [ -z "$actual" ]; then result=unavailable
+        elif [ "$expected" = - ]; then result='no override'
+        elif [ "$actual" = "$expected" ]; then result=verified
+        else result='changed externally'
+        fi
+        echo "$name  $result"
+    done
+    exit 0
+fi
+
+offline || fail 'Disconnect fiber. Expected O1, no measured RX power and pon0 down.'
+new_sn=- new_mac=-
+if [ "$action" = restore ]; then
+    [ -f "$state" ] || fail 'No saved settings for this boot.'
+    new_sn=$base_sn new_mac=$base_mac
+else
+    if [ "$field" != mac ]; then
+        printf 'Assigned GPON serial (hidden): '
+        IFS= read -rs input || fail 'Missing serial.'
+        echo
+        # The vendor ID consists of four literal bytes. Only the suffix is hex.
+        new_sn=$(printf '%s\n' "$input" | awk '{print substr($0,1,4) toupper(substr($0,5))}')
+        serial_ok "$new_sn" || fail 'Use four vendor characters and eight hexadecimal digits.'
+    fi
+    if [ "$field" != serial ]; then
+        printf 'Assigned pon0 MAC (hidden): '
+        IFS= read -rs input || fail 'Missing MAC.'
+        echo
+        new_mac=$(printf '%s\n' "$input" | awk '{print tolower($0)}')
+        mac_ok "$new_mac" || fail 'Use six colon-separated hexadecimal pairs for a unicast MAC.'
+        for file in "$net"/*/address; do
+            [ "$file" = "$net/pon0/address" ] && continue
+            [ "$(cat "$file")" != "$new_mac" ] || fail 'MAC already in use on this unit.'
+        done
+    fi
+fi
+
+if [ "$new_sn" != - ]; then
+    old_sn=$(read_serial) || fail 'Cannot verify GPON serial with the stock driver.'
+    [ "$last_sn" = - ] || [ "$old_sn" = "$last_sn" ] || fail 'GPON serial changed externally.'
+    if [ "$base_sn" = - ]; then base_sn=$old_sn; fi
+    last_sn=$new_sn
+fi
+if [ "$new_mac" != - ]; then
+    old_mac=$(read_mac) || fail 'Cannot verify pon0 MAC.'
+    [ "$last_mac" = - ] || [ "$old_mac" = "$last_mac" ] || fail 'pon0 MAC changed externally.'
+    if [ "$base_mac" = - ]; then base_mac=$old_mac; fi
+    last_mac=$new_mac
+fi
+printf '%s %s %s %s\n' "$base_sn" "$last_sn" "$base_mac" "$last_mac" > "$lock/new"
+if [ "$new_sn" != - ] && [ "$new_sn" != "$old_sn" ]; then
+    offline && [ "$(read_serial)" = "$old_sn" ] || fail 'GPON state changed before setup.'
+    undo_sn=1
+    write_serial "$new_sn" || fail 'GPON driver rejected the serial or readback failed.'
+fi
+if [ "$new_mac" != - ] && [ "$new_mac" != "$old_mac" ]; then
+    offline && [ "$(read_mac)" = "$old_mac" ] || fail 'pon0 state changed before setup.'
+    undo_mac=1
+    write_mac "$new_mac" || fail 'pon0 rejected the MAC or readback failed.'
+fi
+offline && { [ "$new_sn" = - ] || [ "$(read_serial)" = "$new_sn" ]; } &&
+    { [ "$new_mac" = - ] || [ "$(read_mac)" = "$new_mac" ]; } ||
+    fail 'Could not confirm the final settings.'
+trap '' HUP INT TERM
+if [ "$action" = restore ]; then
+    rm "$state"
+else
+    mv "$lock/new" "$state"
+fi
+undo_sn=0
+undo_mac=0
+echo 'Requested settings verified locally. No registration test or flash write.'

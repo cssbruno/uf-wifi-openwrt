@@ -2,12 +2,22 @@
 #ifndef UF_RTL9607C_GPON_H
 #define UF_RTL9607C_GPON_H
 
+#ifdef __KERNEL__
+#include <linux/errno.h>
+#else
+#include <errno.h>
+#endif
+
 /* Native-endian switch-core words, not MIPS virtual addresses. */
 #define UF_MODEL         0x010000
 #define UF_IO_GPIO_EN    0x000038
 #define UF_DIG00         0x040030
+#define UF_DIG02         0x040038
+#define UF_DIG03         0x04003c
 #define UF_DIG18         0x040090
 #define UF_DIG1D         0x0400a4
+#define UF_FORCE_BEN     0x0400e4
+#define UF_BEN_MODE      (1U << 0)
 #define UF_PORT(p)       (0x200 + 4 * (p))
 #define UF_FORCE(p)      (0x238 + 4 * (p))
 #define UF_SDS0          0x000270
@@ -20,6 +30,7 @@
 #define UF_STATE         0x701010
 #define UF_LOS           0x701040
 #define UF_SUPERFRAME    0x701048
+#define UF_UPSTREAM_ID   0x705010
 
 /* Restrict this experiment to the observed board revision and GPON MAC. */
 #define UF_9607C_A       0x96071800U
@@ -133,59 +144,94 @@ static inline int uf_startup_read(void *ctx, uf_read_fn read, struct uf_startup 
  */
 enum uf_control_page { UF_MUX, UF_CLOCK, UF_TX };
 
+struct uf_tx_settings {
+	unsigned int output, burst, delay, force;
+};
+
+/* FORCE_BEN is a separate override from BEN_OE. Bracket the digital
+ * controls with its selector and value. Retain only the documented bits.
+ * This is a consistency check, never a measurement of optical output.
+ */
+static inline int uf_tx_pair(void *ctx, uf_read_fn read, struct uf_tx_settings *out)
+{
+	static const unsigned int regs[] = { UF_FORCE_BEN, UF_DIG02, UF_DIG03, UF_DIG18 };
+	static const unsigned int masks[] = { 3, 0xf00, 0x70, 0x7ffc };
+	unsigned int first[4], word, i;
+	int err;
+
+	for (i = 0; i < 4; i++) {
+		err = uf_word(ctx, read, regs[i], &first[i]);
+		if (err)
+			return err;
+		first[i] &= masks[i];
+	}
+	for (i = 4; i > 0; i--) {
+		err = uf_word(ctx, read, regs[i-1], &word);
+		if (err)
+			return err;
+		if ((word & masks[i-1]) != first[i-1])
+			return -EAGAIN;
+	}
+	*out = (struct uf_tx_settings){
+		.force = first[0], .burst = first[1], .delay = first[2], .output = first[3]
+	};
+	return 0;
+}
+
 struct uf_control {
 	unsigned int mode, bits, extra;
+	struct uf_tx_settings tx;
 };
 
 static inline int uf_control_read(void *ctx, uf_read_fn read, enum uf_control_page page,
 				  struct uf_control *out)
 {
 	struct uf_startup before, after;
-	unsigned int reg, mask, a, b, c = 0, d = 0;
+	struct uf_control row = { 0 };
+	unsigned int reg, mask, a, b, c, d;
 	int err;
 
-	switch (page) {
-	case UF_MUX:
-		reg = UF_IO_GPIO_EN;
-		mask = 0x14;
-		break;
-	case UF_CLOCK:
-		reg = UF_DIG00;
-		mask = 0xdff; /* resets, 155/125 MHz and GMII overrides, TXDIS, stop */
-		break;
-	case UF_TX:
-		reg = UF_DIG18;
-		mask = 0x19fc; /* burst, TXDIS and optical signal detect overrides */
-		break;
-	default:
+	if (page != UF_MUX && page != UF_CLOCK && page != UF_TX)
 		return -EINVAL;
-	}
 	err = uf_startup_read(ctx, read, &before);
 	if (err)
 		return err;
 	if (before.soft_rst || (before.mode != UF_MODE_OFF && before.mode != UF_MODE_GPON))
 		return -EBUSY;
-	err = uf_word(ctx, read, reg, &a);
-	if (err)
-		return err;
-	if (page == UF_CLOCK) {
-		err = uf_word(ctx, read, UF_DIG1D, &c);
+	if (page == UF_TX) {
+		err = uf_tx_pair(ctx, read, &row.tx);
 		if (err)
 			return err;
-		err = uf_word(ctx, read, UF_DIG1D, &d);
+	} else {
+		reg = page == UF_CLOCK ? UF_DIG00 : UF_IO_GPIO_EN;
+		mask = page == UF_CLOCK ? 0xdff : 0x14;
+		err = uf_word(ctx, read, reg, &a);
 		if (err)
 			return err;
+		if (page == UF_CLOCK) {
+			err = uf_word(ctx, read, UF_DIG1D, &c);
+			if (!err)
+				err = uf_word(ctx, read, UF_DIG1D, &d);
+			if (err)
+				return err;
+			if ((c ^ d) & 0x1f020)
+				return -EAGAIN;
+			row.extra = c & 0x1f020;
+		}
+		err = uf_word(ctx, read, reg, &b);
+		if (err)
+			return err;
+		if ((a ^ b) & mask)
+			return -EAGAIN;
+		row.bits = a & mask;
 	}
-	err = uf_word(ctx, read, reg, &b);
-	if (err)
-		return err;
 	err = uf_startup_read(ctx, read, &after);
 	if (err)
 		return err;
-	if (after.mode != before.mode || after.soft_rst || after.rst_done != before.rst_done ||
-	    ((a ^ b) & mask) || ((c ^ d) & 0x1f020))
+	if (after.mode != before.mode || after.soft_rst || after.rst_done != before.rst_done)
 		return -EAGAIN;
-	*out = (struct uf_control){ before.mode, a & mask, c & 0x1f020 };
+	row.mode = before.mode;
+	*out = row;
 	return 0;
 }
 
@@ -284,8 +330,99 @@ static inline int uf_read_gtc(void *ctx, uf_read_fn read, struct uf_gtc *out)
 	return 0;
 }
 
+/* A single read-only preflight. Bracket the digital sample with clock
+ * reads. Never inspect downstream state on an off lane or a pending MAC.
+ * A software state code is not evidence of optical synchronization.
+ */
+struct uf_preflight {
+	struct uf_startup lane;
+	unsigned int digital, stop, force125, burst, observed, state;
+};
+
+static inline int uf_preflight_read(void *ctx, uf_read_fn read, struct uf_preflight *out)
+{
+	struct uf_preflight p = { 0 };
+	struct uf_startup end;
+	struct uf_tx_settings tx;
+	struct uf_gtc sample;
+	unsigned int first, last;
+	int err = uf_startup_read(ctx, read, &p.lane);
+
+	if (err)
+		return err;
+	if (p.lane.soft_rst || (p.lane.mode != UF_MODE_GPON && p.lane.mode != UF_MODE_OFF)) {
+		*out = p;
+		return 0;
+	}
+	err = uf_word(ctx, read, UF_DIG00, &first);
+	if (!err)
+		err = uf_tx_pair(ctx, read, &tx);
+	if (!err)
+		err = uf_word(ctx, read, UF_DIG00, &last);
+	if (err)
+		return err;
+	if ((first ^ last) & 0xdff)
+		return -EAGAIN;
+	p.digital = 1;
+	p.stop = first & 1; /* WSDS_DIG_00.CFG_STOP_CLK */
+	p.force125 = (first >> 4) & 1;
+	p.burst = tx.force & UF_BEN_MODE;
+	if (p.lane.mode == UF_MODE_GPON && p.lane.rst_done && !p.stop) {
+		err = uf_read_gtc(ctx, read, &sample);
+		if (err)
+			return err;
+		if (!sample.valid)
+			return -EAGAIN;
+		p.observed = 1;
+		p.state = sample.state;
+	}
+	err = uf_startup_read(ctx, read, &end);
+	if (err)
+		return err;
+	if (end.mode != p.lane.mode || end.rst_done != p.lane.rst_done || end.soft_rst)
+		return -EAGAIN;
+	*out = p;
+	return 0;
+}
+
+/* Only a provisioned controller may request this check. Keep both IDs
+ * private. The same ID must still be selected in both directions at O5.
+ * No activation attempt or modification of the ID registers.
+ */
+static inline int uf_check_assignment(void *ctx, uf_read_fn read, unsigned int id)
+{
+	struct uf_preflight p;
+	unsigned int first, state, last, reset;
+	int err;
+
+	if (id >= 254)
+		return -EINVAL;
+	err = uf_preflight_read(ctx, read, &p);
+	if (err)
+		return err;
+	if (!p.observed || p.state != 5 || p.burst || p.force125)
+		return -ENOLINK;
+	err = uf_word(ctx, read, UF_UPSTREAM_ID, &first);
+	if (!err)
+		err = uf_word(ctx, read, UF_STATE, &state);
+	if (!err)
+		err = uf_word(ctx, read, UF_UPSTREAM_ID, &last);
+	if (!err)
+		err = uf_word(ctx, read, UF_RESET, &reset);
+	if (err)
+		return err;
+	if ((reset & (UF_RST_DONE | UF_SOFT_RST)) != UF_RST_DONE ||
+	    (state & 0xff0f) != ((id << 8) | 5) ||
+	    (first & 0xff00) != id << 8 || (last & 0xff00) != id << 8)
+		return -ENOLINK;
+	return 0;
+}
+
 #ifdef __KERNEL__
 struct device;
+struct uf_pon_provider;
 void rtl9607c_gpon_debugfs(struct device *dev);
+int rtl9607c_onu_register(struct device *dev, void *ctx, uf_read_fn read,
+			  struct uf_pon_provider *provider);
 #endif
 #endif

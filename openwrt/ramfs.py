@@ -1,6 +1,7 @@
-"""Build a serial-only OpenWrt diagnostic archive without root or hardware writes."""
+"""Build a LAN-managed OpenWrt diagnostic archive without root or hardware writes."""
 import hashlib, os, re, subprocess, tarfile
 from pathlib import Path
+from luci import package as luci
 root = Path(os.environ['ROOT']).resolve()
 wifi = Path(__file__).resolve().parent / "wifi"
 archive = root/'userspace.tar.gz'
@@ -9,6 +10,8 @@ temp=root/'payloads'
 temp.mkdir(exist_ok=True)
 files={}
 def include(name):
+    if name in luci.OFFICIAL or name.startswith("usr/lib/liblucihttp.so"):
+        return True
     if name.startswith(('usr/lib/libblkid.so', 'usr/lib/libuuid.so', 'usr/lib/libz.so',
                         'lib/libfstools.so', 'usr/lib/ucode/html.so')):
         return False
@@ -55,25 +58,11 @@ for path, lines in {
 }.items():
     kind, content, mode = files[path]
     add(path, ''.join(line for line in content.decode().splitlines(True) if line.strip() not in lines), mode)
+luci.install(files, add)
 add('etc/inittab','::sysinit:/etc/init.d/rcS S boot\n::shutdown:/etc/init.d/rcS K shutdown\nttyS0::askfirst:/usr/libexec/login.sh\n')
-add('etc/config/network',"""config interface 'loopback'
- option device 'lo'
- option proto 'static'
- option ipaddr '127.0.0.1'
- option netmask '255.0.0.0'
-
-config device
- option name 'br-lan'
- option type 'bridge'
- list ports 'lan1'
- list ports 'lan2'
- list ports 'lan3'
- list ports 'lan4'
-
-config interface 'lan'
- option device 'br-lan'
- option proto 'none'
-""")
+add('etc/config/network', (wifi.parent/'network').read_text())
+add('etc/rc.local', (wifi.parent/'gpon/rc.local').read_text())
+files['usr/share/uf-wifi/network'] = files['etc/config/network']
 add('etc/config/system',"""config system
  option hostname 'uf-wifi-ram'
  option timezone 'UTC'
@@ -90,7 +79,7 @@ add('usr/bin/uf-id', (wifi.parent/'uf-id').read_text(), 0o755)
 add('usr/bin/uf-check', (wifi.parent/'uf-check').read_text(), 0o755)
 add('usr/share/uf-wifi/ufiber.uc', (wifi.parent/'gpon/ufiber.uc').read_text())
 add('usr/bin/uf-gpon', (wifi.parent/'gpon/uf-gpon').read_text(), 0o755)
-add('etc/banner', '\nUF-WIFI | OpenWrt in RAM | GPON read only | Wi-Fi off by default\nuf-check / uf-id status / uf-ap status / uf-gpon diagnose\n\n')
+add('etc/banner', '\nUF-WIFI | OpenWrt in RAM | Keep fiber disconnected | Wi-Fi off by default\nuf-check / uf-id status / uf-ap status / uf-gpon diagnose / uf-gpon identity\n\n')
 for path in ['etc/openwrt_release','usr/lib/os-release']:
     if path in files and files[path][0]=='file':
         add(path,files[path][1].decode().replace('malta/be','realtek/rtl960x').replace("DISTRIB_TAINTS=''","DISTRIB_TAINTS='custom-ram-test'").replace('OPENWRT_TAINTS=""','OPENWRT_TAINTS="custom-ram-test"'))

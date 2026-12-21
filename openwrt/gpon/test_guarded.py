@@ -38,6 +38,20 @@ class TestGuarded(unittest.TestCase):
         with self.assertRaises(ValueError):
             check_tree(tree)
 
+    def test_native_pon(self):
+        row = b'PON ../../../bus/platform/drivers/rtl960x-switch 0x1002 down\n'
+        cmd = Mock(return_value=row)
+        guarded.board_check.check_pon(cmd)
+        query = cmd.call_args.args[0]
+        self.assertLessEqual(len(query.encode('ascii')) + 1, 240)
+        self.assertIn('test ! -e $p/master', query)
+        self.assertNotIn('cat $p/onu_identity', query)
+        self.assertNotIn('/address', query)
+        for invalid in (b'', row * 2, row.replace(b'down', b'up'),
+                        row.replace(b'1002', b'1003'), row.replace(b'rtl960x-switch', b'dummy')):
+            with self.assertRaises(ValueError):
+                guarded.board_check.check_pon(Mock(return_value=invalid))
+
     @patch('board_check.inspect')
     def test_runtime_checks(self, inspect):
         clean=[guarded.MASK,b'UF-WIFI GPON monitor ready']+[b'END_CHECK\n']*6+[b'1\n']

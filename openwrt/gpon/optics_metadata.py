@@ -36,9 +36,9 @@ def latest(records, key, version, value):
         records[key] = version,value
 
 
-def filenames(f, start, size):
+def _index(f, start, size):
     """Check node headers and metadata only. No decompression or data CRC."""
-    entries, inodes = {}, {}
+    entries, inodes, fragments = {}, {}, {}
     require(start >= 0 and size > 0 and not (start % BLOCK or size % BLOCK),
             'Misaligned JFFS2 partition')
     for base in range(start,start+size,BLOCK):
@@ -78,14 +78,20 @@ def filenames(f, start, size):
                         int.from_bytes(node[64:68],'big') == crc(node[:60]),
                         'Invalid inode metadata')
                 latest(inodes,ino,version,(stat.S_ISREG(mode),any(node[28:32])))
+                fragments.setdefault(ino, []).append((pos, node))
             pos += (total+3) & ~3
-    result = set()
+    result = {}
     for name,(_, (ino,typ)) in entries.items():
         if ino:  # A later unlink record supersedes earlier links.
             require(typ == 8 and ino in inodes and inodes[ino][1] == (True,True),
                     'Missing, empty or unexpected optical configuration inode')
-            result.add(name)
+            result[name] = fragments[ino]
     return result
+
+
+def filenames(f, start, size):
+    """Keep the normal startup check metadata-only."""
+    return set(_index(f, start, size))
 
 
 def inspect_backup(path):

@@ -1,0 +1,31 @@
+body { min-width:0 }
+header { display:flex; align-items:center }
+header .brand { white-space:nowrap }
+header .nav { display:flex }
+.uf-out { margin:0 1rem 0 auto }
+.uf-out button { color:white; background:transparent; border:0; cursor:pointer; padding:.5rem }
+#maincontent.uf,#maincontent.uf-login { width:calc(100% - 2rem); max-width:55rem; margin:4.5rem auto 2rem; box-sizing:border-box }
+#maincontent.uf-login { max-width:24rem; margin-top:12vh }
+.uf-login input,.uf-pair input,.uf input[type=password],.uf select { width:100%; min-width:0; height:2.5rem; box-sizing:border-box }
+.uf-login input { margin-bottom:1rem }
+.uf-login button { width:100%; margin-top:.5rem }
+.uf label,.uf-login label { display:block; margin-bottom:.45rem; font-weight:600 }
+.uf .cbi-section { padding:1.25rem; margin-bottom:1rem }
+.uf h3 { margin:0 0 1rem }
+.uf dl { margin:0; display:grid; grid-template-columns:1fr 1.3fr; gap:.65rem 1rem }
+.uf dd { margin:0; font-weight:600 }
+.uf-title,.uf-row { display:flex; align-items:center; gap:.75rem; justify-content:space-between }
+.uf-title { margin-bottom:1rem }
+.uf-title h2 { margin:0 }
+.uf-row button { flex-shrink:0 }
+.uf small { display:block; margin:.4rem 0; line-height:1.5 }
+.uf-note { margin:1.5rem 0 1rem }
+.uf-pair { display:grid; grid-template-columns:1fr 1fr; gap:1rem; margin-bottom:1rem }
+.uf footer { font-size:.85rem }
+@media (max-width:600px) {
+  .uf-pair { grid-template-columns:1fr }
+  .uf-row { flex-wrap:wrap }
+  .uf dl { font-size:.9rem }
+  .uf .cbi-section { padding:.85rem }
+  .uf-row button { flex:1 }
+}
