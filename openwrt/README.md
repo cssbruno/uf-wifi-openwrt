@@ -68,9 +68,12 @@ The test detaches a virtual AP from the Linux bridge while the simulated radio r
 
 The candidate's [IPoE client](gpon/uf-ipoe) terminates IPv4 on the UF-WIFI. The only supported service in this test is tagged VLAN 600. This is the repository's lab profile. Confirm the provider's VLAN and OLT provisioning separately. Keep fiber disconnected. The RAM build still lacks physical optical activation.
 
-The foreground command `uf-ipoe run 600` requires an existing O5 binding with a known encryption state, a running guard, a matching service generation and a clean, authorized `pon0.600`. On the passive image without a grant, the command refuses to start. It never sets the ONU identity or turns on the transceiver.
+Both commands run in the foreground and require an existing O5 binding with a known encryption state, a running guard, a matching service generation and a clean, authorized `pon0.600`. Neither starts at boot, sets the ONU identity or turns on the transceiver. Both refuse to start without a grant.
 
-The client runs the image's BusyBox `udhcpc`, checks the address, subnet, gateway, lease duration and DNS servers, then installs the IPv4 address, default route and temporary resolver. It refuses an existing default route or a populated resolver. The supervisor checks the grant around the WAN reading and during lease installation. It then compares the address and prefix, gateway, interface, route metric and resolver contents with the lease. Any mismatch, loss of the grant, lease expiry or stop request triggers cleanup. Start a new session after a service change. The candidate disables IP forwarding and applies the [management subnet filter](gpon/onu-management.patch). It provides no NAT or internet sharing for LAN or Wi-Fi clients.
+- `uf-ipoe run 600` serves one grant. On withdrawal it clears the lease and exits.
+- `uf-ipoe watch 600` can recover after an outage or a direct switch to a newer grant. It stops the old DHCP client, removes its address and route, restores the resolver and closes the VLAN. It keeps the lock while waiting for a strictly newer generation on the same interfaces. Once the guard and the WAN reading confirm that grant, it starts a new DHCP client with a separate callback directory. Press Ctrl+C or send `SIGTERM` to stop, even while waiting.
+
+The supervisor checks the grant around the WAN reading and during lease installation. It validates the address, subnet, gateway, lease duration and DNS servers from BusyBox `udhcpc`, then checks the installed address, prefix, gateway, interface, route metric and resolver contents. An existing default route or populated resolver blocks startup and recovery. A local configuration conflict or DHCP failure on an unchanged grant ends the session. The candidate disables IP forwarding and applies the [management subnet filter](gpon/onu-management.patch). It provides no NAT or internet sharing for LAN or Wi-Fi clients.
 
 After building the candidate, install `dnsmasq`, `ethtool` and `unshare` in addition to the MIPS test tools. Run as an ordinary user.
 
@@ -78,7 +81,7 @@ After building the candidate, install `dnsmasq`, `ethtool` and `unshare` in addi
 UF_QEMU_MIPS="$(command -v qemu-mips-static)" bash scripts/test.sh --candidate --ipoe
 ```
 
-The [test](test_ipoe.py) starts two isolated Linux networks inside Bubblewrap. The extra administrative capability in the private user namespace allows the second network namespace. Each network starts with only loopback. A virtual Ethernet pair carries VLAN 600 between the client and a local DHCP, DNS and HTTP server. The harness supplies synthetic driver attributes and reads the actual VLAN link and address state. It checks the resulting kernel route, resolves a test name with the MIPS client and retrieves a page from a reserved test address. No packets go to a public resolver or website.
+The [test](test_ipoe.py) starts two isolated Linux networks inside Bubblewrap. The extra administrative capability in the private user namespace allows the second network namespace. Each network starts with only loopback. A virtual Ethernet pair carries VLAN 600 between the client and a local DHCP, DNS and HTTP server. The harness supplies synthetic driver attributes and reads the actual VLAN link and address state. It checks the kernel route, resolves a test name with the MIPS client and retrieves a page from a reserved test address. It repeats those checks after an outage and a direct change of grant. It also checks that old grants, late DHCP callbacks and a competing supervisor cannot restart the old session. No packets go to a public resolver or website.
 
 To exercise the kernel driver, build the candidate and install the [virtual kernel test dependencies](#optional-virtual-kernel-test). Run this separate test from the repository root.
 
@@ -86,9 +89,11 @@ To exercise the kernel driver, build the candidate and install the [virtual kern
 UF_QEMU_MIPS="$(command -v qemu-mips-static)" python3 -B openwrt/gpon/test_vm.py --ipoe
 ```
 
-The [diskless guest](gpon/vm/guest_ipoe.h) runs the packaged `uf-ipoe` unchanged on a temporary RAM filesystem. The MIPS shell and DHCP client use the guest driver's live sysfs readings. Native guest `ip` handles netlink. The guest refuses an idle service, then starts a fresh client on each of four virtual O5 grants. Only the client configures the WAN. An isolated peer serves DHCP and DNS. The test sends UDP in both directions and opens a TCP connection to the address returned by DNS, outside the local subnet.
+The [diskless guest](gpon/vm/guest_ipoe.h) runs the packaged `uf-ipoe` unchanged on a temporary RAM filesystem. The MIPS shell and DHCP client use the guest driver's live sysfs readings. Native guest `ip` handles netlink. The guest first checks that the client refuses an idle service. Only the client configures the WAN. An isolated peer serves DHCP and DNS. The test sends UDP in both directions and opens a TCP connection to the address returned by DNS, outside the local subnet.
 
-The guest injects signal loss, supply loss, a switch isolation fault and a watchdog timeout. Each withdrawal must stop traffic, remove the address and default route, restore the resolver and preserve the management route. The host compares packet counts from both Linux interfaces with TX descriptor completions and accepted RX frames. Candidate runs cannot use the recorded image's capture, replay or export options.
+The guest tests `run` through signal loss, supply loss and a switch isolation fault. It tests `watch` through a watchdog timeout. Each withdrawal must stop traffic, remove the address and default route, restore the resolver and preserve the management route. The host compares packet counts from both Linux interfaces with TX descriptor completions and accepted RX frames.
+
+After the watchdog timeout, the guest holds the upstream peer's test VLAN down while measuring stale frame rejection on the shared RX ring. It checks that the peer's transmitted packet count does not change in this interval. The ONU supervisor keeps running independently. After the peer reopens, the same supervisor must obtain a different IPv4 address and DNS server on a newer grant. The guest checks DNS and two-way TCP traffic over the new route, sends `SIGTERM` and verifies cleanup. Candidate runs cannot use the recorded image's capture, replay or export options.
 
 ### Optional MIPS emulation
 

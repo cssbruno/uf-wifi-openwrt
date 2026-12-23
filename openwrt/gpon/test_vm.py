@@ -358,9 +358,13 @@ def check_rx_failover(output):
                 raise RuntimeError('Missing or repeated recovery RX counters')
             samples.append(offline._counters('ingress', records[0].decode('ascii')))
         before, outage, resumed = samples
-        if (before['stale'] != outage['stale'] or outage['inactive'] != before['inactive'] + 1 or
-                resumed != dict(outage, stale=outage['stale'] + 1)):
-            raise RuntimeError('Late RX crossed recovery or changed another admission counter')
+        if before['stale'] != outage['stale'] or outage['inactive'] != before['inactive'] + 1:
+            raise RuntimeError(f'Unexpected RX counters during {cause} withdrawal, {before} -> {outage}')
+        expected = dict(outage, stale=outage['stale'] + 1)
+        if resumed != expected:
+            changes = ', '.join(f'{key} expected {value}, got {resumed[key]}'
+                                for key, value in expected.items() if resumed[key] != value)
+            raise RuntimeError(f'Unexpected RX counters after {cause} recovery ({changes})')
     print('Verified four late RX discards and eight copper frames across the same ring.')
 
 
@@ -737,6 +741,20 @@ def validated_exports(output, crc, *, gmac=None, scheduler=None, endpoints=None,
     return trials, traffic, queues
 
 
+def check_ipoe_dns(lines, ifindex):
+    """Match the source address check to the simultaneous kernel route lookups."""
+    paths = [row for row in lines if row.startswith(b'Path DNS ')]
+    routes = [row for row in lines if row.startswith(b'fib=v1 active ')]
+    dns = re.fullmatch(rb'Path DNS pon0\.600 stamp_ns=([1-9][0-9]{0,18}) source=ok '
+                       rb'ifindex=([1-9][0-9]*) management=unreachable',
+                       paths[0] if len(paths) == 1 else b'')
+    if not dns or int(dns[2]) != ifindex or routes != [
+            b'fib=v1 active pon0.600 stamp_ns=' + dns[1] + b' index=' + dns[2] +
+            b' peer=direct dns=gateway mgmt=separate lookups=8']:
+        raise ValueError('IPoE DNS did not use the active route')
+    return int(dns[1])
+
+
 def check_ipoe_path(lines, idle, previous):
     """Compare the two base devices with the driver's DMA and ingress counts."""
     def one(prefix):
@@ -752,19 +770,15 @@ def check_ipoe_path(lines, idle, previous):
         raise ValueError('Changed or reused IPoE binding')
     ready = dict(idle, generation=session['generation'], allowed=1)
     active = dict(ready, up=1, carrier=1, ipv4=1)
+    cause = one(b'IPoE begin ')
+    retired = b'IPoE waiting ' if cause == b'watchdog' else b'IPoE stopped '
     if (offline.parse_wan(one(b'IPoE ready ')) != ready or
             offline.parse_wan(one(b'IPoE active ')) != active or
             offline.parse_wan(one(b'Guest WAN ')) != active or
-            offline.parse_wan(one(b'IPoE stopped ')) != idle or
+            offline.parse_wan(one(retired)) != idle or
             offline.wan_issues(active, session, service)):
         raise ValueError('Inconsistent IPoE WAN or grant')
-    dns = re.fullmatch(rb'([1-9][0-9]{0,18}) source=ok ifindex=([1-9][0-9]*) management=unreachable',
-                       one(b'Path DNS pon0.600 stamp_ns='))
-    if not dns or int(dns[2]) != active['ifindex'] or one(b'fib=v1 active ') != (
-            b'pon0.600 stamp_ns=' + dns[1] + b' index=' + dns[2] +
-            b' peer=direct dns=gateway mgmt=separate lookups=8'):
-        raise ValueError('IPoE DNS did not use the active route')
-    cause = one(b'IPoE begin ')
+    dns_stamp = check_ipoe_dns(lines, active['ifindex'])
     outage = re.fullmatch(rb'([a-z]+) start_ns=([1-9][0-9]{0,18}) closed_ns=([1-9][0-9]{0,18})',
                           one(b'Path outage '))
     if (not outage or outage[1] != cause or int(outage[3]) <= int(outage[2])
@@ -797,9 +811,9 @@ def check_ipoe_path(lines, idle, previous):
         index, r, t, *errors, begin = endpoint(b'before', dev)
         *totals, end = endpoint(b'after', dev)
         if (totals != [index, r + received, t + sent, *errors] or
-                not begin < int(dns[1]) < end < int(outage[2])):
+                not begin < dns_stamp < end < int(outage[2])):
             raise ValueError('IPoE interface counters disagree with DMA')
-    return session['generation'], up, down
+    return session['generation'], up, down, int(outage[3])
 
 
 def check_ipoe(output):
@@ -818,16 +832,37 @@ def check_ipoe(output):
     for n, cause in enumerate((b'los', b'supply', b'isolation', b'watchdog')):
         window = events[3 + n*8:11 + n*8]
         begin, ready, lease, active, passed, failure, closed, end = (lines[i] for i in window)
+        expected = (b'uf-ipoe: GPON service or VLAN changed.', stopped)
+        if cause == b'watchdog':
+            expected = (b'uf-ipoe: Waiting for a newer GPON grant.',
+                        stopped.replace(b'IPoE stopped ', b'IPoE waiting '))
         if (begin != b'IPoE begin ' + cause or not ready.startswith(b'IPoE ready ')
                 or lease != b'uf-ipoe: IPv4 lease, default route and DNS installed on pon0.600.'
                 or not active.startswith(b'IPoE active ')
                 or passed != b'IPoE default route verified: DHCP, UDP 1472, DNS and TCP 32768 each way.'
-                or failure != b'uf-ipoe: GPON service or VLAN changed.' or closed != stopped
+                or (failure, closed) != expected
                 or end != b'IPoE withdrawal verified: WAN closed, lease cleared, DNS restored, LAN preserved.'):
             raise ValueError('Unexpected IPoE client or withdrawal sequence')
-        generation, up, down = check_ipoe_path(lines[window[0]:window[-1]], idle, generation)
+        generation, up, down, closed_ns = check_ipoe_path(lines[window[0]:window[-1]], idle, generation)
         print(f'Verified IPoE generation {generation} through {cause.decode()} withdrawal '
               f'with {up} TX and {down} RX frames.')
+    resumed = [i for i, row in enumerate(lines) if row.startswith(b'Reconnect ')]
+    grants = [i for i, row in enumerate(lines) if row.startswith(b'Recovery watchdog depois onu ')]
+    if len(resumed) != 4 or len(grants) != 1 or not events[-1] < grants[0] < resumed[0]:
+        raise ValueError('Missing or misplaced IPoE reconnection')
+    session, service = offline.parse_binding(lines[grants[0]].removeprefix(b'Recovery watchdog depois onu '))
+    discover, active, quiet, done = (lines[i] for i in resumed)
+    grant = dict(idle, generation=session['generation'], allowed=1)
+    live = dict(grant, up=1, carrier=1, ipv4=1)
+    if (session['generation'] <= generation or service['criptografado'] is None
+            or offline.wan_issues(live, session, service)
+            or offline.parse_wan(discover.removeprefix(b'Reconnect discover ')) != dict(live, ipv4=0)
+            or offline.parse_wan(active.removeprefix(b'Reconnect active ')) != live
+            or check_ipoe_dns(lines[resumed[1]:resumed[2]], live['ifindex']) <= closed_ns
+            or offline.parse_wan(quiet.removeprefix(b'Reconnect stopped ')) != grant
+            or done != b'Reconnect verified: same supervisor, fresh DHCP address and DNS, TCP and clean stop.'):
+        raise ValueError('IPoE failed to reconnect on the new grant')
+    print(f"Verified automatic DHCP reconnection on generation {grant['generation']} and explicit shutdown.")
 
 
 def check_shutdown(output):

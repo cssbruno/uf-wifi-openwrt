@@ -38,11 +38,20 @@ class IpoeTests(unittest.TestCase):
                 for dev, index, rx, tx in (('pon0', 6, 15, 20), ('ufwan0', 4, 20, 15)):
                     rows.append(f'endpoint=v1 {phase} pon0.600 {dev} index={index} rx={rx*n} tx={tx*n} '
                                 f'rx_errors=0 tx_errors=0 rx_dropped=0 tx_dropped=0 ns={10+n*30+index}')
+            watch = cause == 'watchdog'
             rows.extend(['IPoE default route verified: DHCP, UDP 1472, DNS and TCP 32768 each way.',
                          f'fib=v1 withdrawn {cause} closed_ns=60 peer=absent dns=absent lookups=8',
                          f'Path outage {cause} start_ns=50 closed_ns=60',
-                         'uf-ipoe: GPON service or VLAN changed.', 'IPoE stopped ' + wan(),
+                         'uf-ipoe: Waiting for a newer GPON grant.' if watch else 'uf-ipoe: GPON service or VLAN changed.',
+                         ('IPoE waiting ' if watch else 'IPoE stopped ') + wan(),
                          'IPoE withdrawal verified: WAN closed, lease cleared, DNS restored, LAN preserved.'])
+        rows.extend(['Recovery watchdog depois onu ' + template.replace('generation=9', 'generation=15'),
+                     'Reconnect discover ' + wan(15, 1).replace('ipv4=1', 'ipv4=0'),
+                     'Reconnect active ' + wan(15, 1),
+                     'fib=v1 active pon0.600 stamp_ns=70 index=7 peer=direct dns=gateway mgmt=separate lookups=8',
+                     'Path DNS pon0.600 stamp_ns=70 source=ok ifindex=7 management=unreachable',
+                     'Reconnect stopped ' + wan(15),
+                     'Reconnect verified: same supervisor, fresh DHCP address and DNS, TCP and clean stop.'])
         return ('\r\n'.join(rows) + '\r\n').encode()
 
     def test_supervisor(self):
@@ -60,6 +69,19 @@ class IpoeTests(unittest.TestCase):
                              (b'lease cleared', b'lease left')):
                 with self.subTest(old=old), self.assertRaises(ValueError):
                     test_vm.check_ipoe(data.replace(old, new, 1))
+
+    def test_reconnect(self):
+        trace = self.trace()
+        changes = [(b'IPoE waiting ', b'IPoE stopped '), (b'Waiting for a newer', b'Lost'),
+                   (b'generation=15', b'generation=14'), (b'Reconnect discover', b'Reconnect active'),
+                   (b'Reconnect active wan=v2 vid=600 ifindex=7', b'Reconnect active wan=v2 vid=600 ifindex=9'),
+                   (b'generation=15 estado=5', b'generation=15 estado=4'),
+                   (b'stamp_ns=70', b'stamp_ns=60'), (b'stamp_ns=70 index=7', b'stamp_ns=70 index=9'),
+                   (b'stamp_ns=70 source=ok', b'stamp_ns=70 source=wrong'),
+                   (b'Reconnect stopped ', b'missing '), (b'Reconnect verified:', b'Reconnect failed:')]
+        for old, new in changes:
+            with self.subTest(old=old), redirect_stdout(StringIO()), self.assertRaises(ValueError):
+                test_vm.check_ipoe(trace.replace(old, new))
 
 
 class ReplayTests(unittest.TestCase):
@@ -290,6 +312,10 @@ class ReplayTests(unittest.TestCase):
         raw = ('\r\n'.join(rows)+'\r\n').encode()
         with redirect_stdout(StringIO()):
             test_vm.check_rx_failover(raw)
+        # A single extra arrival in the quiet window is a failure even if
+        # both the old-frame discard and the copper count are correct.
+        with self.assertRaisesRegex(RuntimeError, 'watchdog recovery .*accepted expected 40, got 41'):
+            test_vm.check_rx_failover(raw.replace(b'accepted=40 stale=4', b'accepted=41 stale=4'))
         for line in raw.splitlines(keepends=True):
             variants = [b'', line*2]
             if line.startswith(b'rxfailover='):

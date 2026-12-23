@@ -333,6 +333,15 @@ vlan_ip() {
         600)
             lease_round=$((lease_round + 1))
             ash /uf-gpon wan
+            if [ -x /usr/bin/uf-ipoe ] && [ "${2:-}" = watchdog ]; then
+                /ip-test 600 "$lease_round" watchdog &
+                watch_peer=$!
+                while [ ! -f /tmp/ipoe-withdrawn ]; do
+                    kill -0 "$watch_peer" || exit 71
+                    sleep 1
+                done
+                return 0
+            fi
             /ip-test 600 "$lease_round" "${2:-normal}"
             ;;
         *) /ip-test "$1" ;;
@@ -564,11 +573,17 @@ check_guard idle watchdog 5
 [ "$(binding)" = 'binding=unavailable' ]
 if ip link set dev pon0.600 up; then exit 63; fi
 accept_event 37
-vlans_down 600
+if [ -z "${watch_peer:-}" ]; then vlans_down 600; fi
 check_guard running watchdog 5
 show_binding
 recovery_sample watchdog depois
 cat /sys/module/onu_lab/parameters/rx_failover
+if [ -n "${watch_peer:-}" ]; then
+    : >/tmp/ipoe-resumed
+    wait "$watch_peer"
+    ip link del dev ufwan0.600
+    vlans_down 600
+fi
 lan_exchange
 vlan_ip 600 keep
 echo 'Guest blocked data and OMCC before O5 watchdog cleanup and restored VLAN 600.'

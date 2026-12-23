@@ -29,9 +29,9 @@ Connect a single computer directly to the LAN using DHCP. Open [LuCI](https://19
 | --- | --- |
 | Installed `9c457380` | Bank 0 on the bench unit. See [hardware observations](openwrt/BENCH.md#hardware-observations). |
 | Recorded RAM build `21d1b9a1` | [Reproducible local build](openwrt/BENCH.md#current-build) with [virtual GPON tests](openwrt/RELATORIO-21d1b9a1.md). |
-| RAM candidate `d19b7f62` | [IPoE, LuCI IPv4 and Wi-Fi recovery](openwrt/BENCH.md#ram-candidate). Tested locally under MIPS emulation. |
+| RAM candidate `fca46fb5` | [IPoE reconnection, LuCI IPv4 and Wi-Fi recovery](openwrt/BENCH.md#ram-candidate). Tested locally under MIPS emulation. |
 
-The candidate has an opt-in DHCPv4 client for the UF-WIFI itself. The lab supplies a simulated O5 grant on VLAN 600 and a private upstream network. Real service still requires the board's transceiver wiring and calibration, a working hardware controller and DMA path, OLT registration and confirmation of the provider's service VLAN. LAN and Wi-Fi clients have no internet forwarding in this build.
+The candidate can obtain a DHCPv4 lease on the UF-WIFI itself and [reconnect automatically](openwrt/README.md#dhcpv4-on-the-gpon-interface) after a newer GPON grant. Both modes require an active service at startup. The lab supplies a simulated O5 grant on VLAN 600 and a private upstream network. Real service still requires the board's transceiver wiring and calibration, a working hardware controller and DMA path, OLT registration and confirmation of the provider's service VLAN. LAN and Wi-Fi clients have no internet forwarding in this build.
 
 ### Hardware results
 
@@ -150,7 +150,7 @@ The build produces `openwrt/UF-WIFI-RAM.uImage` and its device tree. The reposit
 | [uf-id](openwrt/uf-id) | Edit inventory fields and local network settings for one boot |
 | [uf-ap](openwrt/wifi/uf-ap) | Radio checks, access point and WDS controls |
 | [recover.sh](openwrt/wifi/recover.sh) | Recover an existing AP or WDS session in the candidate image |
-| [uf-ipoe](openwrt/gpon/uf-ipoe) | Supervise a DHCPv4 lease, default route and DNS on an authorized GPON service |
+| [uf-ipoe](openwrt/gpon/uf-ipoe) | Manage DHCPv4, routing and DNS on the ONU, with optional reconnection after a new GPON grant |
 | [rtl9607c_gpon.c](openwrt/gpon/rtl9607c_gpon.c) | Add read-only GPON and switch diagnostics to the Linux DSA driver |
 | [rtl9607c_controller.c](openwrt/gpon/rtl9607c_controller.c) | Bind the switch register map, consume downstream messages, queue O5 replies and track provisioning changes |
 | [rtl9607c_onu.c](openwrt/gpon/rtl9607c_onu.c) | Manage the GPON serial and Linux `pon0` MAC and handle Ethernet RX/TX for a provisioned service |
