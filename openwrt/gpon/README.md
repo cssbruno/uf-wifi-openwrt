@@ -1357,6 +1357,72 @@ bytes directly against the source, checks 384 untouched bytes, exercises
 through `test_shared.py` for host and MIPS coverage. No test establishes the
 revision, wiring, current limits, calibration or optical power of a board.
 
+### Transceiver control and calibration
+
+The [transceiver adapter](rtl8290_transceiver.h) couples the GPIO supply to
+the volatile calibration transaction. The diskless guest uses it on every
+automatic start. The MIPS build checks its kernel imports separately and
+keeps it out of the passive images. The [board map](mapa-transceptor.json)
+still has no confirmed electrical measurements or component revision.
+
+1. The exclusive board owner supplies a bound, idle GPIO backend, a verified
+   volatile layout, a minimum settling interval and a separate, immutable
+   reference for this unit and revision. Keep these and the factory input
+   alive through detach. Call `uf_trx_bind` on zeroed storage before
+   reserving the status client. A supply can belong to only one adapter.
+2. In the power callback, pass the controller's factory profile and
+   absolute startup deadline to `uf_trx_start`. It rejects an aliased
+   reference or any difference in the 640 logical bytes before requesting
+   power. The first confirmed supply feedback starts the quiet interval.
+   The controller must still check `powered` and wait for settling.
+3. The owner provides independent revision and interlock observations and
+   validates component limits in `approve`. The adapter checks the source
+   against the same reference and brackets each observation with fresh GPIO
+   checks. The controller compares actual destination reads before and after
+   lane reset. No readback is synthesized from the reference.
+4. Call `uf_trx_halt` first in the halt callback. It requests inhibition and
+   discards any active profile. The owner's bounded `discard` must work
+   after a lost acknowledgement and with the status bus unavailable.
+   `uf_trx_stop` requests cutoff even on error. Failure to confirm discard,
+   inhibition or cutoff blocks reuse. The controller separately verifies
+   shutdown twice. The adapter has no operation to release TX.
+
+[The integration tests](test_transceiver.c) exercise all 16 polarities,
+each possible single-byte position, an early transfer, lost acknowledgements,
+source and destination drift together, and a failed discard. Run them from
+the repository root with `bash scripts/test.sh`. Only the guest supplies
+the synthetic reference, window mapping and virtual GPIO chip for Linux.
+The two copies of the factory file alone cannot qualify a reference.
+
+### Offline RX telemetry correction
+
+Run [the RX comparison](rx_calibration.py) on an existing record of a
+receiver with TX inhibited. It needs no OLT session or TX readings.
+
+```sh
+python3 -B openwrt/gpon/rx_calibration.py openwrt/gpon/exemplo-ajuste-rx.json
+```
+
+The [example](exemplo-ajuste-rx.json) is fictional. Use local labels,
+an instrument certificate valid on the observation date, and decimal strings
+in dBm or dB. Times are nanoseconds on one aligned monotonic clock.
+`incerteza_ns` bounds each timestamp including clock alignment.
+`incerteza_db` must cover the uncertainty of the comparison at the same
+reference point. Use the instrument's RX range, uncertainty floor and
+minimum guaranteed window. Each window must contain the ONU reading even
+at the stated timing uncertainty. Missing observations stop the calculation.
+
+Supply 4 to 64 pairs, with at least two distinguishable levels in each
+phase. The `ajuste` phase fits one additive correction. For every pair,
+subtract the ONU reading from the reference and expand the difference
+by its uncertainty. The midpoint of the two outermost endpoints minimizes
+the largest possible absolute error. The later `validacao` samples never
+enter the fit and must stay inside its observed range. Both phases must
+meet the declared tolerance without increasing their maximum errors.
+Exit 0 reports the offset for these records only, 1 withholds it on a
+failed comparison, and 2 rejects invalid input. The tool never changes
+APC, writes to the device or certifies a physical calibration.
+
 ### Why a zero TX reading is inconclusive
 
 The [optical module checker](check_europa.py) links the stock `_rtl8290_is_tx_disabled` helper to the same 276-byte function body in both 4.11.1 modules. It verifies the paired MIPS relocations, helper call and branches in the RTL8290 power getter. One branch stores zero in both output slots and returns success after a software disable decision. Another path calls a register setter. The DDMI transmit-power routine also calls a setter. Running these routines as passive measurements could change the hardware.

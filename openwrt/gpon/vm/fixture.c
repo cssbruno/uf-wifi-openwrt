@@ -1615,7 +1615,7 @@ static int eu_inhibited(void *ctx)
 		return -EPERM;
 	if (ctl->io.running && line.commit_fault == 12 && line.sn_words == 3)
 		return -EPERM;
-	return uf_gpio_inhibited(&guest_gpio_supply) ? -EBUSY : 0;
+	return uf_cal_inhibited(ctx) ? -EBUSY : 0;
 }
 
 /* Exercise the kernel SMBus client path on a virtual adapter. No hardware
@@ -1773,7 +1773,7 @@ static void halt_line(struct uf_controller *c)
 {
 	int rc;
 
-	uf_gpio_assert_inhibit(&guest_gpio_supply);
+	uf_trx_halt(&guest_trx);
 	if (guest_signal.next == SIG_HELD)
 		guest_signal_step(SIG_HELD, line.held);
 	rc = uf_rx2_halt(&guest_rx2, c);
@@ -1788,10 +1788,6 @@ static void halt_line(struct uf_controller *c)
 	/* The controller has already stopped shared IRQ dispatch. */
 	rx_hw.status &= ~GUEST_MGMT;
 	hw.managing = false;
-	eu.ready = false;
-	memzero_explicit(eu.bank, sizeof(eu.bank));
-	cal_lab.in_use = false;
-	uf_cal_retire(&guest_cal);
 	line.stops++;
 }
 

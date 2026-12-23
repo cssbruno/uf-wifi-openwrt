@@ -6,6 +6,8 @@ The only target is the Ubiquiti UF-WIFI rev. 1.0 with an RTL9607C rev. A and 256
 
 Use an unprivileged account and a checkout path without spaces. Install Bash, Python 3.10 or later, GCC, GNU make, binutils, patch, tar, xz, zstd, bison, flex, bc, curl and the OpenSSL, ELF and zlib development headers. Install `hexdump` and `lrzsz` for the radio and YMODEM tests.
 
+Kconfig records the host Rust and LLVM versions in the embedded configuration even for this C driver. The reference uses `rustc 1.100.0` with LLVM 22.1.8. A patch update to 1.100.1 changes `CONFIG_RUSTC_VERSION`. To use a separate matching compiler, set `MAKEFLAGS="RUSTC=/absolute/path/to/rustc"` for the build and include its library directory in `LD_LIBRARY_PATH` if needed. The `--recheck` comparison still requires an exact match.
+
 The build checks the [source archive hashes](sources.sha256) before extraction. It also checks the [radio file hashes](wifi/radio.sha256). If `regulatory.db` and `regulatory.db.p7s` are missing from `work/uf-wifi-build/radio/`, the script copies them from `/lib/firmware/`. If the hashes differ, obtain the matching signed pair before continuing. Keep the checks enabled.
 
 ## 2. Build and verify on the host

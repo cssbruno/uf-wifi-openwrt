@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 import optical_series as optical
+import rx_calibration as rx
 import signal_history
 
 HERE = Path(__file__).resolve().parent
@@ -379,6 +380,88 @@ class OpticalSeries(unittest.TestCase):
             run(b'{"privado":0,"privado":1}', 2)
             run(b'{"privado":0,' + ONU.read_bytes()[1:], 2)
             run(b'x' * 65537, 2)
+
+
+class ReceiveCalibration(unittest.TestCase):
+    def setUp(self):
+        self.data = json.loads((HERE/'exemplo-ajuste-rx.json').read_bytes())
+        self.rows = self.data['leituras']
+
+    def test_calibration_and_holdout(self):
+        result = rx.check(self.data, CRC)
+        self.assertFalse(result['aplicado'] or result['ensaio_fisico'] or result['pendencias'])
+        self.assertEqual(result['somar_rx_db'], '0.5')
+        self.assertEqual(result['faixa_bruta_dbm'], ['-24.4', '-14.6'])
+        self.assertEqual(result['validacao'], dict(pontos=2, erro_bruto_db='0.6', erro_corrigido_db='0.2'))
+        self.rows[-1]['onu_dbm'] = '-16.35'
+        self.assertEqual(rx.check(self.data, CRC)['somar_rx_db'], '0.5')
+        self.rows[-1]['onu_dbm'] = '-16.349'
+        result = rx.check(self.data, CRC)
+        self.assertNotIn('somar_rx_db', result)
+        self.assertEqual(result['validacao']['erro_corrigido_db'], '0.251')
+        self.assertTrue(result['pendencias'])
+
+    def test_asymmetric_errors_and_negative_offset(self):
+        self.rows[0]['incerteza_db'] = '0.101'
+        report = rx.check(self.data, CRC)
+        self.assertEqual(report['somar_rx_db'], '0.4995')
+        self.assertEqual(report['ajuste']['erro_corrigido_db'], '0.2005')
+        for row in self.rows:
+            row['onu_dbm'], row['referencia_dbm'] = row['referencia_dbm'], row['onu_dbm']
+        self.assertEqual(rx.check(self.data, CRC)['somar_rx_db'], '-0.4995')
+
+    def test_reject_worse_validation_even_inside_tolerance(self):
+        self.data['tolerancia_db'] = '0.7'
+        for row in self.rows[-2:]:
+            row['onu_dbm'] = row['referencia_dbm']
+        report = rx.check(self.data, CRC)
+        self.assertNotIn('somar_rx_db', report)
+        self.assertIn('aumentou', ' '.join(report['pendencias']))
+
+    def test_missing_observations(self):
+        for section in (self.data, self.data['rx'], *self.rows):
+            for key, original in section.items():
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    section[key] = None
+                    rx.check(self.data, CRC)
+                section[key] = original
+
+    def test_reject_unqualified_samples(self):
+        for obj, key, bad in (
+                (self.data, 'origem', 'outra'), (self.data, 'isolada', False),
+                (self.data, 'data_medicao', '2001-01-01'), (self.data, 'crc32', '00000000'),
+                (self.rows[0], 'alimentado', False), (self.rows[0], 'tx_inibido', 1),
+                (self.rows[0], 'tx_inibido', False), (self.rows[0], 'los', True),
+                (self.rows[0], 'incerteza_db', '0.099'), (self.rows[1], 'ns', 21019),
+                (self.rows[1], 'inicio_ns', 11020), (self.rows[0], 'fim_ns', 10519),
+                (self.rows[1], 'referencia_dbm', '-25.0'), (self.rows[-1], 'onu_dbm', '-14.599'),
+                (self.rows[-1], 'fase', 'ajuste'), (self.rows[-1], 'onu_dbm', '-22.5'),
+                (self.rows[0], 'referencia_dbm', '-27.0'), (self.rows[0], 'onu_dbm', '-28.1'),
+                (self.rows[0], 'onu_dbm', '-8.0'), (self.rows[1], 'onu_dbm', 0)):
+            with self.subTest(key=key, bad=bad), self.assertRaises(ValueError):
+                original, obj[key] = obj[key], bad
+                rx.check(self.data, CRC)
+            obj[key] = original
+        self.data['rx']['max_dbm'] = '0'
+        self.rows[2]['referencia_dbm'] = '-8.1'
+        with self.assertRaises(ValueError):
+            rx.check(self.data, CRC)
+
+    def test_cli(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/'observacoes.json'
+            self.data['placa'] = 'privado'
+            for status in (0, 1, 2):
+                if status == 1:
+                    self.data['tolerancia_db'] = '0.19'
+                raw = json.dumps(self.data)
+                if status == 2:
+                    raw = '{"placa":"privado",' + raw[1:]
+                path.write_text(raw)
+                run = subprocess.run([sys.executable, '-B', rx.__file__, path], capture_output=True)
+                self.assertEqual(run.returncode, status, run.stderr)
+                self.assertNotIn(b'privado', run.stdout + run.stderr)
+                self.assertEqual(b'somar_rx_db' in run.stdout, status == 0)
 
 
 if __name__ == '__main__':

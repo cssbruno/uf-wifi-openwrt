@@ -1,0 +1,85 @@
+{
+  "formato": "ajuste-rx-v1",
+  "origem": "simulacao",
+  "crc32": "21d1b9a1",
+  "placa": "virtual",
+  "transceptor": "simulado",
+  "calibracao": "exemplo",
+  "instrumento": "simulador",
+  "certificado": "ficticio",
+  "ponto": "rx-virtual",
+  "inicio_validade": "2000-01-01",
+  "data_medicao": "2000-06-01",
+  "fim_validade": "2000-12-31",
+  "isolada": true,
+  "rx": {
+    "min_dbm": "-27.0",
+    "max_dbm": "-10.0",
+    "incerteza_min_db": "0.1",
+    "janela_min_ns": 9500
+  },
+  "incerteza_ns": 10,
+  "tolerancia_db": "0.25",
+  "leituras": [
+    {
+      "fase": "ajuste",
+      "inicio_ns": 1000,
+      "ns": 6000,
+      "fim_ns": 11000,
+      "alimentado": true,
+      "tx_inibido": true,
+      "los": false,
+      "onu_dbm": "-24.4",
+      "referencia_dbm": "-24.0",
+      "incerteza_db": "0.1"
+    },
+    {
+      "fase": "ajuste",
+      "inicio_ns": 21000,
+      "ns": 26000,
+      "fim_ns": 31000,
+      "alimentado": true,
+      "tx_inibido": true,
+      "los": false,
+      "onu_dbm": "-19.5",
+      "referencia_dbm": "-19.0",
+      "incerteza_db": "0.1"
+    },
+    {
+      "fase": "ajuste",
+      "inicio_ns": 41000,
+      "ns": 46000,
+      "fim_ns": 51000,
+      "alimentado": true,
+      "tx_inibido": true,
+      "los": false,
+      "onu_dbm": "-14.6",
+      "referencia_dbm": "-14.0",
+      "incerteza_db": "0.1"
+    },
+    {
+      "fase": "validacao",
+      "inicio_ns": 61000,
+      "ns": 66000,
+      "fim_ns": 71000,
+      "alimentado": true,
+      "tx_inibido": true,
+      "los": false,
+      "onu_dbm": "-22.5",
+      "referencia_dbm": "-22.0",
+      "incerteza_db": "0.1"
+    },
+    {
+      "fase": "validacao",
+      "inicio_ns": 81000,
+      "ns": 86000,
+      "fim_ns": 91000,
+      "alimentado": true,
+      "tx_inibido": true,
+      "los": false,
+      "onu_dbm": "-16.4",
+      "referencia_dbm": "-16.0",
+      "incerteza_db": "0.1"
+    }
+  ]
+}

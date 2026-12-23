@@ -328,6 +328,7 @@ class TestImage(unittest.TestCase):
 
     def test_calibration(self):
         self.run_host_test('calibration')
+        self.run_host_test('transceiver')
 
     def test_lane_guard(self):
         self.run_host_test('lane')
@@ -338,7 +339,7 @@ class TestImage(unittest.TestCase):
     def run_host_test(self, name):
         with tempfile.TemporaryDirectory() as tmp:
             binary = Path(tmp)/name
-            if name == 'calibration':
+            if name in ('calibration', 'transceiver'):
                 from test_shared import calibration_types
                 calibration_types(Path(tmp))
             if name == 'rx_irq':

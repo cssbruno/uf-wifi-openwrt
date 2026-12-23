@@ -564,7 +564,8 @@ def run_guest(lab, *, gmac=None, scheduler=None, endpoints=None, omci=None, desc
                    'rtl9607c_receiver.c', 'rtl9607c_receiver.h',
                    'vm/fixture.c', 'vm/tables.h', 'vm/guest_dma.h', 'vm/guest_lane.h', 'vm/guest_data_feedback.h',
                    'vm/guest_mib.h', 'vm/guest_mib_values.h', 'vm/guest_descriptors.h',
-                   'rtl8290_calibration.h', 'vm/calibration_map.h', 'vm/guest_calibration.h', 'vm/guest_signal.h',
+                   'rtl8290_calibration.h', 'rtl8290_transceiver.h', 'vm/calibration_map.h',
+                   'vm/guest_calibration.h', 'vm/guest_signal.h',
                    'vm/guest_rx_irq.h', 'rtl9607c_rx_irq.h', 'rtl9607c_gmac_irq.h', 'rtl9607c_gmac_rx.h',
                    'vm/guest_rx_ring.h', 'rtl9607c_rx_ring.h',
                    'vm/guest_rx_gate.h', 'rtl9607c_rx_gate.h', 'rtl9607c_rx2.h', 'rtl9607c_rx2.c',
@@ -679,6 +680,8 @@ def run_guest(lab, *, gmac=None, scheduler=None, endpoints=None, omci=None, desc
         check_ingress(output)
         check_rx_failover(output)
         check_status_bus(output)
+        check_calibration(output)
+        check_supply_gpio(output)
         return
     check_data_feedback(output, CAPTURE_FORMAT)
     check_irq_stop(output, CAPTURE_FORMAT)

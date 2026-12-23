@@ -18,6 +18,9 @@ static struct {
 } lane;
 
 #include "guest_gpio.h"
+#include "rtl8290_transceiver.h"
+
+static struct uf_trx guest_trx;
 
 /* Guest-only boot clock allowances, unrelated to physical timing. */
 static const u64 guest_phase_end[] = { 4000, 8000, 15000, 22000, 40000 };
@@ -28,7 +31,8 @@ static int guest_power(struct uf_controller *c, bool on)
 
 	if (c != ctl || (on && !line.held) || ctl->io.running)
 		return -EPERM;
-	err = uf_gpio_power(&guest_gpio_supply, on, ctl->io.start_deadline_ns);
+	err = on ? uf_trx_start(&guest_trx, c->factory, c->io.start_deadline_ns) :
+		   uf_trx_stop(&guest_trx);
 	if (err)
 		return err;
 	if (on) {

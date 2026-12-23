@@ -79,6 +79,22 @@ O [adaptador opcional](openwrt/gpon/rtl8290_calibration.h) serve para áreas vol
 
 O teste cobre os 640 bytes do perfil e a transição entre páginas. Durante a última partida simulada, o resumo `calmap=v1` deve mostrar 52 escritas, 312 leituras e 730 verificações. As leituras incluem a conferência inicial e duas novas conferências, antes e depois do preparo da via. O resumo fica no console da máquina virtual e não inclui valores de calibração. A retirada do perfil deve limpar as cópias temporárias. A revisão da placa, a origem dos limites e a potência medida continuam pendentes.
 
+O [controle integrado](openwrt/gpon/rtl8290_transceiver.h) vincula a alimentação a uma única transação de calibração por partida. Antes de pedir energia, compara os quatro blocos com uma referência independente aprovada para a unidade e a revisão. Duas cópias iguais do arquivo de fábrica comprovam apenas a integridade. O [teste](openwrt/gpon/test_transceiver.c) troca um byte por vez, simula uma mudança simultânea na origem e no destino e perde a confirmação do descarte. Nessa última situação o controle ainda pede o corte da alimentação e bloqueia nova partida. A imagem passiva fica sem esse módulo.
+
+### GPON-12 · Conferir o desvio de RX com TX inibido
+
+O [cálculo local](openwrt/gpon/rx_calibration.py) trabalha com pares de leituras já registrados. Pode ser usado sem OLT ou dados de transmissão. O [exemplo fictício](openwrt/gpon/exemplo-ajuste-rx.json) demonstra o formato.
+
+```sh
+python3 -B openwrt/gpon/rx_calibration.py openwrt/gpon/exemplo-ajuste-rx.json
+```
+
+Informe o ponto de comparação, a validade do certificado, os limites do medidor e a tolerância documentada. Use textos decimais em dBm para potência e em dB para incerteza e tolerância. Os tempos em nanossegundos devem estar alinhados ao mesmo relógio monotônico. Inclua a incerteza desse alinhamento em `incerteza_ns` e a da comparação em `incerteza_db`. Cada janela deve conter a leitura da ONU mesmo com a incerteza. A alimentação, a inibição de TX e a presença de sinal precisam estar confirmadas em cada par.
+
+Use de 4 a 64 pares com pelo menos dois níveis distinguíveis em cada fase. Em `ajuste`, o programa calcula a diferença entre referência e ONU e amplia cada intervalo pela incerteza. O ponto médio dos extremos reduz ao mínimo o maior erro possível para uma correção constante. Em `validacao`, testa o mesmo valor em pontos posteriores dentro da faixa de leituras do ajuste. Se o erro máximo aumentar ou superar a tolerância em qualquer fase, o programa omite a correção.
+
+No exemplo, o erro máximo de validação cai de 0,6 para 0,2 dB. O resultado vale apenas para a série simulada. O cálculo não altera o perfil, o APC nem a potência de transmissão. Ainda faltam medições da unidade e o ensaio de rajadas.
+
 ## GPON-13 a 15 · Reset e interrupções
 
 O [modelo do reset](openwrt/gpon/reset_flow.h) exige identificação, isolamento, bloqueio de TX e referência antes das transições. O responsável pela via deve especificar, na mesma base de tempo monotônica, os cinco limites absolutos para modo, sincronismo, comando de reset, liberação e conclusão. O prazo global também limita cada fase. Uma espera repetida não prorroga o prazo. O número máximo de consultas não serve como prazo em segundos. A cada fase, manter uma referência da LAN com enlace, erros, descartes e contadores de ida e volta. Uma alteração da LAN invalida a hipótese de isolamento.

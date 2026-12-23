@@ -115,8 +115,9 @@ def prepare(folder):
     header = (HERE/'rtl9607c_controller.h').read_text()
     dsa = target.parents[2]/'net/dsa/rtl960x'
     if any((HERE/name).read_bytes() != (dsa/name).read_bytes()
-           for name in ('rtl8290_status.c', 'rtl8290_status.h', 'rtl8290_calibration.h', 'test_calibration.c')):
-        raise ValueError('Rebuild the status client before testing I2C timing')
+           for name in ('rtl8290_status.c', 'rtl8290_status.h', 'rtl8290_calibration.h', 'test_calibration.c',
+                        'rtl8290_transceiver.h', 'test_transceiver.c', 'rtl9607c_supply_gpio.h')):
+        raise ValueError('Rebuild the optical adapters before testing the shared code')
     calibration_types(folder)
     status = (dsa/'rtl8290_status.c').read_text()
     (folder/'status_route.h').write_text(
@@ -280,7 +281,8 @@ def main():
             binary = folder/'check'
             for source in ('test_shared.c', 'test_core.c', 'test_release.c', 'test_profile.c',
                            'test_optical_route.c', 'test_status_route.c', 'test_supply.c', 'test_supply_gpio.c',
-                           'test_calibration.c', 'test_lane.c', 'test_receiver.c', 'test_route.c', 'test_tcp_stats.c',
+                           'test_calibration.c', 'test_transceiver.c', 'test_lane.c', 'test_receiver.c',
+                           'test_route.c', 'test_tcp_stats.c',
                            'test_rx_irq.c', 'test_gmac_owner.c', 'test_rx_ring.c', 'test_qmap.c', 'test_gem.c',
                            'test_queue_profile.c', 'test_management.c',
                            'test_omcc_ring.c', 'test_omcc_tx.c', 'test_omcc_gate.c'):

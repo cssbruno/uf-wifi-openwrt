@@ -77,6 +77,21 @@ def blank_instrument():
                 rx=dict.fromkeys(MODE), tx=dict.fromkeys(MODE))
 
 
+def valid_dates(spec):
+    dates = []
+    for key in DATES:
+        day = spec[key]
+        if day is not None:
+            try:
+                parsed = date.fromisoformat(day)
+            except (ValueError, TypeError):
+                raise ValueError('Instrumento · data inválida') from None
+            if parsed.isoformat() != day:
+                raise ValueError('Instrumento · use datas no formato AAAA-MM-DD')
+            dates.append(parsed)
+    return dates == sorted(dates)
+
+
 def instrument_limits(spec, crc):
     """Review the proposed instrument even before any samples are available."""
     fields(spec, blank_instrument())
@@ -95,18 +110,7 @@ def instrument_limits(spec, crc):
             issues.append('Instrumento · sem confirmação de ' + key)
     attenuation = quantity(spec['atenuacao_db'], nonnegative=True)
 
-    dates = []
-    for key in DATES:
-        day = spec[key]
-        if day is not None:
-            try:
-                parsed = date.fromisoformat(day)
-            except (ValueError, TypeError):
-                raise ValueError('Instrumento · data inválida') from None
-            if parsed.isoformat() != day:
-                raise ValueError('Instrumento · use datas no formato AAAA-MM-DD')
-            dates.append(parsed)
-    if dates != sorted(dates):
+    if not valid_dates(spec):
         issues.append('Instrumento · datas incompatíveis com a validade da calibração')
     minimum = number(spec['incerteza_min_ns'], optional=True)
     modes = {}

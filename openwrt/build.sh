@@ -127,7 +127,7 @@ cp "$here"/gpon/rtl9607c_{service,dma}.h "$dsa/"
 cp "$here"/gpon/rtl9607c_mib.h "$dsa/"
 cp "$here"/gpon/{onu_storage,rtl8290_profile}.h "$dsa/"
 cp "$here"/gpon/rtl8290_status.{c,h} "$dsa/"
-cp "$here"/gpon/{rtl8290_calibration.h,test_calibration.c} "$dsa/"
+cp "$here"/gpon/{rtl8290_calibration.h,test_calibration.c,rtl8290_transceiver.h,test_transceiver.c} "$dsa/"
 cp "$here"/gpon/rtl9607c_lane.{c,h} "$dsa/"
 cp "$here"/gpon/rtl9607c_receiver.{c,h} "$dsa/"
 # Pin the assumptions used by the optional I2C0 route check to the
@@ -184,7 +184,7 @@ fi
 make -j"${JOBS:-6}" "$dsa/reset_writer.o" "$dsa/test_supply_gpio.o" "${gmac%/*}/test_rx_irq.o" \
     "${owner_driver%.c}.o" "$dsa/test_rx_ring.o" "$dsa/rtl9607c_rx2.o" "$dsa/test_qmap.o" "$dsa/rtl8290_status.o" \
     "$dsa/rtl9607c_lane.o" "$dsa/rtl9607c_receiver.o" "$dsa/test_gem.o" "$dsa/test_calibration.o" \
-    "$dsa/test_onu_management.o"
+    "$dsa/test_onu_management.o" "$dsa/test_transceiver.o"
 # Only the optional, owner-supplied volatile callbacks may move calibration data.
 "${CROSS_COMPILE}nm" -u "$dsa/test_calibration.o" > "$ROOT/calibration-imports.txt"
 if grep -Eq 'i2c_|gpiod_|regmap_|ioremap|writel|mtd_|spi_' "$ROOT/calibration-imports.txt" ||
@@ -302,9 +302,16 @@ if grep -Eq ' (keep_)?uf_rx_source_' System.map; then
 fi
 # Compile the optional board backend against the actual MIPS gpiolib.
 # Do not bind any lines or include the object in this monitor kernel.
+"${CROSS_COMPILE}nm" -u "$dsa/test_transceiver.o" > "$ROOT/transceiver-imports.txt"
+if grep -Eq 'i2c_|regmap_|ioremap|writel|mtd_|spi_' "$ROOT/transceiver-imports.txt" ||
+   grep -Eq ' (keep_)?uf_trx_' System.map; then
+    echo 'Unexpected transceiver imports or linkage' >&2
+    exit 1
+fi
 "${CROSS_COMPILE}nm" -u "$dsa/test_supply_gpio.o" > "$ROOT/supply-gpio-imports.txt"
 for entry in gpiod_get_value gpiod_set_value gpiod_get_direction gpiod_cansleep gpiod_is_active_low; do
     grep -w "$entry" "$ROOT/supply-gpio-imports.txt"
+    grep -w "$entry" "$ROOT/transceiver-imports.txt"
 done
 if grep -Eq ' (keep_)?uf_gpio_(bind|power|powered|inhibited|assert_inhibit|calibration_check)($|\.)' System.map; then
     echo 'Unexpected optical GPIO backend linked into the monitor' >&2

@@ -16,6 +16,7 @@ UF-OLT*/
 !openwrt/gpon/exemplo-perfil-omci.json
 !openwrt/gpon/exemplo-sequencia-omci.json
 !openwrt/gpon/exemplo-medicoes.json
+!openwrt/gpon/exemplo-ajuste-rx.json
 !openwrt/gpon/exemplo-protecao.json
 !openwrt/gpon/exemplo-amostras.json
 !openwrt/gpon/exemplo-retorno.json

@@ -29,6 +29,7 @@ struct uf_supply_config {
 
 struct uf_supply_gpio {
 	struct uf_supply_config wiring;
+	const struct uf_trx *owner; /* Optional, exclusive for the binding lifetime. */
 	u64 confirmed_ns, startup_end_ns;
 	int inhibit_error;
 	bool bound;

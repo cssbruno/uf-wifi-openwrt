@@ -1,9 +1,11 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /* Independent volatile destination in the isolated guest. No bus commands. */
-#include "rtl8290_calibration.h"
 #include "calibration_map.h"
 
-static struct uf_calibration guest_cal;
+/* Independently specified oracle for the synthetic JFFS2 fixture. */
+static const struct uf_europa guest_reference = {
+	.a0 = { 7 }, .a2 = { 8 }, .a4 = { 9 }, .p0 = 'x', .p1 = 'y', .pavg = 'z',
+};
 static struct {
 	unsigned int fault, rejected, revision;
 	unsigned int writes, reads, sent, received, senses;
@@ -14,14 +16,12 @@ static int cal_sense(void *ctx, struct uf_cal_sample *sample)
 {
 	unsigned int n;
 	u64 end = ctl->io.start_deadline_ns;
-	int err;
 
 	ASSERT_RTNL();
 	if (ctx != &eu || !end || ctl->io.running || line.gate || ctl->io.routed)
 		return -ENODEV;
-	err = uf_gpio_calibration_check(&guest_gpio_supply, end);
-	if (err)
-		return err;
+	if (end != guest_trx.deadline)
+		return -ESTALE;
 	if (!cal_lab.in_use) {
 		cal_lab.in_use = true;
 		eu.ready = false;
@@ -73,7 +73,7 @@ static int cal_write(void *ctx, unsigned int window, unsigned int offset,
 {
 	if (cal_window(ctx, window, offset, len) || cal_lab.reads)
 		return -EPROTO;
-	eu.writes = guest_cal.written + 1;
+	eu.writes = guest_trx.cal.written + 1;
 	cal_lab.writes++;
 	if (eu.miscount == eu.writes || (cal_lab.fault == 11 && cal_lab.writes == 52))
 		len--;
@@ -89,7 +89,7 @@ static int cal_read(void *ctx, unsigned int window, unsigned int offset,
 {
 	if (cal_window(ctx, window, offset, len) || cal_lab.writes != 52 || cal_lab.sent != 640)
 		return -EPROTO;
-	if (eu.reads % (2 * UF_EU_PARTS) == guest_cal.scan)
+	if (eu.reads % (2 * UF_EU_PARTS) == guest_trx.cal.scan)
 		eu.reads++;
 	if (eu.reads > 6 * UF_EU_PARTS)
 		return -EPROTO;
@@ -109,24 +109,30 @@ static int cal_read(void *ctx, unsigned int window, unsigned int offset,
 	return len;
 }
 
-static void cal_discard(void *ctx)
+static int cal_discard(void *ctx)
 {
 	memzero_explicit(eu.bank, sizeof(eu.bank));
 	cal_lab.in_use = false;
 	eu.ready = false;
-	eu.aborts++;
+	if (!guest_trx.halted)
+		eu.aborts++;
+	return 0;
 }
 
 static int guest_cal_init(void)
 {
-	const struct uf_cal_ops ops = {
+	const struct uf_trx_config cfg = {
+		.reference = &guest_reference, .revision = 73, .settle_us = 10,
 		.ctx = &eu, .approve = cal_approve, .sense = cal_sense,
-		.write = cal_write, .read = cal_read,
-		.inhibited = eu_inhibited, .discard = cal_discard,
+		.write = cal_write, .read = cal_read, .discard = cal_discard,
 	};
+	int err;
 
 	cal_lab.revision = 73;
-	return uf_cal_bind(&guest_cal, &guest_target, &lab_cal_map, &ops);
+	err = uf_trx_bind(&guest_trx, &guest_target, &guest_gpio_supply, &lab_cal_map, &cfg);
+	if (!err)
+		guest_target.inhibited = eu_inhibited; /* Add fault injection to the real guard. */
+	return err;
 }
 
 /* Compare the destination directly, without decoding through the map. */
@@ -140,13 +146,18 @@ static bool guest_cal_banks(void)
 		!memcmp(eu.bank[1] + 228, guest_profile.a2 + 228, 28) &&
 		!memcmp(eu.bank[2], guest_profile.a4, 125) && !memcmp(eu.bank[3], "xyz", 3) &&
 		!memchr_inv(eu.bank[2] + 125, 0, 131) && !memchr_inv(eu.bank[3] + 3, 0, 253) &&
-		!memchr_inv(guest_cal.expected, 0, sizeof(guest_cal.expected));
+		guest_trx.pending && guest_trx.source == &guest_profile &&
+		!memchr_inv(guest_trx.cal.expected, 0, sizeof(guest_trx.cal.expected));
 }
 
 static bool guest_cal_clean(void)
 {
-	return !cal_lab.in_use && !guest_cal.active && !guest_cal.failed && !guest_cal.written && !guest_cal.scan &&
-		!memchr_inv(guest_cal.expected, 0, sizeof(guest_cal.expected)) &&
+	const struct uf_calibration *cal = &guest_trx.cal;
+
+	return !cal_lab.in_use && !cal->active && !cal->failed && !cal->written && !cal->scan &&
+		!guest_trx.requested && !guest_trx.pending && !guest_trx.source &&
+		!guest_trx.deadline && !guest_trx.ready_ns && guest_trx.halted &&
+		!memchr_inv(cal->expected, 0, sizeof(cal->expected)) &&
 		!memchr_inv(eu.bank, 0, sizeof(eu.bank));
 }
 
