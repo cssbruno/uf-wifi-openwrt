@@ -145,6 +145,11 @@ cp "$here"/gpon/rtl9607c_rx2.c "$dsa/"
 cp "$here/gpon/rtl9607c_management.h" "$dsa/"
 cp "$dsa/rtl9607c_onu.c" "$dsa/test_onu_management.c"
 patch --batch --fuzz=0 "$dsa/test_onu_management.c" < "$here/gpon/onu-management.patch"
+if [[ ${1:-} == --candidate ]]; then
+    # The IPoE candidate uses the same IPv4/ARP management isolation as
+    # the diskless guest. The reference build keeps its original object.
+    cp "$dsa/test_onu_management.c" "$dsa/rtl9607c_onu.c"
+fi
 cp "$here"/gpon/{rtl9607c_qmap.h,test_qmap.c,test_qmap_bus.h,rtl9607c_gem.h,test_gem.c,rtl9607c_data_feedback.h} "$dsa/"
 cp "$here"/gpon/rtl9607c_irq.c "$dsa/"
 # Keep the isolation lease and service VID range aligned with this DSA target.
@@ -156,6 +161,9 @@ cp "$here/kernel.config" .config
 make olddefconfig
 cmp .config "$here/kernel.config"
 nice -n 12 make -j"${JOBS:-6}" vmlinuz.bin
+if [[ ${1:-} == --candidate ]]; then
+    cp "$here/gpon/rtl9607c_onu.c" "$dsa/"
+fi
 # Type-check the writer against this kernel without adding it to Kbuild's
 # driver list. Only the RAM-backed userspace test goes into the image.
 make -j"${JOBS:-6}" "$dsa/reset_writer.o" "$dsa/test_supply_gpio.o" "${gmac%/*}/test_rx_irq.o" \
@@ -258,7 +266,13 @@ for entry in uf_management_skb rtl960x_gmac_stop uf_rx2_before_stop uf_rx2_unbin
     grep -w "$entry" "$ROOT/board-symbols.txt"
 done
 echo 'GMAC, RX2, controller, switch and optional board adapters linked separately.'
-if grep -Eq ' (keep_)?uf_(ring2_|gate_|rx2_|management_skb)| rtl9607c_gmac_(irq_owner|rx_owned)$' System.map; then
+if [[ ${1:-} == --candidate ]]; then
+    grep -Eq ' uf_management_skb($|\.)' System.map
+elif grep -Eq ' uf_management_skb($|\.)' System.map; then
+    echo 'Unexpected management filter in recorded image' >&2
+    exit 1
+fi
+if grep -Eq ' (keep_)?uf_(ring2_|gate_|rx2_)| rtl9607c_gmac_(irq_owner|rx_owned)$' System.map; then
     echo 'Unexpected GMAC ring 2 adapter linked into the monitor' >&2
     exit 1
 fi

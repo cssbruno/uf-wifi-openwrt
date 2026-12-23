@@ -18,7 +18,7 @@ def extract_tools(root, *, web=False, candidate=False):
     (root / 'modules').mkdir()
     for name, (mode, body, _) in files.items():
         path = Path(name)
-        if candidate and name in ('usr/bin/uf-ap', 'usr/bin/uf-recover'):
+        if candidate and name in ('usr/bin/uf-ap', 'usr/bin/uf-recover', 'usr/bin/uf-ipoe'):
             if not stat.S_ISREG(mode) or not mode & 0o111:
                 raise ValueError('Expected executable radio controller')
             dest = root / path.name

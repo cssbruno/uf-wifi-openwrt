@@ -40,7 +40,7 @@ A regular build regenerates the checksum file. Use `git diff HEAD -- openwrt/SHA
 
 ### RAM candidate
 
-The candidate includes a corrected IPv4 certificate generator for LuCI and the `uf-recover` command. It keeps the radio disabled at boot and GPON passive. The [recorded image](RELATORIO-21d1b9a1.md), checksums and bench kit keep their original paths. Find earlier reports in the [history index](history/README.md).
+The candidate includes [DHCP/IPoE](#dhcpv4-on-the-gpon-interface), a corrected IPv4 certificate generator for LuCI and the `uf-recover` command. It keeps the radio and WAN disabled at boot and GPON passive. The [recorded image](RELATORIO-21d1b9a1.md), checksums and bench kit keep their original paths. Find earlier reports in the [history index](history/README.md).
 
 Run the following commands from the repository root. Install bzip2 for the Mbed TLS archive. The test needs Bubblewrap, iproute2 and a static big-endian MIPS emulator. The first command downloads missing archives, including Mbed TLS 3.6.7. Use `bash openwrt/build.sh --candidate` for a cached build.
 
@@ -51,7 +51,7 @@ bash openwrt/build.sh --candidate --recheck
 UF_QEMU_MIPS="$(command -v qemu-mips-static)" bash scripts/test.sh --candidate
 ```
 
-The three outputs are `UF-WIFI-RAM.uImage`, `UF-WIFI.dtb` and `SHA256SUMS` under `work/uf-wifi-build/next/`. The [candidate checker](candidate.py) runs the kernel, device tree and root filesystem checks. It also verifies the executable modes and contents of both changes. The build checks all three files in a temporary directory before publishing them locally. With `--candidate --recheck` it compares the rebuild byte for byte and leaves both sets of outputs intact. Using `--recheck` alone still targets the files in `openwrt/`.
+The three outputs are `UF-WIFI-RAM.uImage`, `UF-WIFI.dtb` and `SHA256SUMS` under `work/uf-wifi-build/next/`. The [candidate checker](candidate.py) runs the kernel, device tree and root filesystem checks. It also verifies the three updated executables and confirms that IP forwarding is disabled. The build checks all three files in a temporary directory before publishing them locally. With `--candidate --recheck` it compares the rebuild byte for byte and leaves both sets of outputs intact. Using `--recheck` alone still targets the files in `openwrt/`.
 
 - **LuCI** uses the pinned OpenWrt source for `px5g` and the existing runtime libraries. The new generator encodes `192.168.58.1` as a four-byte IPv4 subject alternative name. The test trusts the temporary self-signed certificate only in its client, checks rejection of a different IP and retrieves the packaged start page twice over HTTPS from MIPS `uhttpd`. A browser still needs to trust the fresh certificate for each boot.
 - **Wi-Fi** recovery is manual. Run `uf-recover` without arguments inside the candidate to check an existing session created by `uf-ap`. Disabled and healthy sessions stay unchanged. A failed link gets one restart with an eight-second teardown limit and a readiness check for up to 15 seconds in AP mode or 40 seconds in WDS mode. A cable conflict in WDS or a failed restart triggers shutdown and removal of the managed key. The command refuses pending UCI edits and leaves an externally changed profile intact. Radio responses are simulated in this test. Client forwarding still needs physical verification.
@@ -63,6 +63,22 @@ UF_QEMU_MIPS="$(command -v qemu-mips-static)" bash scripts/test.sh --candidate -
 ```
 
 The test detaches a virtual AP from the Linux bridge while the simulated radio reports a healthy AP. It checks loss of DHCP, runs the MIPS recovery command and verifies the lease and forwarding on all 20 paths. A second attempt injects a failure after the port rejoins. The command must remove the port again and restore the disabled profile while the wired LAN keeps working.
+
+### DHCPv4 on the GPON interface
+
+The candidate's [IPoE client](gpon/uf-ipoe) terminates IPv4 on the UF-WIFI. The only supported service in this test is tagged VLAN 600. This is the repository's lab profile. Confirm the provider's VLAN and OLT provisioning separately. Keep fiber disconnected. The RAM build still lacks physical optical activation.
+
+The foreground command `uf-ipoe run 600` requires an existing O5 binding with a known encryption state, a running guard, a matching service generation and a clean, authorized `pon0.600`. On the passive image without a grant, the command refuses to start. It never sets the ONU identity or turns on the transceiver.
+
+The client runs the image's BusyBox `udhcpc`, checks the address, subnet, gateway, lease duration and DNS servers, then installs the IPv4 address, default route and temporary resolver. It refuses an existing default route or a populated resolver. The supervisor checks the grant around the WAN reading and during lease installation. Loss of the grant, a competing route, lease expiry or a stop request triggers cleanup of the owned configuration. Start a new session after a service change. The candidate disables IP forwarding and applies the [management subnet filter](gpon/onu-management.patch). It provides no NAT or internet sharing for LAN or Wi-Fi clients.
+
+After building the candidate, install `dnsmasq`, `ethtool` and `unshare` in addition to the MIPS test tools. Run as an ordinary user.
+
+```sh
+UF_QEMU_MIPS="$(command -v qemu-mips-static)" bash scripts/test.sh --candidate --ipoe
+```
+
+The [test](test_ipoe.py) starts two isolated Linux networks inside Bubblewrap. The extra administrative capability in the private user namespace allows the second network namespace. Each network starts with only loopback. A virtual Ethernet pair carries VLAN 600 between the client and a local DHCP, DNS and HTTP server. The harness supplies synthetic driver attributes and reads the actual VLAN link and address state. It checks the resulting kernel route, resolves a test name with the MIPS client and retrieves a page from a reserved test address. No packets go to a public resolver or website.
 
 ### Optional MIPS emulation
 
@@ -204,7 +220,7 @@ The [IP test](gpon/vm/ip.c) checks both sides of the IPv4 MTU boundary with frag
 
 The v5 endpoint export adds three TCP_INFO snapshots per socket, represented as two sets of deltas on each path. [TCP accounting](gpon/tcp_history.py) checks the unique bytes sent, acknowledged and received, the retransmissions and the data and control segment counts from both ends. It matches the times to the application loads and the interface totals to DMA. The CSV contains 44 rows with the generation, phase and direction. Use the [archived example](TCP-MEDICOES-21d1b9a1.csv) to check units. The guest has a 1500-byte IPv4 MTU and compares segment counts on a path without aggregation. Earlier endpoint exports remain readable with `--pontas-qemu`.
 
-The [optional driver patch](gpon/onu-management.patch) filters outer IPv4 and Ethernet/IPv4 ARP traffic to and from the dedicated 192.168.58.0/24 management network on the PON service. It assumes a disjoint service subnet. It runs in the test module and builds in the separate MIPS board object. The passive RAM image remains unchanged. The guest checks 120 synthetic frames in memory, including non-linear buffers, native frames and both inline and metadata VLAN tags. This test does not address IPv6, tunnels or physical switch isolation.
+The [optional driver patch](gpon/onu-management.patch) filters outer IPv4 and Ethernet/IPv4 ARP traffic to and from the dedicated 192.168.58.0/24 management network on the PON service. It assumes a disjoint service subnet. It runs in the test module and the IPoE candidate, and builds in the separate MIPS board object. The recorded RAM image remains unchanged. The guest checks 120 synthetic frames in memory, including non-linear buffers, native frames and both inline and metadata VLAN tags. This test does not address IPv6, tunnels or physical switch isolation.
 
 The guest runs the image's MIPS px5g and uhttpd with an ephemeral test certificate. The [client](gpon/vm/guest_https.h) connects from a separate namespace to 192.168.58.1 over the emulated copper port. It verifies the local certificate and the test name `uf-wifi-ram`, then checks the static LuCI page against the packaged bytes. It uses no CGI, login or external DNS. The pinned px5g emitted a 16-byte address for the original IPv4 SAN. IP identity verification failed and remains an open issue for that image. The v6 timings include namespace setup, UDP and the complete HTTPS check.
 

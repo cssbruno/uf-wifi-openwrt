@@ -24,7 +24,9 @@ The [current report](RELATORIO-21d1b9a1.md) covers the shared GMAC layout and th
 
 ## RAM candidate
 
-The separate [candidate build](README.md#ram-candidate) produced a 4,141,207-byte RAM image with CRC32 `84278658` in this workspace. Its rebuild matched byte for byte. The device tree matched the recorded build. Of the 460 initramfs entries, only `usr/sbin/px5g` changed and `usr/bin/uf-recover` was added. Each workspace uses its own local LuCI password hash, which can change the image checksum.
+The separate [candidate build](README.md#ram-candidate) produced a 4,144,567-byte RAM image with CRC32 `45e37efe` and 461 initramfs entries in this workspace. Its rebuild matched byte for byte. The device tree matched the recorded build. Each workspace uses its own local LuCI password hash, which can change the image checksum.
+
+The [IPoE test](README.md#dhcpv4-on-the-gpon-interface) used the packaged MIPS client with a simulated O5 service. Three sessions obtained DHCP leases on VLAN 600 and reached the isolated HTTP endpoint through a default route after DNS resolution. The client renewed a lease, withdrew configuration on a grant change, preserved a competing default route and cleaned up on termination. Five invalid service states and 13 invalid lease inputs were rejected. MIPS BusyBox `ip` reported netlink attribute length warnings under QEMU. Independent host-side checks in the test namespace verified the route, source address and cleanup. No physical OLT, optical path or public internet service was tested.
 
 The MIPS HTTPS test accepted the temporary certificate for `192.168.58.1`, rejected `192.168.58.2` and served the packaged start page twice. All 28 Wi-Fi tests passed on the host and under MIPS emulation with simulated radio responses. The physical board has yet to run this candidate.
 

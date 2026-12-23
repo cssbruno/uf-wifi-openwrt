@@ -3,8 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/../openwrt"
 unset UF_NIC UF_SERIAL PYTHONOPTIMIZE
-if (( $# > 1 )) && [[ $# != 2 || $1 != --candidate || $2 != --bridge ]]; then
-    echo 'The only supported option pair is --candidate --bridge.' >&2
+if (( $# > 1 )) && [[ $# != 2 || $1 != --candidate || ! $2 =~ ^--(bridge|ipoe)$ ]]; then
+    echo 'Use --candidate with --bridge or --ipoe.' >&2
     exit 2
 fi
 if [[ -z ${1:-} || ${1:-} == --full ]]; then
@@ -37,6 +37,12 @@ case ${1:-} in
             # Only inside the private network, for dnsmasq and the client (67/68).
             options+=(--cap-add CAP_NET_RAW)
             command='python3 -B test_bridge.py'
+        elif [[ ${2:-} == --ipoe ]]; then
+            # The isolated user needs a second network namespace for the
+            # upstream endpoint. Neither namespace has a physical interface.
+            options+=(--cap-add CAP_SYS_ADMIN --cap-add CAP_NET_RAW
+                      --symlink /tmp/resolv.conf /etc/resolv.conf)
+            command='python3 -B test_ipoe.py'
         fi
         exec bwrap --unshare-all --uid 0 --gid 0 --die-with-parent \
             --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib64 /lib64 \
@@ -60,5 +66,5 @@ case ${1:-} in
             test_guarded.TestGuarded.{test_native_pon,test_runtime_checks,test_wrong_europa_module,test_no_sampling_after_failed_guard,test_partial_status_kept_as_partial,test_failed_ethernet_keeps_optical_samples} \
             test_features.TestFeatures.{test_radio,test_incomplete_data,test_client_link,test_wrong_wpad,test_no_existing_clients_touched,test_remove_only_created_interface})
         ;;
-    *) echo 'Usage: bash scripts/test.sh [--full|--mips|--bridge|--candidate [--bridge]]' >&2; exit 2 ;;
+    *) echo 'Usage: bash scripts/test.sh [--full|--mips|--bridge|--candidate [--bridge|--ipoe]]' >&2; exit 2 ;;
 esac

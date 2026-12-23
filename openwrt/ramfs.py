@@ -79,6 +79,16 @@ if sys.argv[1:] == ['--candidate']:
         raise ValueError('Unexpected MIPS px5g build')
     files['usr/sbin/px5g'] = ('file', generator, 0o755)
     add('usr/bin/uf-recover', recovery_script(), 0o755)
+    add('usr/bin/uf-ipoe', (wifi.parent/'gpon/uf-ipoe').read_text(), 0o755)
+    # The client terminates on this ONU. Never forward management clients
+    # onto the WAN. This small initramfs has no firewall or NAT stack.
+    defaults = 'etc/sysctl.d/10-default.conf'
+    policy = files[defaults][1].decode()
+    for key in ('net.ipv4.ip_forward', 'net.ipv6.conf.default.forwarding', 'net.ipv6.conf.all.forwarding'):
+        if policy.splitlines().count(key+'=1') != 1:
+            raise ValueError('Unexpected upstream forwarding defaults')
+        policy = policy.replace(key+'=1', key+'=0')
+    add(defaults, policy)
 elif sys.argv[1:]:
     raise ValueError('Unknown RAM profile')
 files['usr/bin/phy-status'] = ('file', (root/'phy-status').read_bytes(), 0o755)

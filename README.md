@@ -14,6 +14,7 @@ This experimental port targets the **UFiber WiFi rev. 1.0 with a Realtek RTL9607
 | --- | --- |
 | Test without a board | [Host tests](#try-it-without-a-board) and [MIPS emulation](openwrt/README.md#optional-mips-emulation) |
 | Try the IPv4 certificate fix and Wi-Fi recovery | [Separate RAM candidate](openwrt/README.md#ram-candidate) |
+| Test DHCP/IPoE on the GPON WAN | [Isolated client and provider test](openwrt/README.md#dhcpv4-on-the-gpon-interface) |
 | Check the recorded RAM build `21d1b9a1` | [Validation report](openwrt/RELATORIO-21d1b9a1.md) and [attempt matrix](openwrt/MATRIZ-21d1b9a1.csv) |
 | Look up an older image by CRC32 | [Build history](openwrt/history/README.md) |
 | Check what ran on the device | [Hardware observations](openwrt/BENCH.md#hardware-observations) and [bench preparation](PREPARO.md) |
@@ -28,7 +29,9 @@ Connect a single computer directly to the LAN using DHCP. Open [LuCI](https://19
 | --- | --- |
 | Installed `9c457380` | Bank 0 on the bench unit. See [hardware observations](openwrt/BENCH.md#hardware-observations). |
 | Recorded RAM build `21d1b9a1` | [Reproducible local build](openwrt/BENCH.md#current-build) with [virtual GPON tests](openwrt/RELATORIO-21d1b9a1.md). |
-| RAM candidate `84278658` | [LuCI IPv4 and Wi-Fi recovery](openwrt/BENCH.md#ram-candidate). Tested locally under MIPS emulation. |
+| RAM candidate `45e37efe` | [IPoE, LuCI IPv4 and Wi-Fi recovery](openwrt/BENCH.md#ram-candidate). Tested locally under MIPS emulation. |
+
+The candidate has an opt-in DHCPv4 client for the UF-WIFI itself. The lab supplies a simulated O5 grant on VLAN 600 and a private upstream network. Real service still requires the board's transceiver wiring and calibration, a working hardware controller and DMA path, OLT registration and confirmation of the provider's service VLAN. LAN and Wi-Fi clients have no internet forwarding in this build.
 
 ### Hardware results
 
@@ -147,6 +150,7 @@ The build produces `openwrt/UF-WIFI-RAM.uImage` and its device tree. The reposit
 | [uf-id](openwrt/uf-id) | Edit inventory fields and local network settings for one boot |
 | [uf-ap](openwrt/wifi/uf-ap) | Radio checks, access point and WDS controls |
 | [recover.sh](openwrt/wifi/recover.sh) | Recover an existing AP or WDS session in the candidate image |
+| [uf-ipoe](openwrt/gpon/uf-ipoe) | Supervise a DHCPv4 lease, default route and DNS on an authorized GPON service |
 | [rtl9607c_gpon.c](openwrt/gpon/rtl9607c_gpon.c) | Add read-only GPON and switch diagnostics to the Linux DSA driver |
 | [rtl9607c_controller.c](openwrt/gpon/rtl9607c_controller.c) | Bind the switch register map, consume downstream messages, queue O5 replies and track provisioning changes |
 | [rtl9607c_onu.c](openwrt/gpon/rtl9607c_onu.c) | Manage the GPON serial and Linux `pon0` MAC and handle Ethernet RX/TX for a provisioned service |

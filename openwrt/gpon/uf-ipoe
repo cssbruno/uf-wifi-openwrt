@@ -1,0 +1,215 @@
+#!/bin/sh
+# Foreground DHCPv4 on the boot-owned PON VLAN. Never brings up the
+# optical controller, opens the parent or bridges the management LAN.
+set -efu
+umask 077
+export LC_ALL=C
+dev=pon0.600
+net=/sys/class/net
+pon=$net/pon0
+lock=/tmp/uf-ipoe
+resolver=/tmp/resolv.conf
+original=/tmp/resolv.conf.d/resolv.conf.auto
+
+fail() {
+    echo "uf-ipoe: $1" >&2
+    exit 1
+}
+
+# BusyBox runs this script synchronously for each event. Pass data to the
+# owner, never executable shell text. The callback cannot change networking.
+offer() {
+    awk '
+    function number(s) { return s ~ /^(0|[1-9][0-9]*)$/ }
+    function addr(s, mask,   a,i,v) {
+        if (split(s,a,"[.]") != 4) exit 1
+        for (i=1; i<=4; i++) {
+            if (!number(a[i]) || a[i]>255) exit 1
+            v = v*256 + a[i]
+        }
+        if (!mask && (!a[1] || a[1]==127 || a[1]>=224 ||
+            (a[1]==169 && a[2]==254) || (a[1]==192 && a[2]==168 && a[3]==58))) exit 1
+        return v
+    }
+    BEGIN {
+        ip=ENVIRON["ip"]; host=addr(ip,0); mask=addr(ENVIRON["subnet"],1)
+        ttl=ENVIRON["lease"]
+        if (!number(ttl) || ttl<1 || ttl>4294967295) exit 1
+        size=4294967296-mask
+        for (p=30; p>=1 && 2^(32-p)<size; p--) {}
+        if (p<1 || 2^(32-p)!=size) exit 1
+        base=int(host/size)*size; last=base+size-1
+        mgmt=addr("192.168.58.1",1)
+        if ((base<=mgmt && mgmt<=last) || host<=base || host>=last) exit 1
+        if (!split(ENVIRON["router"],r," ")) exit 1
+        gw=addr(r[1],0)
+        if (gw<=base || gw>=last || gw==host) exit 1
+        n=split(ENVIRON["dns"],d," ")
+        if (!n) exit 1
+        for (i=1; i<=n; i++) {
+            server=addr(d[i],0)
+            if (server==host || server==base || server==last) exit 1
+        }
+        if ((getline < "/proc/uptime") != 1) exit 1
+        printf "%.0f %s/%d %s %s %s\n", int($1)+ttl, ip, p, r[1], d[1], d[2]
+    }'
+}
+
+case "$#:$*" in
+    '2:run 600') ;;
+    1:bound|1:renew|1:deconfig|1:nak|1:leasefail)
+        [ "$interface" = "$dev" ] && [ -d "$UF_IPOE_RUN" ] || exit 1
+        case "$UF_IPOE_RUN" in "$lock"/session.????????) ;; *) exit 1 ;; esac
+        case "$1" in
+            bound|renew) offer > "$UF_IPOE_RUN/new" || echo invalid > "$UF_IPOE_RUN/new" ;;
+            *) echo clear > "$UF_IPOE_RUN/new" ;;
+        esac
+        mv -f "$UF_IPOE_RUN/new" "$UF_IPOE_RUN/event"
+        exit ;;
+    *) fail 'Usage: uf-ipoe run 600' ;;
+esac
+
+same_link() {
+    [ ! -e "$net/$dev/master" ] && [ ! -e "$pon/master" ] &&
+    [ "$(cat "$net/$dev/ifindex")" = "$idx" ] &&
+    [ "$(cat "$net/$dev/iflink")" = "$parent" ] &&
+    [ "$(cat "$pon/ifindex")" = "$parent" ] &&
+    grep -Eq '^pon0\.600[[:space:]]*\|[[:space:]]*600[[:space:]]*\|[[:space:]]*pon0[[:space:]]*$' /proc/net/vlan/config
+}
+
+# Pin epoch, revision, generation and the full service tuple on both
+# sides of the driver's independent WAN snapshot. No fabricated O5.
+check_service() {
+    same_link && [ "$(cat /proc/sys/net/ipv4/ip_forward)" = 0 ] &&
+    [ "$(cat "$pon/onu_binding")" = "$binding" ] &&
+    grep -Eq '^guard=running last=[a-z0-9_]+ phase=[0-9]+ trips=[0-9]+$' "$pon/onu_guard" &&
+    [ "$(cat "$pon/onu_wan")" = "wan=v2 vid=600 ifindex=$idx generation=$gen allowed=1 up=$1 carrier=$1 ipv4=$2 stale=0" ] &&
+    [ "$(cat "$pon/onu_binding")" = "$binding" ]
+}
+
+no_default() {
+    awk 'NR==1 && $1=="Iface" {ok=1}
+         $2=="00000000" && $8=="00000000" {found=1}
+         END {exit !ok || found}' /proc/net/route
+}
+
+lease_current() {
+    [ "$(readlink "$resolver")" = "$session/dns" ] &&
+    awk -v end="$expires" 'NR==1 {live=($1<end)} END {exit !live}' /proc/uptime &&
+    awk -v dev="$dev" '$2=="00000000" && $8=="00000000" {
+            total++; if ($1==dev && $7==600) own++
+         } END {exit total!=1 || own!=1}' /proc/net/route
+}
+
+withdraw() {
+    if [ "$(readlink "$resolver")" = "$session/dns" ]; then
+        ln -sf "$original" "$resolver" || return 1
+    fi
+    same_link || return 1
+    if [ -n "$gateway" ]; then
+        ip -4 route del default via "$gateway" dev "$dev" metric 600 2>/dev/null || :
+        gateway=
+    fi
+    if [ -n "$address" ]; then
+        ip -4 addr del "$address" dev "$dev" 2>/dev/null || :
+        address=
+    fi
+    lease_data=
+}
+
+finish() {
+    result=$?
+    trap - EXIT
+    trap '' INT TERM HUP
+    set +e
+    if [ -n "$client" ]; then
+        kill "$client" 2>/dev/null
+        wait "$client" 2>/dev/null
+    fi
+    if [ "$opened" = 1 ]; then
+        withdraw || result=1
+        if same_link; then
+            ip link set dev "$dev" down || result=1
+        fi
+    fi
+    if [ -n "$session" ]; then
+        rm -f "$session/event" "$session/pending" "$session/new" "$session/dns" "$session/dns.new"
+        rmdir "$session"
+    fi
+    rmdir "$lock"
+    exit "$result"
+}
+
+install_offer() {
+    case "$1" in
+        invalid) fail 'Invalid DHCP lease.' ;;
+        clear) withdraw || fail 'VLAN changed.'; return ;;
+    esac
+    read -r expires data <<EOF
+$1
+EOF
+    if [ "$data" = "$lease_data" ]; then
+        lease_current || fail 'Renewal lost the route or resolver.'
+        return
+    fi
+    withdraw || fail 'VLAN changed.'
+    check_service 1 0 && no_default && [ "$(readlink "$resolver")" = "$original" ] &&
+        [ ! -s "$original" ] || fail 'Service changed or another WAN is active.'
+    read -r cidr router dns1 dns2 <<EOF
+$data
+EOF
+    ip -4 addr add "$cidr" dev "$dev"
+    address=$cidr
+    check_service 1 1 || fail 'Grant changed during address assignment.'
+    ip -4 route add default via "$router" dev "$dev" metric 600
+    gateway=$router
+    printf 'nameserver %s\n' "$dns1" > "$session/dns.new"
+    if [ -n "$dns2" ]; then printf 'nameserver %s\n' "$dns2" >> "$session/dns.new"; fi
+    mv "$session/dns.new" "$session/dns"
+    check_service 1 1 && [ "$(readlink "$resolver")" = "$original" ] &&
+        [ ! -s "$original" ] || fail 'Grant or resolver changed.'
+    ln -sf "$session/dns" "$resolver"
+    lease_current || fail 'Lease expired or route installation failed.'
+    lease_data=$data
+    echo 'uf-ipoe: IPv4 lease, default route and DNS installed on pon0.600.'
+}
+
+[ ! -e /proc/mtd ] && grep -q ' / tmpfs ' /proc/mounts || fail 'Expected the RAM image.'
+idx=$(cat "$net/$dev/ifindex")
+parent=$(cat "$pon/ifindex")
+binding=$(cat "$pon/onu_binding")
+gen=$(printf '%s\n' "$binding" | awk '
+    NF==16 && $1=="binding=v1" && $2~/^epoch=[1-9][0-9]*$/ && $3~/^revision=[1-9][0-9]*$/ &&
+    $4~/^generation=[1-9][0-9]*$/ && $5=="estado=5" && $14~/^criptografado=[01]$/ &&
+    $16~/^vlans=[0-9,]+$/ && ("," substr($16,7) ",")~/,600,/ { print substr($4,12) }')
+[ -n "$gen" ] || fail 'Requires a live O5 service with known encryption and VLAN 600.'
+opened=0 client= session= address= gateway= lease_data= stop=0
+mkdir "$lock" 2>/dev/null || fail 'Another IPoE session owns the VLAN.'
+trap finish EXIT
+# Defer shutdown until the current change is recorded for cleanup.
+trap 'stop=1' HUP INT TERM
+session=$(mktemp -d "$lock/session.XXXXXXXX")
+check_service 0 0 && no_default && [ "$(readlink "$resolver")" = "$original" ] &&
+    [ -f "$original" ] && [ ! -s "$original" ] || fail 'Expected an idle, authorized VLAN and unused routing and DNS.'
+ip link set dev "$dev" up
+opened=1
+check_service 1 0 || fail 'Service disappeared before DHCP.'
+UF_IPOE_RUN="$session" udhcpc -f -n -B -t 4 -T 3 -i "$dev" -s /usr/bin/uf-ipoe >/dev/null 2>&1 &
+client=$!
+while [ "$stop" = 0 ] && kill -0 "$client" 2>/dev/null; do
+    count=0
+    if [ -n "$address" ]; then count=1; fi
+    check_service 1 "$count" || fail 'GPON service or VLAN changed.'
+    if [ -f "$session/event" ]; then
+        mv "$session/event" "$session/pending"
+        read -r event < "$session/pending"
+        rm -f "$session/pending"
+        install_offer "$event"
+    fi
+    if [ -n "$address" ]; then
+        lease_current || fail 'Lease expired or route or resolver changed.'
+    fi
+    sleep 1
+done
+[ "$stop" = 0 ] || exit 0
+fail 'DHCP client stopped.'

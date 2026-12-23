@@ -1,0 +1,257 @@
+"""Isolated candidate test. The O5 and grant attributes are simulated.
+Two disposable Linux networks exchange tagged DHCP, DNS and HTTP packets.
+"""
+import http.client
+import http.server
+import json
+import os
+from pathlib import Path
+import signal
+import socket
+import subprocess as sp
+import sys
+import time
+
+from mips_tools import extract_tools
+
+LAB = Path('/tmp/ipoe-test')
+IFACE = 'pon0.600'
+NAME = 'internet.uf.test'
+
+
+def ip(*args):
+    sp.run(['/usr/bin/ip', *args], timeout=4, check=True)
+
+
+def info(*args):
+    return json.loads(sp.check_output(['/usr/bin/ip', '-j', *args], timeout=4))
+
+
+def isolated(parent):
+    if not parent or parent == os.readlink('/proc/self/ns/net') or socket.if_nameindex() != [(1, 'lo')]:
+        raise SystemExit('Use scripts/test.sh --candidate --ipoe in a private namespace')
+
+
+class Endpoint(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path != '/ok' or self.client_address[0] != '198.51.100.20':
+            self.send_error(403)
+            return
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b'virtual upstream\n')
+
+    def log_message(self, *args):
+        pass
+
+
+def upstream():
+    isolated(sys.argv[2])
+    print('isolated', flush=True)
+    assert sys.stdin.readline() == 'configure\n'
+    ip('link', 'set', 'lo', 'up')
+    # The receiving raw DHCP socket needs an already completed checksum.
+    sp.run(['ethtool', '-K', 'olt0', 'tx', 'off'], check=True, stdout=sp.DEVNULL)
+    ip('link', 'set', 'olt0', 'up')
+    ip('link', 'add', 'link', 'olt0', 'name', 'olt0.600', 'type', 'vlan', 'id', '600')
+    ip('link', 'set', 'olt0.600', 'up')
+    ip('addr', 'add', '198.51.100.1/24', 'dev', 'olt0.600')
+    for address in ('203.0.113.53', '203.0.113.7'):
+        ip('addr', 'add', address+'/32', 'dev', 'olt0.600')
+    command = ['dnsmasq', '--no-daemon', '--no-hosts', '--no-resolv', '--conf-file=/dev/null',
+               '--no-ping', '--interface=olt0.600', '--except-interface=lo', '--bind-interfaces',
+               '--dhcp-range=198.51.100.20,198.51.100.20,255.255.255.0,2m',
+               '--dhcp-option=3,198.51.100.1', '--dhcp-option=6,203.0.113.53',
+               '--dhcp-leasefile=/tmp/lab.leases', '--address=/'+NAME+'/203.0.113.7']
+    with sp.Popen(command, stdout=sp.DEVNULL) as dns, http.server.HTTPServer(('203.0.113.7', 80), Endpoint) as server:
+        try:
+            time.sleep(.25)
+            assert dns.poll() is None
+            print('ready', flush=True)
+            server.serve_forever()
+        finally:
+            dns.terminate()
+
+
+def prepare():
+    LAB.mkdir()
+    extract_tools(LAB, candidate=True)
+    for folder in ('pon0', IFACE):
+        (LAB/folder).mkdir()
+    ip('link', 'set', 'pon0', 'up')
+    ip('link', 'add', 'link', 'pon0', 'name', IFACE, 'type', 'vlan', 'id', '600')
+    for folder in ('pon0', IFACE):
+        (LAB/folder/'ifindex').write_text(str(socket.if_nametoindex(folder)))
+    (LAB/IFACE/'iflink').write_text(str(socket.if_nametoindex('pon0')))
+    (LAB/'vlans').write_text('pon0.600 | 600 | pon0\n')
+    (LAB/'mounts').write_text('tmpfs / tmpfs rw 0 0\n')
+    (LAB/'forward').write_text('0\n')
+    (LAB/'pon0/onu_guard').write_text('guard=running last=none phase=0 trips=0\n')
+    Path('/tmp/resolv.conf.d').mkdir()
+    Path('/tmp/resolv.conf.d/resolv.conf.auto').touch()
+    Path('/tmp/resolv.conf').symlink_to('/tmp/resolv.conf.d/resolv.conf.auto')
+    # The virtual kernel has no ONU attributes. Model only the grant,
+    # sampling real Linux link state and address counts on every read.
+    shim = r'''
+cat() {
+    if [ "$1" != "$pon/onu_wan" ]; then /usr/bin/cat "$@"; return; fi
+    up=0
+    if /usr/bin/ip -o link show dev pon0.600 | grep -q 'LOWER_UP'; then up=1; fi
+    n=$(/usr/bin/ip -o -4 addr show dev pon0.600 | wc -l)
+    echo "wan=v2 vid=600 ifindex=$idx generation=9 allowed=1 up=$up carrier=$up ipv4=$n stale=0"
+}
+'''
+    program = (LAB/'uf-ipoe').read_text()
+    for name, replacement in [('/sys/class/net', ''), ('/proc/net/vlan/config', '/vlans'),
+                              ('/proc/mounts', '/mounts'), ('/proc/mtd', '/mtd'),
+                              ('/proc/sys/net/ipv4/ip_forward', '/forward'),
+                              ('/usr/bin/uf-ipoe', '/callback')]:
+        program = program.replace(name, str(LAB)+replacement)
+    (LAB/'run').write_text(program.replace('set -efu', shim+'\nset -efu'))
+    # qemu-user needs a host shebang to reenter MIPS for DHCP callbacks.
+    applets = ('udhcpc', 'ip', 'awk', 'ln', 'readlink', 'mktemp', 'grep')
+    for name, applet in [('callback', 'ash '+str(LAB/'run')), *((n, n) for n in applets)]:
+        wrapper = LAB/name
+        trace = ''
+        if name == 'udhcpc':
+            trace = f'echo $$ > {LAB}/client\n'
+        if name == 'callback':
+            trace = f'echo "$1" >> {LAB}/events\n'
+        wrapper.write_text(f'#!/bin/sh\n{trace}exec /qemu-mips-static -L {LAB} {LAB}/busybox {applet} "$@"\n')
+        wrapper.chmod(0o700)
+    return dict(os.environ, PATH=str(LAB)+':/usr/bin:/bin')
+
+
+def stopped():
+    assert not info('-4', 'route', 'show', 'default')
+    assert not info('-4', 'addr', 'show', 'dev', IFACE)
+    assert 'UP' not in info('link', 'show', 'dev', IFACE)[0]['flags']
+    assert os.readlink('/tmp/resolv.conf') == '/tmp/resolv.conf.d/resolv.conf.auto'
+    assert not Path('/tmp/uf-ipoe').exists()
+
+
+def offers(env):
+    folder = Path('/tmp/uf-ipoe/session.12345678')
+    folder.mkdir(parents=True)
+    event = folder/'event'
+    args = dict(env, UF_IPOE_RUN=str(folder), interface=IFACE, ip='198.51.100.20',
+                subnet='255.255.255.0', lease='100', router='198.51.100.1', dns='203.0.113.53 203.0.113.54')
+    for action in ('bound', 'renew'):
+        sp.run([LAB/'callback', action], env=args, check=True, timeout=5)
+        expiry, data = event.read_text().strip().split(' ', 1)
+        assert int(expiry) > time.clock_gettime(time.CLOCK_BOOTTIME)
+        assert data == '198.51.100.20/24 198.51.100.1 203.0.113.53 203.0.113.54'
+    for key, value in (('ip', '127.0.0.1'), ('ip', '198.51.100.0'), ('ip', '198.51.100.255'),
+                       ('ip', '192.168.58.2'), ('ip', '198.51.100.999'), ('lease', '0'),
+                       ('subnet', '255.0.255.0'), ('subnet', '0.0.0.0'), ('router', '198.51.100.20'),
+                       ('router', '203.0.113.2'), ('dns', ''), ('dns', '192.168.58.1'),
+                       ('dns', '203.0.113.53 bad')):
+        sp.run([LAB/'callback', 'bound'], env=dict(args, **{key:value}), check=True, timeout=5)
+        assert event.read_text() == 'invalid\n', key
+    sp.run([LAB/'callback', 'deconfig'], env=args, check=True, timeout=5)
+    assert event.read_text() == 'clear\n'
+    event.unlink()
+    folder.rmdir()
+    folder.parent.rmdir()
+    print('Validated bound, renew, deconfig and 13 invalid lease options.')
+
+
+def client():
+    env = prepare()
+    offers(env)
+    cmd = [LAB/'callback', 'run', '600']
+    binding = LAB/'pon0/onu_binding'
+    good = Path('gpon/exemplo-onu.txt').read_text()
+    for row in ('binding=unavailable\n', good.replace('estado=5', 'estado=4'),
+                good.replace('600', '601'), good.replace('generation=9', 'generation=8'),
+                good.replace('criptografado=0', 'criptografado=?')):
+        binding.write_text(row)
+        result = sp.run(cmd, env=env, capture_output=True, timeout=8)
+        assert result.returncode == 1 and (b'Requires a live O5' in result.stderr or
+                                            b'Expected an idle' in result.stderr), result
+        stopped()
+    binding.write_text(good)
+    ip('route', 'add', 'default', 'dev', 'lo', 'metric', '50')
+    refused = sp.run(cmd, env=env, capture_output=True, timeout=6)
+    assert refused.returncode == 1 and b'Expected an idle' in refused.stderr
+    assert info('-4', 'route', 'show', 'default')[0]['dev'] == 'lo'
+    ip('route', 'del', 'default', 'dev', 'lo', 'metric', '50')
+    stopped()
+    for reason in ('revoke', 'route', 'stop'):
+        (LAB/'events').write_text('')
+        binding.write_text(good)
+        with sp.Popen(cmd, env=env) as owner:
+            try:
+                for _ in range(140):
+                    assert owner.poll() is None, 'Client stopped before obtaining an address'
+                    if Path('/tmp/resolv.conf').read_text().strip() == 'nameserver 203.0.113.53':
+                        break
+                    time.sleep(.1)
+                else:
+                    raise AssertionError('No DHCP lease')
+                route, = info('-4', 'route', 'get', '203.0.113.7')
+                assert (route['dev'], route['gateway'], route['prefsrc']) == (IFACE, '198.51.100.1', '198.51.100.20')
+                if reason == 'revoke':
+                    # BusyBox renews on SIGUSR1. Wait until the callback has
+                    # been consumed and confirm the original owner is alive.
+                    os.kill(int((LAB/'client').read_text()), signal.SIGUSR1)
+                    for _ in range(60):
+                        if 'renew' in (LAB/'events').read_text().splitlines():
+                            break
+                        time.sleep(.1)
+                    else:
+                        raise AssertionError('MIPS client did not renew the lease')
+                    time.sleep(2)
+                    assert owner.poll() is None
+                reply = sp.run(['/qemu-mips-static', '-L', LAB, LAB/'busybox', 'nslookup', '-type=A', NAME],
+                               capture_output=True, env=env, timeout=6)
+                assert reply.returncode == 0 and b'203.0.113.7' in reply.stdout, reply
+                assert socket.gethostbyname(NAME) == '203.0.113.7'
+                conn = http.client.HTTPConnection(NAME, timeout=4)
+                try:
+                    conn.request('GET', '/ok')
+                    response = conn.getresponse()
+                    assert response.status == 200 and response.read() == b'virtual upstream\n'
+                finally:
+                    conn.close()
+                if reason == 'revoke':
+                    binding.write_text(good.replace('generation=9', 'generation=10'))
+                elif reason == 'route':
+                    ip('route', 'add', 'default', 'dev', 'lo', 'metric', '50')
+                else:
+                    owner.terminate()
+                assert owner.wait(timeout=6) == (0 if reason == 'stop' else 1)
+                if reason == 'route':
+                    other, = info('-4', 'route', 'show', 'default')
+                    assert other['dev'] == 'lo' and other['metric'] == 50
+                    ip('route', 'del', 'default', 'dev', 'lo', 'metric', '50')
+                stopped()
+            finally:
+                if owner.poll() is None:
+                    owner.terminate()
+    print('MIPS IPoE: 5 rejected grants, 3 leases, renewal, DNS, HTTP, revocation, route conflict and shutdown verified.')
+
+
+def main():
+    isolated(os.environ.get('UF_PARENT_NET'))
+    assert os.environ.get('UF_CANDIDATE') == '1'
+    with sp.Popen(['unshare', '--net', sys.executable, '-B', __file__, 'upstream', os.readlink('/proc/self/ns/net')],
+                  stdin=sp.PIPE, stdout=sp.PIPE, text=True, start_new_session=True) as peer:
+        try:
+            assert peer.stdout.readline() == 'isolated\n'
+            ip('link', 'add', 'pon0', 'type', 'veth', 'peer', 'name', 'olt0')
+            ip('link', 'set', 'olt0', 'netns', str(peer.pid))
+            peer.stdin.write('configure\n')
+            peer.stdin.flush()
+            assert peer.stdout.readline() == 'ready\n'
+            client()
+        finally:
+            if peer.poll() is None:
+                os.killpg(peer.pid, 15)
+
+
+if __name__ == '__main__':
+    if len(sys.argv) == 3 and sys.argv[1] == 'upstream':
+        upstream()
+    else:
+        main()

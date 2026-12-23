@@ -26,9 +26,13 @@ def verified_files(folder=ROOT):
     check((folder/'SHA256SUMS').read_bytes() == expected.encode(), 'Candidate SHA256 mismatch')
     files = read_cpio(get_initramfs(image.check_image(blob, tree)))
     for name, digest in (('usr/sbin/px5g', PX5G_SHA256),
+                         ('usr/bin/uf-ipoe', image.sha((image.HERE/'gpon/uf-ipoe').read_bytes())),
                          ('usr/bin/uf-recover', image.sha(recovery_script().encode()))):
         mode, raw, _ = files[name]
         check(mode == stat.S_IFREG | 0o755 and image.sha(raw) == digest, 'Unexpected candidate '+name)
+    policy = files['etc/sysctl.d/10-default.conf'][1].splitlines()
+    for key in (b'net.ipv4.ip_forward', b'net.ipv6.conf.default.forwarding', b'net.ipv6.conf.all.forwarding'):
+        check([line for line in policy if line.startswith(key+b'=')] == [key+b'=0'], 'Forwarding enabled')
     return files
 
 
@@ -37,4 +41,4 @@ if __name__ == '__main__':
     parser.add_argument('folder', nargs='?', type=Path, default=ROOT, help='candidate output directory')
     args = parser.parse_args()
     verified_files(args.folder)
-    print('Verified the IP certificate generator and Wi-Fi recovery tool in', args.folder)
+    print('Verified IPoE, forwarding policy, certificate generator and Wi-Fi recovery in', args.folder)

@@ -13,7 +13,7 @@ A meta é demonstrar que a ONU se registra em uma OLT de teste autorizada, receb
 | [Instalada · 9c457380](openwrt/BENCH.md) | Última versão instalada conhecida, banco 0. Perfil, LAN3 e LuCI já funcionaram nessa versão. | Ainda falta verificar o retorno após o ensaio com a imagem atual. |
 | [RAM anterior · fc70664e](openwrt/BENCH.md#factory-profile-tests) | A placa iniciou sem fibra. As cópias do perfil coincidiram e a LAN3 respondeu. | A via óptica estava desligada e o reset do MAC seguia sem confirmação. |
 | [RAM atual · 21d1b9a1](openwrt/RELATORIO-21d1b9a1.md) | Imagem reproduzível, testes no PC, MIPS emulado e controlador virtual em QEMU. | Sem boot físico documentado dessa imagem. Registro, potência, isolamento e tráfego na fibra continuam em aberto. |
-| [Candidata em RAM · 84278658](openwrt/BENCH.md#ram-candidate) | O MIPS emulado validou o IPv4 no certificado do LuCI. Os 28 testes de Wi-Fi passaram no PC e no emulador. | Respostas de rádio simuladas. A associação, o tráfego e a recuperação com clientes reais continuam pendentes. |
+| [Candidata em RAM · 45e37efe](openwrt/BENCH.md#ram-candidate) | O cliente IPoE obteve três concessões DHCP na VLAN 600 virtual, renovou uma delas e acessou um servidor HTTP por nome. O MIPS emulado também validou o certificado do LuCI e os testes de Wi-Fi. | O5 e rádio simulados. Faltam confirmar a VLAN da operadora, a conexão óptica, o acesso à internet e os clientes reais. |
 | [Quatro recuperações do QEMU](openwrt/RELATORIO-21d1b9a1.md#validação-local) | A série e as quatro comparações individuais retornaram 0. As oito leituras virtuais do GEM coincidiram com o serviço de teste. | O leitor da placa ainda precisa de integração e validação por geração em [GPON-24](#gpon-24). |
 
 ## Por onde avançar sem a serial
