@@ -11,15 +11,22 @@ import link_check
 import monitor
 from monitor import FILE, TREE, verify
 import serial_test as serial
-from verify import check
-
-MASK = b'UF-WIFI GPIO mask confirmed 0x0000031f'
+from verify import check, read_tree, reserved_mask
 
 
-def runtime(cmd):
-    board_check.inspect(cmd, TREE)
+def mask_line(tree=TREE):
+    """The kernel's confirmation for the lines this device tree reserves."""
+    return b'UF-WIFI GPIO mask confirmed 0x%08x' % reserved_mask(read_tree(tree.read_bytes()))
+
+
+MASK = mask_line()
+
+
+def runtime(cmd, tree=TREE):
+    board_check.inspect(cmd, tree)
+    expected = mask_line(tree)
     log = cmd("dmesg | grep 'UF-WIFI GPIO mask'")
-    check(log.count(MASK) == 1 and b'mismatch' not in log, 'Kernel did not confirm the reserved lines')
+    check(log.count(expected) == 1 and b'mismatch' not in log, 'Kernel did not confirm the reserved lines')
     check(b'UF-WIFI GPON monitor ready' in cmd("dmesg | grep 'GPON monitor ready'"), 'Driver absent')
     # Test existence only. Never open registers, GPIO, I2C or pinmux-select.
     missing = ('/sys/kernel/debug/regmap/*/registers', '/sys/kernel/debug/pinctrl/*/pinmux-select',
@@ -29,7 +36,7 @@ def runtime(cmd):
         check(response.splitlines()[-1:] == [b'END_CHECK'] and b'PRESENT' not in response.splitlines(),
               'Unexpected device or interface '+path)
     check(b'1' in cmd('uci -q get wireless.radio0.disabled').splitlines(),'Check Wi-Fi status')
-    print('v3 confirmed GPIO mask 0x31f. No direct access interfaces found. Radio disabled.')
+    print(f'v3 confirmed GPIO mask {int(expected[-8:], 16):#x}. No direct access interfaces found. Radio disabled.')
 
 
 def diagnose(cmd, ubus, ethernet, save, init_check=False):

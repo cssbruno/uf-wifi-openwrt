@@ -45,8 +45,14 @@
 &pcie1_phy { status = "disabled"; };
 
 // Reserve optical signals without selecting a direction or voltage.
+// GPIO 30 enables the RTL8290. The recorded image predates that finding and
+// must stay reproducible, so only the --reserved build adds it.
 &gpio0 {
+#ifdef UF_RESERVE_GPIO30
+	gpio-reserved-ranges = <0 5>, <8 2>, <30 1>;
+#else
 	gpio-reserved-ranges = <0 5>, <8 2>;
+#endif
 	ubnt,uf-wifi-check-gpio-mask;
 };
 

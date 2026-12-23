@@ -70,7 +70,7 @@ case ${1:-} in
         (cd gpon && python3 -B -m unittest \
             test_europa test_onu_id test_native_id test_monitor.TestImage.{test_core,test_wake,test_pins,test_chip,test_txdis,test_held_startup,test_activation,test_channel,test_storage,test_no_write_methods,test_cli,test_guard_history,test_gtc_history,test_dma_history,test_data_history,test_ingress_history,test_recovery_export,test_dhcp_history,test_guest_status_contention,test_gmac_irq,test_gmac_owner,test_gmac_ring2,test_omcc_gate,test_queue_map,test_gem_status,test_supply_gpio,test_calibration,test_lane_guard,test_receiver,test_wan_read_contention,test_lease_timer_history,test_queue_trace,test_cutover_history,test_endpoint_snapshot,test_management,test_tcp_stats,test_ipv4_route,test_virtual_paths} \
             test_monitor.{TestLink,TestReadout} test_startup.TestReplay test_controls.TestControls \
-            test_guarded.TestGuarded.{test_native_pon,test_runtime_checks,test_wrong_europa_module,test_no_sampling_after_failed_guard,test_partial_status_kept_as_partial,test_failed_ethernet_keeps_optical_samples} \
+            test_guarded.TestGuarded.{test_gpio30_reservation,test_reserved_tree_comparison,test_native_pon,test_runtime_checks,test_wrong_europa_module,test_no_sampling_after_failed_guard,test_partial_status_kept_as_partial,test_failed_ethernet_keeps_optical_samples} \
             test_features.TestFeatures.{test_radio,test_incomplete_data,test_client_link,test_wrong_wpad,test_no_existing_clients_touched,test_remove_only_created_interface})
         ;;
     *) echo 'Usage: bash scripts/test.sh [--full|--mips|--bridge|--router|--candidate [--bridge|--ipoe]]' >&2; exit 2 ;;

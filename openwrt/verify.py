@@ -13,6 +13,11 @@ GPIO = '/soc/gpio-controller@3300'
 LAN_SPEEDS = (10, 100, 1000)
 # Pin the bench tree including the switch's interrupt resource.
 TREE_SHA256 = '165a7f1f481afd0eafda51b4c2d3cef7c5157bd3b8fd56f674b59fbac6335b9c'
+# First line and count of each reserved range. The second set adds the RTL8290
+# enable, GPIO 30, and is used only by the --reserved build.
+RESERVED = (0, 5, 8, 2)
+RESERVED_30 = (*RESERVED, 30, 1)
+TREE_30_SHA256 = '34d78bbac27610241ecdd2f582e7d3ee979c3b19bbb1d4d54a6081ad856b255b'
 MIB = 1 << 20
 INITRD = ('linux,initrd-start', 'linux,initrd-end')
 
@@ -96,7 +101,7 @@ def tree_differences(expected, live):
 def compare_fdt(reference, blob):
     """Compare a local flattened tree to the pinned monitor, without a serial dependency."""
     check(56 <= len(blob) <= 16384, 'Unexpected FDT size')
-    verify_tree(reference)
+    verify_reference(reference)
     live = read_tree(blob)
     extra, issues = tree_differences(read_tree(reference), live)
     # This monitor has one empty reservation terminator. Size and offsets
@@ -108,9 +113,25 @@ def compare_fdt(reference, blob):
                 propriedades_initrd=extra, bytes_identicos=blob == reference), issues
 
 
-def verify_tree(dtb):
-    check_tree(read_tree(dtb))
-    check(hashlib.sha256(dtb).hexdigest() == TREE_SHA256, "Board tree differs from the bench reference")
+def reserved_mask(dt):
+    """Lines the kernel must report as reserved for this tree."""
+    data = dt[GPIO].get('gpio-reserved-ranges', b'')
+    check(data and len(data) % 8 == 0, 'Reserved GPIOs')
+    return sum(1 << line for start, count in struct.iter_unpack('>II', data)
+               for line in range(start, start+count))
+
+
+def verify_tree(dtb, reserved=RESERVED, digest=TREE_SHA256):
+    check_tree(read_tree(dtb), reserved)
+    check(hashlib.sha256(dtb).hexdigest() == digest, "Board tree differs from the bench reference")
+
+
+def verify_reference(dtb):
+    """Accept either pinned tree, each only with its own reserved lines."""
+    if hashlib.sha256(dtb).hexdigest() == TREE_30_SHA256:
+        verify_tree(dtb, RESERVED_30, TREE_30_SHA256)
+    else:
+        verify_tree(dtb)
 
 
 def check_soc(dt):
@@ -173,11 +194,12 @@ def check_gmac(dt):
               'Unexpected secondary GMAC')
 
 
-def check_tree(dt):
+def check_tree(dt, reserved=RESERVED):
     check_soc(dt)
     check_gmac(dt)
     check(dt['/'].get('model') == MODEL + bytes(1), 'Model')
-    check(dt[GPIO].get('gpio-reserved-ranges') == struct.pack('>4I', 0, 5, 8, 2), 'Reserved GPIOs')
+    check(dt[GPIO].get('gpio-reserved-ranges') ==
+          struct.pack(f'>{len(reserved)}I', *reserved), 'Reserved GPIOs')
     check(dt[GPIO].get('ubnt,uf-wifi-check-gpio-mask') == b'', 'GPIO mask check missing')
     check(dt['/']['compatible'] == b'ubnt,uf-wifi\0realtek,rtl9607c-soc\0', "board")
     check(dt['/memory@0']['reg'] == struct.pack('>II', 0, 256*MIB), "RAM limit")

@@ -40,8 +40,8 @@ fetch() {
 }
 profile=${1:-}
 case "$#:${1:-}:${2:-}" in
-    0::|1:--recheck:|1:--candidate:|1:--router:|1:--wake:|1:--pins:|1:--chip:|1:--txdis:) ;;
-    2:--wake:--recheck|2:--pins:--recheck|2:--chip:--recheck|2:--txdis:--recheck)
+    0::|1:--recheck:|1:--candidate:|1:--router:|1:--wake:|1:--pins:|1:--chip:|1:--txdis:|1:--reserved:) ;;
+    2:--wake:--recheck|2:--pins:--recheck|2:--chip:--recheck|2:--txdis:--recheck|2:--reserved:--recheck)
         python3 -B "$here/wake.py" --profile "${1#--}"
         ;;
     2:--router:--recheck)
@@ -50,7 +50,7 @@ case "$#:${1:-}:${2:-}" in
     2:--candidate:--recheck)
         python3 -B "$here/candidate.py"
         ;;
-    1:--download:|2:--candidate:--download|2:--router:--download|2:--wake:--download|2:--pins:--download|2:--chip:--download|2:--txdis:--download)
+    1:--download:|2:--candidate:--download|2:--router:--download|2:--wake:--download|2:--pins:--download|2:--chip:--download|2:--txdis:--download|2:--reserved:--download)
         if [[ $1 == --candidate || $1 == --router ]]; then
             fetch "$tls.tar.bz2" "https://github.com/Mbed-TLS/mbedtls/releases/download/$tls/$tls.tar.bz2"
         fi
@@ -60,7 +60,7 @@ case "$#:${1:-}:${2:-}" in
         fetch toolchain.tar.zst "$base/realtek/rtl838x/$sdk.tar.zst"
         fetch userspace.tar.gz "$base/malta/be/openwrt-25.12.6-malta-be-default-rootfs.tar.gz"
         ;;
-    *) echo 'Usage: bash openwrt/build.sh [--download|--recheck|{--candidate|--router|--wake|--pins|--chip|--txdis} [--download|--recheck]]' >&2; exit 2 ;;
+    *) echo 'Usage: bash openwrt/build.sh [--download|--recheck|{--candidate|--router|--wake|--pins|--chip|--txdis|--reserved} [--download|--recheck]]' >&2; exit 2 ;;
 esac
 sha256sum --check "$here/sources.sha256"
 if [[ ! -d $SRC ]]; then tar -xf openwrt-source.tar.gz; fi
@@ -150,6 +150,18 @@ if [[ $profile == --wake || $profile == --pins || $profile == --chip || $profile
     echo "rtl960x-\$(CONFIG_RTL9607C_GPON_MONITOR) += rtl9607c_$lab.o" >> "$dsa/Makefile"
     lab_object=("$dsa/rtl9607c_$lab.o")
 fi
+# The --reserved image also keeps GPIO 30, the RTL8290 enable, out of gpiolib.
+# Set the expected mask on every build, since the kernel tree is shared.
+gpio_driver=drivers/gpio/gpio-realtek-otto.c
+extra_line='' dts_flags=()
+if [[ $profile == --reserved ]]; then
+    extra_line=' | BIT(30)' dts_flags=(-DUF_RESERVE_GPIO30)
+fi
+mask_line="reserved != (GENMASK(4, 0) | GENMASK(9, 8)$extra_line))"
+if ! grep -Fq "$mask_line" "$gpio_driver"; then
+    sed -i "s/reserved != (GENMASK(4, 0) | GENMASK(9, 8)\( | BIT(30)\)\?))/$mask_line/" "$gpio_driver"
+fi
+[[ $(grep -Fc "$mask_line" "$gpio_driver") == 1 ]]
 cp "$here"/gpon/rtl9607c_{service,dma}.h "$dsa/"
 cp "$here"/gpon/rtl9607c_mib.h "$dsa/"
 cp "$here"/gpon/{onu_storage,rtl8290_profile}.h "$dsa/"
@@ -491,7 +503,7 @@ if grep -Eq 'regmap_(write|update|set|clear)|iowrite|writel' "$ROOT/imports.txt"
 "${CROSS_COMPILE}objcopy" -O binary --only-section=.text.regmap_debugfs_init \
     drivers/base/regmap/regmap-debugfs.o "$ROOT/regmap-init.bin"
 test "$(od -An -tx1 -v "$ROOT/regmap-init.bin" | tr -d ' \n')" = 03e0000800000000
-cpp -nostdinc -undef -x assembler-with-cpp -D__DTS__ -I "$SRC/target/linux/realtek/dts" \
+cpp -nostdinc -undef -x assembler-with-cpp -D__DTS__ "${dts_flags[@]}" -I "$SRC/target/linux/realtek/dts" \
     -I include "$here/uf-wifi.dts" > "$ROOT/uf.dts"
 scripts/dtc/dtc -I dts -O dtb -o "$ROOT/uf.dtb" "$ROOT/uf.dts"
 if [[ $profile == --candidate || $profile == --router ]]; then
@@ -515,23 +527,24 @@ if [[ $profile == --candidate || $profile == --router ]]; then
     python3 -B "$here/$checker"
     exit 0
 fi
-if [[ -n $lab ]]; then
-    lab_image="UF-WIFI-${lab^^}-RAM.uImage"
-    stage=$(mktemp -d "$ROOT/$lab.XXXXXXXX")
+if [[ -n $lab || $profile == --reserved ]]; then
+    ram=${profile#--}
+    ram_image="UF-WIFI-${ram^^}-RAM.uImage"
+    stage=$(mktemp -d "$ROOT/$ram.XXXXXXXX")
     trap 'rm -rf -- "$stage"' EXIT
-    python3 -B "$here/wake.py" --profile "$lab" --build "$tree" "$ROOT/uf.dtb" -- "$stage/out"
+    python3 -B "$here/wake.py" --profile "$ram" --build "$tree" "$ROOT/uf.dtb" -- "$stage/out"
     if [[ ${2:-} == --recheck ]]; then
-        for file in "$lab_image" UF-WIFI.dtb SHA256SUMS; do
-            cmp "$stage/out/$file" "$ROOT/$lab/$file"
+        for file in "$ram_image" UF-WIFI.dtb SHA256SUMS; do
+            cmp "$stage/out/$file" "$ROOT/$ram/$file"
         done
-        echo "RAM $lab test matches the rebuild byte for byte."
+        echo "RAM $ram image matches the rebuild byte for byte."
         exit 0
     fi
-    mkdir -p "$ROOT/$lab"
-    for file in "$lab_image" UF-WIFI.dtb SHA256SUMS; do
-        mv -fT "$stage/out/$file" "$ROOT/$lab/$file"
+    mkdir -p "$ROOT/$ram"
+    for file in "$ram_image" UF-WIFI.dtb SHA256SUMS; do
+        mv -fT "$stage/out/$file" "$ROOT/$ram/$file"
     done
-    python3 -B "$here/wake.py" --profile "$lab"
+    python3 -B "$here/wake.py" --profile "$ram"
     exit 0
 fi
 python3 -B "$here/image.py" "$tree" "$ROOT/uf.dtb" "$ROOT/candidate"

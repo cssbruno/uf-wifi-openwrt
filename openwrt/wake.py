@@ -1,9 +1,12 @@
-"""Build and check the separate RAM-only board tests. Never produce a bank image."""
+"""Build and check the separate RAM-only images: the board tests and the reserved
+build, which is the monitor with GPIO 30 reserved. Never produce a bank image."""
 import argparse
 from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 
 import image
+import verify
 from verify import check
 
 WORK = image.HERE.parent/'work/uf-wifi-build'
@@ -17,7 +20,11 @@ PROFILES = {
              b'UF-WIFI GPIO30 chip status test available, one attempt per boot'),
     'txdis': (b'UF-WIFI TXDIS TEST RAM ONLY', b'uf_txdis\0', b'pulse-gpio2-fiber-disconnected\n',
               b'UF-WIFI GPIO2 TX_DIS test available, one attempt per boot'),
+    'reserved': (b'UF-WIFI GPON MONITOR V4 RAM',),
 }
+# The request that starts each board test. The reserved build has none.
+TOKENS = {name: strings[2] for name, strings in PROFILES.items() if len(strings) > 1}
+TREES = {'reserved': partial(verify.verify_tree, reserved=verify.RESERVED_30, digest=verify.TREE_30_SHA256)}
 
 
 def filename(profile):
@@ -27,12 +34,13 @@ def filename(profile):
 @contextmanager
 def identity(profile):
     """Run the recorded image's full checks under this profile's own identity."""
-    saved = image.NAME, image.IMAGE
+    saved = image.NAME, image.IMAGE, image.verify_tree
     image.NAME, image.IMAGE = PROFILES[profile][0], image.HERE/filename(profile)
+    image.verify_tree = TREES.get(profile, image.verify_tree)
     try:
         yield
     finally:
-        image.NAME, image.IMAGE = saved
+        image.NAME, image.IMAGE, image.verify_tree = saved
 
 
 def verified_image(profile='wake', folder=None):
@@ -43,7 +51,7 @@ def verified_image(profile='wake', folder=None):
     with identity(profile):
         kernel = image.check_image(blob, tree)
     check(all(text in kernel for text in PROFILES[profile][1:]), f'Missing {profile} test')
-    check(not any(PROFILES[other][2] in kernel for other in PROFILES if other != profile),
+    check(not any(token in kernel for name, token in TOKENS.items() if name != profile),
           'Another board test is present')
     return blob
 

@@ -18,7 +18,7 @@ The three archived modules (4.0.4 and both from 4.11.1) contain one routine that
 
 **GPIO 4:** only 0 was found in the factory code. High as the off level is an assumption.
 
-**GPIO 30:** no code was found that sets it low. The recorded OpenWrt image never drives it, so the RTL8290 does not answer there. See the bench result below.
+**GPIO 30:** no code was found that sets it low. The recorded OpenWrt image never drives it, so the RTL8290 does not answer there. See the bench result below. The separate [reserved build](#reserve-gpio-30) keeps other drivers from claiming it.
 
 The code cannot show whether each track reaches the optics on this board, or whether a signal is inverted on the way.
 
@@ -92,6 +92,12 @@ Run once on December 23, 2026 with image CRC32 `a3aabd9e` (commit `6ffe4b1`). La
 | `tx_dis_input=ignored` | The chip is set to ignore the pin |
 
 The test below proves the connection. None of these values shows whether light leaves the port.
+
+### Reserve GPIO 30
+
+`openwrt/build.sh --reserved` builds the monitor with GPIO 30 added to the reserved lines. The kernel's GPIO layer then refuses any request for the pin, and the boot check expects mask `0x4000031f` instead of `0x0000031f`. The build does not drive the pin or change its level.
+
+The output is `UF-WIFI-RESERVED-RAM.uImage` under `work/uf-wifi-build/reserved/`, CRC32 `52227984`. The recorded image `21d1b9a1` is unchanged, because its test records are tied to that exact file. It started once from RAM on December 23, 2026 with fiber disconnected. The kernel log contained `UF-WIFI GPIO mask confirmed 0x4000031f`, and the live device tree listed GPIO 30 as reserved. No driver had claimed pin 30. The lane was off, bursts were held, and GPIO 2 and GPIO 4 were inputs that read high. No attempt was made to request GPIO 30, so the refusal itself was not exercised on the board.
 
 ## GPIO 2 reaches the chip
 

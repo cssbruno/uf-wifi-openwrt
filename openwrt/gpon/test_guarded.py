@@ -1,4 +1,6 @@
+import hashlib
 import json
+import struct
 from pathlib import Path
 import tempfile
 import unittest
@@ -6,6 +8,8 @@ from unittest.mock import Mock, patch
 
 import guarded
 import monitor
+import verify
+import wake
 from verify import GPIO, check_tree, read_tree
 import serial_test
 import check_europa
@@ -31,6 +35,42 @@ class TestGuarded(unittest.TestCase):
         tree[GPIO]['gpio-reserved-ranges']=bytes(16)
         with self.assertRaises(ValueError):
             check_tree(tree)
+
+    def test_gpio30_reservation(self):
+        """Each tree is accepted only with its own reserved lines."""
+        tree = read_tree(guarded.TREE.read_bytes())
+        self.assertEqual(verify.reserved_mask(tree), 0x31f)
+        self.assertEqual(guarded.MASK, b'UF-WIFI GPIO mask confirmed 0x0000031f')
+        check_tree(tree)
+        with self.assertRaisesRegex(ValueError, 'Reserved GPIOs'):
+            check_tree(tree, verify.RESERVED_30)
+        tree[GPIO]['gpio-reserved-ranges'] = struct.pack('>6I', *verify.RESERVED_30)
+        self.assertEqual(verify.reserved_mask(tree), 0x4000031f)
+        check_tree(tree, verify.RESERVED_30)
+        with self.assertRaisesRegex(ValueError, 'Reserved GPIOs'):
+            check_tree(tree)
+        for bad in (b'', bytes(4)):
+            tree[GPIO]['gpio-reserved-ranges'] = bad
+            with self.assertRaises(ValueError):
+                verify.reserved_mask(tree)
+        # The recorded tree must never pass as the reserved build, or the reverse.
+        with wake.identity('reserved'), self.assertRaises(ValueError):
+            wake.image.verify_tree(guarded.TREE.read_bytes())
+        wake.image.verify_tree(guarded.TREE.read_bytes())
+
+    def test_reserved_tree_comparison(self):
+        """A live tree is compared with the build that was actually loaded."""
+        base = guarded.TREE.read_bytes()
+        # Same size as the recorded property, so only its values change.
+        other = base.replace(struct.pack('>4I', 0, 5, 8, 2), struct.pack('>4I', 0, 5, 30, 1))
+        self.assertNotEqual(base, other)
+        with self.assertRaises(ValueError):
+            verify.compare_fdt(other, other)
+        with (patch.object(verify, 'RESERVED_30', (0, 5, 30, 1)),
+              patch.object(verify, 'TREE_30_SHA256', hashlib.sha256(other).hexdigest())):
+            self.assertEqual(verify.compare_fdt(other, other)[1], [])
+            self.assertTrue(verify.compare_fdt(other, base)[1])
+            self.assertTrue(verify.compare_fdt(base, other)[1])
 
     def test_no_extra_port(self):
         tree=read_tree(guarded.TREE.read_bytes())
