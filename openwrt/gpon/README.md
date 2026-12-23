@@ -1433,7 +1433,7 @@ The checker reads existing files on the PC. It never loads the modules or contac
 
 The optional [lane adapter](rtl9607c_lane.c) connects the controller's independent supply and inhibit feedback to the [writer's guard](reset_writer.h). Its only caller is the diskless guest. Under RTNL it copies the owner's hooks and original deadlines. Each wait receives the earliest of the current phase cutoff, the reset budget and the controller's original startup deadline. The controller checks supply and TX inhibition before and after each successful observation or hook. An observation must carry a CLOCK_BOOTTIME timestamp from within that call. The guard includes the final feedback time in the cutoff. A changed startup deadline, failed interlock or stale sample stops the attempt. The adapter requires a completed reset in O2. The controller still checks the profile, isolation, DMA and line before beginning an epoch.
 
-The [PC and MIPS test](test_lane.c) exercises the adapter, the controller's supply check and the real writer with a RAM regmap. Each build rejects ten faults at each of 28 observations and four faults at each of six hook calls. The tests check the effect of retrying the stopped transaction, the limit passed to each hook and all 16 MAC state codes. In the Linux guest, seven faults are injected at each of four points, after the clock update, assertion, release and final GTC read. The guest checks the recorded clock and reset effects and rejects a separate O1 result. The [replay check](test_vm.py) requires a single ordered `laneguard=v1` summary.
+The [PC and MIPS test](test_lane.c) exercises the adapter, the controller's supply check and the real writer with a RAM regmap. Each build rejects ten faults at each of 28 observations and four faults at each of six hook calls. With the burst gate held and no lock evidence, it repeats the same faults at 26 observations and six hook calls. The tests check the effect of retrying the stopped transaction, the limit passed to each hook and all 16 MAC state codes. In the Linux guest, seven faults are injected at each of four points, after the clock update, assertion, release and final GTC read. The guest checks the recorded clock and reset effects and rejects a separate O1 result. The [replay check](test_vm.py) requires a single ordered `laneguard=v1` summary.
 
 The diskless [guest](vm/guest_lane.h) runs the writer on a separate memory-backed Linux regmap during `prepare_lane`. It checks power feedback, reference and lock, the clock update and both MAC reset writes. It injects a lost supply acknowledgement, failed readback, reference loss, failure at each write and missing lock after a positive poll. It also tests the two IRQ preconditions and a lost shutdown acknowledgement followed by a rejected attachment. It expires each of the five phase deadlines independently, including a deadline with reset asserted. The virtual controller must cut power, withhold the epoch and refuse a second start on the same attachment. Only the guest module links this implementation to the controller.
 
@@ -1444,6 +1444,21 @@ All readers using [uf_word](rtl9607c_gpon.h) require a zero return and a fresh w
 The [RAM test](test_reset.c) compiles the **same writer** with a [memory-backed regmap](test_regmap.h). It starts at the observed `RST_DONE=0`, `SOFT_RST=0` combination. Only the test supplies the board-specific lane preparation, wait and finish callbacks. It simulates an off lane followed by GPON selection, a positive observation on the second poll, a separately confirmed lane lock, clock override release and MAC reset completion. The controller verifies mode before entering the poll, during the poll, before reset and after downstream decoding. It returns a sample only after the final interlock check succeeds.
 
 There is no physical implementation of the lane callbacks. The test never writes the shared switch reset, analog configuration, transmitter pins or I²C bus. The live startup check never reads the analog poll register. The simulated lane flag is a control-flow input and cannot establish clock lock.
+
+### Startup with the burst gate held
+
+The board starts with the burst override selected and its value 0. On 23 December 2026 the [wake test](../../docs/bench/WAKE-TEST.md) completed the MAC reset in that state. The writer now accepts it and follows the same register sequence.
+
+- It keeps the 125 MHz override selected. The only updates it makes are setting and clearing `SOFT_RST`.
+- `RST_DONE` may already be set after lane 0 enters GPON mode. The reset request must clear it, and a new completion must follow.
+- Lane lock is not required for the MAC reset. The writer records this waiver itself and rejects an observer that supplies it. The [receiver check](rtl9607c_receiver.c) still requires reference and lock before an epoch.
+- Both output enables must be clear. Any change to the transmitter fields or the clock word stops the attempt.
+
+A selected override with value 1 is always refused. With the override off, the lock requirement and clock handoff described below still apply. Isolation, transmitter inhibition and a verified reference are required in both cases.
+
+The [board-state test](test_held.c) covers this sequence with the real writer and a RAM regmap. The RAM test packaged in the recorded image predates it. `UF_PACKAGED_TEST` in [build_reset.sh](build_reset.sh) keeps that binary unchanged until the next image is recorded.
+
+This sequence has not run on the board through this writer. There is still no physical implementation of the lane callbacks.
 
 ### Run the tests
 
@@ -1465,7 +1480,7 @@ There is no physical implementation of the lane callbacks. The test never writes
 
 When the 125 MHz override is selected and its value is high, the RAM test clears the selector with one masked update. It leaves the value bit and all other bits intact. If the selector is already clear, the controller skips this update. A stopped clock, a forced low value, an unstable word or missing independent evidence prevents the handoff.
 
-Before lane preparation the controller records a paired transmitter baseline and rejects either value of a selected burst override. Every subsequent guard check compares the same 22 bits against that baseline. The controller checks the entire 125 MHz control word twice before and after the handoff. It repeats the comparison at every subsequent guard check, including the interval between reset assertion and release and the final downstream read. A changed field stops the transaction and withholds the result. Independent evidence of transmitter inhibition and clock lock is still mandatory.
+Before lane preparation the controller records a paired transmitter baseline and rejects a selected burst override unless its value is 0 and both output enables are clear. Every subsequent guard check compares the same 22 bits against that baseline. The controller checks the entire 125 MHz control word twice before and after the handoff. It repeats the comparison at every subsequent guard check, including the interval between reset assertion and release and the final downstream read. A changed field stops the transaction and withholds the result. Independent evidence of transmitter inhibition and clock lock is still mandatory.
 
 The [owner](reset_writer.h) supplies five nonzero absolute deadlines in order, using the same monotonic time base as the overall deadline. They cover lane selection, polling, clock handoff through assertion, release, and completion. The earlier of the current cutoff and the overall deadline applies, including to each wait callback. Repeated polls never restart the clock. A completion bit already present in the first verified release sample counts once.
 

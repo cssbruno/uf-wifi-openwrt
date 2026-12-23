@@ -41,7 +41,8 @@ enum uf_clock_effect {
 	UF_CLOCK_UNCHECKED,
 	UF_CLOCK_UNCERTAIN,
 	UF_CLOCK_ALREADY_CLEAR,
-	UF_CLOCK_RELEASED
+	UF_CLOCK_RELEASED,
+	UF_CLOCK_KEPT	/* Burst gate held, 125 MHz override left selected */
 };
 
 struct uf_reset_tx {
@@ -56,6 +57,21 @@ struct uf_reset_tx {
 
 int uf_reset_mac(struct uf_reset_tx *tx, struct regmap *map,
 		 const struct uf_reset_guard *guard);
+
+/* The transmitter baseline selects one of two sequences.
+ *
+ * Burst override selected with value 0, both output enables clear: the state
+ * recorded on the UF-WIFI. The MAC reset completed there with no change to the
+ * 125 MHz override. The writer leaves that word alone, accepts an RST_DONE
+ * that rose with the lane mode, requires the request to clear it, and needs
+ * no lane lock. Success means an awake MAC, not a received signal. The
+ * controller still requires reference and lock before starting an epoch.
+ *
+ * Override not selected: the bursts are not gated here, so the writer also
+ * requires lane lock and hands the clock over as the factory code does.
+ *
+ * Override selected with value 1 is always refused.
+ */
 
 /* Controller bring-up owns a fresh transaction. Board-specific SerDes
  * preparation and timing must be supplied by the owner of the lane.

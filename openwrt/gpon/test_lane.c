@@ -34,7 +34,7 @@ static struct {
 	struct regmap map;
 	u64 now;
 	unsigned int state, observations, callbacks, at, mode;
-	unsigned int before, feedback;
+	unsigned int before, feedback, held;
 	bool fired;
 } lab;
 
@@ -87,7 +87,7 @@ static int observe(void *ctx, struct uf_conditions *out, u64 *now)
 	assert(ctx == &lab);
 	*out = (struct uf_conditions){
 		.model = UF_9607C_A, .version = UF_GTC_V1, .tx_inhibited = 1,
-		.isolated = 1, .reference_verified = 1, .lane_locked = 1,
+		.isolated = 1, .reference_verified = 1, .lane_locked = !lab.held,
 	};
 	*now = ++lab.now;
 	if (++lab.observations != lab.at || lab.mode > 10)
@@ -148,6 +148,7 @@ static void setup(void)
 	lab.map = (struct regmap){
 		.model = UF_9607C_A, .version = UF_GTC_V1,
 		.lane = UF_MODE_OFF, .clock_word = 0xd30, .positive_at = 2, .complete_at = 3,
+		.tx_force = lab.held ? UF_BEN_MODE : 0,
 	};
 	lab.now = 10;
 	lab.state = UF_STANDBY;
@@ -163,7 +164,7 @@ static int run(void)
 	return uf_lane_prepare(&lab.c, &lab.map, &lab.tx, &lab.guard, &ops);
 }
 
-int main(void)
+static void check_sequence(void)
 {
 	static const int errors[] = {
 		0, -EIO, -EIO, -ETIMEDOUT, -ESTALE, -EIO, -EIO, -EIO, -EPERM,
@@ -173,6 +174,8 @@ int main(void)
 
 	setup();
 	assert(!run() && lab.tx.effect == UF_COMPLETION_SEEN && lab.map.writes == 2);
+	assert(lab.map.clock_updates == !lab.held &&
+	       lab.tx.clock_effect == (lab.held ? UF_CLOCK_KEPT : UF_CLOCK_RELEASED));
 	observations = lab.observations;
 	callbacks = lab.callbacks;
 	assert(observations > 20 && callbacks == 6);
@@ -202,7 +205,15 @@ int main(void)
 		assert(run() == (i == UF_STANDBY ? 0 : -ENOLINK));
 		assert(lab.tx.effect == UF_COMPLETION_SEEN);
 	}
-	printf("Lane reset: %u refusals at %u observations and %u callbacks, 16 MAC states\n",
-	       rejected, observations, callbacks);
+	printf("Lane reset%s: %u refusals at %u observations and %u callbacks, 16 MAC states\n",
+	       lab.held ? " with bursts held" : "", rejected, observations, callbacks);
+}
+
+int main(void)
+{
+	check_sequence();
+	/* The board state: gate held, clock override kept, no lock evidence. */
+	lab.held = 1;
+	check_sequence();
 	return 0;
 }

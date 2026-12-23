@@ -28,6 +28,18 @@ struct uf_flow {
 };
 
 #define UF_LANE_POLLS 1000U
+
+/* Set only by the writer while the burst override is confirmed selected
+ * with value 0. An observer may report 0 or 1, never this value. The RAM
+ * test packaged in the recorded image predates it (UF_PACKAGED_TEST).
+ */
+#define UF_LOCK_WAIVED 2U
+#ifdef UF_PACKAGED_TEST
+#define uf_lock_ok(lock) ((lock) == 1)
+#else
+#define uf_lock_ok(lock) ((lock) == 1 || (lock) == UF_LOCK_WAIVED)
+#endif
+
 #define UF_MAX_POLLS 65535U
 
 static inline int uf_stop(struct uf_flow *f, int reason)
@@ -45,9 +57,10 @@ static inline int uf_conditions_ok(const struct uf_conditions *c, enum uf_phase 
 		return -EPERM;
 	/* A gated lane may have no lock at entry. After the preparation poll,
 	 * require independent, fresh lock evidence through result delivery.
-	 * The poll flag itself is never used as evidence of lock.
+	 * The poll flag itself is never used as evidence of lock. Only the
+	 * writer can waive this, for a MAC reset with the burst gate held.
 	 */
-	if (phase >= UF_WAIT_ASSERT && c->lane_locked != 1)
+	if (phase >= UF_WAIT_ASSERT && !uf_lock_ok(c->lane_locked))
 		return -EPERM;
 	return 0;
 }
