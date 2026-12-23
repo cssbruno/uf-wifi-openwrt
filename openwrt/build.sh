@@ -21,6 +21,17 @@ export ARCH=mips CROSS_COMPILE=mips-openwrt-linux-musl-
 export KBUILD_BUILD_USER=openwrt KBUILD_BUILD_HOST=uf-wifi KBUILD_BUILD_VERSION=1
 export KBUILD_BUILD_TIMESTAMP='2026-12-18 18:50:15 +0000'
 unset PYTHONOPTIMIZE
+# Kconfig records the host rustc version. Prefer the local pinned copy so a
+# system update cannot change the configuration. An explicit RUSTC wins.
+rust="$here/../work/emulation/rust-pinned/usr"
+if [[ " ${MAKEFLAGS:-}" != *" RUSTC="* && -x $rust/bin/rustc ]]; then
+    rust=$(cd "$rust" && pwd)
+    mkdir -p "$ROOT/host-tools"
+    # Limit the library path to rustc. No other tool should inherit it.
+    printf '#!/bin/sh\nLD_LIBRARY_PATH="%s" exec "%s" "$@"\n' "$rust/lib64" "$rust/bin/rustc" > "$ROOT/host-tools/rustc"
+    chmod 755 "$ROOT/host-tools/rustc"
+    export MAKEFLAGS="${MAKEFLAGS:+$MAKEFLAGS }RUSTC=$ROOT/host-tools/rustc"
+fi
 fetch() {
     if [[ ! -f $1 ]]; then
         curl --fail --location --proto '=https' --retry 2 -o "$1.part" "$2"
@@ -186,7 +197,11 @@ make olddefconfig
 if [[ $profile == --router ]]; then
     python3 -B "$here/router.py" --config .config
 else
-    cmp .config "$here/kernel.config"
+    cmp .config "$here/kernel.config" || {
+        diff "$here/kernel.config" .config >&2 || true
+        echo 'Kernel configuration differs. For CONFIG_RUSTC lines, see the pinned Rust note in openwrt/README.md.' >&2
+        exit 1
+    }
 fi
 nice -n 12 make -j"${JOBS:-6}" vmlinuz.bin
 if [[ $profile == --candidate || $profile == --router ]]; then
