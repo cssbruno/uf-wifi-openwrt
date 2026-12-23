@@ -9,8 +9,10 @@ flags=(-std=c11 -pedantic -Wall -Wextra -Werror -Os)
 mkdir -p work/gpon
 cc "${flags[@]}" -fsanitize=undefined -fsanitize-undefined-trap-on-error openwrt/gpon/{test_reset,reset_writer}.c -o work/gpon/check-reset
 work/gpon/check-reset
+# The recorded image carries this RAM test. The define keeps its bytes until
+# a new image is recorded. test_held.c covers the sequence it leaves out.
 for source in test_reset reset_writer; do
-    "${prefix}gcc" "${flags[@]}" -c "openwrt/gpon/$source.c" -o "work/gpon/$source.o"
+    "${prefix}gcc" "${flags[@]}" -DUF_PACKAGED_TEST -c "openwrt/gpon/$source.c" -o "work/gpon/$source.o"
 done
 "${prefix}ld" -r work/gpon/{test_reset,reset_writer}.o -o work/gpon/check-reset.o
 test "$("${prefix}nm" -u work/gpon/check-reset.o | awk '{print $NF}')" = $'memcpy\nmemset\nputs'

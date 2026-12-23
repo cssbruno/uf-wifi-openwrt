@@ -45,6 +45,22 @@ static unsigned long long uf_cutoff(const struct uf_reset_guard *guard, enum uf_
 
 static int uf_clock_confirm(const struct uf_reset_tx *tx, struct regmap *map);
 
+#define UF_TX_ENABLES 0x1800U	/* BEN_OE and TXDIS_OE in UF_DIG18 */
+
+/* The bench state: override selected, value 0, output enables clear. The
+ * recorded image packages a RAM test without this sequence. Drop the define
+ * from build_reset.sh when recording the next image.
+ */
+static inline bool uf_burst_held(const struct uf_reset_tx *tx)
+{
+#ifdef UF_PACKAGED_TEST
+	(void)tx;
+	return false;
+#else
+	return tx->tx_expected.force == UF_BEN_MODE && !(tx->tx_expected.output & UF_TX_ENABLES);
+#endif
+}
+
 /* This is an additional veto, never a substitute for the external interlock.
  * No operation in this transaction owns a burst, TXDIS or LOS override.
  */
@@ -56,7 +72,9 @@ static int uf_tx_confirm(const struct uf_reset_tx *tx, struct regmap *map)
 
 	if (err)
 		return err;
-	if (seen.force & UF_BEN_MODE)
+	if ((seen.force & UF_BEN_MODE) && !uf_burst_held(tx))
+		return -EPERM;
+	if (uf_burst_held(tx) && seen.force != UF_BEN_MODE)
 		return -EPERM;
 	if (seen.force != expected->force || seen.burst != expected->burst ||
 	    seen.delay != expected->delay || seen.output != expected->output)
@@ -82,7 +100,8 @@ static int uf_refresh(struct uf_reset_tx *tx, struct regmap *map,
 		if (err)
 			return err;
 	}
-	if (tx->clock_effect == UF_CLOCK_RELEASED || tx->clock_effect == UF_CLOCK_ALREADY_CLEAR) {
+	if (tx->clock_effect == UF_CLOCK_RELEASED || tx->clock_effect == UF_CLOCK_ALREADY_CLEAR ||
+	    (uf_burst_held(tx) && tx->clock_effect == UF_CLOCK_KEPT)) {
 		err = uf_clock_confirm(tx, map);
 		if (err)
 			return err;
@@ -96,6 +115,13 @@ static int uf_refresh(struct uf_reset_tx *tx, struct regmap *map,
 	if (now >= uf_cutoff(guard, tx->flow.phase))
 		return -ETIMEDOUT;
 	tx->last_time = now;
+#ifndef UF_PACKAGED_TEST
+	/* The waiver is never the observer's to give, in either sequence. */
+	if (c->lane_locked > 1)
+		return -EPERM;
+	if (!c->lane_locked && uf_burst_held(tx))
+		c->lane_locked = UF_LOCK_WAIVED;
+#endif
 	return uf_conditions_ok(c, tx->flow.phase);
 }
 
@@ -131,7 +157,8 @@ int uf_reset_mac(struct uf_reset_tx *tx, struct regmap *map,
 	if (!map || !uf_deadlines_valid(guard))
 		return uf_stop(f, -EINVAL);
 	if (tx->effect != UF_UNTOUCHED || f->phase != UF_WAIT_ASSERT || tx->tx_captured != 1 ||
-	    (tx->clock_effect != UF_CLOCK_RELEASED && tx->clock_effect != UF_CLOCK_ALREADY_CLEAR) ||
+	    (tx->clock_effect != UF_CLOCK_RELEASED && tx->clock_effect != UF_CLOCK_ALREADY_CLEAR &&
+	     !(uf_burst_held(tx) && tx->clock_effect == UF_CLOCK_KEPT)) ||
 	    !f->lane_attempts || f->lane_attempts >= UF_LANE_POLLS || f->attempts)
 		return uf_stop(f, -EPROTO);
 
@@ -143,7 +170,9 @@ int uf_reset_mac(struct uf_reset_tx *tx, struct regmap *map,
 		return uf_stop(f, err ? err : -EAGAIN);
 	if (state.soft_rst)
 		return uf_stop(f, -EBUSY);
-	if (state.rst_done)
+	/* On the board DONE follows the lane mode. The assertion readback
+	 * below must show it cleared, so the later DONE is a new one. */
+	if (state.rst_done && !uf_burst_held(tx))
 		return uf_stop(f, -EALREADY);
 
 	err = uf_refresh(tx, map, guard, &c);
@@ -211,14 +240,14 @@ int uf_reset_mac(struct uf_reset_tx *tx, struct regmap *map,
 #define UF_LANE_STATUS 0x040e54
 #define UF_LANE_FLAG   (1U << 13)
 
-static int uf_prepared(struct regmap *map)
+static int uf_prepared(const struct uf_reset_tx *tx, struct regmap *map)
 {
 	struct uf_startup s;
 	int err = uf_startup_read(map, uf_map_read, &s);
 
 	if (err)
 		return err;
-	if (s.mode != UF_MODE_GPON || s.soft_rst || s.rst_done)
+	if (s.mode != UF_MODE_GPON || s.soft_rst || (s.rst_done && !uf_burst_held(tx)))
 		return -EAGAIN;
 	return 0;
 }
@@ -269,15 +298,23 @@ static int uf_clock_handoff(struct uf_reset_tx *tx, struct regmap *map,
 		return -EPROTO;
 	err = uf_refresh(tx, map, guard, &c);
 	if (!err)
-		err = uf_prepared(map);
+		err = uf_prepared(tx, map);
 	if (!err)
 		err = uf_clock_word(map, &before);
 	if (err)
 		return err;
 	if ((before & UF_FORCE_125) && !(before & UF_VALUE_125))
 		return -EAGAIN;
+	if (uf_burst_held(tx)) {
+		/* Only the recorded override state is known to work. */
+		if (!(before & UF_FORCE_125))
+			return -EAGAIN;
+		tx->clock_expected = before;
+		tx->clock_effect = UF_CLOCK_KEPT;
+		return uf_refresh(tx, map, guard, &c);
+	}
 	tx->clock_expected = before & ~UF_FORCE_125;
-	err = uf_prepared(map);
+	err = uf_prepared(tx, map);
 	if (!err)
 		err = uf_clock_word(map, &latest);
 	if (err || latest != before)
@@ -295,7 +332,7 @@ static int uf_clock_handoff(struct uf_reset_tx *tx, struct regmap *map,
 	if (!err)
 		err = uf_clock_confirm(tx, map);
 	if (!err)
-		err = uf_prepared(map);
+		err = uf_prepared(tx, map);
 	if (err)
 		return err;
 	tx->clock_effect = (before & UF_FORCE_125) ? UF_CLOCK_RELEASED : UF_CLOCK_ALREADY_CLEAR;
@@ -344,7 +381,7 @@ int uf_init_mac(struct uf_reset_tx *tx, struct regmap *map,
 	err = uf_tx_pair(map, uf_map_read, &tx->tx_expected);
 	if (err)
 		return uf_stop(f, err);
-	if (tx->tx_expected.force & UF_BEN_MODE)
+	if ((tx->tx_expected.force & UF_BEN_MODE) && !uf_burst_held(tx))
 		return uf_stop(f, -EPERM);
 	tx->tx_captured = 1;
 	err = uf_refresh(tx, map, guard, &c);
@@ -353,7 +390,7 @@ int uf_init_mac(struct uf_reset_tx *tx, struct regmap *map,
 	if (!err)
 		err = uf_refresh(tx, map, guard, &c);
 	if (!err)
-		err = uf_prepared(map);
+		err = uf_prepared(tx, map);
 	if (!err)
 		err = uf_refresh(tx, map, guard, &c);
 	if (err)
@@ -383,7 +420,7 @@ int uf_init_mac(struct uf_reset_tx *tx, struct regmap *map,
 	if (!err)
 		err = uf_refresh(tx, map, guard, &c);
 	if (!err)
-		err = uf_prepared(map);
+		err = uf_prepared(tx, map);
 	if (err)
 		return uf_stop(f, err);
 	err = uf_reset_mac(tx, map, guard);

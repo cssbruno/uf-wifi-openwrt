@@ -123,6 +123,13 @@ int regmap_update_bits_check(struct regmap *m, unsigned int reg,
 	}
 	/* A direct reset starts with a confirmed clock. A cold start also
 	 * needs the handoff, readback and finish checks before assertion. */
+#ifndef UF_PACKAGED_TEST
+	/* With the burst gate held, the 125 MHz override must be untouched. */
+	if (m->tx_force == UF_BEN_MODE) {
+		if (m->clock_updates || (m->clock_word & 0x31) != 0x30)
+			return -EPROTO;
+	} else
+#endif
 	if (m->clock_reads < (m->prequalified ? 4U : 14U) || (m->clock_word & 0x11))
 		return -EPROTO;
 	slot = m->writes++;
@@ -578,7 +585,13 @@ static int test_transmitter(void)
 	struct rig r;
 	unsigned int i, offset, bit;
 
-	for (i = 1; i <= 3; i += 2) {
+	/* test_held.c covers the held gate, value 0, that the writer now accepts. */
+#ifdef UF_PACKAGED_TEST
+	i = 1;
+#else
+	i = 3;
+#endif
+	for (; i <= 3; i += 2) {
 		cold_start(&r);
 		r.map.tx_force = i;
 		CHECK(initialize(&r, &out) == -EPERM);
