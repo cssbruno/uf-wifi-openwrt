@@ -17,7 +17,7 @@ static void apply_lease(int base, int remote, const struct guest_lease *lease,
 		require_no_route(lease->router);
 		close(endpoint(WAN_NAME, &address, SOCK_DGRAM));
 	}
-	routed_dns(base, remote, WAN_NAME, address, server, lease, 1);
+	routed_dns(base, remote, WAN_NAME, address, server, lease, KEEP_ROUTE);
 	CHECK(wan_read(1, 1, 1, phase) == generation);
 }
 

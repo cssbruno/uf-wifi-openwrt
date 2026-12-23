@@ -541,8 +541,8 @@ def guest_console(lab, crc, capture=None):
 
 
 def run_guest(lab, *, gmac=None, scheduler=None, endpoints=None, omci=None, descriptors=None,
-              signal_record=None, gem_record=None, capture=None):
-    crc = offline.report()['crc32']
+              signal_record=None, gem_record=None, capture=None, ipoe=False):
+    crc = None if ipoe else offline.report()['crc32']
     kernel = os.environ.get('UF_GUEST_KERNEL', os.uname().release)
     if not re.fullmatch(r'[A-Za-z0-9._+-]+', kernel):
         raise ValueError('Expected a local kernel release name')
@@ -614,9 +614,19 @@ def run_guest(lab, *, gmac=None, scheduler=None, endpoints=None, omci=None, desc
     for tool in ('cat', 'ash', 'tr', 'awk', 'grep', 'mkdir', 'mv', 'rm', 'udhcpc'):
         (root/'bin'/tool).symlink_to('/init')
     guest_link_modules(root, kernel)
-    extract_tools(root/'mips', web=True)
+    extract_tools(root/'mips', web=True, candidate=ipoe)
     (root/'www').mkdir()
     (root/'mips/index.html').rename(root/'www/index.html')
+    if ipoe:
+        for tool in ('sh', 'sleep', 'rmdir', 'ln', 'readlink', 'mktemp'):
+            (root/'bin'/tool).symlink_to('/init')
+        (root/'usr/bin').mkdir(parents=True)
+        (root/'mips/uf-ipoe').rename(root/'usr/bin/uf-ipoe')
+        (root/'tmp/resolv.conf.d').mkdir()
+        (root/'tmp/resolv.conf.d/resolv.conf.auto').touch()
+        (root/'tmp/resolv.conf').symlink_to('/tmp/resolv.conf.d/resolv.conf.auto')
+        (root/'etc').mkdir()
+        (root/'etc/resolv.conf').symlink_to('/tmp/resolv.conf')
     shutil.copy(os.environ['UF_QEMU_MIPS'], root/'qemu')
     for path in (module/'onu_lab.ko', HERE/'vm/verify.sh', HERE/'uf-gpon', HERE.parent/'luci/vlans'):
         shutil.copy(path, root)
@@ -625,7 +635,8 @@ def run_guest(lab, *, gmac=None, scheduler=None, endpoints=None, omci=None, desc
     entries = ''.join(str(f.relative_to(root))+'\n' for f in root.rglob('*'))
     with archive.open('wb') as dest:
         run('cpio', '-o', '-H', 'newc', '--owner=0:0', cwd=root, input=entries.encode(), stdout=dest)
-    with guest_console(lab, crc, capture) as log:
+    # Candidate sessions have no baseline capture header or replay exports.
+    with ((lab/'console.log').open('x+b') if ipoe else guest_console(lab, crc, capture)) as log:
         print(f'Guest log during test: {log.name}', flush=True)
         try:
             run('qemu-system-x86_64', '-machine', 'pc,accel=tcg', '-cpu', 'max',
@@ -634,12 +645,21 @@ def run_guest(lab, *, gmac=None, scheduler=None, endpoints=None, omci=None, desc
                 '-initrd', archive, '-append', 'console=ttyS0 loglevel=5 rdinit=/init panic=-1',
                 # Allow for nested MIPS emulation and the full DHCP timers
                 # on slower hosts. Protocol and device deadlines are unchanged.
-                timeout=900, stdin=subprocess.DEVNULL, stdout=log)
+                timeout=1350 if ipoe else 900, stdin=subprocess.DEVNULL, stdout=log)
         finally:
             log.seek(0)
             output = log.read()
             print(output.decode(errors='replace'))
     check_shutdown(output)
+    if ipoe:
+        check_ipoe(output)
+        check_bindings(output)
+        check_dma(output)
+        check_data(output)
+        check_ingress(output)
+        check_rx_failover(output)
+        check_status_bus(output)
+        return
     check_data_feedback(output, CAPTURE_FORMAT)
     check_irq_stop(output, CAPTURE_FORMAT)
     gmac_history.check_tx_feedback(output)
@@ -715,6 +735,99 @@ def validated_exports(output, crc, *, gmac=None, scheduler=None, endpoints=None,
     if gem_record is not None:
         emit_export(gem_record, timed_gem, verify_exports)
     return trials, traffic, queues
+
+
+def check_ipoe_path(lines, idle, previous):
+    """Compare the two base devices with the driver's DMA and ingress counts."""
+    def one(prefix):
+        values = [row[len(prefix):] for row in lines if row.startswith(prefix)]
+        if len(values) != 1:
+            raise ValueError(f'Expected one IPoE observation for {prefix!r}')
+        return values[0]
+
+    binding = one(b'Path before binding=')
+    session, service = offline.parse_binding(b'binding=' + binding)
+    if (binding != one(b'Path after binding=') or
+            session['generation'] <= previous or service['criptografado'] is None):
+        raise ValueError('Changed or reused IPoE binding')
+    ready = dict(idle, generation=session['generation'], allowed=1)
+    active = dict(ready, up=1, carrier=1, ipv4=1)
+    if (offline.parse_wan(one(b'IPoE ready ')) != ready or
+            offline.parse_wan(one(b'IPoE active ')) != active or
+            offline.parse_wan(one(b'Guest WAN ')) != active or
+            offline.parse_wan(one(b'IPoE stopped ')) != idle or
+            offline.wan_issues(active, session, service)):
+        raise ValueError('Inconsistent IPoE WAN or grant')
+    dns = re.fullmatch(rb'([1-9][0-9]{0,18}) source=ok ifindex=([1-9][0-9]*) management=unreachable',
+                       one(b'Path DNS pon0.600 stamp_ns='))
+    if not dns or int(dns[2]) != active['ifindex'] or one(b'fib=v1 active ') != (
+            b'pon0.600 stamp_ns=' + dns[1] + b' index=' + dns[2] +
+            b' peer=direct dns=gateway mgmt=separate lookups=8'):
+        raise ValueError('IPoE DNS did not use the active route')
+    cause = one(b'IPoE begin ')
+    outage = re.fullmatch(rb'([a-z]+) start_ns=([1-9][0-9]{0,18}) closed_ns=([1-9][0-9]{0,18})',
+                          one(b'Path outage '))
+    if (not outage or outage[1] != cause or int(outage[3]) <= int(outage[2])
+            or one(b'fib=v1 withdrawn ') != cause + b' closed_ns=' + outage[3] +
+            b' peer=absent dns=absent lookups=8'):
+        raise ValueError('IPoE withdrawal does not match the service outage')
+
+    def counters(phase, group):
+        field = group.encode() + b'='
+        raw = one(b'Path ' + phase + b' ' + field)
+        return offline._counters(group, (field + raw).decode('ascii'))
+
+    tx, rx = counters(b'before', 'data'), counters(b'before', 'ingress')
+    after = counters(b'after', 'data')
+    up = after['completed'] - tx['completed']
+    down = counters(b'after', 'ingress')['accepted'] - rx['accepted']
+    if (min(up, down) <= 0 or tx['pending'] or tx['posted'] != tx['completed'] + tx['discarded']
+            or after != dict(tx, posted=tx['posted'] + up, completed=tx['completed'] + up)
+            or counters(b'after', 'ingress') != dict(rx, accepted=rx['accepted'] + down)):
+        raise ValueError('Unaccounted IPoE descriptors or ingress errors')
+
+    def endpoint(phase, dev):
+        raw = one(b'endpoint=v1 ' + phase + b' pon0.600 ' + dev + b' ')
+        match = endpoint_history.COUNTERS.fullmatch(raw)
+        if not match:
+            raise ValueError('Malformed IPoE endpoint')
+        return tuple(map(int, match.groups()))
+
+    for dev, received, sent in ((b'pon0', down, up), (b'ufwan0', up, down)):
+        index, r, t, *errors, begin = endpoint(b'before', dev)
+        *totals, end = endpoint(b'after', dev)
+        if (totals != [index, r + received, t + sent, *errors] or
+                not begin < int(dns[1]) < end < int(outage[2])):
+            raise ValueError('IPoE interface counters disagree with DMA')
+    return session['generation'], up, down
+
+
+def check_ipoe(output):
+    lines = output.splitlines()
+    events = [i for i, row in enumerate(lines) if row.startswith((b'IPoE ', b'uf-ipoe:'))]
+    if len(events) != 3 + 4 * 8 or b'IP test line ' in output:
+        raise ValueError('Incomplete IPoE lifecycle')
+    start, rejected, stopped = (lines[i] for i in events[:3])
+    idle = offline.parse_wan(start.removeprefix(b'IPoE idle '))
+    if (not start.startswith(b'IPoE idle ') or not idle['ifindex']
+            or any(value != 0 for key, value in idle.items() if key != 'ifindex')
+            or rejected != b'uf-ipoe: Requires a live O5 service with known encryption and VLAN 600.'
+            or stopped != start.replace(b'IPoE idle ', b'IPoE stopped ')):
+        raise ValueError('IPoE did not refuse the inactive VLAN')
+    generation = 0
+    for n, cause in enumerate((b'los', b'supply', b'isolation', b'watchdog')):
+        window = events[3 + n*8:11 + n*8]
+        begin, ready, lease, active, passed, failure, closed, end = (lines[i] for i in window)
+        if (begin != b'IPoE begin ' + cause or not ready.startswith(b'IPoE ready ')
+                or lease != b'uf-ipoe: IPv4 lease, default route and DNS installed on pon0.600.'
+                or not active.startswith(b'IPoE active ')
+                or passed != b'IPoE default route verified: DHCP, UDP 1472, DNS and TCP 32768 each way.'
+                or failure != b'uf-ipoe: GPON service or VLAN changed.' or closed != stopped
+                or end != b'IPoE withdrawal verified: WAN closed, lease cleared, DNS restored, LAN preserved.'):
+            raise ValueError('Unexpected IPoE client or withdrawal sequence')
+        generation, up, down = check_ipoe_path(lines[window[0]:window[-1]], idle, generation)
+        print(f'Verified IPoE generation {generation} through {cause.decode()} withdrawal '
+              f'with {up} TX and {down} RX frames.')
 
 
 def check_shutdown(output):
@@ -1106,6 +1219,8 @@ def check_guest(output):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--ipoe', action='store_true',
+                        help='Test the RAM candidate DHCP supervisor against the virtual ONU driver only')
     parser.add_argument('--recoveries', type=Path, metavar='ZIP',
                         help='Save the four checked QEMU recovery records in a new ZIP')
     parser.add_argument('--traffic', type=Path, metavar='JSON',
@@ -1137,6 +1252,12 @@ if __name__ == '__main__':
     paths = [p for p in (args.recoveries, args.traffic, args.queues, args.gmac, args.scheduler,
                          args.endpoints, args.omci, args.descriptors, args.signal, args.gem, args.capture)
              if p is not None]
+    if args.ipoe:
+        if paths or args.replay or args.verify_exports:
+            parser.error('--ipoe cannot be combined with baseline captures, replay or exports')
+        with tempfile.TemporaryDirectory() as directory:
+            run_guest(Path(directory), ipoe=True)
+        raise SystemExit(0)
     if args.verify_exports:
         if not args.replay or not paths:
             parser.error('--verify-exports requires --replay and at least one export path')

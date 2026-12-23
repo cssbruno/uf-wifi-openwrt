@@ -251,6 +251,9 @@ cat /sys/module/onu_lab/parameters/lan_guard
 echo 'Guest kept PON VLANs outside the bridge and rejected reserved and stacked links.'
 # Use the guest's copper path for both the management route and HTTPS.
 ip addr add 192.168.58.1/24 dev ufpeer0
+if [ -x /usr/bin/uf-ipoe ]; then
+    /ip-test ipoe-idle
+fi
 umask 077
 /qemu /mips/px5g selfsigned -der -days 1 -newkey ec -pkeyopt ec_paramgen_curve:P-256 \
     -keyout /tmp/lan.key -out /tmp/lan.crt -subj /O=OpenWrt/CN=UF-WIFI \

@@ -210,20 +210,23 @@ static void dns_route(const char *name, struct in_addr gateway, struct in_addr a
 /* A UDP DNS exchange with a private resolver beyond the on-link prefix.
  * The client has neither a bound device nor a forced source address.
  * The peer owns the /32. The guest has no NIC or external resolver. */
-static void routed_dns(int base, int remote, const char *name,
+enum dns_route_mode { REMOVE_ROUTE, KEEP_ROUTE, USE_DEFAULT };
+
+static struct in_addr routed_dns(int base, int remote, const char *name,
 		       struct sockaddr_in client, struct sockaddr_in peer,
-		       const struct guest_lease *lease, int keep_route)
+		       const struct guest_lease *lease, enum dns_route_mode mode)
 {
 	unsigned char query[] = {
 		0x37,0x05,1,0,0,1,0,0,0,0,0,0,16,
 		0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,4,'t','e','s','t',0,0,1,0,1
 	};
-	static const unsigned char answer[] = {
+	unsigned char answer[] = {
 		0xc0,12,0,1,0,1,0,0,0,60,0,4,192,0,2,80
 	};
 	struct sockaddr_in resolver = { .sin_family = AF_INET, .sin_port = htons(53) };
 	struct sockaddr_in mgmt = { .sin_family = AF_INET, .sin_port = htons(443) };
 	struct sockaddr_in src;
+	struct in_addr resolved;
 	struct uf_route_plan plan;
 	struct uf_route_path management;
 	struct ifreq lo = { .ifr_name = "lo" };
@@ -234,6 +237,9 @@ static void routed_dns(int base, int remote, const char *name,
 	char label[17];
 	unsigned long long stamp = clock_ns();
 
+	/* The native link may already own 192.0.2.0/24 in the guest. */
+	if (mode == USE_DEFAULT)
+		CHECK(inet_pton(AF_INET, "198.18.1.80", answer + 12) == 1);
 	CHECK(snprintf(label, sizeof(label), "%016llx", stamp) == 16);
 	memcpy(query + 13, label, 16);
 	query[0] = stamp >> 8;
@@ -268,8 +274,10 @@ static void routed_dns(int base, int remote, const char *name,
 	fd = socket(AF_INET, SOCK_DGRAM, 0);
 	CHECK(fd >= 0 && !setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)));
 	CHECK(!setsockopt(fd, IPPROTO_IP, IP_PKTINFO, &yes, sizeof(yes)));
-	CHECK(connect(fd, (void *)&resolver, sizeof(resolver)) < 0 && errno == ENETUNREACH);
-	dns_route(name, peer.sin_addr, resolver.sin_addr, 1);
+	if (mode != USE_DEFAULT) {
+		CHECK(connect(fd, (void *)&resolver, sizeof(resolver)) < 0 && errno == ENETUNREACH);
+		dns_route(name, peer.sin_addr, resolver.sin_addr, 1);
+	}
 	plan = (struct uf_route_plan) {
 		.peer = peer.sin_addr, .resolver = resolver.sin_addr,
 		.source = client.sin_addr, .gateway = peer.sin_addr, .index = if_nametoindex(name),
@@ -287,6 +295,7 @@ static void routed_dns(int base, int remote, const char *name,
 	      sizeof(query) + sizeof(answer));
 	dns_reply(fd, buf, sizeof(query) + sizeof(answer), name, client.sin_addr);
 	CHECK(buf[2] == 0x85 && buf[7] == 1 && !memcmp(buf + sizeof(query), answer, sizeof(answer)));
+	memcpy(&resolved, buf + sizeof(query) + sizeof(answer) - 4, 4);
 	buf[2] = 1;
 	buf[7] = 0;
 	CHECK(!memcmp(buf, query, sizeof(query)));
@@ -297,12 +306,13 @@ static void routed_dns(int base, int remote, const char *name,
 	       name, stamp, if_nametoindex(name));
 	/* For the four faults, let the service withdrawal remove this route
 	 * while the assigned address is still present. */
-	if (!keep_route)
+	if (mode == REMOVE_ROUTE)
 		dns_route(name, peer.sin_addr, resolver.sin_addr, 0);
 	close(fd);
 	close(dns);
-	if (!keep_route)
+	if (mode == REMOVE_ROUTE)
 		require_no_route(resolver.sin_addr);
+	return resolved;
 }
 
 #include "guest_lease_timer.h"
@@ -370,6 +380,8 @@ static void drop_link(int udp, int peer, const struct sockaddr_in *server,
 	printf("Guest VLAN 600 lost its route and stopped forwarding on %s.\n", cause);
 }
 
+#include "guest_ipoe.h"
+
 int main(int argc, char **argv)
 {
 	const char *local = "pon0", *wan = "ufwan0", *a = "192.0.2.1", *b = "192.0.2.2";
@@ -385,6 +397,8 @@ int main(int argc, char **argv)
 
 	alarm(35);
 	CHECK(!access("/sys/devices/uf-virtual-rtl9607c", F_OK));
+	if (argc == 2 && !strcmp(argv[1], "ipoe-idle"))
+		return ipoe_idle();
 	if (argc == 2 && !strcmp(argv[1], "lan"))
 		return lan_exchange();
 	if (argc == 2 && strcmp(argv[1], "303"))
@@ -415,6 +429,14 @@ int main(int argc, char **argv)
 	CHECK(!if_nametoindex(wan));
 	CHECK(!setns(remote, CLONE_NEWNET) && !if_nametoindex("pon0"));
 	peer = endpoint(wan, &server, SOCK_DGRAM);
+	if (lost && !access("/usr/bin/uf-ipoe", X_OK)) {
+		dhcp = dhcp_server(wan);
+		CHECK(!setns(base, CLONE_NEWNET));
+		ipoe_session(base, remote, peer, dhcp, server, argv[3]);
+		CHECK(!setns(remote, CLONE_NEWNET));
+		move_peer(wan, base);
+		return 0;
+	}
 	listener = endpoint(wan, &server, SOCK_STREAM);
 	CHECK(!listen(listener, 1));
 	if (round)
@@ -450,7 +472,8 @@ int main(int argc, char **argv)
 	duplex(tcp, accepted, 1, clock_ns());
 	boundaries[2] = tcp_boundary(tcp, accepted, reads[2]);
 	tcp_account(local, reads, boundaries);
-	routed_dns(base, remote, local, client, server, round ? &lease : NULL, lost);
+	routed_dns(base, remote, local, client, server, round ? &lease : NULL,
+		   lost ? KEEP_ROUTE : REMOVE_ROUTE);
 	path_snapshot(base, remote, local, "after");
 	if (lost) {
 		/* The peer is unreachable after withdrawal. Abort both test

@@ -70,7 +70,7 @@ The candidate's [IPoE client](gpon/uf-ipoe) terminates IPv4 on the UF-WIFI. The 
 
 The foreground command `uf-ipoe run 600` requires an existing O5 binding with a known encryption state, a running guard, a matching service generation and a clean, authorized `pon0.600`. On the passive image without a grant, the command refuses to start. It never sets the ONU identity or turns on the transceiver.
 
-The client runs the image's BusyBox `udhcpc`, checks the address, subnet, gateway, lease duration and DNS servers, then installs the IPv4 address, default route and temporary resolver. It refuses an existing default route or a populated resolver. The supervisor checks the grant around the WAN reading and during lease installation. Loss of the grant, a competing route, lease expiry or a stop request triggers cleanup of the owned configuration. Start a new session after a service change. The candidate disables IP forwarding and applies the [management subnet filter](gpon/onu-management.patch). It provides no NAT or internet sharing for LAN or Wi-Fi clients.
+The client runs the image's BusyBox `udhcpc`, checks the address, subnet, gateway, lease duration and DNS servers, then installs the IPv4 address, default route and temporary resolver. It refuses an existing default route or a populated resolver. The supervisor checks the grant around the WAN reading and during lease installation. It then compares the address and prefix, gateway, interface, route metric and resolver contents with the lease. Any mismatch, loss of the grant, lease expiry or stop request triggers cleanup. Start a new session after a service change. The candidate disables IP forwarding and applies the [management subnet filter](gpon/onu-management.patch). It provides no NAT or internet sharing for LAN or Wi-Fi clients.
 
 After building the candidate, install `dnsmasq`, `ethtool` and `unshare` in addition to the MIPS test tools. Run as an ordinary user.
 
@@ -79,6 +79,16 @@ UF_QEMU_MIPS="$(command -v qemu-mips-static)" bash scripts/test.sh --candidate -
 ```
 
 The [test](test_ipoe.py) starts two isolated Linux networks inside Bubblewrap. The extra administrative capability in the private user namespace allows the second network namespace. Each network starts with only loopback. A virtual Ethernet pair carries VLAN 600 between the client and a local DHCP, DNS and HTTP server. The harness supplies synthetic driver attributes and reads the actual VLAN link and address state. It checks the resulting kernel route, resolves a test name with the MIPS client and retrieves a page from a reserved test address. No packets go to a public resolver or website.
+
+To exercise the kernel driver, build the candidate and install the [virtual kernel test dependencies](#optional-virtual-kernel-test). Run this separate test from the repository root.
+
+```sh
+UF_QEMU_MIPS="$(command -v qemu-mips-static)" python3 -B openwrt/gpon/test_vm.py --ipoe
+```
+
+The [diskless guest](gpon/vm/guest_ipoe.h) runs the packaged `uf-ipoe` unchanged on a temporary RAM filesystem. The MIPS shell and DHCP client use the guest driver's live sysfs readings. Native guest `ip` handles netlink. The guest refuses an idle service, then starts a fresh client on each of four virtual O5 grants. Only the client configures the WAN. An isolated peer serves DHCP and DNS. The test sends UDP in both directions and opens a TCP connection to the address returned by DNS, outside the local subnet.
+
+The guest injects signal loss, supply loss, a switch isolation fault and a watchdog timeout. Each withdrawal must stop traffic, remove the address and default route, restore the resolver and preserve the management route. The host compares packet counts from both Linux interfaces with TX descriptor completions and accepted RX frames. Candidate runs cannot use the recorded image's capture, replay or export options.
 
 ### Optional MIPS emulation
 
