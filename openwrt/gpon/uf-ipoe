@@ -56,7 +56,7 @@ offer() {
 }
 
 case "$#:$*" in
-    '2:run 600') ;;
+    '2:run 600'|'2:watch 600') mode=$1 ;;
     1:bound|1:renew|1:deconfig|1:nak|1:leasefail)
         [ "$interface" = "$dev" ] && [ -d "$UF_IPOE_RUN" ] || exit 1
         case "$UF_IPOE_RUN" in "$lock"/session.????????) ;; *) exit 1 ;; esac
@@ -66,7 +66,7 @@ case "$#:$*" in
         esac
         mv -f "$UF_IPOE_RUN/new" "$UF_IPOE_RUN/event"
         exit ;;
-    *) fail 'Usage: uf-ipoe run 600' ;;
+    *) fail 'Usage: uf-ipoe {run|watch} 600' ;;
 esac
 
 same_link() {
@@ -132,26 +132,36 @@ withdraw() {
     lease_data=
 }
 
+retire() {
+    cleanup=0
+    if [ -n "$client" ]; then
+        kill "$client" 2>/dev/null || :
+        wait "$client" 2>/dev/null || :
+        client=
+    fi
+    if [ "$opened" = 1 ]; then
+        withdraw || cleanup=1
+        if same_link; then
+            ip link set dev "$dev" down || cleanup=1
+        else
+            cleanup=1
+        fi
+        opened=0
+    fi
+    if [ -n "$session" ]; then
+        rm -f "$session/event" "$session/pending" "$session/new" "$session/dns" "$session/dns.new" || cleanup=1
+        rmdir "$session" || cleanup=1
+        session=
+    fi
+    return "$cleanup"
+}
+
 finish() {
     result=$?
     trap - EXIT
     trap '' INT TERM HUP
-    set +e
-    if [ -n "$client" ]; then
-        kill "$client" 2>/dev/null
-        wait "$client" 2>/dev/null
-    fi
-    if [ "$opened" = 1 ]; then
-        withdraw || result=1
-        if same_link; then
-            ip link set dev "$dev" down || result=1
-        fi
-    fi
-    if [ -n "$session" ]; then
-        rm -f "$session/event" "$session/pending" "$session/new" "$session/dns" "$session/dns.new"
-        rmdir "$session"
-    fi
-    rmdir "$lock"
+    retire || result=1
+    rmdir "$lock" || result=1
     exit "$result"
 }
 
@@ -189,41 +199,87 @@ EOF
     echo 'uf-ipoe: IPv4 lease, default route and DNS installed on pon0.600.'
 }
 
+generation() {
+    printf '%s\n' "$1" | awk '
+    NF==16 && $1=="binding=v1" && $2~/^epoch=[1-9][0-9]*$/ && $3~/^revision=[1-9][0-9]*$/ &&
+    $4~/^generation=[1-9][0-9]*$/ && $5=="estado=5" && $14~/^criptografado=[01]$/ &&
+    $16~/^vlans=[0-9,]+$/ && ("," substr($16,7) ",")~/,600,/ { g=substr($4,12) }
+    END { if (NR!=1 || !g || g+0>4294967295) exit 1; print g }'
+}
+
+unused() {
+    no_default && [ "$(readlink "$resolver")" = "$original" ] &&
+    [ -f "$original" ] && [ ! -s "$original" ]
+}
+
+# Keep the lock and the original Linux interface identities across outages.
+# Driver generations increase even when the OLT assigns a new ONU-ID.
+await_grant() {
+    retire || fail 'Could not retire the previous IPoE session.'
+    echo 'uf-ipoe: Waiting for a newer GPON grant.'
+    while [ "$stop" = 0 ]; do
+        same_link && [ "$(cat /proc/sys/net/ipv4/ip_forward)" = 0 ] && unused ||
+            fail 'Interface, routing or resolver changed during recovery.'
+        next=$(cat "$pon/onu_binding") || fail 'Cannot read GPON binding.'
+        if [ "$next" != binding=unavailable ]; then
+            new=$(generation "$next") || fail 'Ineligible replacement GPON service.'
+            if [ "$new" -gt "$gen" ]; then
+                binding=$next
+                gen=$new
+                return 0
+            fi
+        fi
+        sleep 1
+    done
+}
+
+start_session() {
+    check_service 0 0 && unused || fail 'Expected an idle, authorized VLAN and unused routing and DNS.'
+    [ "$stop" = 0 ] || exit 0
+    session=$(mktemp -d "$lock/session.XXXXXXXX")
+    ip link set dev "$dev" up
+    opened=1
+    check_service 1 0 || fail 'Service disappeared before DHCP.'
+    [ "$stop" = 0 ] || exit 0
+    UF_IPOE_RUN="$session" udhcpc -f -n -B -t 4 -T 3 -i "$dev" -s /usr/bin/uf-ipoe >/dev/null 2>&1 &
+    client=$!
+}
+
 [ ! -e /proc/mtd ] && grep -q ' / tmpfs ' /proc/mounts || fail 'Expected the RAM image.'
 idx=$(cat "$net/$dev/ifindex")
 parent=$(cat "$pon/ifindex")
 binding=$(cat "$pon/onu_binding")
-gen=$(printf '%s\n' "$binding" | awk '
-    NF==16 && $1=="binding=v1" && $2~/^epoch=[1-9][0-9]*$/ && $3~/^revision=[1-9][0-9]*$/ &&
-    $4~/^generation=[1-9][0-9]*$/ && $5=="estado=5" && $14~/^criptografado=[01]$/ &&
-    $16~/^vlans=[0-9,]+$/ && ("," substr($16,7) ",")~/,600,/ { print substr($4,12) }')
-[ -n "$gen" ] || fail 'Requires a live O5 service with known encryption and VLAN 600.'
+gen=$(generation "$binding") || fail 'Requires a live O5 service with known encryption and VLAN 600.'
 opened=0 client= session= address= gateway= lease_data= stop=0
 mkdir "$lock" 2>/dev/null || fail 'Another IPoE session owns the VLAN.'
 trap finish EXIT
 # Defer shutdown until the current change is recorded for cleanup.
 trap 'stop=1' HUP INT TERM
-session=$(mktemp -d "$lock/session.XXXXXXXX")
-check_service 0 0 && no_default && [ "$(readlink "$resolver")" = "$original" ] &&
-    [ -f "$original" ] && [ ! -s "$original" ] || fail 'Expected an idle, authorized VLAN and unused routing and DNS.'
-ip link set dev "$dev" up
-opened=1
-check_service 1 0 || fail 'Service disappeared before DHCP.'
-UF_IPOE_RUN="$session" udhcpc -f -n -B -t 4 -T 3 -i "$dev" -s /usr/bin/uf-ipoe >/dev/null 2>&1 &
-client=$!
-while [ "$stop" = 0 ] && kill -0 "$client" 2>/dev/null; do
-    count=0
+start_session
+while [ "$stop" = 0 ]; do
+    count=0 problem=
     if [ -n "$address" ]; then count=1; fi
-    check_service 1 "$count" || fail 'GPON service or VLAN changed.'
-    if [ -f "$session/event" ]; then
+    if ! check_service 1 "$count"; then
+        problem='GPON service or VLAN changed.'
+    elif ! kill -0 "$client" 2>/dev/null; then
+        problem='DHCP client stopped.'
+    elif [ -f "$session/event" ]; then
         mv "$session/event" "$session/pending"
         read -r event < "$session/pending"
         rm -f "$session/pending"
         install_offer "$event"
     elif [ -n "$address" ]; then
-        lease_current || fail 'Lease expired or address, route or resolver changed.'
+        lease_current || problem='Lease expired or address, route or resolver changed.'
+    fi
+    if [ -n "$problem" ]; then
+        # A local conflict or failed DHCP client alone never permits a retry.
+        [ "$mode" = watch ] && current=$(cat "$pon/onu_binding") && [ "$current" != "$binding" ] ||
+            fail "$problem"
+        await_grant
+        [ "$stop" = 0 ] || exit 0
+        start_session
+        continue
     fi
     sleep 1
 done
-[ "$stop" = 0 ] || exit 0
-fail 'DHCP client stopped.'
+exit 0
