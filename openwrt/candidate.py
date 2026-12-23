@@ -1,6 +1,7 @@
 """Check the separate passive RAM candidate without replacing the recorded build."""
 import argparse
 from pathlib import Path
+import posixpath
 import stat
 import image
 from verify import check, get_initramfs, read_cpio
@@ -19,6 +20,22 @@ def recovery_script():
     return common + (image.WIFI/'recover.sh').read_text()
 
 
+def check_ipoe_runtime(files):
+    # The guest supplies its own command links and temporary filesystem.
+    # Check the corresponding startup dependencies in the actual archive.
+    for path in ('bin/sh bin/cat bin/grep bin/ln bin/mkdir bin/mktemp bin/mv bin/rm bin/rmdir '
+                 'bin/sleep sbin/ip sbin/udhcpc usr/bin/awk usr/bin/readlink').split():
+        mode, target, _ = files[path]
+        link = posixpath.join(posixpath.dirname(path).encode(), target.rstrip(b'\0'))
+        check(stat.S_ISLNK(mode) and posixpath.normpath(link) == b'bin/busybox', 'IPoE command '+path)
+    mode, target, _ = files['etc/resolv.conf']
+    check(stat.S_ISLNK(mode) and target.rstrip(b'\0') == b'/tmp/resolv.conf', 'IPoE resolver link')
+    boot = [line.strip() for line in files['etc/init.d/boot'][1].splitlines()]
+    for command in (b'mkdir -p /tmp/resolv.conf.d', b'touch /tmp/resolv.conf.d/resolv.conf.auto',
+                    b'ln -sf /tmp/resolv.conf.d/resolv.conf.auto /tmp/resolv.conf'):
+        check(command in boot, 'IPoE resolver setup')
+
+
 def verified_files(folder=ROOT):
     blob = (folder/image.IMAGE.name).read_bytes()
     tree = (folder/image.TREE.name).read_bytes()
@@ -30,6 +47,7 @@ def verified_files(folder=ROOT):
                          ('usr/bin/uf-recover', image.sha(recovery_script().encode()))):
         mode, raw, _ = files[name]
         check(mode == stat.S_IFREG | 0o755 and image.sha(raw) == digest, 'Unexpected candidate '+name)
+    check_ipoe_runtime(files)
     policy = files['etc/sysctl.d/10-default.conf'][1].splitlines()
     for key in (b'net.ipv4.ip_forward', b'net.ipv6.conf.default.forwarding', b'net.ipv6.conf.all.forwarding'):
         check([line for line in policy if line.startswith(key+b'=')] == [key+b'=0'], 'Forwarding enabled')

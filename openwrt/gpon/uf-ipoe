@@ -82,7 +82,8 @@ same_link() {
 check_service() {
     same_link && [ "$(cat /proc/sys/net/ipv4/ip_forward)" = 0 ] &&
     [ "$(cat "$pon/onu_binding")" = "$binding" ] &&
-    grep -Eq '^guard=running last=[a-z0-9_]+ phase=[0-9]+ trips=[0-9]+$' "$pon/onu_guard" &&
+    guard=$(cat "$pon/onu_guard") &&
+    printf '%s\n' "$guard" | grep -Eq '^guard=running last=[a-z0-9_]+ phase=[0-9]+ trips=[0-9]+$' &&
     [ "$(cat "$pon/onu_wan")" = "wan=v2 vid=600 ifindex=$idx generation=$gen allowed=1 up=$1 carrier=$1 ipv4=$2 stale=0" ] &&
     [ "$(cat "$pon/onu_binding")" = "$binding" ]
 }
@@ -95,10 +96,24 @@ no_default() {
 
 lease_current() {
     [ "$(readlink "$resolver")" = "$session/dns" ] &&
-    awk -v end="$expires" 'NR==1 {live=($1<end)} END {exit !live}' /proc/uptime &&
-    awk -v dev="$dev" '$2=="00000000" && $8=="00000000" {
-            total++; if ($1==dev && $7==600) own++
-         } END {exit total!=1 || own!=1}' /proc/net/route
+    # A different gateway can replace the route with the same metric.
+    # Check the complete lease, including the contents behind the DNS link.
+    { ip -4 addr show dev "$dev" && ip -4 route show && echo complete; } |
+    awk -v dev="$dev" -v cidr="$address" -v gw="$gateway" -v end="$expires" \
+        -v first="$dns1" -v second="$dns2" -v file="$resolver" '
+        $1=="inet" {addresses++; if ($2==cidr) own++}
+        $1=="default" {
+            routes++
+            if ($2=="via" && $3==gw && $4=="dev" && $5==dev)
+                for (i=6; i<NF; i++) if ($i=="metric" && $(i+1)==600) matchgw++
+        }
+        END {
+            if ($0!="complete" || addresses!=1 || own!=1 || routes!=1 || matchgw!=1) exit 1
+            if ((getline < "/proc/uptime")!=1 || $1>=end) exit 1
+            if ((getline < file)!=1 || $0!="nameserver " first) exit 1
+            if (second!="" && ((getline < file)!=1 || $0!="nameserver " second)) exit 1
+            if ((getline < file)!=0) exit 1
+        }'
 }
 
 withdraw() {
@@ -149,7 +164,7 @@ install_offer() {
 $1
 EOF
     if [ "$data" = "$lease_data" ]; then
-        lease_current || fail 'Renewal lost the route or resolver.'
+        lease_current || fail 'Address, route or resolver changed during renewal.'
         return
     fi
     withdraw || fail 'VLAN changed.'
@@ -205,9 +220,8 @@ while [ "$stop" = 0 ] && kill -0 "$client" 2>/dev/null; do
         read -r event < "$session/pending"
         rm -f "$session/pending"
         install_offer "$event"
-    fi
-    if [ -n "$address" ]; then
-        lease_current || fail 'Lease expired or route or resolver changed.'
+    elif [ -n "$address" ]; then
+        lease_current || fail 'Lease expired or address, route or resolver changed.'
     fi
     sleep 1
 done

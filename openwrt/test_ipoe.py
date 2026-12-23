@@ -171,13 +171,28 @@ def client():
                                             b'Expected an idle' in result.stderr), result
         stopped()
     binding.write_text(good)
+    for name, bad in (('pon0/onu_guard', 'guard=idle last=signal phase=5 trips=1\n'),
+                      ('pon0/onu_guard', None), ('forward', '1\n'),
+                      ('vlans', 'pon0.600 | 600 | another\n')):
+        path = LAB/name
+        saved = path.read_bytes()
+        if bad is None:
+            path.unlink()
+        else:
+            path.write_text(bad)
+        try:
+            refused = sp.run(cmd, env=env, capture_output=True, timeout=8)
+            assert refused.returncode == 1 and b'Expected an idle' in refused.stderr, (name, refused)
+            stopped()
+        finally:
+            path.write_bytes(saved)
     ip('route', 'add', 'default', 'dev', 'lo', 'metric', '50')
     refused = sp.run(cmd, env=env, capture_output=True, timeout=6)
     assert refused.returncode == 1 and b'Expected an idle' in refused.stderr
     assert info('-4', 'route', 'show', 'default')[0]['dev'] == 'lo'
     ip('route', 'del', 'default', 'dev', 'lo', 'metric', '50')
     stopped()
-    for reason in ('revoke', 'route', 'stop'):
+    for reason in ('revoke', 'route', 'gateway', 'resolver', 'address', 'stop'):
         (LAB/'events').write_text('')
         binding.write_text(good)
         with sp.Popen(cmd, env=env) as owner:
@@ -218,6 +233,25 @@ def client():
                     binding.write_text(good.replace('generation=9', 'generation=10'))
                 elif reason == 'route':
                     ip('route', 'add', 'default', 'dev', 'lo', 'metric', '50')
+                elif reason == 'gateway':
+                    ip('route', 'replace', 'default', 'via', '198.51.100.3', 'dev', IFACE, 'metric', '600')
+                elif reason == 'resolver':
+                    Path('/tmp/resolv.conf').write_text('nameserver 203.0.113.54\n')
+                elif reason == 'address':
+                    # Do not count a transient missing route as detection of a
+                    # changed address. Resume only after restoring the gateway.
+                    owner.send_signal(signal.SIGSTOP)
+                    _, status = os.waitpid(owner.pid, os.WUNTRACED)
+                    assert os.WIFSTOPPED(status)
+                    try:
+                        ip('addr', 'del', '198.51.100.20/24', 'dev', IFACE)
+                        ip('addr', 'add', '198.51.100.21/24', 'dev', IFACE)
+                        ip('route', 'replace', 'default', 'via', '198.51.100.1', 'dev', IFACE, 'metric', '600')
+                        route, = info('-4', 'route', 'get', '203.0.113.7')
+                        assert (route['dev'], route['gateway'], route['prefsrc']) == (
+                            IFACE, '198.51.100.1', '198.51.100.21')
+                    finally:
+                        owner.send_signal(signal.SIGCONT)
                 else:
                     owner.terminate()
                 assert owner.wait(timeout=6) == (0 if reason == 'stop' else 1)
@@ -225,11 +259,17 @@ def client():
                     other, = info('-4', 'route', 'show', 'default')
                     assert other['dev'] == 'lo' and other['metric'] == 50
                     ip('route', 'del', 'default', 'dev', 'lo', 'metric', '50')
+                if reason == 'address':
+                    # The supervisor must leave an address it did not install alone.
+                    other, = info('-4', 'addr', 'show', 'dev', IFACE)
+                    assert [a['local'] for a in other['addr_info']] == ['198.51.100.21']
+                    ip('addr', 'del', '198.51.100.21/24', 'dev', IFACE)
                 stopped()
             finally:
                 if owner.poll() is None:
                     owner.terminate()
-    print('MIPS IPoE: 5 rejected grants, 3 leases, renewal, DNS, HTTP, revocation, route conflict and shutdown verified.')
+    print('MIPS IPoE: 9 rejected startup states, 6 leases, renewal, DNS, HTTP, revocation, '
+          'route conflict, gateway, resolver and address changes and shutdown verified.')
 
 
 def main():
