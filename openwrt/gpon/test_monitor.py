@@ -451,6 +451,15 @@ int main(int argc, char **argv)
         failed = b'\n'.join([rows[3], renew, broadcast, broadcast, broadcast, lost, b'UF_ONU_VM_FAILED'])
         with self.assertRaisesRegex(RuntimeError, 'before first renewal .*1 unicast, 3 broadcast'):
             check_shutdown(failed)
+        timeout = b'\r\n'.join([rows[3], renew, broadcast, broadcast, broadcast,
+                                 b'IP test line 60: recv(fd, &msg, sizeof(msg), MSG_TRUNC) == sizeof(msg)',
+                                 b'ip: Resource temporarily unavailable', b'UF_ONU_VM_FAILED'])
+        with self.assertRaisesRegex(RuntimeError, 'first DHCP renewal callback .*1 unicast, 3 broadcast'):
+            check_shutdown(timeout)
+        for other in (timeout.replace(renew, obtained), timeout.replace(b'recv(', b'send('),
+                      timeout.replace(b'Resource temporarily unavailable', b'Invalid argument')):
+            with self.assertRaisesRegex(RuntimeError, 'failed test before shutdown'):
+                check_shutdown(other)
         with self.assertRaisesRegex(RuntimeError, 'failed test before shutdown'):
             check_shutdown(capture(events) + b'\nUF_ONU_VM_FAILED')
         for bad in (b'\n'.join(rows[:-2]), output + b'\n' + rows[3],

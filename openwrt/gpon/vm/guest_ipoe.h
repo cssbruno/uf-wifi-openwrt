@@ -64,6 +64,19 @@ static void ipoe_restored(void)
 	CHECK(!memcmp(link, ORIGINAL_DNS, sizeof(ORIGINAL_DNS) - 1));
 }
 
+static void ipoe_progress(const char *name, unsigned int vid, unsigned int generation,
+			  const char *mode, const char *phase)
+{
+	unsigned int index = if_nametoindex(name);
+	char line[128], expected[128];
+
+	CHECK(index);
+	read_attribute("/tmp/uf-ipoe/state", line, sizeof(line));
+	snprintf(expected, sizeof(expected), "ipoe=v1 generation=%u vid=%u index=%u mode=%s phase=%s\n",
+		 generation, vid, index, mode, phase);
+	CHECK(!strcmp(line, expected));
+}
+
 static void ipoe_stopped(pid_t child, unsigned int generation)
 {
 	int status;
@@ -160,6 +173,7 @@ static void ipoe_handoff(int base, int remote, int dhcp, struct sockaddr_in serv
 	read_attribute("/sys/class/net/pon0/onu_handoffs", line, sizeof(line));
 	snprintf(expected, sizeof(expected), " %u:%u:1:1:1:0 ", native ? 0 : 303, index);
 	CHECK(strstr(line, expected));
+	ipoe_progress(name, native ? 0 : 303, 9, "run", "active");
 	read_attribute("/etc/resolv.conf", line, sizeof(line));
 	CHECK(!strcmp(line, "nameserver 198.18.0.53\n"));
 	printf("Handoff active %s index=%u\n", name, index);
@@ -225,6 +239,7 @@ static void ipoe_reconnect(int base, int remote, int dhcp, pid_t child, FILE *re
 	read_attribute("/etc/resolv.conf", line, sizeof(line));
 	CHECK(!strcmp(line, "nameserver 198.18.0.54\n") && !waitpid(child, &status, WNOHANG));
 	CHECK(wan_read(1, 1, 1, "Reconnect active") == generation);
+	ipoe_progress(WAN_NAME, 600, generation, "watch", "active");
 	host = routed_dns(base, remote, WAN_NAME, client, server, &fresh, USE_DEFAULT);
 	ipoe_tcp(base, remote, host, fresh.ip, 1);
 	CHECK(wan_read(1, 1, 1, NULL) == generation);
@@ -270,6 +285,7 @@ static void ipoe_session(int base, int remote, int peer, int dhcp, struct sockad
 	read_attribute("/etc/resolv.conf", line, sizeof(line));
 	CHECK(!strcmp(line, "nameserver 198.18.0.53\n"));
 	CHECK(wan_read(1, 1, 1, "IPoE active") == generation);
+	ipoe_progress(WAN_NAME, 600, generation, watch ? "watch" : "run", "active");
 	CHECK(!connect(udp, (void *)&server, sizeof(server)));
 	CHECK(!getsockname(udp, (void *)&client, &length) && client.sin_addr.s_addr == offer.ip.s_addr);
 	CHECK(!connect(peer, (void *)&client, sizeof(client)));
@@ -291,6 +307,7 @@ static void ipoe_session(int base, int remote, int peer, int dhcp, struct sockad
 		fputs(line, stdout);
 		ipoe_restored();
 		CHECK(!access("/tmp/uf-ipoe", F_OK) && !wan_read(0, 0, 0, "IPoE waiting"));
+		ipoe_progress(WAN_NAME, 600, generation, "watch", "waiting");
 	} else {
 		ipoe_stopped(child, 0);
 	}

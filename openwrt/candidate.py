@@ -10,6 +10,7 @@ from luci.package import LOCAL
 from verify import check, get_initramfs, read_cpio
 
 ROOT = image.HERE.parent/'work/uf-wifi-build/next'
+LEASE_SHA256 = '06c7474203829f90e2b5ac5db4c77036442ce2e73bac1715488d53824c74e067'
 PX5G_SHA256 = 'dae32f4634dea2627f3bcb3619a3767c036e263f327f437d9f54a9f2b972e34d'
 IPOE_LUCI = {
     'usr/share/luci/menu.d/uf-ipoe.json': 'ipoe-menu',
@@ -80,6 +81,7 @@ def verified_files(folder=ROOT):
           'Missing authorized IPoE handoffs')
     files = read_cpio(get_initramfs(kernel))
     for name, digest in (('usr/sbin/px5g', PX5G_SHA256),
+                         ('usr/bin/uf-lease', LEASE_SHA256),
                          ('usr/bin/uf-ipoe', image.sha((image.HERE/'gpon/uf-ipoe').read_bytes())),
                          ('usr/libexec/uf-vlans', image.sha(vlan_worker().encode())),
                          ('usr/bin/uf-recover', image.sha(recovery_script().encode()))):

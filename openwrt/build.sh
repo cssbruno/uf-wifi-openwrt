@@ -82,6 +82,7 @@ cc -std=c11 -pedantic -O2 -Wall -Wextra -Werror "$here"/gpon/{test_channel,onu_a
 ./check-channel
 cc -O2 -o gen_init_cpio "$tree/usr/gen_init_cpio.c"
 if [[ ${1:-} == --candidate ]]; then
+    "${CROSS_COMPILE}gcc" -std=c11 -Os -Wall -Wextra -Werror -s -o uf-lease "$here/gpon/uf-lease.c"
     # The Malta rootfs has an older px5g that pads IPv4 SANs to 16 bytes.
     # Build the pinned OpenWrt source against the rootfs ABI. The unstripped
     # libraries are for the linker only. Keep the original runtime libraries.

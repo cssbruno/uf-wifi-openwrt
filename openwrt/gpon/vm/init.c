@@ -34,10 +34,16 @@ static int applet(int argc, char **argv)
 		return 127;
 	}
 	args[0] = "/qemu";
-	args[1] = "/mips/busybox";
-	args[2] = basename(argv[0]);
-	for (i = 1; i <= argc; i++)
-		args[i+2] = argv[i];
+	if (!strcmp(basename(argv[0]), "uf-lease")) {
+		args[1] = "/mips/uf-lease";
+		for (i = 1; i <= argc; i++)
+			args[i+1] = argv[i];
+	} else {
+		args[1] = "/mips/busybox";
+		args[2] = basename(argv[0]);
+		for (i = 1; i <= argc; i++)
+			args[i+2] = argv[i];
+	}
 	execv(args[0], args);
 	return 127;
 }

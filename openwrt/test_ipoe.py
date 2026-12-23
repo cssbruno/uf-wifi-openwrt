@@ -18,6 +18,7 @@ from mips_tools import extract_tools
 LAB = Path('/tmp/ipoe-test')
 IFACE = 'pon0.600'
 NAME = 'internet.uf.test'
+LEASE_SECONDS = 120
 OPTIONS = Path('/tmp/lab.options')
 DEFAULTS = '3,198.51.100.1\n6,203.0.113.53\n'
 
@@ -68,7 +69,7 @@ def upstream():
     OPTIONS.write_text(DEFAULTS)
     command = ['dnsmasq', '--no-daemon', '--no-hosts', '--no-resolv', '--conf-file=/dev/null',
                '--no-ping', '--interface='+dev, '--except-interface=lo', '--bind-interfaces',
-               '--dhcp-range=198.51.100.20,198.51.100.20,255.255.255.0,2m',
+               f'--dhcp-range=198.51.100.20,198.51.100.20,255.255.255.0,{LEASE_SECONDS}s',
                '--dhcp-optsfile='+str(OPTIONS),
                '--dhcp-leasefile=/tmp/lab-'+vid+'.leases', '--address=/'+NAME+'/203.0.113.7']
     with sp.Popen(command, stdout=sp.DEVNULL) as dns, http.server.HTTPServer(('203.0.113.7', 80), Endpoint) as server:
@@ -105,6 +106,10 @@ def prepare(vid):
     if not LAB.exists():
         LAB.mkdir()
         extract_tools(LAB, candidate=True)
+        helper = LAB/'uf-lease'
+        helper.rename(LAB/'uf-lease.mips')
+        helper.write_text(f'#!/bin/sh\nexec /qemu-mips-static -L {LAB} {LAB}/uf-lease.mips "$@"\n')
+        helper.chmod(0o700)
         Path('/tmp/resolv.conf.d').mkdir()
         Path('/tmp/resolv.conf.d/resolv.conf.auto').touch()
         Path('/tmp/resolv.conf').symlink_to('/tmp/resolv.conf.d/resolv.conf.auto')
@@ -163,7 +168,8 @@ def stopped(waiting=False):
     assert os.readlink('/tmp/resolv.conf') == '/tmp/resolv.conf.d/resolv.conf.auto'
     lock = Path('/tmp/uf-ipoe')
     if waiting:
-        assert lock.is_dir() and not list(lock.iterdir())
+        assert list(lock.iterdir()) == [lock/'state']
+        assert (lock/'state').read_text().endswith(' mode=watch phase=waiting\n')
     else:
         assert not lock.exists()
 
@@ -216,6 +222,135 @@ def probe(env):
         conn.close()
 
 
+def progress_report():
+    state = Path('/tmp/uf-ipoe/state')
+    return (state.read_text().strip() if state.exists() else 'no supervisor state',
+            (LAB/'events').read_text().splitlines()[-6:])
+
+
+def wait_phase(owner, expected, timeout=8):
+    deadline = time.monotonic() + timeout
+    state = Path('/tmp/uf-ipoe/state')
+    index = socket.if_nametoindex(IFACE)
+    while time.monotonic() < deadline:
+        assert owner.poll() is None, (expected, owner.returncode, progress_report())
+        if state.exists() and state.read_text() == (
+                f'ipoe=v1 generation=9 vid=600 index={index} mode=watch phase={expected}\n'):
+            return
+        time.sleep(.1)
+    raise AssertionError((expected, progress_report()))
+
+
+def verify_paths():
+    """Exercise the delivered checker independently with two resolvers."""
+    index = str(socket.if_nametoindex(IFACE))
+    args = [IFACE, index, '198.51.100.20/24', '198.51.100.1', '198.51.100.1', '203.0.113.53']
+
+    def check(expected, values):
+        outcome = sp.run([LAB/'uf-lease', *values], timeout=6, capture_output=True)
+        assert outcome.returncode == expected, (values, outcome)
+        assert not outcome.stdout and not outcome.stderr
+
+    check(0, args)
+    check(0, [*args[:4], '198.51.100.3', '203.0.113.54'])
+    for position, value, expected in (
+            (0, 'br-lan', 2), (0, 'pon0.4084', 2), (1, '01', 2),
+            (1, str(int(index)+1), 1), (2, '198.51.100.21/24', 1),
+            (2, '198.51.100.20/25', 1), (2, '198.51.100.20/33', 2),
+            (3, '198.51.100.3', 1), (3, '203.0.113.2', 2), (5, 'invalid', 2)):
+        invalid = args.copy()
+        invalid[position] = value
+        check(expected, invalid)
+    # Keep the primary resolver and the default route intact. The secondary
+    # resolver follows a different gateway on the very same interface.
+    ip('route', 'add', '203.0.113.53/32', 'via', '198.51.100.3', 'dev', IFACE)
+    try:
+        check(0, args[:-1])
+        check(1, args)
+    finally:
+        ip('route', 'del', '203.0.113.53/32', 'via', '198.51.100.3', 'dev', IFACE)
+    check(0, args)
+
+
+def no_lease():
+    assert not info('-4', 'addr', 'show', 'dev', IFACE)
+    assert not info('-4', 'route', 'show', 'default')
+    assert os.readlink('/tmp/resolv.conf') == '/tmp/resolv.conf.d/resolv.conf.auto'
+    assert not Path('/tmp/resolv.conf').read_text()
+
+
+def expire_lease(env, owner, server, pid, deadline):
+    """Keep O5 and the link up while a real two-minute DHCP lease expires."""
+    events = LAB/'events'
+    events.write_text('')
+    os.kill(server, signal.SIGSTOP)
+    try:
+        # No client signal, synthetic callbacks or clock changes. The old
+        # address has to disappear before the next discovery cycle fails.
+        wait_phase(owner, 'discover', timeout=LEASE_SECONDS + 10)
+        assert events.read_text().splitlines() == ['deconfig']
+        no_lease()
+        wait_phase(owner, 'retry', timeout=24)
+        assert events.read_text().splitlines() == ['deconfig', 'leasefail']
+        no_lease()
+        # BusyBox may deconfigure early. Keep the server silent through
+        # the full lease lifetime, measured from observed installation.
+        time.sleep(max(0, deadline - time.monotonic()))
+        assert owner.poll() is None and time.monotonic() >= deadline
+        no_lease()
+    finally:
+        os.kill(server, signal.SIGCONT)
+    wait_phase(owner, 'active', timeout=32)
+    assert events.read_text().splitlines() == ['deconfig', 'leasefail', 'bound']
+    assert (LAB/'client').read_text() == pid
+    probe(env)
+    print('MIPS watch: expired lease cleared and DNS and HTTP restored on the same grant and client.')
+
+
+def late_server(env, server):
+    """Withhold all DHCP replies through a complete acquisition cycle."""
+    sessions = LAB/'sessions'
+    for mode in ('run', 'watch'):
+        sessions.write_text('')
+        (LAB/'events').write_text('')
+        os.kill(server, signal.SIGSTOP)
+        with sp.Popen([LAB/'callback', mode, '600'], env=env, stdout=sp.PIPE, text=True) as owner:
+            try:
+                if mode == 'run':
+                    assert owner.wait(timeout=25) == 1
+                    assert 'leasefail' in (LAB/'events').read_text().splitlines()
+                else:
+                    wait_phase(owner, 'discover')
+                    wait_phase(owner, 'retry', timeout=24)
+                    assert 'leasefail' in (LAB/'events').read_text().splitlines()
+                    no_lease()
+                    pid = (LAB/'client').read_text()
+                    os.kill(server, signal.SIGCONT)
+                    wait_phase(owner, 'active', timeout=32)
+                    deadline = time.monotonic() + LEASE_SECONDS
+                    assert (LAB/'client').read_text() == pid
+                    probe(env)
+                    # Freeze only this supervisor while testing the checker
+                    # directly. The subsequent live test exercises teardown.
+                    owner.send_signal(signal.SIGSTOP)
+                    _, status = os.waitpid(owner.pid, os.WUNTRACED)
+                    assert os.WIFSTOPPED(status)
+                    try:
+                        verify_paths()
+                    finally:
+                        owner.send_signal(signal.SIGCONT)
+                    expire_lease(env, owner, server, pid, deadline)
+                    owner.terminate()
+                    assert owner.wait(timeout=8) == 0
+                assert len(sessions.read_text().splitlines()) == 1
+                stopped()
+            finally:
+                os.kill(server, signal.SIGCONT)
+                if owner.poll() is None:
+                    owner.terminate()
+    print('MIPS late provider: run exited, watch acquired on the same O5 grant and DHCP process.')
+
+
 def watch_test(env, good, server):
     command = [LAB/'callback', 'watch', '600']
     binding = LAB/'pon0/onu_binding'
@@ -229,7 +364,7 @@ def watch_test(env, good, server):
             pending.replace(name)
 
     def message(owner, expected):
-        assert select.select([owner.stdout], [], [], 20)[0], expected
+        assert select.select([owner.stdout], [], [], 20)[0], (expected, reason, progress_report())
         assert owner.stdout.readline().strip() == 'uf-ipoe: ' + expected
         assert owner.poll() is None
 
@@ -384,7 +519,19 @@ def client(env, server):
     assert info('-4', 'route', 'show', 'default')[0]['dev'] == 'lo'
     ip('route', 'del', 'default', 'dev', 'lo', 'metric', '50')
     stopped()
-    for reason in ('revoke', 'route', 'gateway', 'resolver', 'address', 'stop'):
+    late_server(env, server)
+    # A conflicting route already present at the time of the DHCP ACK
+    # must prevent publication of the lease and survive cleanup.
+    ip('route', 'add', '203.0.113.53/32', 'dev', 'lo')
+    try:
+        refused = sp.run(cmd, env=env, capture_output=True, timeout=18)
+        assert refused.returncode == 1 and b'DNS route is inconsistent' in refused.stderr, refused
+        assert b'lease, default route and DNS installed' not in refused.stdout
+        assert info('-4', 'route', 'show', '203.0.113.53/32')[0]['dev'] == 'lo'
+        stopped()
+    finally:
+        ip('route', 'del', '203.0.113.53/32', 'dev', 'lo')
+    for reason in ('revoke', 'route', 'gateway', 'resolver', 'address', 'dns-route', 'stop'):
         (LAB/'events').write_text('')
         binding.write_text(good)
         with sp.Popen(cmd, env=env) as owner:
@@ -417,6 +564,9 @@ def client(env, server):
                     ip('route', 'add', 'default', 'dev', 'lo', 'metric', '50')
                 elif reason == 'gateway':
                     ip('route', 'replace', 'default', 'via', '198.51.100.3', 'dev', IFACE, 'metric', '600')
+                elif reason == 'dns-route':
+                    # The sole default, resolver file and address are unchanged.
+                    ip('route', 'add', '203.0.113.53/32', 'dev', 'lo')
                 elif reason == 'resolver':
                     Path('/tmp/resolv.conf').write_text('nameserver 203.0.113.54\n')
                 elif reason == 'address':
@@ -441,6 +591,9 @@ def client(env, server):
                     other, = info('-4', 'route', 'show', 'default')
                     assert other['dev'] == 'lo' and other['metric'] == 50
                     ip('route', 'del', 'default', 'dev', 'lo', 'metric', '50')
+                if reason == 'dns-route':
+                    assert info('-4', 'route', 'show', '203.0.113.53/32')[0]['dev'] == 'lo'
+                    ip('route', 'del', '203.0.113.53/32', 'dev', 'lo')
                 if reason == 'address':
                     # The supervisor must leave an address it did not install alone.
                     other, = info('-4', 'addr', 'show', 'dev', IFACE)
@@ -450,8 +603,8 @@ def client(env, server):
             finally:
                 if owner.poll() is None:
                     owner.terminate()
-    print('MIPS IPoE: 9 rejected startup states, 6 leases, renewal, DNS, HTTP, revocation, '
-          'route conflict, gateway, resolver and address changes and shutdown verified.')
+    print('MIPS IPoE: 9 rejected startup states, 7 leases, renewal, DNS, HTTP, revocation, '
+          'route conflict, gateway, DNS diversion, resolver and address changes and shutdown verified.')
     watch_test(env, good, server)
 
 

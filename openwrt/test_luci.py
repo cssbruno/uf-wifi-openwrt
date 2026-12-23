@@ -237,6 +237,32 @@ loop.run();
         self.assertNotIn('value="untagged"', self.request(page))
         self.assertIn('Início solicitado', self.request(apply, dict(form, service='600')))
         self.assertEqual(json.loads(record.read_text())['instances']['wan']['command'][-1], '600')
+        lock.mkdir()
+        state = lock/'state'
+        header = 'ipoe=v1 generation=9 vid=600 index=7 mode=watch phase='
+        devices.write_text('handoffs=v1 generation=9 600:7:1:1:0:0\n')
+        for phase, expected in (('discover', 'Solicitando IPv4'), ('retry', 'Nova tentativa automática')):
+            state.write_text(header+phase+'\n')
+            self.assertIn(expected, self.request(page))
+        active = header+'active\n'
+        state.write_text(active)
+        self.assertNotIn('rotas do gateway', self.request(page))
+        for flags in ('1:0:1:0', '1:1:1:1', '1:1:2:0', '0:0:1:0'):
+            devices.write_text(f'handoffs=v1 generation=9 600:7:{flags}\n')
+            self.assertNotIn('rotas do gateway', self.request(page))
+        devices.write_text('handoffs=v1 generation=9 600:7:1:1:1:0\n')
+        self.assertIn('rotas do gateway', self.request(page))
+        for wrong in (active.replace('generation=9', 'generation=8'), active.replace('index=7', 'index=8'),
+                      active.replace('watch', 'run'), active.replace('600', '303'), active+'UNTRUSTED'):
+            state.write_text(wrong)
+            view = self.request(page)
+            self.assertNotIn('rotas do gateway', view)
+            self.assertNotIn('UNTRUSTED', view)
+        grant.write_text('binding=unavailable')
+        state.write_text(header+'waiting\n')
+        self.assertIn('Aguardando nova autorização', self.request(page))
+        state.unlink()
+        lock.rmdir()
         record.with_suffix('.exited').touch()
         grant.write_text(binding)
         devices.write_text(current)
@@ -253,13 +279,24 @@ loop.run();
                     'command': ['/usr/bin/uf-ipoe', mode, selection], 'term_timeout': 15,
                     'env': {'UF_IPOE_GENERATION': '9'}}}})
             self.assertIn('já está em uso', self.request(apply, form))
+            if selection == 'untagged':
+                lock.mkdir()
+                devices.write_text('handoffs=v1 generation=9 0:6:1:1:1:0\n')
+                native = 'ipoe=v1 generation=9 vid=0 index=6 mode=run phase='
+                state.write_text(native+'active\n')
+                self.assertIn('rotas do gateway', self.request(page))
+                devices.write_text('handoffs=v1 generation=9 0:6:1:1:0:0\n')
+                state.write_text(native+'retry\n')
+                self.assertNotIn('Nova tentativa automática', self.request(page))
+                state.unlink()
+                lock.rmdir()
             grant.write_text('binding=unavailable')
             self.assertIn('Parada solicitada', self.request(apply, dict(token=token, action='stop')))
             self.assertFalse(record.exists())
             grant.write_text(binding)
         devices.unlink()
         guard.unlink()
-        print('LuCI IPoE verified protected forms, grant selection, start and stop with a virtual service manager.')
+        print('LuCI IPoE verified forms, grant selection, DHCP phases, stale state rejection and service control.')
 
     def test_browser(self):
         script = (self.root/'usr/libexec/uf-luci').read_text().replace(chr(92)+'\n',' ')

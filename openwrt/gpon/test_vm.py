@@ -634,6 +634,7 @@ def run_guest(lab, *, gmac=None, scheduler=None, endpoints=None, omci=None, desc
     (root/'mips/index.html').rename(root/'www/index.html')
     if ipoe:
         (root/'bin/sh').symlink_to('/init')
+        (root/'bin/uf-lease').symlink_to('/init')
         (root/'usr/bin').mkdir(parents=True)
         (root/'mips/uf-ipoe').rename(root/'usr/bin/uf-ipoe')
         (root/'tmp/resolv.conf.d').mkdir()
@@ -670,6 +671,7 @@ def run_guest(lab, *, gmac=None, scheduler=None, endpoints=None, omci=None, desc
             print(output.decode(errors='replace'))
     check_shutdown(output)
     if ipoe:
+        check_lease_timer(output, require_client=True)
         check_ipoe(output)
         check_bindings(output)
         check_dma(output)
@@ -901,6 +903,11 @@ def check_shutdown(output):
             before = events[:events.index('lost')]
             raise RuntimeError('Guest failed before shutdown: DHCP lease lost before first renewal '
                                f'({before.count("unicast")} unicast, {before.count("broadcast")} broadcast)')
+        if (events[:2] == ['bound', 'unicast'] and set(events[2:]) <= {'unicast', 'broadcast'}
+                and b'recv(fd, &msg, sizeof(msg), MSG_TRUNC) == sizeof(msg)' in output
+                and b'ip: Resource temporarily unavailable' in output):
+            raise RuntimeError('Guest timed out waiting for the first DHCP renewal callback '
+                               f'({events.count("unicast")} unicast, {events.count("broadcast")} broadcast)')
         raise RuntimeError('Guest reported a failed test before shutdown')
     if (output.splitlines().count(b'UF_ONU_VM_OK') != 1
             or not re.search(rb'(?m)^UF_ONU_VM_OK\r?\n(?:\[ *[0-9.]+\] )?reboot: Power down\r?\n?\Z',

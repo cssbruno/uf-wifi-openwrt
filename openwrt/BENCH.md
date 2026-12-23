@@ -24,9 +24,43 @@ The [current report](RELATORIO-21d1b9a1.md) covers the shared GMAC layout and th
 
 ## RAM candidate
 
-The separate [candidate build](README.md#ram-candidate) produced a 4,147,959-byte RAM image with CRC32 `314fb1ab` and 464 initramfs entries in this workspace. Its rebuild matched byte for byte. The device tree matched the recorded build. Each workspace uses its own local LuCI password hash, which can change the image checksum.
+The separate [candidate build](README.md#ram-candidate) produced a 4,150,615-byte RAM image with CRC32 `5e4ff640` and 465 initramfs entries in this workspace. Its rebuild matched byte for byte. The device tree matched the recorded build. Each workspace uses its own local LuCI password hash, which can change the image checksum.
 
-### Service selection
+### DHCP retry and route checks
+
+The [isolated provider test](test_ipoe.py) withheld DHCP replies for an entire discovery cycle. The MIPS client in `run` mode stopped. In `watch` mode, it kept the same process and O5 grant, waited for another cycle and obtained an address when the provider returned. The test checked DNS and HTTP on untagged `pon0` and VLANs 303, 600 and 4083. These VLANs belong to the test fixture. The provider's actual handoff is unknown.
+
+On VLAN 600 the test then paused the server again and withheld replies to renewal and rebinding. After the DHCP client issued `deconfig`, the supervisor removed the old IPv4 address, default route and DNS settings. The client reported `leasefail` and then `bound` after service returned. DNS and HTTP worked again on the same client and grant. No signal or clock change triggered the renewal.
+
+The packaged [MIPS checker](gpon/uf-lease.c) accepted direct and routed DNS servers, including the router itself. A different next hop for the second resolver failed the check even though the interface, default route and first resolver were unchanged. A conflicting host route present before the DHCP ACK prevented publication of the DNS settings. Adding it during a session triggered withdrawal. The supervisor preserved the conflicting route in both cases.
+
+BusyBox `ip` emitted netlink length warnings under user-mode QEMU. They also occurred on a dummy link without the ONU driver. The host checked Linux routes and addresses independently. In one run the virtual server sent a DHCP ACK but the test did not see the supervisor's confirmation within 20 seconds. Repeats passed with the original deadline.
+
+Two diskless guest runs were incomplete. One timed out waiting for the first renewal notification during the 32-second lease test after one unicast and three broadcast requests. The next completed that sequence but exited with status 143 during the supply loss trial. The causes remain unconfirmed. Neither run contributes to the traffic totals.
+
+The [LuCI test](test_luci.py) checked discovery, retry, configured and waiting states. It rejected stale generations, mismatched interface indices, modes and VLANs, and extra text in the state file. Loss of carrier, a stale address or a second IPv4 address suppressed the configured state. The test used the packaged CGI and ubus transport with a simulated service manager. A route check cannot establish that a public endpoint is reachable.
+
+The separate bridge test passed 20 directed paths between four virtual LAN ports and the AP. After link recovery, no copies of those unicast frames reached the PON.
+
+### Virtual ONU on 5e4ff640
+
+The complete diskless QEMU run used `--ipoe --native-tools`. The packaged MIPS shell, `udhcpc` and `uf-lease` ran with native guest `ip`, text and file utilities. The guest had no external network interface. DHCP, routed DNS, TCP and cleanup passed on `pon0` and a temporary `pon0.303`. On VLAN 600, the separate 32-second lease test renewed at 16,198 ms. With subsequent replies withheld, the client deconfigured 24,178 ms after renewal. At 32,004 ms the WAN still had no address. The client then obtained and released another lease.
+
+The host compared Linux and virtual DMA counters over four VLAN 600 traffic intervals. Each ended with withdrawal of the WAN settings and continued access to the management LAN.
+
+| Simulated interruption | Generation | TX frames | RX frames |
+| --- | ---: | ---: | ---: |
+| Signal loss | 11 | 54 | 60 |
+| Supply loss | 254 | 54 | 61 |
+| Isolation fault | 255 | 54 | 61 |
+| Watchdog timeout | 256 | 54 | 60 |
+| **Total** | | **216** | **242** |
+
+During watchdog recovery the accepted count stayed at 1,832 and the stale count rose from 63 to 64. In generation 257, the same `watch auto` supervisor obtained another IPv4 address and DNS server, resolved a new query, exchanged 32,768 bytes of TCP payload in each direction and cleared the WAN on explicit shutdown. Optical operation, registration at a provider OLT and public connectivity remain untested.
+
+### Earlier service selection tests
+
+The earlier `314fb1ab` build had 464 initramfs entries and occupied 4,147,959 bytes. Its rebuild matched byte for byte.
 
 On the isolated provider network, the MIPS client obtained IPv4, resolved a local name and retrieved the expected HTTP response directly on `pon0` and on VIDs 303, 4083 and 600. Tests of the first three paths covered explicit selection and automatic selection from a single-service grant. The client refused an ambiguous grant, an unauthorized switch to a different service and a request for a generation that had already changed.
 

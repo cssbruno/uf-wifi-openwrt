@@ -66,6 +66,7 @@ case "$#:${1:-}" in
         read -r expected < "$UF_IPOE_RUN/device" && [ "$interface" = "$expected" ] || exit 1
         case "$1" in
             bound|renew) offer > "$UF_IPOE_RUN/new" || echo invalid > "$UF_IPOE_RUN/new" ;;
+            leasefail) echo retry > "$UF_IPOE_RUN/new" ;;
             *) echo clear > "$UF_IPOE_RUN/new" ;;
         esac
         mv -f "$UF_IPOE_RUN/new" "$UF_IPOE_RUN/event"
@@ -87,10 +88,9 @@ snapshot() {
     [ "$(cat /proc/sys/net/ipv4/ip_forward)" = 0 ] &&
     [ "$(cat "$pon/onu_binding")" = "$binding" ] &&
     guard=$(cat "$pon/onu_guard") &&
-    printf '%s\n' "$guard" | grep -Eq '^guard=running last=[a-z0-9_]+ phase=[0-9]+ trips=[0-9]+$' &&
     states=$(cat "$pon/onu_handoffs") &&
-    printf '%s\n' "$states" | awk -v grant="$binding" -v wanted="$vid:$1:$2:$2:$3:0" '
-    NR==1 && $1=="handoffs=v1" {
+    printf '%s\n' "$states" | awk -v grant="$binding" -v guard="$guard" -v wanted="$vid:$1:$2:$2:$3:0" '
+    NR==1 && $1=="handoffs=v1" && guard~/^guard=running last=[a-z0-9_]+ phase=[0-7] trips=[0-9]+$/ {
         split(grant, b, " ")
         if ($2!=b[4]) exit 1
         if (b[15]=="sem_tag=1") ids[++n]=0
@@ -120,26 +120,36 @@ no_default() {
          END {exit !ok || found}' /proc/net/route
 }
 
-lease_current() {
-    [ "$(readlink "$resolver")" = "$session/dns" ] &&
-    # A different gateway can replace the route with the same metric.
-    # Check the complete lease, including the contents behind the DNS link.
-    { ip -4 addr show dev "$dev" && ip -4 route show && echo complete; } |
-    awk -v dev="$dev" -v cidr="$address" -v gw="$gateway" -v end="$expires" \
-        -v first="$dns1" -v second="$dns2" -v file="$resolver" '
-        $1=="inet" {addresses++; if ($2==cidr) own++}
+# The interface snapshot requires exactly one IPv4 address. Check its
+# prefix, the actual gateway/DNS paths and the default route separately.
+lease_config() {
+    set -- "$dev" "$idx" "$address" "$gateway" "$dns1"
+    if [ -n "$dns2" ]; then set -- "$@" "$dns2"; fi
+    uf-lease "$@" &&
+    { ip -4 route show && echo complete; } |
+    awk -v dev="$dev" -v gw="$gateway" -v end="$expires" \
+        -v first="$dns1" -v second="$dns2" -v file="$session/dns" '
         $1=="default" {
             routes++
             if ($2=="via" && $3==gw && $4=="dev" && $5==dev)
                 for (i=6; i<NF; i++) if ($i=="metric" && $(i+1)==600) matchgw++
         }
         END {
-            if ($0!="complete" || addresses!=1 || own!=1 || routes!=1 || matchgw!=1) exit 1
+            if ($0!="complete" || routes!=1 || matchgw!=1) exit 1
             if ((getline < "/proc/uptime")!=1 || $1>=end) exit 1
             if ((getline < file)!=1 || $0!="nameserver " first) exit 1
             if (second!="" && ((getline < file)!=1 || $0!="nameserver " second)) exit 1
             if ((getline < file)!=0) exit 1
         }'
+}
+
+lease_current() {
+    lease_config && [ "$(readlink "$resolver")" = "$session/dns" ]
+}
+
+# Transient progress for the authenticated panel. No addresses or identifiers.
+progress() {
+    printf 'ipoe=v1 generation=%s vid=%s index=%s mode=%s phase=%s\n' "$gen" "$vid" "$idx" "$mode" "$1" > "$lock/state"
 }
 
 withdraw() {
@@ -192,6 +202,7 @@ finish() {
             same_link && ip link del dev "$dev" || result=1
     fi
     if [ -n "$hold" ]; then rm -f "$hold" || result=1; fi
+    rm -f "$lock/state" || result=1
     rmdir "$lock" || result=1
     exit "$result"
 }
@@ -199,7 +210,10 @@ finish() {
 install_offer() {
     case "$1" in
         invalid) fail 'Invalid DHCP lease.' ;;
-        clear) withdraw || fail 'VLAN changed.'; return ;;
+        clear|retry)
+            withdraw || fail 'VLAN changed.'
+            if [ "$1" = retry ]; then progress retry; else progress discover; fi
+            return ;;
     esac
     read -r expires data <<EOF
 $1
@@ -222,11 +236,14 @@ EOF
     printf 'nameserver %s\n' "$dns1" > "$session/dns.new"
     if [ -n "$dns2" ]; then printf 'nameserver %s\n' "$dns2" >> "$session/dns.new"; fi
     mv "$session/dns.new" "$session/dns"
+    # Do not publish a resolver whose effective route belongs to another link.
+    lease_config || fail 'Lease expired or gateway or DNS route is inconsistent.'
     check_service 1 1 && [ "$(readlink "$resolver")" = "$original" ] &&
         [ ! -s "$original" ] || fail 'Grant or resolver changed.'
     ln -sf "$session/dns" "$resolver"
-    lease_current || fail 'Lease expired or route installation failed.'
+    [ "$(readlink "$resolver")" = "$session/dns" ] || fail 'Resolver installation failed.'
     lease_data=$data
+    progress active
     echo "uf-ipoe: IPv4 lease, default route and DNS installed on $dev."
 }
 
@@ -261,6 +278,7 @@ unused() {
 # Driver generations increase even when the OLT assigns a new ONU-ID.
 await_grant() {
     retire || fail 'Could not retire the previous IPoE session.'
+    progress waiting
     echo 'uf-ipoe: Waiting for a newer GPON grant.'
     while [ "$stop" = 0 ]; do
         same_link && [ "$(cat /proc/sys/net/ipv4/ip_forward)" = 0 ] && unused ||
@@ -289,7 +307,11 @@ start_session() {
     opened=1
     check_service 1 0 || fail 'Service disappeared before DHCP.'
     [ "$stop" = 0 ] || exit 0
-    UF_IPOE_RUN="$session" udhcpc -f -n -B -t 4 -T 3 -i "$dev" -s /usr/bin/uf-ipoe >/dev/null 2>&1 &
+    # A provider may bring DHCP up later than the grant. Keep one client
+    # on the selected service, without respawning a failed process.
+    if [ "$mode" = watch ]; then set -- -A 15; else set -- -n; fi
+    progress discover
+    UF_IPOE_RUN="$session" udhcpc -f "$@" -B -t 4 -T 3 -i "$dev" -s /usr/bin/uf-ipoe >/dev/null 2>&1 &
     client=$!
 }
 
@@ -331,6 +353,8 @@ while [ "$stop" = 0 ]; do
         problem='GPON service or VLAN changed.'
     elif ! kill -0 "$client" 2>/dev/null; then
         problem='DHCP client stopped.'
+    elif [ -z "$address" ] && ! unused; then
+        problem='Routing or resolver changed while awaiting DHCP.'
     elif [ -f "$session/event" ]; then
         mv "$session/event" "$session/pending"
         read -r event < "$session/pending"

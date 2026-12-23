@@ -19,7 +19,7 @@ def extract_tools(root, *, web=False, candidate=False):
     for name, (mode, body, _) in files.items():
         path = Path(name)
         if candidate and name in ('usr/bin/uf-ap', 'usr/bin/uf-recover', 'usr/bin/uf-ipoe',
-                                  'usr/libexec/uf-vlans'):
+                                  'usr/libexec/uf-vlans', 'usr/bin/uf-lease'):
             if not stat.S_ISREG(mode) or not mode & 0o111:
                 raise ValueError('Expected executable candidate utility')
             dest = root / path.name
