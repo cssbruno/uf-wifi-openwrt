@@ -29,14 +29,17 @@ fetch() {
 }
 profile=${1:-}
 case "$#:${1:-}:${2:-}" in
-    0::|1:--recheck:|1:--candidate:|1:--router:) ;;
+    0::|1:--recheck:|1:--candidate:|1:--router:|1:--wake:) ;;
+    2:--wake:--recheck)
+        python3 -B "$here/wake.py"
+        ;;
     2:--router:--recheck)
         python3 -B "$here/router.py"
         ;;
     2:--candidate:--recheck)
         python3 -B "$here/candidate.py"
         ;;
-    1:--download:|2:--candidate:--download|2:--router:--download)
+    1:--download:|2:--candidate:--download|2:--router:--download|2:--wake:--download)
         if [[ $1 == --candidate || $1 == --router ]]; then
             fetch "$tls.tar.bz2" "https://github.com/Mbed-TLS/mbedtls/releases/download/$tls/$tls.tar.bz2"
         fi
@@ -46,7 +49,7 @@ case "$#:${1:-}:${2:-}" in
         fetch toolchain.tar.zst "$base/realtek/rtl838x/$sdk.tar.zst"
         fetch userspace.tar.gz "$base/malta/be/openwrt-25.12.6-malta-be-default-rootfs.tar.gz"
         ;;
-    *) echo 'Usage: bash openwrt/build.sh [--download|--recheck|{--candidate|--router} [--download|--recheck]]' >&2; exit 2 ;;
+    *) echo 'Usage: bash openwrt/build.sh [--download|--recheck|{--candidate|--router|--wake} [--download|--recheck]]' >&2; exit 2 ;;
 esac
 sha256sum --check "$here/sources.sha256"
 if [[ ! -d $SRC ]]; then tar -xf openwrt-source.tar.gz; fi
@@ -123,6 +126,16 @@ patch --batch --fuzz=0 "$owner_driver" < "$here/gpon/gmac-owner.patch"
 cp "$SRC/target/linux/realtek/files-6.18/$dsa/rtl960x_vlan.c" "$tree/$dsa/"
 patch --batch --fuzz=0 "$tree/$dsa/rtl960x_vlan.c" < "$here/gpon/vlan.patch"
 cp "$here"/gpon/{rtl9607c_gpon.c,rtl9607c_gpon.h,rtl9607c_onu.c,rtl9607c_data.h,rtl9607c_ploam.h,rtl9607c_channel.h,onu_identity.h,onu_activation.c,onu_activation.h,reset_flow.h,reset_writer.c,reset_writer.h} "$dsa/"
+# Link the MAC wake test only into its own RAM image. Every build starts
+# from the unpatched monitor and removes the object left by a wake build.
+sed -i '/rtl9607c_wake\.o/d' "$dsa/Makefile"
+wake=()
+if [[ $profile == --wake ]]; then
+    cp "$here"/gpon/rtl9607c_wake.{c,h} "$dsa/"
+    patch --batch --fuzz=0 "$dsa/rtl9607c_gpon.c" < "$here/gpon/wake.patch"
+    echo 'rtl960x-$(CONFIG_RTL9607C_GPON_MONITOR) += rtl9607c_wake.o' >> "$dsa/Makefile"
+    wake=("$dsa/rtl9607c_wake.o")
+fi
 cp "$here"/gpon/rtl9607c_{service,dma}.h "$dsa/"
 cp "$here"/gpon/rtl9607c_mib.h "$dsa/"
 cp "$here"/gpon/{onu_storage,rtl8290_profile}.h "$dsa/"
@@ -269,7 +282,7 @@ done
 board="$ROOT/board-check.o"
 "${CROSS_COMPILE}ld" -r -o "$board" "${owner_driver%.c}.o" \
     "$dsa"/{rtl8290_status,reset_writer,onu_activation,rtl960x_dsa,rtl960x_l2,rtl960x_vlan}.o \
-    "$dsa/test_onu_management.o" "$dsa"/rtl9607c_{controller,gpon,irq,lane,receiver,rx2,rxtx,tables}.o
+    "$dsa/test_onu_management.o" "$dsa"/rtl9607c_{controller,gpon,irq,lane,receiver,rx2,rxtx,tables}.o "${wake[@]}"
 "${CROSS_COMPILE}nm" -u "$board" > "$ROOT/board-imports.txt"
 if grep -E ' (uf_|rtl960[7x]|rtl8290|onu_)' "$ROOT/board-imports.txt"; then
     echo 'Unresolved GPON or GMAC board dependency' >&2
@@ -321,6 +334,19 @@ fi
 grep -w regmap_update_bits_base "$ROOT/reset-writer-imports.txt"
 grep -w regmap_read "$ROOT/reset-writer-imports.txt"
 if grep -Ew 'uf_reset_mac|uf_init_mac|uf_clock_handoff' System.map; then echo 'Unexpected hardware writer in kernel' >&2; exit 1; fi
+if [[ $profile == --wake ]]; then
+    grep -w rtl9607c_wake_debugfs System.map
+    # Two callbacks reach the bus: one read and one masked update.
+    "${CROSS_COMPILE}nm" -u "${wake[0]}" > "$ROOT/wake-imports.txt"
+    if [[ $(awk '$NF ~ /regmap_/ {print $NF}' "$ROOT/wake-imports.txt" | sort) != $'regmap_read\nregmap_update_bits_base' ]] ||
+       grep -Eq 'gpiod_|i2c_|ioremap|writel|iowrite|clk_|mtd_|spi_' "$ROOT/wake-imports.txt"; then
+        echo 'Unexpected wake test imports' >&2
+        exit 1
+    fi
+elif grep -Eq ' (rtl9607c|uf)_wake_' System.map; then
+    echo 'Unexpected MAC wake test in kernel' >&2
+    exit 1
+fi
 grep -w uf_startup_show System.map
 for reader in uf_tx_gpio_show uf_clock_show uf_tx_show uf_mux_show; do
     grep -w "$reader" System.map
@@ -464,6 +490,24 @@ if [[ $profile == --candidate || $profile == --router ]]; then
         mv -fT "$tlsbuild/$out/$file" "$ROOT/$out/$file"
     done
     python3 -B "$here/$checker"
+    exit 0
+fi
+if [[ $profile == --wake ]]; then
+    stage=$(mktemp -d "$ROOT/wake.XXXXXXXX")
+    trap 'rm -rf -- "$stage"' EXIT
+    python3 -B "$here/wake.py" --build "$tree" "$ROOT/uf.dtb" -- "$stage/out"
+    if [[ ${2:-} == --recheck ]]; then
+        for file in UF-WIFI-WAKE-RAM.uImage UF-WIFI.dtb SHA256SUMS; do
+            cmp "$stage/out/$file" "$ROOT/wake/$file"
+        done
+        echo 'RAM wake test matches the rebuild byte for byte.'
+        exit 0
+    fi
+    mkdir -p "$ROOT/wake"
+    for file in UF-WIFI-WAKE-RAM.uImage UF-WIFI.dtb SHA256SUMS; do
+        mv -fT "$stage/out/$file" "$ROOT/wake/$file"
+    done
+    python3 -B "$here/wake.py"
     exit 0
 fi
 python3 -B "$here/image.py" "$tree" "$ROOT/uf.dtb" "$ROOT/candidate"

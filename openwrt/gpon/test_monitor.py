@@ -30,6 +30,14 @@ class TestImage(unittest.TestCase):
                             HERE/'test_core.c','-o',binary],check=True)
             subprocess.run([binary],check=True)
 
+    def test_wake(self):
+        with tempfile.TemporaryDirectory() as folder:
+            binary = Path(folder)/'test'
+            subprocess.run(['cc','-std=c11','-pedantic','-Wall','-Wextra','-Werror','-O2',
+                            '-fsanitize=undefined','-fsanitize-undefined-trap-on-error',
+                            HERE/'test_wake.c','-o',binary],check=True)
+            subprocess.run([binary],check=True)
+
     def test_activation(self):
         self.run_protocol_test('activation')
 
