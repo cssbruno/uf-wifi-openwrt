@@ -9,7 +9,12 @@ assert hashlib.sha256(archive.read_bytes()).hexdigest() == '75a54f56931936fafe07
 temp=root/'payloads'
 temp.mkdir(exist_ok=True)
 files={}
+router_profile = sys.argv[1:] == ['--router']
+if router_profile:
+    import router
 def include(name):
+    if router_profile and name in router.NFT:
+        return True
     if name in luci.OFFICIAL or name.startswith("usr/lib/liblucihttp.so"):
         return True
     if name.startswith(('usr/lib/libblkid.so', 'usr/lib/libuuid.so', 'usr/lib/libz.so',
@@ -72,7 +77,7 @@ for name in ('mt7603_e1.bin', 'mt7603_e2.bin', 'regulatory.db', 'regulatory.db.p
 add('etc/config/wireless', (wifi/'wireless').read_text(), 0o600)
 files['usr/share/uf-wifi/wireless'] = files['etc/config/wireless']
 add('usr/bin/uf-ap', (wifi/'uf-ap').read_text(), 0o755)
-if sys.argv[1:] == ['--candidate']:
+if sys.argv[1:] == ['--candidate'] or router_profile:
     from candidate import recovery_script, vlan_worker, PX5G_SHA256, IPOE_LUCI, LEASE_SHA256
     generator = (root/'px5g-ip').read_bytes()
     if hashlib.sha256(generator).hexdigest() != PX5G_SHA256:
@@ -87,8 +92,8 @@ if sys.argv[1:] == ['--candidate']:
     add('usr/libexec/uf-vlans', vlan_worker(), 0o755)
     for path, source in IPOE_LUCI.items():
         add(path, (wifi.parent/'luci'/source).read_text())
-    # The client terminates on this ONU. Never forward management clients
-    # onto the WAN. This small initramfs has no firewall or NAT stack.
+    # Keep global forwarding disabled, including on the optional router.
+    # Its supervisor controls only the two interfaces of a live session.
     defaults = 'etc/sysctl.d/10-default.conf'
     policy = files[defaults][1].decode()
     for key in ('net.ipv4.ip_forward', 'net.ipv6.conf.default.forwarding', 'net.ipv6.conf.all.forwarding'):
@@ -96,6 +101,9 @@ if sys.argv[1:] == ['--candidate']:
             raise ValueError('Unexpected upstream forwarding defaults')
         policy = policy.replace(key+'=1', key+'=0')
     add(defaults, policy)
+    if router_profile:
+        for path, (mode, content) in router.overlay().items():
+            files[path] = ('file', content, mode)
 elif sys.argv[1:]:
     raise ValueError('Unknown RAM profile')
 files['usr/bin/phy-status'] = ('file', (root/'phy-status').read_bytes(), 0o755)

@@ -22,6 +22,25 @@ The build checks the compiled monitor for the `regmap_read` dependency and rejec
 
 The [current report](RELATORIO-21d1b9a1.md) covers the shared GMAC layout and the dedicated source before descriptor initialization, before publishing the base address and after readback. The [ring tests](gpon/test_omcc_ring.c) cover 50 refusals each on the PC and MIPS. The [queue readings](gpon/exemplo-filas.json), [traffic records](gpon/exemplo-trafego.json) and [four recoveries](QEMU-21d1b9a1.zip) are from the virtual controller. The physical ring selector, completion source and idle indication still require board integration.
 
+## RAM router
+
+The [router profile](README.md#ram-router) produced `UF-WIFI-ROUTER-RAM.uImage` with CRC32 `7ecd2905`, 4,545,623 bytes, a 9,863,712-byte Linux payload and 475 initramfs entries. A second build matched byte for byte. It exceeds the 4 MiB bank limit. The recorded image and the ONU-only candidate have separate outputs.
+
+The [network test](test_router.py) ran in four isolated Linux network namespaces. The ONU used the packaged MIPS shell, IPoE supervisor, DHCP client, route checker and sharing script with synthetic O5 and handoff attributes. Host-native nftables and dnsmasq handled the firewall and LAN DHCP. The test used a virtual cable and an AP bridge port. No radio or optical hardware took part.
+
+| Test | Observed result |
+| --- | --- |
+| Management before activation | The LAN and AP clients obtained IPv4 addresses with no gateway or DNS. |
+| Untagged, VLAN 303 and VLAN 600 | Both clients received the gateway and DNS, resolved a private name and retrieved the expected HTTP response. The server accepted only the leased WAN address as the source. |
+| Renewal on VLAN 600 | Both clients obtained the changed resolver list and reached the endpoint after the ONU switched gateways. |
+| Forwarding controls | A source outside the LAN pool could not connect. Two test listeners received their LAN controls and no unsolicited provider datagrams. A pre-existing table blocked activation and survived the attempt. |
+| Stalled supervisor | After an 11-second pause the permission had expired. Both clients lost access while the ONU still reached the same server. |
+| Withdrawal and reauthorization | Each handoff reverted to management DHCP and recovered after a newer grant. On VLAN 303, changing the LAN DHCP options outside the supervisor also stopped sharing. |
+
+The separate [MIPS VM](test_router_vm.py) ran the image's `nftables` 1.1.6, `dnsmasq` 2.93, `uf-lease` and sharing script with a Linux 6.18.68 Malta kernel and dummy devices. It checked rule installation, refresh and removal on `pon0.600` and `pon0`, the global forwarding flag, per-device cleanup and five DHCP option reads. This guest used a synthetic lease. Its first run lacked a working log destination and restart driver. The test now uses stderr for daemon logs and the Malta system controller for shutdown.
+
+The packaged LuCI form showed the router-specific start action. The test used a simulated service manager. BusyBox `ip` still emitted netlink length warnings under user-mode QEMU. The MIPS VM completed the same route and firewall operations without those warnings. The physical GPON link, OLT registration, real provider handoff and public internet remain unverified.
+
 ## RAM candidate
 
 The separate [candidate build](README.md#ram-candidate) produced a 4,150,615-byte RAM image with CRC32 `5e4ff640` and 465 initramfs entries in this workspace. Its rebuild matched byte for byte. The device tree matched the recorded build. Each workspace uses its own local LuCI password hash, which can change the image checksum.

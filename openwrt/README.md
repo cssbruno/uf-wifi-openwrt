@@ -110,6 +110,30 @@ The guest checks DHCP, DNS, TCP and cleanup on untagged `pon0` and a newly creat
 
 After the watchdog timeout, the guest holds the upstream peer's test VLAN down while measuring stale frame rejection on the shared RX ring. It checks that the peer's transmitted packet count does not change in this interval. The ONU supervisor keeps running independently. After the peer reopens, the same supervisor must obtain a different IPv4 address and DNS server on a newer grant. The guest checks DNS and two-way TCP traffic over the new route, sends `SIGTERM` and verifies cleanup. Candidate runs cannot use the recorded image's capture, replay or export options.
 
+### RAM router
+
+Use this profile only for isolated tests. **Keep the fiber disconnected. The router image exceeds the 4 MiB kernel bank. Never flash it.** Its distinct name, header and directory keep it separate from both the recorded build and the ONU-only candidate. The standard transfer and image checks retain their 4 MiB limit.
+
+From the repository root, use the candidate build prerequisites, the `patch` command and a host with nftables, bridge, VLAN, connection tracking and IPv4 masquerade support. The isolated network test uses Bubblewrap, iproute2, ethtool, dnsmasq, nft, unshare, nsenter and a static MIPS emulator. The last command needs `qemu-system-mips` and builds a separate minimal Malta kernel from the pinned Linux archive. Omit `--download` when the source archives are already cached.
+
+```sh
+bash openwrt/build.sh --router --download
+python3 -B openwrt/router.py
+bash openwrt/build.sh --router --recheck
+UF_QEMU_MIPS="$(command -v qemu-mips-static)" bash scripts/test.sh --router
+UF_QEMU_SYSTEM_MIPS="$(command -v qemu-system-mips)" bash scripts/test-router-vm.sh
+```
+
+The local outputs are `work/uf-wifi-build/router/UF-WIFI-ROUTER-RAM.uImage`, `UF-WIFI.dtb` and `SHA256SUMS`. The [router checker](router.py) verifies the MIPS image, kernel configuration, RAM placement, device tree, nftables libraries, scripts and boot policy. No network interface on the physical UF-WIFI is needed.
+
+On this profile the radio and WAN start disabled. The **Internet na ONU** button **Iniciar DHCP e compartilhar** and the foreground `uf-ipoe` command both request sharing. A valid O5 service and a checked DHCPv4 lease on the ONU are required. The lab uses `watch auto` with a single simulated service. No provider VLAN is assumed.
+
+The [router supervisor](gpon/uf-router) keeps global IP forwarding off. It installs an IPv4 nftables table, enables forwarding only on `br-lan` and the selected PON interface, and masquerades client traffic from `192.168.58.100` through `192.168.58.149`. The return path requires tracked NAT traffic. The AP uses the LAN bridge. The PON remains outside that bridge. The address filter does not authenticate individual clients.
+
+The LAN DHCP server advertises `192.168.58.1` as the gateway and up to two upstream DNS servers during sharing. Stopping DHCP, losing the grant or withdrawing the lease restores management-only offers. LAN leases last two minutes. Renew client DHCP after a change to apply the new options immediately. The ONU does not run a DNS proxy.
+
+The firewall permission expires within ten seconds without a refresh from the supervisor. If the process is killed abruptly, stale leases, DHCP options, the lock and inactive rules may remain in RAM. Restart the disposable test environment before another session. Use the panel's stop action or `SIGTERM` for normal cleanup. See [test results and limitations](BENCH.md#ram-router).
+
 ### Optional MIPS emulation
 
 After building the image, install Bubblewrap and a static big-endian MIPS user-mode emulator on a Linux host with unprivileged user namespaces. Run as an ordinary user. If the emulator is outside the search path, set `UF_QEMU_MIPS` to its absolute path.

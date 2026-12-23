@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../openwrt"
 unset UF_NIC UF_SERIAL PYTHONOPTIMIZE
 if (( $# > 1 )) && [[ $# != 2 || $1 != --candidate || ! $2 =~ ^--(bridge|ipoe)$ ]]; then
-    echo 'Use --candidate with --bridge or --ipoe.' >&2
+    echo 'Use --candidate with --bridge or --ipoe, or --router alone.' >&2
     exit 2
 fi
 if [[ -z ${1:-} || ${1:-} == --full ]]; then
@@ -16,7 +16,7 @@ if [[ -z ${1:-} || ${1:-} == --full ]]; then
     python3 -B gpon/test_olt_profile.py
 fi
 case ${1:-} in
-    --mips|--bridge|--candidate)
+    --mips|--bridge|--candidate|--router)
         : "${UF_QEMU_MIPS:?Set UF_QEMU_MIPS to the qemu-mips-static executable}"
         # ubusd expects uid 0 and creates /var/run/ubus before accepting a
         # socket option. Run the entire guest suite in a private user and
@@ -29,7 +29,11 @@ case ${1:-} in
             options=(--ro-bind "$next" /work/uf-wifi-build/next --setenv UF_CANDIDATE 1)
             command='python3 -B test_luci.py && python3 -B test_wifi.py'
         fi
-        if [[ $1 == --candidate || $1 == --bridge ]]; then
+        if [[ $1 == --router ]]; then
+            router="$PWD/../work/uf-wifi-build/router"
+            options=(--ro-bind "$router" /work/uf-wifi-build/router --setenv UF_CANDIDATE 1 --setenv UF_ROUTER 1)
+        fi
+        if [[ $1 == --candidate || $1 == --bridge || $1 == --router ]]; then
             options+=(--cap-add CAP_NET_ADMIN --cap-add CAP_NET_BIND_SERVICE
                       --setenv UF_PARENT_NET "$(readlink /proc/self/ns/net)")
         fi
@@ -37,12 +41,15 @@ case ${1:-} in
             # Only inside the private network, for dnsmasq and the client (67/68).
             options+=(--cap-add CAP_NET_RAW)
             command='python3 -B test_bridge.py'
-        elif [[ ${2:-} == --ipoe ]]; then
+        elif [[ ${2:-} == --ipoe || $1 == --router ]]; then
             # The isolated user needs a second network namespace for the
             # upstream endpoint. Neither namespace has a physical interface.
             options+=(--cap-add CAP_SYS_ADMIN --cap-add CAP_NET_RAW
                       --symlink /tmp/resolv.conf /etc/resolv.conf)
             command='python3 -B test_ipoe.py'
+            if [[ $1 == --router ]]; then
+                command='python3 -B test_router.py && python3 -B test_luci.py'
+            fi
         fi
         exec bwrap --unshare-all --uid 0 --gid 0 --die-with-parent \
             --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib64 /lib64 \
@@ -66,5 +73,5 @@ case ${1:-} in
             test_guarded.TestGuarded.{test_native_pon,test_runtime_checks,test_wrong_europa_module,test_no_sampling_after_failed_guard,test_partial_status_kept_as_partial,test_failed_ethernet_keeps_optical_samples} \
             test_features.TestFeatures.{test_radio,test_incomplete_data,test_client_link,test_wrong_wpad,test_no_existing_clients_touched,test_remove_only_created_interface})
         ;;
-    *) echo 'Usage: bash scripts/test.sh [--full|--mips|--bridge|--candidate [--bridge|--ipoe]]' >&2; exit 2 ;;
+    *) echo 'Usage: bash scripts/test.sh [--full|--mips|--bridge|--router|--candidate [--bridge|--ipoe]]' >&2; exit 2 ;;
 esac

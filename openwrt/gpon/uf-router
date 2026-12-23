@@ -1,0 +1,114 @@
+# Sourced only by the RAM router's IPoE supervisor. Its session lock also
+# serializes changes to this table and the DHCP options on br-lan.
+router_table=0
+router_lan=
+router_due=0
+router_opts=/tmp/uf-router
+router_conf=/proc/sys/net/ipv4/conf
+
+router_lan_ok() {
+    [ -d "$net/br-lan/bridge" ] &&
+    [ "$(cat "$net/br-lan/ifindex")" = "$router_lan" ] &&
+    ip -4 addr show dev br-lan | awk '$1=="inet" {n++; if ($2=="192.168.58.1/24") ok=1}
+        END {exit n!=1 || !ok}'
+}
+
+router_options() {
+    if [ "$1" = on ]; then
+        printf '3,192.168.58.1\n6,%s%s\n' "$dns1" "${dns2:+,$dns2}"
+    else
+        printf '3\n6\n'
+    fi
+}
+
+router_daemon() {
+    read -r router_pid < "$router_opts/dnsmasq.pid" || return 1
+    case "$router_pid" in ''|0*|1|*[!0-9]*) return 1 ;; esac
+    [ "$(cat "/proc/$router_pid/comm")" = dnsmasq ]
+}
+
+router_announce() {
+    # dnsmasq reads this file again on HUP. Keep DNS service disabled on
+    # the router and advertise the checked upstream resolvers directly.
+    router_options "$1" > "$router_opts/options.new" &&
+    chmod 644 "$router_opts/options.new" &&
+    mv -f "$router_opts/options.new" "$router_opts/options" &&
+    router_daemon &&
+    kill -HUP "$router_pid"
+}
+
+router_refresh() {
+    # No kernel permission survives a stalled owner indefinitely. Never
+    # extend the forwarding window past the expiry of the current lease.
+    read -r router_now _ < /proc/uptime || return 1
+    router_now=${router_now%%.*}
+    [ "$router_now" -lt "$router_due" ] && return 0
+    [ "$router_table" = 1 ] && router_lan_ok && same_link && router_daemon &&
+    [ "$(cat "$router_opts/options")" = "$(router_options on)" ] &&
+    [ "$(cat "$router_conf/br-lan/forwarding")" = 1 ] &&
+    [ "$(cat "$router_conf/$dev/forwarding")" = 1 ] || return 1
+    router_ttl=$((expires - router_now - 1))
+    [ "$router_ttl" -gt 0 ] || return 1
+    if [ "$router_ttl" -gt 10 ]; then router_ttl=10; fi
+    nft -f - <<EOF || return 1
+flush set ip uf_ipoe live
+add element ip uf_ipoe live { "$dev" timeout ${router_ttl}s }
+EOF
+    router_due=$((router_now + 3))
+}
+
+router_open() {
+    [ "$router_table" = 0 ] && same_link && router_daemon &&
+    [ "$(cat "$router_opts/options")" = "$(router_options off)" ] &&
+    router_lan=$(cat "$net/br-lan/ifindex") && router_lan_ok &&
+    [ "$(cat "$router_conf/br-lan/forwarding")" = 0 ] &&
+    [ "$(cat "$router_conf/$dev/forwarding")" = 0 ] || return 1
+
+    # One transaction. "create" must refuse an existing table. The set
+    # starts empty and both interfaces are matched by index and name.
+    nft -f - <<EOF || return 1
+create table ip uf_ipoe
+add set ip uf_ipoe live { type ifname; flags timeout; timeout 10s; }
+add chain ip uf_ipoe ingress { type filter hook input priority filter; policy accept; }
+add rule ip uf_ipoe ingress iifname "pon0*" ip saddr 192.168.58.0/24 drop
+add rule ip uf_ipoe ingress iifname "pon0*" ip daddr 192.168.58.0/24 drop
+add rule ip uf_ipoe ingress iif $idx iifname "$dev" udp sport 67 udp dport 68 accept
+add rule ip uf_ipoe ingress iif $idx iifname "$dev" ct state established,related accept
+add rule ip uf_ipoe ingress iifname "pon0*" drop
+add chain ip uf_ipoe route { type filter hook forward priority filter; policy drop; }
+add rule ip uf_ipoe route iif $router_lan iifname "br-lan" oif $idx oifname @live ip saddr 192.168.58.100-192.168.58.149 ip daddr != 192.168.58.0/24 ct state new,established,related accept
+add rule ip uf_ipoe route iif $idx iifname @live oif $router_lan oifname "br-lan" ip saddr != 192.168.58.0/24 ip daddr 192.168.58.100-192.168.58.149 ct status snat ct state established,related accept
+add chain ip uf_ipoe translate { type nat hook postrouting priority srcnat; policy accept; }
+add rule ip uf_ipoe translate oif $idx oifname @live ip saddr 192.168.58.100-192.168.58.149 masquerade
+EOF
+    router_table=1
+    router_due=0
+    check_service 1 1 && lease_current && router_lan_ok &&
+    echo 1 > "$router_conf/$dev/forwarding" &&
+    echo 1 > "$router_conf/br-lan/forwarding" &&
+    router_announce on && router_refresh
+}
+
+router_close() {
+    [ "$router_table" = 1 ] || return 0
+    router_error=0
+    # Revoke first, even if a link or the LAN daemon has disappeared.
+    nft flush set ip uf_ipoe live || router_error=1
+    if [ "$(cat "$net/br-lan/ifindex")" = "$router_lan" ]; then
+        echo 0 > "$router_conf/br-lan/forwarding" || router_error=1
+    else
+        router_error=1
+    fi
+    if same_link; then
+        echo 0 > "$router_conf/$dev/forwarding" || router_error=1
+    else
+        router_error=1
+    fi
+    # If a write failed, retain the deny policy instead of leaving an
+    # unfiltered forwarding interface. Do not touch any other table.
+    if [ "$router_error" = 0 ]; then
+        nft delete table ip uf_ipoe && router_table=0 || router_error=1
+    fi
+    router_announce off || router_error=1
+    return "$router_error"
+}

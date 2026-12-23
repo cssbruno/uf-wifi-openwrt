@@ -6,9 +6,12 @@ import image
 from verify import get_initramfs, read_cpio
 
 
-def extract_tools(root, *, web=False, candidate=False):
+def extract_tools(root, *, web=False, candidate=False, router=False):
     """Extract only the verified user-mode tools and their libraries for QEMU."""
-    if candidate:
+    if router:
+        from router import verified_files
+        files = verified_files()
+    elif candidate:
         from candidate import verified_files
         files = verified_files()
     else:
@@ -18,7 +21,9 @@ def extract_tools(root, *, web=False, candidate=False):
     (root / 'modules').mkdir()
     for name, (mode, body, _) in files.items():
         path = Path(name)
-        if candidate and name in ('usr/bin/uf-ap', 'usr/bin/uf-recover', 'usr/bin/uf-ipoe',
+        if router and name == 'usr/libexec/uf-router':
+            dest = root / path.name
+        elif (candidate or router) and name in ('usr/bin/uf-ap', 'usr/bin/uf-recover', 'usr/bin/uf-ipoe',
                                   'usr/libexec/uf-vlans', 'usr/bin/uf-lease'):
             if not stat.S_ISREG(mode) or not mode & 0o111:
                 raise ValueError('Expected executable candidate utility')

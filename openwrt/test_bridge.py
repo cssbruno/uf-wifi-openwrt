@@ -118,7 +118,7 @@ def check_stats(before, after, endpoints, packets, octets):
                 assert b[key] == a[key], (name, direction, key, a, b)
 
 
-def dhcp(dev, mac, xid, expect=True):
+def dhcp(dev, mac, xid, expect=True, *, servers=()):
     """One DHCP exchange on a virtual peer in the private network."""
     packet = struct.pack('!BBBBIHH16x6s202x4s', 1, 1, 6, 0, xid, 0, 0x8000, mac, b'\x63\x82\x53\x63')
     # The bridge and peers share this single test namespace. A UDP socket
@@ -158,7 +158,11 @@ def dhcp(dev, mac, xid, expect=True):
                     fields[key] = data[i+1:i+1+size]
                     i += size + 1
             assert fields[53] == bytes([reply]) and fields[54] == wire[26:30]
-            assert 3 not in fields and 6 not in fields
+            if servers:
+                assert fields.get(3) == wire[26:30], fields
+                assert fields.get(6) == b''.join(socket.inet_aton(ip) for ip in servers), fields
+            else:
+                assert 3 not in fields and 6 not in fields, fields
             if request == 1:
                 offer = data[16:20]
                 options = b'\x32\x04' + offer + b'\x36\x04' + fields[54]

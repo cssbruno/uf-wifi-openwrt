@@ -27,13 +27,17 @@ fetch() {
         mv "$1.part" "$1"
     fi
 }
+profile=${1:-}
 case "$#:${1:-}:${2:-}" in
-    0::|1:--recheck:|1:--candidate:) ;;
+    0::|1:--recheck:|1:--candidate:|1:--router:) ;;
+    2:--router:--recheck)
+        python3 -B "$here/router.py"
+        ;;
     2:--candidate:--recheck)
         python3 -B "$here/candidate.py"
         ;;
-    1:--download:|2:--candidate:--download)
-        if [[ $1 == --candidate ]]; then
+    1:--download:|2:--candidate:--download|2:--router:--download)
+        if [[ $1 == --candidate || $1 == --router ]]; then
             fetch "$tls.tar.bz2" "https://github.com/Mbed-TLS/mbedtls/releases/download/$tls/$tls.tar.bz2"
         fi
         fetch mt76.tar.zst "https://sources.openwrt.org/mt76-2026.12.17~8ff5a5a1.tar.zst"
@@ -42,7 +46,7 @@ case "$#:${1:-}:${2:-}" in
         fetch toolchain.tar.zst "$base/realtek/rtl838x/$sdk.tar.zst"
         fetch userspace.tar.gz "$base/malta/be/openwrt-25.12.6-malta-be-default-rootfs.tar.gz"
         ;;
-    *) echo 'Usage: bash openwrt/build.sh [--download|--recheck|--candidate [--download|--recheck]]' >&2; exit 2 ;;
+    *) echo 'Usage: bash openwrt/build.sh [--download|--recheck|{--candidate|--router} [--download|--recheck]]' >&2; exit 2 ;;
 esac
 sha256sum --check "$here/sources.sha256"
 if [[ ! -d $SRC ]]; then tar -xf openwrt-source.tar.gz; fi
@@ -81,7 +85,7 @@ cc -std=c11 -pedantic -O2 -Wall -Wextra -Werror "$here"/gpon/{test_activation,on
 cc -std=c11 -pedantic -O2 -Wall -Wextra -Werror "$here"/gpon/{test_channel,onu_activation}.c -o check-channel
 ./check-channel
 cc -O2 -o gen_init_cpio "$tree/usr/gen_init_cpio.c"
-if [[ ${1:-} == --candidate ]]; then
+if [[ $profile == --candidate || $profile == --router ]]; then
     "${CROSS_COMPILE}gcc" -std=c11 -Os -Wall -Wextra -Werror -s -o uf-lease "$here/gpon/uf-lease.c"
     # The Malta rootfs has an older px5g that pads IPv4 SANs to 16 bytes.
     # Build the pinned OpenWrt source against the rootfs ABI. The unstripped
@@ -93,7 +97,7 @@ if [[ ${1:-} == --candidate ]]; then
     make -s -j"${JOBS:-6}" -C "$tlsbuild/$tls/library" CC="${CROSS_COMPILE}gcc" SHARED=1 libmbedx509.so
     "${CROSS_COMPILE}gcc" -Os -s -Wall -I"$tlsbuild/$tls/include" \
         "$SRC/package/utils/px5g-mbedtls/px5g-mbedtls.c" -L"$tlsbuild/$tls/library" -lmbedx509 -lmbedcrypto -o px5g-ip
-    python3 -B "$here/ramfs.py" --candidate
+    python3 -B "$here/ramfs.py" "$profile"
 else
     python3 -B "$here/ramfs.py"
 fi
@@ -146,7 +150,7 @@ cp "$here"/gpon/rtl9607c_rx2.c "$dsa/"
 cp "$here/gpon/rtl9607c_management.h" "$dsa/"
 cp "$dsa/rtl9607c_onu.c" "$dsa/test_onu_management.c"
 patch --batch --fuzz=0 "$dsa/test_onu_management.c" < "$here/gpon/onu-management.patch"
-if [[ ${1:-} == --candidate ]]; then
+if [[ $profile == --candidate || $profile == --router ]]; then
     # The IPoE candidate uses the same IPv4/ARP management isolation as
     # the diskless guest. The reference build keeps its original object.
     cp "$dsa/test_onu_management.c" "$dsa/rtl9607c_onu.c"
@@ -160,10 +164,19 @@ grep -Eq '^#define RTL960X_DEFAULT_CPU_PORT[[:space:]]+9$' "$dsa/rtl960x_dsa.c"
 grep -Eq '^#define RTL960X_NUM_PORTS[[:space:]]+11$' "$dsa/rtl960x_dsa.h"
 grep -Fq 'RTL960X_BRIDGE_VID(RTL960X_NUM_BRIDGE_VIDS)' "$dsa/rtl960x_dsa.h"
 cp "$here/kernel.config" .config
+if [[ $profile == --router ]]; then
+    scripts/config -e NETFILTER -e NETFILTER_ADVANCED -e NF_TABLES -e NF_TABLES_IPV4 \
+        -e NF_CONNTRACK -e NF_NAT -e NFT_CT -e NFT_NAT -e NFT_MASQ \
+        -d NETFILTER_XTABLES -d BRIDGE_NETFILTER
+fi
 make olddefconfig
-cmp .config "$here/kernel.config"
+if [[ $profile == --router ]]; then
+    python3 -B "$here/router.py" --config .config
+else
+    cmp .config "$here/kernel.config"
+fi
 nice -n 12 make -j"${JOBS:-6}" vmlinuz.bin
-if [[ ${1:-} == --candidate ]]; then
+if [[ $profile == --candidate || $profile == --router ]]; then
     cp "$here/gpon/rtl9607c_onu.c" "$dsa/"
 fi
 # Type-check the writer against this kernel without adding it to Kbuild's
@@ -268,7 +281,7 @@ for entry in uf_management_skb rtl960x_gmac_stop uf_rx2_before_stop uf_rx2_unbin
     grep -w "$entry" "$ROOT/board-symbols.txt"
 done
 echo 'GMAC, RX2, controller, switch and optional board adapters linked separately.'
-if [[ ${1:-} == --candidate ]]; then
+if [[ $profile == --candidate || $profile == --router ]]; then
     grep -Eq ' uf_management_skb($|\.)' System.map
 elif grep -Eq ' uf_management_skb($|\.)' System.map; then
     echo 'Unexpected management filter in recorded image' >&2
@@ -425,22 +438,25 @@ test "$(od -An -tx1 -v "$ROOT/regmap-init.bin" | tr -d ' \n')" = 03e000080000000
 cpp -nostdinc -undef -x assembler-with-cpp -D__DTS__ -I "$SRC/target/linux/realtek/dts" \
     -I include "$here/uf-wifi.dts" > "$ROOT/uf.dts"
 scripts/dtc/dtc -I dts -O dtb -o "$ROOT/uf.dtb" "$ROOT/uf.dts"
-if [[ ${1:-} == --candidate ]]; then
-    # Verify a complete set before touching existing outputs. A recheck
-    # compares the staged files and never replaces the candidate.
-    python3 -B "$here/candidate.py" --build "$tree" "$ROOT/uf.dtb" "$tlsbuild/next"
+if [[ $profile == --candidate || $profile == --router ]]; then
+    # Keep both variants and the recorded 4 MiB image separate.
+    out=next checker=candidate.py artifact=UF-WIFI-RAM.uImage
+    if [[ $profile == --router ]]; then
+        out=router checker=router.py artifact=UF-WIFI-ROUTER-RAM.uImage
+    fi
+    python3 -B "$here/$checker" --build "$tree" "$ROOT/uf.dtb" "$tlsbuild/$out"
     if [[ ${2:-} == --recheck ]]; then
-        for file in UF-WIFI-RAM.uImage UF-WIFI.dtb SHA256SUMS; do
-            cmp "$tlsbuild/next/$file" "$ROOT/next/$file"
+        for file in "$artifact" UF-WIFI.dtb SHA256SUMS; do
+            cmp "$tlsbuild/$out/$file" "$ROOT/$out/$file"
         done
-        echo 'RAM candidate matches the rebuild byte for byte.'
+        echo "RAM ${profile#--} matches the rebuild byte for byte."
         exit 0
     fi
-    mkdir -p "$ROOT/next"
-    for file in UF-WIFI-RAM.uImage UF-WIFI.dtb SHA256SUMS; do
-        mv -fT "$tlsbuild/next/$file" "$ROOT/next/$file"
+    mkdir -p "$ROOT/$out"
+    for file in "$artifact" UF-WIFI.dtb SHA256SUMS; do
+        mv -fT "$tlsbuild/$out/$file" "$ROOT/$out/$file"
     done
-    python3 -B "$here/candidate.py"
+    python3 -B "$here/$checker"
     exit 0
 fi
 python3 -B "$here/image.py" "$tree" "$ROOT/uf.dtb" "$ROOT/candidate"

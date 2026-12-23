@@ -15,6 +15,7 @@ This experimental port targets the **UFiber WiFi rev. 1.0 with a Realtek RTL9607
 | Test without a board | [Host tests](#try-it-without-a-board) and [MIPS emulation](openwrt/README.md#optional-mips-emulation) |
 | Try the IPv4 certificate fix and Wi-Fi recovery | [Separate RAM candidate](openwrt/README.md#ram-candidate) |
 | Test DHCP/IPoE on the GPON WAN | [Isolated provider and virtual ONU tests](openwrt/README.md#dhcpv4-on-the-gpon-interface) |
+| Test IPv4 sharing from the ONU to LAN and AP clients | [Separate RAM router](openwrt/README.md#ram-router) |
 | Check the recorded RAM build `21d1b9a1` | [Validation report](openwrt/RELATORIO-21d1b9a1.md) and [attempt matrix](openwrt/MATRIZ-21d1b9a1.csv) |
 | Look up an older image by CRC32 | [Build history](openwrt/history/README.md) |
 | Check what ran on the device | [Hardware observations](openwrt/BENCH.md#hardware-observations) and [bench preparation](PREPARO.md) |
@@ -30,10 +31,13 @@ Connect a single computer directly to the LAN using DHCP. Open [LuCI](https://19
 | Installed `9c457380` | Bank 0 on the bench unit. See [hardware observations](openwrt/BENCH.md#hardware-observations). |
 | Recorded RAM build `21d1b9a1` | [Reproducible local build](openwrt/BENCH.md#current-build) with [virtual GPON tests](openwrt/RELATORIO-21d1b9a1.md). |
 | RAM candidate `5e4ff640` | [DHCP retry, DNS route checks and LuCI status](openwrt/BENCH.md#ram-candidate). Tested locally under MIPS emulation. |
+| RAM router `7ecd2905` | [LAN and AP client tests](openwrt/BENCH.md#ram-router). This 4,545,623-byte image exceeds the 4 MiB bank size. Keep it in the emulator. |
 
 The candidate can obtain a DHCPv4 lease on the UF-WIFI itself. In LuCI, **Internet na ONU** lists authorized services and shows whether DHCP is requesting an address, retrying, configured or waiting for a new grant. The optional [watch mode](openwrt/README.md#dhcpv4-on-the-gpon-interface) retries when DHCP starts late and reconnects after a newer grant. The CLI can select a service automatically when there is only one. The ONU checks the kernel routes to the gateway and up to two DNS servers.
 
-The lab uses simulated O5 and private upstream networks. Real service still requires the board's transceiver wiring and calibration, a working hardware controller and DMA path, OLT registration and confirmation of the provider's handoff. LAN and Wi-Fi clients have no internet forwarding in this build.
+The candidate keeps client forwarding disabled. In the separate RAM router profile, starting DHCP also shares the ONU's leased IPv4 address through NAT with the LAN and the AP bridge. The router advertises a gateway and upstream DNS only during a configured session. Clients may need to renew their own DHCP leases.
+
+The lab uses simulated O5 and private upstream networks. Real service still requires the board's transceiver wiring and calibration, a working hardware controller and DMA path, OLT registration and confirmation of the provider's handoff.
 
 ### Hardware results
 

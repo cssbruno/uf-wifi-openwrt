@@ -1,0 +1,59 @@
+--- a/uf-ipoe
++++ b/uf-ipoe
+@@ -153,6 +153,8 @@
+ }
+ 
+ withdraw() {
++    route_error=0
++    router_close || route_error=1
+     if [ "$(readlink "$resolver")" = "$session/dns" ]; then
+         ln -sf "$original" "$resolver" || return 1
+     fi
+@@ -166,10 +168,12 @@
+         address=
+     fi
+     lease_data=
++    return "$route_error"
+ }
+ 
+ retire() {
+     cleanup=0
++    router_close || cleanup=1
+     if [ -n "$client" ]; then
+         kill "$client" 2>/dev/null || :
+         wait "$client" 2>/dev/null || :
+@@ -219,7 +223,8 @@
+ $1
+ EOF
+     if [ "$data" = "$lease_data" ]; then
+-        lease_current || fail 'Address, route or resolver changed during renewal.'
++        router_due=0
++        lease_current && router_refresh || fail 'Address, route or resolver changed during renewal.'
+         return
+     fi
+     withdraw || fail 'VLAN changed.'
+@@ -242,6 +247,7 @@
+         [ ! -s "$original" ] || fail 'Grant or resolver changed.'
+     ln -sf "$session/dns" "$resolver"
+     [ "$(readlink "$resolver")" = "$session/dns" ] || fail 'Resolver installation failed.'
++    router_open || fail 'Could not share the lease with the LAN.'
+     lease_data=$data
+     progress active
+     echo "uf-ipoe: IPv4 lease, default route and DNS installed on $dev."
+@@ -316,6 +322,7 @@
+ }
+ 
+ [ ! -e /proc/mtd ] && grep -q ' / tmpfs ' /proc/mounts || fail 'Expected the RAM image.'
++. /usr/libexec/uf-router
+ parent=$(cat "$pon/ifindex")
+ binding=$(cat "$pon/onu_binding")
+ choice=$(select_service "$binding") || fail "Requires a live O5 service with known encryption and an unambiguous authorized handoff ($request)."
+@@ -361,7 +368,7 @@
+         rm -f "$session/pending"
+         install_offer "$event"
+     elif [ -n "$address" ]; then
+-        lease_current || problem='Lease expired or address, route or resolver changed.'
++        lease_current && router_refresh || problem='Lease, route, resolver or LAN sharing changed.'
+     fi
+     if [ -n "$problem" ]; then
+         # A local conflict or failed DHCP client alone never permits a retry.

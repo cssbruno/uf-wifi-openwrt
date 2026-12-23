@@ -30,7 +30,10 @@ class LuCI(unittest.TestCase):
         self.enter = enter
         self.candidate = os.environ.get('UF_CANDIDATE') == '1'
         if self.candidate:
-            from candidate import verified_files
+            if os.environ.get('UF_ROUTER') == '1':
+                from router import verified_files
+            else:
+                from candidate import verified_files
             files = verified_files()
         else:
             _, kernel = image.verified_image()
@@ -200,6 +203,11 @@ loop.run();
         self.assertIn('Internet na ONU', self.request('/'))
         view = self.request(page)
         self.assertIn('Iniciar DHCP', view)
+        if os.environ.get('UF_ROUTER') == '1':
+            self.assertIn('Iniciar DHCP e compartilhar', view)
+            self.assertIn('Modo roteador em RAM', view)
+        else:
+            self.assertNotIn('Iniciar DHCP e compartilhar', view)
         self.assertIn('value="untagged"', view)
         self.assertIn('value="303"', view)
         self.assertNotIn('value="600"', view)

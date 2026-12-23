@@ -102,10 +102,10 @@ def handoffs():
     print(*fields)
 
 
-def prepare(vid):
+def prepare(vid, *, router=False):
     if not LAB.exists():
         LAB.mkdir()
-        extract_tools(LAB, candidate=True)
+        extract_tools(LAB, candidate=True, router=router)
         helper = LAB/'uf-lease'
         helper.rename(LAB/'uf-lease.mips')
         helper.write_text(f'#!/bin/sh\nexec /qemu-mips-static -L {LAB} {LAB}/uf-lease.mips "$@"\n')
@@ -141,11 +141,14 @@ cat() {
 }
 '''
     program = (LAB/'uf-ipoe').read_text()
+    if router:
+        program = program.replace('/usr/libexec/uf-router', str(LAB/'uf-router'))
     for name, replacement in [('/sys/class/net', ''), ('/proc/net/vlan/config', '/vlans'),
                               ('/proc/mounts', '/mounts'), ('/proc/mtd', '/mtd'),
                               ('/proc/sys/net/ipv4/ip_forward', '/forward'),
                               ('/usr/bin/uf-ipoe', '/callback')]:
-        program = program.replace(name, str(LAB)+replacement)
+        if not (router and name == '/proc/sys/net/ipv4/ip_forward'):
+            program = program.replace(name, str(LAB)+replacement)
     (LAB/'run').write_text(program.replace('set -efu', shim+'\nset -efu'))
     # qemu-user needs a host shebang to reenter MIPS for DHCP callbacks.
     applets = ('udhcpc', 'ip', 'awk', 'ln', 'readlink', 'mktemp', 'grep')
@@ -712,7 +715,7 @@ def alternate(env, vid):
     print(f'MIPS {dev}: explicit and automatic selection, DNS, HTTP, cleanup and refusal to switch verified.')
 
 
-def network(vid):
+def network(vid, *, router_trial=None):
     with sp.Popen(['unshare', '--net', sys.executable, '-B', __file__, 'upstream', os.readlink('/proc/self/ns/net'), vid],
                   stdin=sp.PIPE, stdout=sp.PIPE, text=True, start_new_session=True) as peer:
         try:
@@ -723,8 +726,10 @@ def network(vid):
             peer.stdin.flush()
             status, server = peer.stdout.readline().split()
             assert status == 'ready' and int(server) > 1
-            env = prepare(vid)
-            if vid == '600':
+            env = prepare(vid, router=router_trial is not None)
+            if router_trial:
+                router_trial(vid, env, int(server))
+            elif vid == '600':
                 client(env, int(server))
             else:
                 alternate(env, vid)
