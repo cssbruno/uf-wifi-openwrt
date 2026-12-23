@@ -22,7 +22,7 @@ static int applet(int argc, char **argv)
 	if (!strcmp(basename(argv[0]), "cat")) {
 		if (argc == 2 && guest_snapshot_path(argv[1])) {
 			char line[4096];
-			int len = guest_snapshot(argv[1], line, sizeof(line));
+			int len = uf_status_read(argv[1], line, sizeof(line));
 
 			if (len < 0) {
 				perror(argv[1]);

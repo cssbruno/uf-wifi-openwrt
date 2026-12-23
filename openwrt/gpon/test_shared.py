@@ -281,7 +281,8 @@ def main():
             binary = folder/'check'
             for source in ('test_shared.c', 'test_core.c', 'test_release.c', 'test_profile.c',
                            'test_optical_route.c', 'test_status_route.c', 'test_supply.c', 'test_supply_gpio.c',
-                           'test_calibration.c', 'test_transceiver.c', 'test_lane.c', 'test_receiver.c',
+                           'test_calibration.c', 'test_transceiver.c', 'test_guest_status.c',
+                           'test_lane.c', 'test_receiver.c',
                            'test_route.c', 'test_tcp_stats.c',
                            'test_rx_irq.c', 'test_gmac_owner.c', 'test_rx_ring.c', 'test_qmap.c', 'test_gem.c',
                            'test_queue_profile.c', 'test_management.c',

@@ -220,6 +220,8 @@ def trial(vid, env, server):
                 assert nft('list', 'table', 'ip', 'uf_ipoe') == old
                 nft('delete', 'table', 'ip', 'uf_ipoe')
                 flags(dev, False)
+                grant(0)
+                command = [LAB/'callback', 'await', 'auto']
             with sp.Popen(command, env=env, stdout=sp.PIPE, text=True) as owner:
                 def online(*servers):
                     result = read(owner.stdout, 20)
@@ -231,6 +233,12 @@ def trial(vid, env, server):
                     print(f'Verified {dev} DHCP, NAT, routed DNS and HTTP from LAN and AP.', flush=True)
 
                 try:
+                    if vid == '600':
+                        assert read(owner.stdout, 20).endswith('Waiting for the first GPON grant.')
+                        flags(dev, False)
+                        lan('lease')
+                        ap('lease')
+                        grant(9)
                     online(DNS)
                     lan('outside')
                     if vid == '600':

@@ -850,6 +850,12 @@ def check_ipoe(output):
     alt = [i for i, row in enumerate(lines) if row.startswith(b'Handoff ')]
     if len(alt) != 6 or not events[2] < alt[0] < alt[-1] < events[3]:
         raise ValueError('Incomplete alternative IPoE handoff sequence')
+    pending = [i for i, row in enumerate(lines) if row.startswith(b'First grant ')]
+    initial = [i for i in range(alt[1]) if lines[i].startswith(b'Guest binding ')]
+    if (len(pending) != 1 or len(initial) != 1 or not alt[0] < pending[0] < initial[0]
+            or lines[initial[0]] != b'Guest binding ' + (HERE/'exemplo-onu.txt').read_bytes().rstrip()
+            or lines[pending[0]] != b'First grant pending on pon0 without DHCP or routes.'):
+        raise ValueError('Missing passive wait before the first IPoE authorization')
     parent = None
     for dev, (begin, active, done) in ((b'pon0', alt[:3]), (b'pon0.303', alt[3:])):
         start = re.fullmatch(rb'Handoff begin ' + re.escape(dev) + rb' parent=([1-9][0-9]*)', lines[begin])

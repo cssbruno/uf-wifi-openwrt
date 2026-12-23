@@ -30,8 +30,8 @@ Connect a single computer directly to the LAN using DHCP. Open [LuCI](https://19
 | --- | --- |
 | Installed `9c457380` | Bank 0 on the bench unit. See [hardware observations](openwrt/BENCH.md#hardware-observations). |
 | Recorded RAM build `21d1b9a1` | [Reproducible local build](openwrt/BENCH.md#current-build) with [virtual GPON tests](openwrt/RELATORIO-21d1b9a1.md). |
-| RAM candidate `5e4ff640` | [DHCP retry, DNS route checks and LuCI status](openwrt/BENCH.md#ram-candidate). Tested locally under MIPS emulation. |
-| RAM router `7ecd2905` | [LAN and AP client tests](openwrt/BENCH.md#ram-router). This 4,545,623-byte image exceeds the 4 MiB bank size. Keep it in the emulator. |
+| RAM candidate `ef7f7114` | [Wait for O5, start DHCP and check DNS routes](openwrt/BENCH.md#ram-candidate). Tested locally under MIPS emulation. |
+| RAM router `bf5ef86f` | [LAN and AP client tests](openwrt/BENCH.md#ram-router). This 4,548,423-byte image exceeds the 4 MiB bank size. Keep it in the emulator. |
 
 The candidate can obtain a DHCPv4 lease on the UF-WIFI itself. In LuCI, **Internet na ONU** lists authorized services and shows whether DHCP is requesting an address, retrying, configured or waiting for a new grant. The optional [watch mode](openwrt/README.md#dhcpv4-on-the-gpon-interface) retries when DHCP starts late and reconnects after a newer grant. The CLI can select a service automatically when there is only one. The ONU checks the kernel routes to the gateway and up to two DNS servers.
 
@@ -156,7 +156,7 @@ The build produces `openwrt/UF-WIFI-RAM.uImage` and its device tree. The reposit
 | [uf-id](openwrt/uf-id) | Edit inventory fields and local network settings for one boot |
 | [uf-ap](openwrt/wifi/uf-ap) | Radio checks, access point and WDS controls |
 | [recover.sh](openwrt/wifi/recover.sh) | Recover an existing AP or WDS session in the candidate image |
-| [uf-ipoe](openwrt/gpon/uf-ipoe) | Manage DHCPv4, routing and DNS on the ONU, with optional reconnection after a new GPON grant |
+| [uf-ipoe](openwrt/gpon/uf-ipoe) | Wait for the first GPON grant, manage DHCPv4, routing and DNS on the ONU and reconnect after a newer grant |
 | [rtl9607c_gpon.c](openwrt/gpon/rtl9607c_gpon.c) | Add read-only GPON and switch diagnostics to the Linux DSA driver |
 | [rtl9607c_controller.c](openwrt/gpon/rtl9607c_controller.c) | Bind the switch register map, consume downstream messages, queue O5 replies and track provisioning changes |
 | [rtl9607c_onu.c](openwrt/gpon/rtl9607c_onu.c) | Manage the GPON serial and Linux `pon0` MAC and handle Ethernet RX/TX for a provisioned service |

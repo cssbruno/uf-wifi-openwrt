@@ -24,13 +24,14 @@ The [current report](RELATORIO-21d1b9a1.md) covers the shared GMAC layout and th
 
 ## RAM router
 
-The [router profile](README.md#ram-router) produced `UF-WIFI-ROUTER-RAM.uImage` with CRC32 `7ecd2905`, 4,545,623 bytes, a 9,863,712-byte Linux payload and 475 initramfs entries. A second build matched byte for byte. It exceeds the 4 MiB bank limit. The recorded image and the ONU-only candidate have separate outputs.
+The [router profile](README.md#ram-router) produced `UF-WIFI-ROUTER-RAM.uImage` with CRC32 `bf5ef86f`, 4,548,423 bytes, a 9,867,808-byte Linux payload and 475 initramfs entries. A second build matched byte for byte. It exceeds the 4 MiB bank limit. The recorded image and the ONU-only candidate have separate outputs.
 
 The [network test](test_router.py) ran in four isolated Linux network namespaces. The ONU used the packaged MIPS shell, IPoE supervisor, DHCP client, route checker and sharing script with synthetic O5 and handoff attributes. Host-native nftables and dnsmasq handled the firewall and LAN DHCP. The test used a virtual cable and an AP bridge port. No radio or optical hardware took part.
 
 | Test | Observed result |
 | --- | --- |
 | Management before activation | The LAN and AP clients obtained IPv4 addresses with no gateway or DNS. |
+| Waiting for the first grant on VLAN 600 | With `await auto` pending, both clients retained management access without a gateway or DNS. NAT and forwarding remained off until the WAN acquired a lease. |
 | Untagged, VLAN 303 and VLAN 600 | Both clients received the gateway and DNS, resolved a private name and retrieved the expected HTTP response. The server accepted only the leased WAN address as the source. |
 | Renewal on VLAN 600 | Both clients obtained the changed resolver list and reached the endpoint after the ONU switched gateways. |
 | Forwarding controls | A source outside the LAN pool could not connect. Two test listeners received their LAN controls and no unsolicited provider datagrams. A pre-existing table blocked activation and survived the attempt. |
@@ -43,7 +44,15 @@ The packaged LuCI form showed the router-specific start action. The test used a 
 
 ## RAM candidate
 
-The separate [candidate build](README.md#ram-candidate) produced a 4,150,615-byte RAM image with CRC32 `5e4ff640` and 465 initramfs entries in this workspace. Its rebuild matched byte for byte. The device tree matched the recorded build. Each workspace uses its own local LuCI password hash, which can change the image checksum.
+The separate [candidate build](README.md#ram-candidate) produced a 4,152,215-byte RAM image with CRC32 `ef7f7114` and 465 initramfs entries in this workspace. Its rebuild matched byte for byte. The device tree matched the recorded build. Each workspace uses its own local LuCI password hash, which can change the image checksum.
+
+### First GPON grant
+
+The [isolated provider test](test_ipoe.py) started `await 600` with no binding and an idle guard. The DHCP client remained stopped while encryption was unknown and when the test supplied a valid authorization for just one reading. A stable authorization led to an IPv4 lease, a DNS response and an HTTP response from the isolated provider. Cancellation released the lock. A blocked guard, an ambiguous automatic selection, a missing VID and a conflicting resolver each ended the wait without starting DHCP.
+
+The [LuCI test](test_luci.py) submitted all three selections before O5. It checked the pending and active states and cancellation. A stale submission, a blocked guard, a mismatched handoff list or an invalid VLAN could not start a new instance.
+
+The diskless guest started `await untagged` before the virtual OLT authorized generation 9. During the wait, the peer received no DHCP discovery packet and the ONU had no route to the test gateway or resolver. After authorization the packaged MIPS client completed DHCP, routed DNS, TCP and cleanup on `pon0`. The next test repeated that exchange on temporary `pon0.303`.
 
 ### DHCP retry and route checks
 
@@ -55,27 +64,29 @@ The packaged [MIPS checker](gpon/uf-lease.c) accepted direct and routed DNS serv
 
 BusyBox `ip` emitted netlink length warnings under user-mode QEMU. They also occurred on a dummy link without the ONU driver. The host checked Linux routes and addresses independently. In one run the virtual server sent a DHCP ACK but the test did not see the supervisor's confirmation within 20 seconds. Repeats passed with the original deadline.
 
-Two diskless guest runs were incomplete. One timed out waiting for the first renewal notification during the 32-second lease test after one unicast and three broadcast requests. The next completed that sequence but exited with status 143 during the supply loss trial. The causes remain unconfirmed. Neither run contributes to the traffic totals.
-
 The [LuCI test](test_luci.py) checked discovery, retry, configured and waiting states. It rejected stale generations, mismatched interface indices, modes and VLANs, and extra text in the state file. Loss of carrier, a stale address or a second IPv4 address suppressed the configured state. The test used the packaged CGI and ubus transport with a simulated service manager. A route check cannot establish that a public endpoint is reachable.
 
 The separate bridge test passed 20 directed paths between four virtual LAN ports and the AP. After link recovery, no copies of those unicast frames reached the PON.
 
-### Virtual ONU on 5e4ff640
+### Virtual ONU on ef7f7114
 
-The complete diskless QEMU run used `--ipoe --native-tools`. The packaged MIPS shell, `udhcpc` and `uf-lease` ran with native guest `ip`, text and file utilities. The guest had no external network interface. DHCP, routed DNS, TCP and cleanup passed on `pon0` and a temporary `pon0.303`. On VLAN 600, the separate 32-second lease test renewed at 16,198 ms. With subsequent replies withheld, the client deconfigured 24,178 ms after renewal. At 32,004 ms the WAN still had no address. The client then obtained and released another lease.
+The complete diskless QEMU run used `--ipoe --native-tools`. The packaged MIPS shell, `udhcpc` and `uf-lease` ran with native guest `ip`, text and file utilities. The guest had no external network interface. On VLAN 600, the separate 32-second lease test renewed at 15,237 ms. With subsequent replies withheld, the client deconfigured 24,159 ms after renewal. At 32,005 ms the WAN still had no address. The client then obtained and released another lease.
 
 The host compared Linux and virtual DMA counters over four VLAN 600 traffic intervals. Each ended with withdrawal of the WAN settings and continued access to the management LAN.
 
 | Simulated interruption | Generation | TX frames | RX frames |
 | --- | ---: | ---: | ---: |
-| Signal loss | 11 | 54 | 60 |
+| Signal loss | 11 | 54 | 62 |
 | Supply loss | 254 | 54 | 61 |
 | Isolation fault | 255 | 54 | 61 |
-| Watchdog timeout | 256 | 54 | 60 |
-| **Total** | | **216** | **242** |
+| Watchdog timeout | 256 | 54 | 61 |
+| **Total** | | **216** | **245** |
 
-During watchdog recovery the accepted count stayed at 1,832 and the stale count rose from 63 to 64. In generation 257, the same `watch auto` supervisor obtained another IPv4 address and DNS server, resolved a new query, exchanged 32,768 bytes of TCP payload in each direction and cleared the WAN on explicit shutdown. Optical operation, registration at a provider OLT and public connectivity remain untested.
+During watchdog recovery the accepted count stayed at 1,787 and the stale count rose from 63 to 64. In generation 257, the same `watch auto` supervisor obtained another IPv4 address and DNS server, resolved a new query, exchanged 32,768 bytes of TCP payload in each direction and cleared the WAN on explicit shutdown. Optical operation, registration at a provider OLT and public connectivity remain untested.
+
+### Virtual ONU on 5e4ff640
+
+The previous complete run recorded 216 TX and 242 RX frames over the same four intervals. The timed lease renewed at 16,198 ms, deconfigured 24,178 ms after renewal and was still absent at 32,004 ms. Two earlier runs were incomplete. One timed out waiting for the first renewal notification. The next completed that sequence but exited with status 143 during the supply loss trial. The causes remain unconfirmed. Neither run contributes to the traffic totals.
 
 ### Earlier service selection tests
 

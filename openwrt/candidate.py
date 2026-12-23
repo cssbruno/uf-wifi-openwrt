@@ -10,7 +10,7 @@ from luci.package import LOCAL
 from verify import check, get_initramfs, read_cpio
 
 ROOT = image.HERE.parent/'work/uf-wifi-build/next'
-LEASE_SHA256 = '06c7474203829f90e2b5ac5db4c77036442ce2e73bac1715488d53824c74e067'
+LEASE_SHA256 = '31cbd1f6f7680d6d9e02ef79104173c69a2403213f1f5b3d0a9f570babcdd53e'
 PX5G_SHA256 = 'dae32f4634dea2627f3bcb3619a3767c036e263f327f437d9f54a9f2b972e34d'
 IPOE_LUCI = {
     'usr/share/luci/menu.d/uf-ipoe.json': 'ipoe-menu',

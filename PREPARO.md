@@ -540,6 +540,16 @@ A saída reproduz a [tabela de 44 medições](openwrt/TCP-MEDICOES-21d1b9a1.csv)
 
 A comparação do DMA também reserva espaço para os datagramas de MTU, eco, envio simultâneo e DNS. A abertura da conexão, o ARP e outros quadros podem elevar esse total. Para a bancada, confirme separadamente a MTU, a segmentação, a agregação e o escopo dos contadores da placa antes de comparar com os tempos e as metas do enlace.
 
+### GPON-26 · Aguardar a primeira autorização antes de pedir IPv4
+
+Use a candidata em RAM no ambiente virtual, com a fibra desconectada. No LuCI, abra **Internet na ONU** antes da primeira autorização e escolha **Aguardar O5 e iniciar DHCP**. Na linha de comando, a opção equivalente é `uf-ipoe await auto`. Use a seleção automática somente se houver um serviço. Para uma entrega conhecida, substitua `auto` por `untagged` ou pelo número da VLAN confirmado pela operadora. As VLANs dos testes são fictícias.
+
+1. Confira `ipoe=pending` em `/tmp/uf-ipoe/state`. Durante a espera, o cliente mantém a configuração de rede original e não envia DHCP. Para cancelar pelo painel, use **Parar DHCP e cancelar espera**.
+2. Simule O5 e o provisionamento do serviço. O cliente aguarda a indicação de criptografia e duas leituras iguais com intervalo mínimo de um segundo. `uf-lease status` permite conferir a autorização, a proteção e as interfaces. Uma autorização ambígua no modo automático encerra a espera.
+3. Confira a passagem para `mode=watch` e `phase=active`. Valide o caminho até o gateway, o DNS e o servidor de teste pela interface correta. Retire a autorização e confira a remoção do IPv4 antes de simular uma nova geração.
+
+Os testes `bash scripts/test.sh --candidate --ipoe` e `python3 -B openwrt/gpon/test_vm.py --ipoe --native-tools` exercitam a espera com provedor virtual. O registro físico e o serviço da operadora continuam pendentes.
+
 ### GPON-26 · Conferência local de rotas IPv4
 
 O [uf-route](openwrt/gpon/uf-route.c) é um executável MIPS separado, produzido em `work/uf-wifi-build/uf-route`. A imagem de RAM permanece inalterada. Os exemplos abaixo mostram as entradas do laboratório virtual. Os dois comandos correspondem a momentos diferentes da concessão.

@@ -58,6 +58,7 @@ def overlay():
                    'Modo roteador em RAM. Iniciar o DHCP compartilha o IPv4 da ONU por NAT com a LAN '
                    'e o Wi-Fi em modo AP. Renove o DHCP dos clientes após conectar ou desconectar.')
     view = replace(view, '>Iniciar DHCP<', '>Iniciar DHCP e compartilhar<')
+    view = replace(view, '>Aguardar O5 e iniciar DHCP<', '>Aguardar O5 e compartilhar por DHCP<')
     with TemporaryDirectory() as work:
         source = Path(work)/'uf-ipoe'
         source.write_bytes((HERE/'gpon/uf-ipoe').read_bytes())

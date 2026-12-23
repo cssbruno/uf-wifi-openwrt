@@ -8,7 +8,7 @@
 #define IPOE_LEASE "uf-ipoe: IPv4 lease, default route and DNS installed on pon0.600.\n"
 #define IPOE_WAIT "uf-ipoe: Waiting for a newer GPON grant.\n"
 
-static pid_t ipoe_start(FILE **ready, int watch, const char *service)
+static pid_t ipoe_start(FILE **ready, const char *mode, const char *service)
 {
 	static const char *const mounts[] = { "/dev", "/proc", "/sys" };
 	static const char *const paths[] = {
@@ -52,7 +52,7 @@ static pid_t ipoe_start(FILE **ready, int watch, const char *service)
 		CHECK(!symlink(target, paths[i] + 1));
 	}
 	CHECK(!chroot(".") && !chdir("/"));
-	execl("/usr/bin/uf-ipoe", "uf-ipoe", watch ? "watch" : "run", service, NULL);
+	execl("/usr/bin/uf-ipoe", "uf-ipoe", mode, service, NULL);
 	_exit(127);
 }
 
@@ -91,7 +91,7 @@ static int ipoe_idle(void)
 {
 	CHECK(!mkdir("/ram", 0755));
 	CHECK(!wan_read(0, 0, 0, "IPoE idle"));
-	ipoe_stopped(ipoe_start(NULL, 0, "600"), 0);
+	ipoe_stopped(ipoe_start(NULL, "run", "600"), 0);
 	return 0;
 }
 
@@ -155,15 +155,35 @@ static void ipoe_handoff(int base, int remote, int dhcp, struct sockaddr_in serv
 
 	alarm(240);
 	CHECK(parent && (native || !if_nametoindex(name)));
-	CHECK(wan_read(1, 0, 0, NULL) == 9);
+	CHECK(wan_read(!native, 0, 0, NULL) == (native ? 0 : 9));
 	fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
 	CHECK(fd >= 0 && !ioctl(fd, SIOCGIFHWADDR, &req));
 	require_no_route(offer.router);
 	require_no_route(offer.dns);
 	printf("Handoff begin %s parent=%u\n", name, parent);
-	child = ipoe_start(&ready, 0, service);
+	child = ipoe_start(&ready, native ? "await" : "run", service);
 	wait[1].fd = fileno(ready);
+	if (native) {
+		int marker;
+
+		CHECK(fgets(line, sizeof(line), ready) &&
+		      !strcmp(line, "uf-ipoe: Waiting for the first GPON grant.\n"));
+		read_attribute("/tmp/uf-ipoe/state", line, sizeof(line));
+		CHECK(!strcmp(line, "ipoe=pending request=untagged\n"));
+		/* The peer is already listening before the virtual OLT provisions
+		 * the service. No DISCOVER or address is allowed during the wait. */
+		CHECK(!poll(wait, 2, 1500) && !waitpid(child, &status, WNOHANG));
+		CHECK(!wan_read(0, 0, 0, NULL));
+		ipoe_restored();
+		require_no_route(offer.router);
+		require_no_route(offer.dns);
+		puts("First grant pending on pon0 without DHCP or routes.");
+		fflush(stdout);
+		marker = open("/tmp/ipoe-pending", O_CREAT | O_EXCL | O_WRONLY, 0600);
+		CHECK(marker >= 0 && !close(marker));
+	}
 	ipoe_discover_wait(wait);
+	CHECK(wan_read(1, 0, 0, NULL) == 9);
 	discover(dhcp, &offer, req.ifr_hwaddr.sa_data);
 	snprintf(expected, sizeof(expected),
 		 "uf-ipoe: IPv4 lease, default route and DNS installed on %s.\n", name);
@@ -173,7 +193,7 @@ static void ipoe_handoff(int base, int remote, int dhcp, struct sockaddr_in serv
 	read_attribute("/sys/class/net/pon0/onu_handoffs", line, sizeof(line));
 	snprintf(expected, sizeof(expected), " %u:%u:1:1:1:0 ", native ? 0 : 303, index);
 	CHECK(strstr(line, expected));
-	ipoe_progress(name, native ? 0 : 303, 9, "run", "active");
+	ipoe_progress(name, native ? 0 : 303, 9, native ? "watch" : "run", "active");
 	read_attribute("/etc/resolv.conf", line, sizeof(line));
 	CHECK(!strcmp(line, "nameserver 198.18.0.53\n"));
 	printf("Handoff active %s index=%u\n", name, index);
@@ -275,7 +295,7 @@ static void ipoe_session(int base, int remote, int peer, int dhcp, struct sockad
 	require_no_route(offer.router);
 	require_no_route(offer.dns);
 	path_snapshot(base, remote, WAN_NAME, "before");
-	child = ipoe_start(&ready, watch, watch ? "auto" : "600");
+	child = ipoe_start(&ready, watch ? "watch" : "run", watch ? "auto" : "600");
 	wait[1].fd = fileno(ready);
 	ipoe_discover_wait(wait);
 	discover(dhcp, &offer, req.ifr_hwaddr.sa_data);

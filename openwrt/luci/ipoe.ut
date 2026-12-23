@@ -13,27 +13,46 @@
 <h3>IPoE por DHCPv4</h3>
 <dl>
 <dt>Cliente DHCP</dt><dd>{{ !state.service ? 'Gerenciador indisponível' :
- state.service.running ? (state.service.mode == 'watch' ? 'Com reconexão' : 'Sessão única') :
+ state.service.running ? (state.service.mode == 'run' ? 'Sessão única' : 'Com reconexão') :
  state.busy ? 'Interface em uso' : 'Parado' }}</dd>
 {% if (state.phase): %}
 <dt>Estado da conexão</dt><dd>{{ state.phase }}</dd>
 {% endif %}
 {% if (state.service?.running): %}
-<dt>Serviço selecionado</dt><dd>{{ state.service.selected == 'untagged' ? 'Sem tag' : 'VLAN ' + state.service.selected }}</dd>
+<dt>Serviço selecionado</dt><dd>{{ state.service.selected == 'untagged' ? 'Sem tag' :
+ state.service.selected == 'auto' ? 'Automático · serviço único' : 'VLAN ' + state.service.selected }}</dd>
 {% endif %}
 {% if (state.grant): %}
 {% for (let item in state.grant.services): %}
 <dt>{{ item.title }}</dt><dd>{{ item.status }}</dd>
 {% endfor %}
 {% else %}
-<dt>Serviço GPON</dt><dd>Aguardando autorização em O5</dd>
+<dt>Serviço GPON</dt><dd>{{ state.idle ? 'Aguardando autorização em O5' : 'Sem serviço confirmado' }}</dd>
 {% endif %}
 </dl>
 <p class="uf-note">O IPv4 pertence à ONU. A LAN e o Wi-Fi continuam isolados da PON.</p>
 {% if (state.service?.running): %}
 <form action="{{ url }}" method="post">
 <input type="hidden" name="token" value="{{ ctx.authtoken }}">
-<button class="btn cbi-button-remove" name="action" value="stop">Parar DHCP</button>
+<button class="btn cbi-button-remove" name="action" value="stop">Parar DHCP e cancelar espera</button>
+</form>
+{% elif (state.service && !state.busy && state.idle): %}
+<form action="{{ url }}" method="post">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<input type="hidden" name="generation" value="0">
+<div class="uf-pair">
+<div><label for="service">Entrega da operadora</label><select name="service" id="service" required>
+<option value="">Selecione a entrega de internet</option>
+<option value="auto">Automática se houver um único serviço</option>
+<option value="untagged">Sem tag · pon0</option>
+<option value="vlan">VLAN informada pela operadora</option>
+</select></div>
+<div><label for="vid">Número da VLAN, se aplicável</label>
+<input id="vid" name="vid" type="number" min="1" max="4083" step="1"></div>
+</div>
+<p class="uf-note">A espera dura até você cancelar ou reiniciar a ONU. O DHCP inicia após a autorização e tenta reconectar no mesmo serviço. A opção automática encerra a espera se houver vários serviços.</p>
+<p class="uf-note">Esta opção não ativa a fibra nem registra a ONU na OLT.</p>
+<button class="btn cbi-button-apply" name="action" value="await">Aguardar O5 e iniciar DHCP</button>
 </form>
 {% elif (state.service && !state.busy && state.grant): %}
 <form action="{{ url }}" method="post">

@@ -11,12 +11,17 @@
 
 static unsigned int opens, closes, reads, waits, busy;
 enum problem { OK, OPEN_BUSY, READ_ERROR, EMPTY, SHORT, MULTIPLE, NUL_BYTE,
-	       SECOND_BUSY, SECOND_ROW, CLOSE_BUSY };
+	       SECOND_BUSY, SECOND_ROW, CLOSE_BUSY, COMBINED, CHANGED, TRUNCATED, FAILED };
 static enum problem fault;
 
 static int fixture_open(const char *path, int mode)
 {
-	assert(!strcmp(path, ATTR("binding")) && mode == (O_RDONLY | O_CLOEXEC));
+	static const char *const paths[] = {
+		ATTR("binding"), ATTR("guard"), ATTR("handoffs"), ATTR("binding")
+	};
+	assert(mode == (O_RDONLY | O_CLOEXEC));
+	assert(fault < COMBINED || opens < 4);
+	assert(!strcmp(path, paths[fault < COMBINED ? 0 : opens]));
 	opens++;
 	reads = 0;
 	if (fault == OPEN_BUSY) {
@@ -64,6 +69,19 @@ static ssize_t fixture_read(int fd, void *buf, size_t capacity)
 		row = "binding=";
 	if (fault == MULTIPLE)
 		row = "one\ntwo\n";
+	if (fault >= COMBINED) {
+		if (opens == 2)
+			row = fault == TRUNCATED ? "guard=idle" : "guard=idle\n";
+		if (opens == 3) {
+			if (fault == FAILED) {
+				errno = EIO;
+				return -1;
+			}
+			row = "handoffs=unavailable\n";
+		}
+		if (opens == 4 && fault == CHANGED)
+			row = "binding=unavailablX\n";
+	}
 	n = strlen(row);
 	assert(capacity >= n);
 	memcpy(buf, row, n);
@@ -91,7 +109,7 @@ int main(void)
 		int n;
 
 		opens = closes = waits = 0;
-		n = guest_snapshot(ATTR("binding"), buf, sizeof(buf));
+		n = uf_status_read(ATTR("binding"), buf, sizeof(buf));
 		if (busy < 10) {
 			assert(n == 20 && !memcmp(buf, "binding=unavailable\n", 20));
 			assert(waits == busy);
@@ -103,8 +121,21 @@ int main(void)
 	busy = 0;
 	for (fault = OPEN_BUSY; fault <= CLOSE_BUSY; fault++) {
 		opens = closes = waits = 0;
-		assert(guest_snapshot(ATTR("binding"), buf, sizeof(buf)) == -1);
+		assert(uf_status_read(ATTR("binding"), buf, sizeof(buf)) == -1);
 		assert(opens == 1 && closes == (fault != OPEN_BUSY) && !waits);
+	}
+	for (fault = COMBINED; fault <= FAILED; fault++) {
+		const char expected[] = "binding=unavailable\nguard=idle\nhandoffs=unavailable\n";
+		int n;
+
+		opens = closes = waits = 0;
+		n = uf_ipoe_status(buf, sizeof(buf));
+		if (fault == COMBINED)
+			assert(n == sizeof(expected) - 1 && !memcmp(buf, expected, n));
+		else
+			assert(n == -1);
+		assert(opens == (fault == TRUNCATED ? 2 : fault == FAILED ? 3 : 4));
+		assert(closes == opens && !waits);
 	}
 	return 0;
 }

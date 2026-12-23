@@ -108,7 +108,19 @@ def prepare(vid, *, router=False):
         extract_tools(LAB, candidate=True, router=router)
         helper = LAB/'uf-lease'
         helper.rename(LAB/'uf-lease.mips')
-        helper.write_text(f'#!/bin/sh\nexec /qemu-mips-static -L {LAB} {LAB}/uf-lease.mips "$@"\n')
+        # The namespace has no ONU sysfs attributes. Supply only the
+        # read-only snapshot here. The diskless guest uses the real reader.
+        helper.write_text(f'''#!/bin/sh
+if [ "$1" = status ]; then
+    if [ -f {LAB}/grant-once ]; then
+        cat {LAB}/grant-once && rm {LAB}/grant-once
+        exit $?
+    fi
+    cat {LAB}/pon0/onu_binding {LAB}/pon0/onu_guard || exit 1
+    exec /usr/bin/python3 -B /src/test_ipoe.py handoffs
+fi
+exec /qemu-mips-static -L {LAB} {LAB}/uf-lease.mips "$@"
+''')
         helper.chmod(0o700)
         Path('/tmp/resolv.conf.d').mkdir()
         Path('/tmp/resolv.conf.d/resolv.conf.auto').touch()
@@ -134,12 +146,6 @@ def prepare(vid, *, router=False):
     (LAB/'pon0/onu_guard').write_text('guard=running last=none phase=0 trips=0\n')
     # The virtual kernel has no ONU attributes. Model only the grant,
     # sampling real Linux link state and address counts on every read.
-    shim = r'''
-cat() {
-    if [ "$1" != "$pon/onu_handoffs" ]; then /usr/bin/cat "$@"; return; fi
-    /usr/bin/python3 -B /src/test_ipoe.py handoffs
-}
-'''
     program = (LAB/'uf-ipoe').read_text()
     if router:
         program = program.replace('/usr/libexec/uf-router', str(LAB/'uf-router'))
@@ -149,7 +155,7 @@ cat() {
                               ('/usr/bin/uf-ipoe', '/callback')]:
         if not (router and name == '/proc/sys/net/ipv4/ip_forward'):
             program = program.replace(name, str(LAB)+replacement)
-    (LAB/'run').write_text(program.replace('set -efu', shim+'\nset -efu'))
+    (LAB/'run').write_text(program)
     # qemu-user needs a host shebang to reenter MIPS for DHCP callbacks.
     applets = ('udhcpc', 'ip', 'awk', 'ln', 'readlink', 'mktemp', 'grep')
     for name, applet in [('callback', 'ash '+str(LAB/'run')), *((n, n) for n in applets)]:
@@ -487,6 +493,79 @@ def watch_test(env, good, server):
           'lock, stop and conflict checks passed.')
 
 
+def first_grant(env, good):
+    """No DHCP client or network change until the first stable authorization."""
+    binding = LAB/'pon0/onu_binding'
+    guard = LAB/'pon0/onu_guard'
+    generation = LAB/'generation'
+    sessions = LAB/'sessions'
+    state = Path('/tmp/uf-ipoe/state')
+    running = guard.read_text()
+    waiting = dict(env, UF_IPOE_GENERATION='0')
+    for case in ('stop', 'blocked', 'ambiguous', 'absent', 'resolver', 'online'):
+        binding.write_text('binding=unavailable\n')
+        generation.write_text('0\n')
+        sessions.write_text('')
+        guard.write_text(running.replace('running', 'idle'))
+        choice = 'auto' if case == 'ambiguous' else '600'
+        cmd = [LAB/'callback', 'await', choice]
+        with sp.Popen(cmd, env=waiting, stdout=sp.PIPE, stderr=sp.PIPE, text=True) as owner:
+            try:
+                assert select.select([owner.stdout], [], [], 12)[0], case
+                assert owner.stdout.readline().endswith('Waiting for the first GPON grant.\n'), case
+                assert state.read_text() == f'ipoe=pending request={choice}\n'
+                no_lease()
+                assert not sessions.read_text()
+                if case == 'stop':
+                    other = sp.run(cmd, env=waiting, capture_output=True, timeout=8)
+                    assert other.returncode == 1 and b'Another IPoE session' in other.stderr
+                elif case == 'blocked':
+                    guard.write_text(running.replace('running', 'blocked'))
+                elif case == 'resolver':
+                    Path('/tmp/resolv.conf').write_text('nameserver 192.0.2.1\n')
+                else:
+                    guard.write_text(running)
+                    generation.write_text('9\n')
+                    if case == 'online':
+                        binding.write_text(good.replace('criptografado=0', 'criptografado=?'))
+                        # Give exactly one complete, eligible observation,
+                        # then revert to an unknown encryption state. The
+                        # next stable grant must still reach the same owner.
+                        sample = sp.check_output([LAB/'uf-lease', 'status'], env=env, text=True, timeout=6)
+                        assert sample.count('criptografado=?') == 1
+                        once = LAB/'grant-once'
+                        temp = once.with_suffix('.new')
+                        temp.write_text(sample.replace('criptografado=?', 'criptografado=0'))
+                        temp.replace(once)
+                        time.sleep(3)
+                        assert not once.exists() and state.read_text() == 'ipoe=pending request=600\n'
+                        no_lease()
+                        assert owner.poll() is None and not sessions.read_text()
+                    binding.write_text(good.replace('600', '601') if case == 'absent' else good)
+                if case == 'online':
+                    assert select.select([owner.stdout], [], [], 25)[0], progress_report()
+                    assert owner.stdout.readline().endswith('installed on pon0.600.\n')
+                    assert state.read_text().endswith(' mode=watch phase=active\n')
+                    assert len(sessions.read_text().splitlines()) == 1
+                    probe(env)
+                elif case != 'stop':
+                    assert owner.wait(timeout=10) == 1
+                    assert not sessions.read_text()
+                    if case == 'resolver':
+                        assert Path('/tmp/resolv.conf').read_text() == 'nameserver 192.0.2.1\n'
+                        Path('/tmp/resolv.conf').write_text('')
+            finally:
+                if owner.poll() is None:
+                    owner.terminate()
+                    assert owner.wait(timeout=15) == 0, owner.stderr.read()
+        stopped()
+    guard.write_text(running)
+    binding.write_text(good)
+    generation.write_text('9\n')
+    print('Verified passive first grant, cancellation, ambiguity, guard, resolver, transient grant, '
+          'encryption and DHCP.', flush=True)
+
+
 def client(env, server):
     offers(env)
     cmd = [LAB/'callback', 'run', '600']
@@ -494,7 +573,9 @@ def client(env, server):
     good = Path('gpon/exemplo-onu.txt').read_text()
     for row in ('binding=unavailable\n', good.replace('estado=5', 'estado=4'),
                 good.replace('600', '601'), good.replace('generation=9', 'generation=8'),
-                good.replace('criptografado=0', 'criptografado=?')):
+                good.replace('criptografado=0', 'criptografado=?'),
+                good.replace('onu_id=42', 'onu_id=254'), good.replace('tcont=', 'other='),
+                good.replace('epoch=2', 'epoch=18446744073709551616')):
         binding.write_text(row)
         result = sp.run(cmd, env=env, capture_output=True, timeout=8)
         assert result.returncode == 1 and (b'Requires a live O5' in result.stderr or
@@ -522,6 +603,7 @@ def client(env, server):
     assert info('-4', 'route', 'show', 'default')[0]['dev'] == 'lo'
     ip('route', 'del', 'default', 'dev', 'lo', 'metric', '50')
     stopped()
+    first_grant(env, good)
     late_server(env, server)
     # A conflicting route already present at the time of the DHCP ACK
     # must prevent publication of the lease and survive cleanup.
@@ -606,7 +688,7 @@ def client(env, server):
             finally:
                 if owner.poll() is None:
                     owner.terminate()
-    print('MIPS IPoE: 9 rejected startup states, 7 leases, renewal, DNS, HTTP, revocation, '
+    print('MIPS IPoE: rejected invalid startup states, 7 leases, renewal, DNS, HTTP, revocation, '
           'route conflict, gateway, DNS diversion, resolver and address changes and shutdown verified.')
     watch_test(env, good, server)
 

@@ -289,6 +289,15 @@ vlans_down() {
         [ "$(cat "/sys/class/net/pon0.$vid/flags")" = 0x1002 ] || exit 31
     done
 }
+if [ -x /usr/bin/uf-ipoe ]; then
+    /ip-test handoff untagged &
+    first_owner=$!
+    while [ ! -f /tmp/ipoe-pending ]; do
+        kill -0 "$first_owner" || exit 72
+        sleep 1
+    done
+    [ "$(binding)" = binding=unavailable ] || exit 72
+fi
 accept_event 18
 show_binding
 case "$(cat "$p/onu_service")" in
@@ -308,7 +317,7 @@ cat /sys/module/onu_lab/parameters/lane_guard
 echo 'Guest verified startup deadline, idle supply and inhibit loss and pre-IRQ retirement.'
 echo 'Guest verified two distinct serial templates, 13 FIFO messages and registration batch.'
 if [ -x /usr/bin/uf-ipoe ]; then
-    /ip-test handoff untagged
+    wait "$first_owner"
     ip link set dev ufwan0 up
     ip link add link ufwan0 name ufwan0.303 type vlan id 303
     /ip-test handoff 303

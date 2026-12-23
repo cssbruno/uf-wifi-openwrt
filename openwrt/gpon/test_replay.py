@@ -22,13 +22,16 @@ class IpoeTests(unittest.TestCase):
         rows = ['IPoE idle ' + wan(),
                 'uf-ipoe: Requires a live O5 service with known encryption and an unambiguous authorized handoff (600).',
                 'IPoE stopped ' + wan()]
+        template = (test_vm.HERE/'exemplo-onu.txt').read_text().strip()
         for dev, index in [('pon0', 6), ('pon0.303', 12)]:
-            rows.extend([f'Handoff begin {dev} parent=6',
-                         f'Handoff active {dev} index={index}',
+            rows.append(f'Handoff begin {dev} parent=6')
+            if dev == 'pon0':
+                rows.append('First grant pending on pon0 without DHCP or routes.')
+                rows.append('Guest binding ' + template)
+            rows.extend([f'Handoff active {dev} index={index}',
                          f'fib=v1 active {dev} stamp_ns=5 index={index} peer=direct dns=gateway mgmt=separate lookups=8',
                          f'Path DNS {dev} stamp_ns=5 source=ok ifindex={index} management=unreachable',
                          f'Handoff verified {dev} DHCP DNS TCP cleanup'])
-        template = (test_vm.HERE/'exemplo-onu.txt').read_text().strip()
         for generation, cause in enumerate(('los', 'supply', 'isolation', 'watchdog'), 11):
             binding = template.replace('generation=9', f'generation={generation}')
             rows.extend(['IPoE begin ' + cause, 'IPoE ready ' + wan(generation)])
@@ -80,6 +83,10 @@ class IpoeTests(unittest.TestCase):
     def test_handoffs(self):
         trace = self.trace()
         for old, new in ((b'Handoff begin pon0.303 parent=6', b'Handoff begin pon0.303 parent=8'),
+                         (b'First grant pending', b'missing'),
+                         (b'First grant pending', b'First grant early\nFirst grant pending'),
+                         (b'Guest binding ', b'missing '),
+                         (b'generation=9 estado=5', b'generation=9 estado=4'),
                          (b'Handoff active pon0 index=6', b'Handoff active pon0 index=7'),
                          (b'Path DNS pon0.303', b'Path DNS pon0.600'), (b'ifindex=12', b'ifindex=6'),
                          (b'index=12', b'index=6'), (b'DHCP DNS TCP cleanup', b'DHCP only'),

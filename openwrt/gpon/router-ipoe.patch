@@ -1,6 +1,6 @@
 --- a/uf-ipoe
 +++ b/uf-ipoe
-@@ -153,6 +153,8 @@
+@@ -162,6 +162,8 @@
  }
  
  withdraw() {
@@ -9,7 +9,7 @@
      if [ "$(readlink "$resolver")" = "$session/dns" ]; then
          ln -sf "$original" "$resolver" || return 1
      fi
-@@ -166,10 +168,12 @@
+@@ -175,10 +177,12 @@
          address=
      fi
      lease_data=
@@ -22,7 +22,7 @@
      if [ -n "$client" ]; then
          kill "$client" 2>/dev/null || :
          wait "$client" 2>/dev/null || :
-@@ -219,7 +223,8 @@
+@@ -228,7 +232,8 @@
  $1
  EOF
      if [ "$data" = "$lease_data" ]; then
@@ -32,7 +32,7 @@
          return
      fi
      withdraw || fail 'VLAN changed.'
-@@ -242,6 +247,7 @@
+@@ -251,6 +256,7 @@
          [ ! -s "$original" ] || fail 'Grant or resolver changed.'
      ln -sf "$session/dns" "$resolver"
      [ "$(readlink "$resolver")" = "$session/dns" ] || fail 'Resolver installation failed.'
@@ -40,15 +40,15 @@
      lease_data=$data
      progress active
      echo "uf-ipoe: IPv4 lease, default route and DNS installed on $dev."
-@@ -316,6 +322,7 @@
+@@ -381,6 +387,7 @@
  }
  
  [ ! -e /proc/mtd ] && grep -q ' / tmpfs ' /proc/mounts || fail 'Expected the RAM image.'
 +. /usr/libexec/uf-router
  parent=$(cat "$pon/ifindex")
- binding=$(cat "$pon/onu_binding")
- choice=$(select_service "$binding") || fail "Requires a live O5 service with known encryption and an unambiguous authorized handoff ($request)."
-@@ -361,7 +368,7 @@
+ read_status || fail 'Expected an idle, readable GPON service.'
+ binding=$observed
+@@ -432,7 +439,7 @@
          rm -f "$session/pending"
          install_offer "$event"
      elif [ -n "$address" ]; then

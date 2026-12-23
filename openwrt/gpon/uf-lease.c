@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <sys/ioctl.h>
 #include "uf_ipv4_route.h"
+#include "uf_status_read.h"
 
 static int number(const char *s, unsigned int max, unsigned int *out)
 {
@@ -49,6 +50,13 @@ int main(int argc, char **argv)
 	unsigned int index, prefix, vid, i, count;
 	uint32_t mask;
 	char *slash;
+
+	if (argc == 2 && !strcmp(argv[1], "status")) {
+		char buf[2048];
+		int n = uf_ipoe_status(buf, sizeof(buf));
+
+		return n < 0 || write(STDOUT_FILENO, buf, n) != n;
+	}
 
 	/* Arguments come from the checked lease: DEV IFINDEX CIDR GW DNS [DNS]. */
 	if ((argc != 6 && argc != 7) || strlen(argv[1]) >= IFNAMSIZ ||
