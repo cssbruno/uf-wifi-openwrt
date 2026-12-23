@@ -107,6 +107,19 @@ class TestGuarded(unittest.TestCase):
         self.assertEqual(save.call_args.kwargs,dict(file=guarded.FILE,version='v3'))
         self.assertEqual(len(save.call_args.args[0]),3)
 
+    @patch('guarded.runtime')
+    @patch('guarded.time.sleep')
+    @patch('serial_test.save_report')
+    @patch('link_check.test_link', side_effect=ValueError('incomplete'))
+    def test_failed_ethernet_keeps_optical_samples(self, link, save, sleep, runtime):
+        replies = [b'active=0x2f link=0x04 forced=0x00\n',
+                   b'version=0x11110320 ready=0 valid=0\nrst_done=0 soft_rst=0\n']
+        with self.assertRaisesRegex(ValueError, 'incomplete'):
+            guarded.diagnose(Mock(side_effect=replies*3), None, True, True)
+        save.assert_called_once()
+        self.assertEqual(len(save.call_args.args[0]), 3)
+        self.assertEqual(save.call_args.kwargs['ethernet'], {'verified': False})
+
     def test_no_diagnostic_commands_when_verifying(self):
         with patch('guarded.sys.argv',['guarded.py','verify']), \
              patch('serial_test.console') as uart, patch('monitor.load') as boot:

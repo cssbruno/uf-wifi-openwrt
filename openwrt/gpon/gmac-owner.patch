@@ -1,0 +1,49 @@
+--- a/rtl960x_gmac.c
++++ b/rtl960x_gmac.c
+@@ -20,2 +20,4 @@
+ #include "rtl9607c_dma.h"
++#include "rtl9607c_gmac_irq.h"
++#include "rtl9607c_gmac_rx.h"
+ 
+@@ -96,2 +98,4 @@
+ 	struct uf_gmac_tx_port management;
++	struct uf_gmac_irq_owner irq_owner;
++	struct uf_gmac_rx_owner rx_owner;
+ 	spinlock_t tx_lock;		/* serializes TX producers and reclaim */
+@@ -500,2 +504,3 @@
+ 
++	uf_gmac_irq_opened(&priv->irq_owner, &priv->management, priv->irq);
+ 	napi_enable(&priv->napi);
+@@ -528,2 +533,4 @@
+ 
++	if (uf_gmac_irq_stopping(&priv->irq_owner, &priv->management, priv->irq))
++		netdev_err(dev, "GMAC IRQ retirement failed, retaining any RX2 claim\n");
+ 	rtl960x_gmac_stop_hw(priv);
+@@ -582,2 +589,9 @@
+ 	return p && p->dedicated_pon ? p : NULL;
++}
++
++const struct uf_gmac_irq_owner *rtl9607c_gmac_irq_owner(struct net_device *dev)
++{
++	if (!rtl9607c_gmac_data_port(dev))
++		return NULL;
++	return &((struct rtl960x_gmac *)netdev_priv(dev))->irq_owner;
+ }
+@@ -600,3 +614,16 @@
+ {
+-	return uf_gmac_port_prepare_rx(rtl960x_gmac_port(dev), count, stride, shift, extended);
++	struct uf_gmac_tx_port *p = rtl9607c_gmac_data_port(dev);
++	struct rtl960x_gmac *priv;
++
++	if (!p)
++		return ERR_PTR(-ENODEV);
++	priv = netdev_priv(dev);
++	return uf_gmac_rx_prepare(&priv->rx_owner, p, count, stride, shift, extended);
++}
++
++bool rtl9607c_gmac_rx_owned(struct net_device *dev)
++{
++	struct uf_gmac_tx_port *p = rtl9607c_gmac_data_port(dev);
++
++	return p && uf_gmac_rx_owned(&((struct rtl960x_gmac *)netdev_priv(dev))->rx_owner, p);
+ }

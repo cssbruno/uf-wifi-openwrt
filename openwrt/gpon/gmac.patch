@@ -1,0 +1,513 @@
+--- a/rtl960x_gmac.c
++++ b/rtl960x_gmac.c
+@@ -17,6 +17,32 @@
+ #include <linux/timer.h>
+ 
+ #include "rtl960x_gmac.h"
++#include "rtl9607c_dma.h"
++
++static_assert(sizeof(struct uf_gmac_tx_desc) == sizeof(struct rtl960x_tx_desc));
++static_assert(sizeof(struct uf_gmac_rx_desc) == sizeof(struct rtl960x_rx_desc));
++#define CHECK_FIELD(dir, field) \
++	static_assert(offsetof(struct uf_gmac_##dir##_desc, field) == \
++		      offsetof(struct rtl960x_##dir##_desc, field))
++CHECK_FIELD(tx, opts1);
++CHECK_FIELD(tx, addr);
++CHECK_FIELD(tx, opts2);
++CHECK_FIELD(tx, opts3);
++CHECK_FIELD(tx, opts4);
++CHECK_FIELD(rx, opts1);
++CHECK_FIELD(rx, addr);
++CHECK_FIELD(rx, opts2);
++CHECK_FIELD(rx, opts3);
++#undef CHECK_FIELD
++static_assert(UF_GMAC_IO_REQUIRED == (IO_CMD_SHORT_DES_FMT | IO_CMD_RX_ENABLE | IO_CMD_TX_ENABLE));
++static_assert(UF_GMAC_IO1_MASK == (IO_CMD1_DESC_FMT_EXTRA | IO_CMD1_RX_RING1));
++static_assert(UF_GMAC_IO1_REQUIRED == ((IO_CMD1_DESC_FMT_APOLLO << 28) | IO_CMD1_RX_RING1));
++static_assert(UF_GMAC_SIZE_MASK == (GMAC_RX_SIZE_L_MASK | GMAC_RX_SIZE_H_MASK));
++static_assert(UF_GMAC_NUM_MASK == (GMAC_RX_DESC_NUM_L_MASK | GMAC_RX_DESC_NUM_H_MASK));
++static_assert(CMD_RX_VLAN_DETAG == BIT(2) && CPUTAGCR_EN_RX == BIT(31));
++static_assert(GMAC_IO_CMD == 0x1434 && IO_CMD_TX_POLL == BIT(0));
++static_assert((DESC_FS | DESC_LS | TX_DESC_CRC) == 0x30800000);
++static_assert(DESC_OWN == BIT(31) && DESC_EOR == BIT(30) && DESC_LEN_MASK == 0xfff);
+ 
+ #define RTL9607C_IO_CMD_CONFIG							\
+ 	(IO_CMD_MAX_DMA_128B |						\
+@@ -44,6 +70,9 @@
+ /* SW failure backstop if a TX completion interrupt is missed. */
+ #define TX_TIMER_DELAY		msecs_to_jiffies(10)
+ 
++static_assert(RX_RING_SIZE <= UF_GMAC_INGRESS_MAX);
++static_assert(RX_BUF_SIZE <= DESC_LEN_MASK && TX_MIN_LEN == 60);
++
+ #define RTL960X_GMAC_REGS_DUMP_LEN	0x100
+ 
+ struct rtl960x_gmac {
+@@ -56,19 +85,16 @@
+ 	struct reset_control *gmac_rst;
+ 
+ 	/* RX ring */
+-	struct rtl960x_rx_desc *rx_ring;	/* RX_RING_SIZE entries */
++	struct uf_gmac_rx_desc *rx_ring;	/* RX_RING_SIZE entries */
+ 	dma_addr_t rx_ring_dma;
+ 	struct sk_buff *rx_skb[RX_RING_SIZE];
+ 	dma_addr_t rx_buf_dma[RX_RING_SIZE];
+ 	u32 rx_head;
+ 
+ 	/* TX ring */
+-	struct rtl960x_tx_desc *tx_ring;	/* TX_RING_SIZE entries */
+-	dma_addr_t tx_ring_dma;
+-	struct sk_buff *tx_skb[TX_RING_SIZE];
+-	u32 tx_head;			/* next slot to fill */
+-	u32 tx_tail;			/* next slot to reclaim */
+-	spinlock_t tx_lock;		/* protects tx_head/tx_tail and the ring */
++	struct uf_gmac_tx_ring tx;
++	struct uf_gmac_tx_port management;
++	spinlock_t tx_lock;		/* serializes TX producers and reclaim */
+ 	struct timer_list tx_timer;	/* TX completion failure backstop */
+ };
+ 
+@@ -154,7 +180,6 @@
+ 
+ 	/* Populate RX ring with buffers; HW owns each filled descriptor. */
+ 	for (i = 0; i < RX_RING_SIZE; i++) {
+-		struct rtl960x_rx_desc *d = &priv->rx_ring[i];
+ 		struct sk_buff *skb;
+ 		dma_addr_t dma;
+ 
+@@ -171,28 +196,11 @@
+ 
+ 		priv->rx_skb[i] = skb;
+ 		priv->rx_buf_dma[i] = dma;
+-		d->addr = dma;
+-		d->opts2 = 0;
+-		d->opts3 = 0;
+-		d->opts1 = DESC_OWN | FIELD_PREP(DESC_LEN_MASK, RX_BUF_SIZE);
++		uf_gmac_ingress_rearm(&priv->management, i, dma, RX_BUF_SIZE);
+ 	}
+-	priv->rx_ring[RX_RING_SIZE - 1].opts1 |= DESC_EOR;
+-
+-	/* TX ring starts idle (CPU-owned); only EOR is preset on the last. */
+-	for (i = 0; i < TX_RING_SIZE; i++) {
+-		struct rtl960x_tx_desc *d = &priv->tx_ring[i];
+-
+-		d->addr = 0;
+-		d->opts2 = 0;
+-		d->opts3 = 0;
+-		d->opts4 = 0;
+-		d->opts1 = 0;
+-	}
+-	priv->tx_ring[TX_RING_SIZE - 1].opts1 |= DESC_EOR;
+ 
++	/* TX starts empty after allocation or a fenced stop. */
+ 	priv->rx_head = 0;
+-	priv->tx_head = 0;
+-	priv->tx_tail = 0;
+ 	dma_wmb();
+ 
+ 	return 0;
+@@ -254,7 +262,7 @@
+ 			   GMAC_FC_DEASSERT_THRES_H_MASK,
+ 			   FIELD_PREP(GMAC_FC_DEASSERT_THRES_H_MASK, threshold_off_h));
+ 
+-	regmap_write(priv->map32, GMAC_TXFDP1, priv->tx_ring_dma);
++	regmap_write(priv->map32, GMAC_TXFDP1, priv->tx.base);
+ 	regmap_write(priv->map16, GMAC_TXCDO1, 0);
+ 
+ 	rtl960x_gmac_set_hwaddr(priv);
+@@ -287,31 +295,19 @@
+ 	int done = 0;
+ 
+ 	while (done < budget) {
+-		struct rtl960x_rx_desc *d = &priv->rx_ring[priv->rx_head];
+-		bool last = (priv->rx_head == RX_RING_SIZE - 1);
++		u32 index = priv->rx_head;
+ 		struct sk_buff *skb, *new_skb;
+-		u32 opts1;
++		struct uf_gmac_rx snapshot;
+ 		dma_addr_t new_dma;
+ 		int len;
+ 
+-		opts1 = d->opts1;
+-		if (opts1 & DESC_OWN)		/* still owned by HW */
++		len = uf_gmac_ingress_done(&snapshot, &priv->management.ingress, index,
++					   priv->rx_buf_dma[index], RX_MAX_FRAME_LEN);
++		if (len == -EAGAIN)
+ 			break;
+-		dma_rmb();
+-
+-		/*
+-		 * This single-buffer datapath only handles whole frames: each
+-		 * descriptor must be both the first and last segment and carry a
+-		 * sane length. The bound applies to the raw descriptor length --
+-		 * that is what the hardware wrote at buf + RX_SHIFT -- before any
+-		 * FCS adjustment. Reject anything else and rearm the same buffer.
+-		 * Note no allocation happens on this error path -- a fresh skb is
+-		 * taken only once the frame is known good, so runts, oversize and
+-		 * multi-segment descriptors reuse the existing buffer as-is.
+-		 */
+-		len = FIELD_GET(DESC_LEN_MASK, opts1);
+-		if ((opts1 & (DESC_FS | DESC_LS)) != (DESC_FS | DESC_LS) ||
+-		    len < ETH_ZLEN + ETH_FCS_LEN || len > RX_MAX_FRAME_LEN) {
++		/* The LAN ring keeps the in-band DSA tag and Ethernet FCS.
++		 * Never reinterpret short frames as management traffic. */
++		if (len < 0 || len < ETH_ZLEN + ETH_FCS_LEN) {
+ 			dev->stats.rx_errors++;
+ 			goto rearm_same;
+ 		}
+@@ -338,19 +334,19 @@
+ 
+ 		skb_reserve(skb, RX_SHIFT);	/* HW wrote the frame at buf + 2 */
+ 		skb_put(skb, len);
+-		skb->protocol = eth_type_trans(skb, dev);
+-		dev->stats.rx_packets++;
+-		dev->stats.rx_bytes += len;
+-		napi_gro_receive(&priv->napi, skb);
++		if (!uf_gmac_ingress_receive(&priv->management, priv->rx_head, skb)) {
++			skb->protocol = eth_type_trans(skb, dev);
++			dev->stats.rx_packets++;
++			dev->stats.rx_bytes += len;
++			napi_gro_receive(&priv->napi, skb);
++		}
+ 
+ 		priv->rx_skb[priv->rx_head] = new_skb;
+ 		priv->rx_buf_dma[priv->rx_head] = new_dma;
+-		d->addr = new_dma;
+ 
+ rearm_same:
+-		dma_wmb();
+-		d->opts1 = DESC_OWN | FIELD_PREP(DESC_LEN_MASK, RX_BUF_SIZE) |
+-			   (last ? DESC_EOR : 0);
++		uf_gmac_ingress_rearm(&priv->management, priv->rx_head,
++				      priv->rx_buf_dma[priv->rx_head], RX_BUF_SIZE);
+ 
+ 		priv->rx_head = (priv->rx_head + 1) % RX_RING_SIZE;
+ 		done++;
+@@ -362,23 +358,25 @@
+ /* Reclaim TX descriptors the HW has finished with. Caller holds tx_lock. */
+ static void rtl960x_gmac_tx_reclaim(struct rtl960x_gmac *priv)
+ {
+-	while (priv->tx_tail != priv->tx_head) {
+-		struct rtl960x_tx_desc *d = &priv->tx_ring[priv->tx_tail];
+-		struct sk_buff *skb;
+-
+-		if (d->opts1 & DESC_OWN)
+-			break;
+-
+-		skb = priv->tx_skb[priv->tx_tail];
+-		if (skb) {
+-			dma_unmap_single(priv->dma_dev, d->addr, skb->len,
+-					 DMA_TO_DEVICE);
+-			priv->dev->stats.tx_packets++;
+-			priv->dev->stats.tx_bytes += skb->len;
++	struct sk_buff *skb;
++	bool valid, data;
++	u64 cookie;
++
++	lockdep_assert_held(&priv->tx_lock);
++	while ((skb = uf_gmac_tx_reap(&priv->tx, &cookie, &valid, &data))) {
++		/* PON data and management have their own counters. */
++		if (unlikely(cookie || data)) {
+ 			dev_consume_skb_any(skb);
+-			priv->tx_skb[priv->tx_tail] = NULL;
++			continue;
+ 		}
+-		priv->tx_tail = (priv->tx_tail + 1) % TX_RING_SIZE;
++		if (unlikely(!valid)) {
++			priv->dev->stats.tx_errors++;
++			dev_kfree_skb_any(skb);
++			continue;
++		}
++		priv->dev->stats.tx_packets++;
++		priv->dev->stats.tx_bytes += skb->len;
++		dev_consume_skb_any(skb);
+ 	}
+ }
+ 
+@@ -390,12 +388,11 @@
+ 	/* Reclaim finished TX descriptors and wake the queue if it had filled. */
+ 	spin_lock(&priv->tx_lock);
+ 	rtl960x_gmac_tx_reclaim(priv);
+-	if (priv->tx_tail != priv->tx_head)
++	if (priv->tx.tail != priv->tx.head)
+ 		mod_timer(&priv->tx_timer, jiffies + TX_TIMER_DELAY);
+ 	else
+ 		timer_delete(&priv->tx_timer);
+-	if (netif_queue_stopped(priv->dev) &&
+-	    (priv->tx_head + 1) % TX_RING_SIZE != priv->tx_tail)
++	if (netif_queue_stopped(priv->dev) && !uf_gmac_tx_lan_full(&priv->tx))
+ 		netif_wake_queue(priv->dev);
+ 	spin_unlock(&priv->tx_lock);
+ 
+@@ -411,12 +408,14 @@
+ {
+ 	struct rtl960x_gmac *priv = dev_id;
+ 	unsigned int status = 0;
++	bool management = uf_gmac_rx_irq(&priv->management.poller);
+ 
++	/* A simultaneous Ethernet event still needs its normal ACK and poll. */
+ 	regmap_read(priv->map16, GMAC_ISR, &status);
+ 	status &= INTR_NAPI;
+ 
+ 	if (!status)
+-		return IRQ_NONE;
++		return management ? IRQ_HANDLED : IRQ_NONE;
+ 
+ 	regmap_write(priv->map16, GMAC_ISR, status);
+ 
+@@ -437,87 +436,53 @@
+ 	napi_schedule(&priv->napi);
+ }
+ 
++/* Publish to the same TX ring as the conduit, including its timer
++ * backstop. A bus error after OWN is an uncertain send, never a retry. */
++static int rtl960x_gmac_kick(struct uf_gmac_tx_port *port, bool empty)
++{
++	struct rtl960x_gmac *priv = container_of(port, struct rtl960x_gmac, management);
++
++	lockdep_assert_held(&priv->tx_lock);
++	if (empty)
++		mod_timer(&priv->tx_timer, jiffies + TX_TIMER_DELAY);
++	return regmap_write_bits(priv->map32, GMAC_IO_CMD, IO_CMD_TX_POLL, IO_CMD_TX_POLL);
++}
++
+ static netdev_tx_t rtl960x_gmac_start_xmit(struct sk_buff *skb,
+ 					   struct net_device *dev)
+ {
+ 	struct rtl960x_gmac *priv = netdev_priv(dev);
+-	struct rtl960x_tx_desc *d;
+-	bool tx_empty, last;
+-	u32 opts1, next;
+-	dma_addr_t dma;
+-	int len;
++	bool tx_empty;
+ 
+ 	scoped_guard(spinlock, &priv->tx_lock) {
+ 		rtl960x_gmac_tx_reclaim(priv);
+ 
+-		next = (priv->tx_head + 1) % TX_RING_SIZE;
+-		if (next == priv->tx_tail) {
+-			/*
+-			 * Ring full: stop the queue and ask the stack to requeue. The
+-			 * skb must stay pristine here -- it is retried as-is, so the DSA
+-			 * trailer (pulled off below) must not be removed before we know
+-			 * the frame is actually going on the ring.
+-			 */
++		if (uf_gmac_tx_lan_full(&priv->tx)) {
++			/* No padding or mapping until a slot is available. */
+ 			netif_stop_queue(dev);
+ 			return NETDEV_TX_BUSY;
+ 		}
+ 
+ 		if (skb_put_padto(skb, TX_MIN_LEN))
+ 			return NETDEV_TX_OK;	/* skb freed by skb_put_padto */
+-		len = skb->len;
+-
+-		dma = dma_map_single(priv->dma_dev, skb->data, len, DMA_TO_DEVICE);
+-		if (dma_mapping_error(priv->dma_dev, dma)) {
++		tx_empty = priv->tx.tail == priv->tx.head;
++		/* The networking stack may only post in-band DSA frames. */
++		if ((priv->management.dedicated_pon && uf_gmac_targets_pon(skb->data, skb_headlen(skb))) ||
++		    uf_gmac_tx_post(&priv->tx, skb, NULL)) {
+ 			dev->stats.tx_dropped++;
+ 			dev_kfree_skb_any(skb);
+ 			return NETDEV_TX_OK;
+ 		}
+-
+-		tx_empty = priv->tx_tail == priv->tx_head;
+-
+-		last = (priv->tx_head == TX_RING_SIZE - 1);
+-		d = &priv->tx_ring[priv->tx_head];
+-		priv->tx_skb[priv->tx_head] = skb;
+-		d->addr = dma;
+-		d->opts4 = 0;
+-		opts1 = DESC_OWN | DESC_FS | DESC_LS | TX_DESC_CRC |
+-			FIELD_PREP(DESC_LEN_MASK, len) | (last ? DESC_EOR : 0);
+-		dma_wmb();
+-		d->opts1 = opts1;
+-		dma_wmb();
+-
+-		priv->tx_head = next;
+-		if (tx_empty)
+-			mod_timer(&priv->tx_timer, jiffies + TX_TIMER_DELAY);
++		rtl960x_gmac_kick(&priv->management, tx_empty);
+ 
+ 		/* No room for one more frame: stop now, NAPI wakes us on TX reclaim. */
+-		if ((next + 1) % TX_RING_SIZE == priv->tx_tail)
++		if (uf_gmac_tx_lan_full(&priv->tx))
+ 			netif_stop_queue(dev);
+-
+-		/* TX_POLL is a command bit; write it even if it already reads as set. */
+-		regmap_write_bits(priv->map32, GMAC_IO_CMD, IO_CMD_TX_POLL,
+-				  IO_CMD_TX_POLL);
+ 	}
+ 
+ 	return NETDEV_TX_OK;
+ }
+ 
+-static void rtl960x_gmac_free_tx(struct rtl960x_gmac *priv)
+-{
+-	int i;
+-
+-	for (i = 0; i < TX_RING_SIZE; i++) {
+-		struct rtl960x_tx_desc *d = &priv->tx_ring[i];
+-
+-		if (!priv->tx_skb[i])
+-			continue;
+-		dma_unmap_single(priv->dma_dev, d->addr, priv->tx_skb[i]->len,
+-				 DMA_TO_DEVICE);
+-		dev_kfree_skb(priv->tx_skb[i]);
+-		priv->tx_skb[i] = NULL;
+-	}
+-}
+-
+ static int rtl960x_gmac_open(struct net_device *dev)
+ {
+ 	struct rtl960x_gmac *priv = netdev_priv(dev);
+@@ -567,7 +532,7 @@
+ 	timer_delete_sync(&priv->tx_timer);
+ 	free_irq(priv->irq, priv);
+ 
+-	rtl960x_gmac_free_tx(priv);
++	uf_gmac_tx_discard_fenced(&priv->tx);
+ 	rtl960x_gmac_free_rx(priv);
+ 
+ 	return 0;
+@@ -597,6 +562,61 @@
+ 	.ndo_set_rx_mode	= rtl960x_gmac_set_rx_mode,
+ };
+ 
++/* RTNL protects the conduit lifetime. Check driver identity before
++ * interpreting its private data. No independent management netdev. */
++static struct uf_gmac_tx_port *rtl960x_gmac_port(struct net_device *dev)
++{
++	struct rtl960x_gmac *priv;
++
++	ASSERT_RTNL();
++	if (!dev || dev->netdev_ops != &rtl960x_gmac_netdev_ops)
++		return NULL;
++	priv = netdev_priv(dev);
++	return &priv->management;
++}
++
++struct uf_gmac_tx_port *rtl9607c_gmac_data_port(struct net_device *dev)
++{
++	struct uf_gmac_tx_port *p = rtl960x_gmac_port(dev);
++
++	return p && p->dedicated_pon ? p : NULL;
++}
++
++int rtl9607c_gmac_data_submit(struct uf_gmac_tx_port *p, struct net_device *pon,
++			      u32 generation, struct sk_buff *skb)
++{
++	return uf_gmac_data_send(p, pon, generation, skb);
++}
++
++struct uf_omcc_poller *rtl9607c_gmac_rx_poller(struct net_device *dev)
++{
++	struct uf_gmac_tx_port *port = rtl960x_gmac_port(dev);
++
++	return port ? &port->poller : NULL;
++}
++
++struct uf_gmac_omcc_rx *rtl9607c_gmac_prepare_rx(struct net_device *dev,
++						u32 count, u32 stride, u32 shift, bool extended)
++{
++	return uf_gmac_port_prepare_rx(rtl960x_gmac_port(dev), count, stride, shift, extended);
++}
++
++int rtl9607c_gmac_reserve(struct net_device *dev, const struct uf_gmac_omcc_binding *binding)
++{
++	return uf_gmac_port_reserve(rtl960x_gmac_port(dev), binding);
++}
++
++int rtl9607c_gmac_submit(struct net_device *dev, const struct uf_gmac_omcc_tx *tx,
++			  const u8 *wire, size_t len)
++{
++	return uf_gmac_port_submit(rtl960x_gmac_port(dev), tx, wire, len);
++}
++
++int rtl9607c_gmac_release(struct net_device *dev, struct uf_controller *owner)
++{
++	return uf_gmac_port_release(rtl960x_gmac_port(dev), owner);
++}
++
+ static int rtl960x_gmac_get_regs_len(struct net_device *dev)
+ {
+ 	return RTL960X_GMAC_REGS_DUMP_LEN;
+@@ -626,6 +646,42 @@
+ 	reset_control_assert(gmac_rst);
+ }
+ 
++/* Read only the configuration words also programmed in init_hw().
++ * No IRQ latches, statistics or moving descriptor contents. */
++static int rtl960x_gmac_read_ring(struct uf_gmac_tx_port *port, enum uf_gmac_field field,
++				  u32 *value)
++{
++	static const u32 offsets[UF_GMAC_FIELDS] = {
++		[UF_GMAC_IO] = GMAC_IO_CMD, [UF_GMAC_IO1] = GMAC_IO_CMD1,
++		[UF_GMAC_CMD] = GMAC_CMD, [UF_GMAC_TAG] = GMAC_CPUTAGCR,
++		[UF_GMAC_RX_BASE] = GMAC_RXFDP, [UF_GMAC_RX_SIZE] = GMAC_RXCDO_AND_SIZE,
++		[UF_GMAC_RX_NUM] = GMAC_RXCPU_DES_NUM, [UF_GMAC_TX_BASE] = GMAC_TXFDP1,
++	};
++	struct rtl960x_gmac *priv = container_of(port, struct rtl960x_gmac, management);
++
++	ASSERT_RTNL();
++	if ((unsigned int)field >= ARRAY_SIZE(offsets) || !offsets[field])
++		return -EINVAL;
++	return regmap_read(priv->map32, offsets[field], value);
++}
++
++static ssize_t uf_gmac_rings_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	struct rtl960x_gmac *priv = netdev_priv(to_net_dev(dev));
++
++	return uf_gmac_ring_report(&priv->management, buf);
++}
++static DEVICE_ATTR_RO(uf_gmac_rings);
++
++static struct attribute *rtl960x_gmac_attrs[] = {
++	&dev_attr_uf_gmac_rings.attr,
++	NULL,
++};
++
++static const struct attribute_group rtl960x_gmac_group = {
++	.attrs = rtl960x_gmac_attrs,
++};
++
+ static int rtl960x_gmac_probe(struct platform_device *pdev)
+ {
+ 	struct rtl960x_gmac *priv;
+@@ -657,6 +713,12 @@
+ 	priv->dev = dev;
+ 	priv->dma_dev = &pdev->dev;
+ 	spin_lock_init(&priv->tx_lock);
++	priv->management = (struct uf_gmac_tx_port){
++		.ndev = dev, .ring = &priv->tx, .lock = &priv->tx_lock,
++		.kick = rtl960x_gmac_kick, .read_ring = rtl960x_gmac_read_ring,
++		.dedicated_pon = of_machine_is_compatible("ubnt,uf-wifi"),
++	};
++	spin_lock_init(&priv->management.poller.lock);
+ 	timer_setup(&priv->tx_timer, rtl960x_gmac_tx_timer, 0);
+ 
+ 	base = devm_platform_get_and_ioremap_resource(pdev, 0, &res);
+@@ -682,11 +744,14 @@
+ 					    &priv->rx_ring_dma, GFP_KERNEL);
+ 	if (!priv->rx_ring)
+ 		return -ENOMEM;
+-	priv->tx_ring = dmam_alloc_coherent(&pdev->dev,
+-					    TX_RING_SIZE * sizeof(*priv->tx_ring),
+-					    &priv->tx_ring_dma, GFP_KERNEL);
+-	if (!priv->tx_ring)
+-		return -ENOMEM;
++	if (priv->management.dedicated_pon)
++		dev->sysfs_groups[0] = &rtl960x_gmac_group;
++	priv->management.ingress.base = priv->rx_ring_dma;
++	priv->management.ingress.desc = priv->rx_ring;
++	priv->management.ingress.count = RX_RING_SIZE;
++	ret = uf_gmac_tx_alloc(&priv->tx, &pdev->dev, TX_RING_SIZE);
++	if (ret)
++		return ret;
+ 
+ 	priv->gmac_rst = devm_reset_control_get_optional_exclusive(&pdev->dev,
+ 								   NULL);

@@ -12,12 +12,27 @@
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include "guest_status.h"
 
 static int applet(int argc, char **argv)
 {
 	char *args[argc + 3];
 	int i;
 
+	if (!strcmp(basename(argv[0]), "cat")) {
+		if (argc == 2 && guest_snapshot_path(argv[1])) {
+			char line[4096];
+			int len = guest_snapshot(argv[1], line, sizeof(line));
+
+			if (len < 0) {
+				perror(argv[1]);
+				return 1;
+			}
+			return write(STDOUT_FILENO, line, len) != len;
+		}
+		execv("/bin/real-cat", argv);
+		return 127;
+	}
 	args[0] = "/qemu";
 	args[1] = "/mips/busybox";
 	args[2] = basename(argv[0]);
@@ -25,6 +40,24 @@ static int applet(int argc, char **argv)
 		args[i+2] = argv[i];
 	execv(args[0], args);
 	return 127;
+}
+
+/* Quiet boot can hide WARN_ON output, including during module removal.
+ * Check the guest's TAINT_WARN bit after the last teardown callback. */
+static int kernel_warning(void)
+{
+	FILE *f = fopen("/proc/sys/kernel/tainted", "r");
+	unsigned int taint = 0;
+	int read;
+
+	if (!f)
+		return 1;
+	read = fscanf(f, "%u", &taint);
+	if (fclose(f) || read != 1 || (taint & (1U << 9))) {
+		fprintf(stderr, "Guest kernel warning check failed (taint %u)\n", taint);
+		return 1;
+	}
+	return 0;
 }
 
 static int run_tests(void)
@@ -56,7 +89,7 @@ static int run_tests(void)
 	if (child < 0 || waitpid(child, &status, 0) != child || status)
 		return 1;
 	return syscall(SYS_delete_module, "onu_lab", O_NONBLOCK) ||
-		!access("/sys/class/net/pon0", F_OK);
+		!access("/sys/class/net/pon0", F_OK) || kernel_warning();
 }
 
 int main(int argc, char **argv)

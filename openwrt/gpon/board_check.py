@@ -4,23 +4,15 @@ import hashlib
 import re
 
 from monitor import TREE
-from verify import check, read_tree
+from verify import INITRD, check, compare_fdt, read_tree, tree_differences
 
 PINS = (0, 1, 2, 3, 4, 8, 9, 40)
-INITRD = ('linux,initrd-start', 'linux,initrd-end')
 
 
 def compare_nodes(expected, live):
-    check(set(expected) == set(live), 'Device tree node sets differ')
-    selected = dict(live['/chosen'])
-    extras = set(selected) - set(expected['/chosen'])
-    if extras:
-        check(extras == set(INITRD) and all(len(selected[k]) == 4 for k in INITRD),
-              'Unexpected properties in /chosen')
-        start, end = (int.from_bytes(selected.pop(k), 'big') for k in INITRD)
-        check(start <= end, 'Reversed initrd address range')
-    check(dict(live, **{'/chosen': selected}) == expected, 'Board properties differ')
-    return len(extras)
+    extra, issues = tree_differences(expected, live)
+    check(not issues, 'Board properties differ')
+    return extra
 
 
 def check_fdt(cmd, tree=TREE):
@@ -32,13 +24,9 @@ def check_fdt(cmd, tree=TREE):
     digest = hashlib.sha256(blob).hexdigest().encode()
     check(digest+b'  /sys/firmware/fdt' in cmd('sha256sum /sys/firmware/fdt').splitlines(),
           'Truncated or inconsistent FDT')
-    reference = tree.read_bytes()
-    # This monitor has a single empty reservation terminator.
-    check(blob[8:12] == reference[8:12] == (56).to_bytes(4,'big') and
-          blob[16:32] == reference[16:32] and blob[40:56] == reference[40:56] == bytes(16),
-          'FDT header or memory reservations differ')
-    live = read_tree(blob)
-    return len(live), compare_nodes(read_tree(reference), live)
+    summary, issues = compare_fdt(tree.read_bytes(), blob)
+    check(not issues, 'FDT header, memory reservations or board properties differ')
+    return summary['nos'], summary['propriedades_initrd']
 
 
 def check_owners(data):

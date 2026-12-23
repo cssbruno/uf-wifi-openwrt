@@ -11,7 +11,7 @@ struct bench {
 	unsigned int reads, fail, change, mask, reg, seen, second;
 	unsigned int rx, tx, reject, clock_reads, automatic;
 	unsigned int low, prepared, fail_low, fail_prepare;
-	unsigned int acks, maps, fail_configure;
+	unsigned int acks, maps, fail_configure, expected_gem;
 	unsigned int loads, batches, reg_fault;
 	unsigned long long end;
 };
@@ -76,6 +76,7 @@ static int prepare(void *ctx, unsigned long long epoch, const struct uf_auto_sn 
 	struct bench *b = ctx;
 
 	assert(epoch == 11 && !b->low && b->rx && !b->prepared);
+	assert(b->ch.expires);
 	assert(!memcmp(expected, sn->payload.data, sizeof(expected)));
 	b->prepared++;
 	return b->fail_prepare ? -EIO : 0;
@@ -303,6 +304,37 @@ static void test_sequence(void)
 	assert(!attempt(&b, 0) && !b.ch.operational && b.a.phase == UF_STANDBY);
 }
 
+static void test_activation_timeout(void)
+{
+	static const unsigned int assign[] = { 0xff03, 0x2a4c, 0x6162, 0x5301, 0xab00, 0xff00 };
+	static const unsigned int range[] = { 0x2a04, 0, 0x123, 0x4500, 0, 0 };
+	const unsigned long long end = 1000 + 1000ULL * UF_TO1_US;
+	struct bench b;
+
+	init(&b, 0);
+	b.end = end;
+	assert(attempt(&b, 0) == -ETIMEDOUT && !b.prepared && b.rx == 1 && b.ch.fault);
+	init(&b, 0);
+	b.clock_reads = 1;
+	b.end = ~0ULL - 1;
+	assert(attempt(&b, 0) == -ETIMEDOUT && !b.prepared && b.ch.fault);
+	init(&b, 0);
+	b.ch.automatic = b.automatic = 1;
+	b.ch.submit = NULL;
+	assert(!attempt(&b, 0) && b.ch.expires == end);
+	b.ch.granted = UF_SERIAL;
+	b.message = assign;
+	assert(!attempt(&b, 0) && b.ch.expires == end && b.a.phase == UF_RANGING);
+	b.end = end - 1;
+	b.ch.granted = UF_RANGING;
+	b.message = range;
+	assert(!attempt(&b, 0) && !b.ch.operational && b.a.phase == UF_OPERATION);
+	assert(b.ch.expires == end);
+	b.end = end;
+	assert(attempt(&b, 0) == -ETIMEDOUT && b.ch.fault && !b.ch.operational);
+	puts("TO1 covers staging, O3, O4 and the unconfirmed automatic O5 transition");
+}
+
 static int configure(void *ctx, unsigned long long epoch, const struct uf_change *c)
 {
 	struct bench *b = ctx;
@@ -321,7 +353,7 @@ static int map_path(void *ctx, unsigned long long epoch, unsigned int revision,
 	struct bench *b = ctx;
 
 	assert(epoch == 11 && revision == b->ch.revision && !b->ch.operational);
-	assert(!path->created || path->gem == 0x555);
+	assert(!path->created || path->gem == b->expected_gem);
 	b->maps++;
 	return b->fail_configure ? -EIO : 0;
 }
@@ -331,6 +363,7 @@ static void operational(struct bench *b)
 	init(b, 0);
 	b->ch.configure = configure;
 	b->ch.map_path = map_path;
+	b->expected_gem = 0x555;
 	b->ch.tcont = 0x8001;
 	b->ch.operational = 1;
 	b->a.phase = UF_OPERATION;
@@ -742,6 +775,7 @@ static void test_common_profile(void)
 	SEND(set);
 	assert(!r[8] && b.ch.mib.sync == 2 && uf_path_ready(&b.ch.assignments, 42, &b.ch.path));
 	assert(!frame(&b, set, &reply) && b.ch.mib.sync == 2 && b.maps == 2);
+	assert(b.ch.path_format == 10);
 	SEND(next);
 	assert(uf_be16(r + 8) == 2 && r[14] == 1);
 	next[9] = 3;
@@ -786,22 +820,271 @@ static void test_common_profile(void)
 	puts("Common OMCI profile: discovery, snapshot, sync, reset and alternate ordering passed");
 }
 
-int main(void)
+static int extended(struct bench *b, unsigned char *m, unsigned int size,
+		    struct uf_omci_frame *reply)
+{
+	unsigned int crc;
+	int err;
+
+	m[3] = 11;
+	uf_put16(m + 8, size);
+	crc = uf_omci_crc_n(m, size + 10);
+	uf_put16(m + size + 10, crc >> 16);
+	uf_put16(m + size + 12, crc);
+	err = uf_channel_frame(&b->ch, &b->a, 11, b->ch.revision, 0x123, m, size + 14, reply);
+	if (!err) {
+		unsigned int n = reply->len;
+		unsigned char *r = reply->bytes;
+
+		assert(n >= 14 && n <= sizeof(reply->bytes) && uf_be16(r + 8) == n - 14);
+		assert(r[3] == 11 && r[2] == m[2] - 0x20 && uf_be16(r) == uf_be16(m));
+		assert(!memcmp(r + 4, m + 4, 4));
+		crc = uf_omci_crc_n(r, n - 4);
+		assert(uf_be16(r + n - 4) == crc >> 16 && uf_be16(r + n - 2) == (crc & 65535));
+	} else {
+		assert(!reply->len);
+	}
+	return err;
+}
+
+/* G.988 attribute widths in mask order, including gaps for optional fields.
+ * Check every possible Get mask independently of the encoder's masks. */
+static void test_inventory_masks(const struct uf_mib_profile *profile, const struct uf_onu_serial *sn)
+{
+	static const struct {
+		unsigned int entity, instance;
+		unsigned char width[16];
+	} layout[] = {
+		{ 2, 0, { 1 } },
+		{ 5, 0x100, { 1, 1 } },
+		{ 7, 1, { 14, 1, 1, 1 } },
+		{ 256, 0, { 4, 14, 8, 1, 0, 1, 1 } },
+		{ 257, 0, { 20, 1, 0, 1, 1, 2, 1, 1 } },
+		{ 262, 0x8001, { 2, 1, 1 } },
+		{ 263, 1, { 1, 2, 2, 1, 1, 1, 1 } },
+		{ 266, 8, { 2, 1, 2, 2, 0, 0, 2, 1 } },
+		{ 268, 7, { 2, 2, 1, 2, 2, 0, 2, 0, 2 } },
+		{ 272, 9, { 2 } },
+	};
+	struct uf_path path = { .created = 1, .ctp = 7, .iw_present = 1, .iw = 8,
+				.gal_present = 1, .gal = 9 };
+	unsigned char m[40] = { 0, 1, 0x49, 10 };
+	unsigned int i, mask;
+
+	for (i = 0; i < sizeof(layout) / sizeof(layout[0]); i++) {
+		unsigned int me = layout[i].entity;
+
+		uf_put16(m + 4, me);
+		uf_put16(m + 6, layout[i].instance);
+		for (mask = 0; mask <= 0xffff; mask++) {
+			unsigned char basic[32] = { 0 }, ext[36] = { 0 };
+			unsigned int j, bytes = 0, known = 0, status;
+
+			for (j = 0; j < 16; j++) {
+				unsigned int bit = 0x8000U >> j;
+
+				if ((mask & bit) && layout[i].width[j]) {
+					known |= bit;
+					bytes += layout[i].width[j];
+				}
+			}
+			uf_put16(m + 8, mask);
+			status = !mask ? 3 : mask != known ? 9 : 0;
+			assert(uf_mib_get(profile, sn, 0x8001, &path, 5, m, ext, 1) == 7 + bytes);
+			assert(ext[0] == status && uf_be16(ext + 1) == known &&
+			       uf_be16(ext + 3) == (mask ^ known) && !uf_be16(ext + 5));
+			uf_mib_get(profile, sn, 0x8001, &path, 5, m, basic, 0);
+			if (bytes > 25)
+				assert(basic[0] == 3 && !uf_be16(basic + 1));
+			else
+				assert(!memcmp(basic, ext, 3) && !memcmp(basic + 3, ext + 7, bytes) &&
+				       !memcmp(basic + 28, ext + 3, 4));
+			if (me == 266 || me == 268)
+				assert(uf_gem_set_size(me, mask) == bytes);
+		}
+	}
+}
+
+static void test_extended_inventory(void)
+{
+	static const unsigned int config[] = { 0x2a0e, 0x0112, 0x3000, 0, 0, 0 };
+	static const unsigned int alloc[] = { 0x2a0a, 0x1000, 0x0100, 0, 0, 0 };
+	/* CRCs computed independently with bit-reversed zlib. */
+	static const unsigned char get[] = {
+		0xfe,0xdc,0x49,11,1,1,0,0,0,2,0x40,0,0xac,0xb1,0x19,0x76 };
+	static const unsigned char response[] = {
+		0xfe,0xdc,0x29,11,1,1,0,0,0,8,0,0x40,0,0,0,0,0,0xb4,0x32,0x70,0x18,0xe4 };
+	struct uf_mib_profile profile = {
+		.present = 1, .extended = 1, .unit = 255, .security = 1, .queues = 8,
+		.version = "TEST", .image = { { "LAB-A", 1, 1, 1 }, { "LAB-B", 0, 0, 1 } },
+	};
+	struct uf_omci_frame reply;
+	unsigned char m[UF_OMCI_MAX + 1] = { 0 }, *r = reply.bytes;
+	unsigned int i, tci = 0, before;
+	struct bench b;
+
+	operational(&b);
+	b.message = config;
+	assert(!attempt(&b, 0));
+	b.message = alloc;
+	assert(!attempt(&b, 0));
+#define WIRE(n) uf_channel_frame(&b.ch, &b.a, 11, b.ch.revision, 0x123, m, (n), &reply)
+	memcpy(m, get, sizeof(get));
+	assert(WIRE(sizeof(get)) == -EOPNOTSUPP);
+	assert(uf_inventory_valid(&profile));
+	profile.image[1].active = 1;
+	assert(!uf_inventory_valid(&profile));
+	profile.image[1].active = 0;
+	b.ch.profile = profile;
+	test_inventory_masks(&profile, &b.a.serial);
+	{
+		static const unsigned int ids[] = { 2, 256, 257, 262, 5, 7, 7, 263, 256, 257 };
+		static const unsigned int masks[] = { 0x8000, 0xa000, 0xc000, 0xe000, 0xc000,
+						      0xf000, 0xf000, 0xfe00, 0x5600, 0x1f00 };
+		unsigned char upload[48] = { 0, 1, 0x4d, 10, 0, 2 };
+
+		uf_omci_finish(upload);
+		assert(!frame(&b, upload, &reply) && uf_be16(r + 8) == 10);
+		upload[2] = 0x4e;
+		for (i = 0; i < 10; i++) {
+			upload[1]++;
+			upload[9] = i;
+			uf_omci_finish(upload);
+			assert(!frame(&b, upload, &reply) && reply.len == 48);
+			assert(uf_be16(r + 8) == ids[i] && uf_be16(r + 12) == masks[i]);
+			if (i == 2)
+				assert(r[34] == 0xb4);
+			if (i == 8)
+				assert(!memcmp(r + 14, "TEST", 4));
+			if (i == 9)
+				assert(uf_be16(r + 16) == 8 && r[19] == 1);
+		}
+	}
+	for (i = 0; i < sizeof(get); i++)
+		assert(WIRE(i) < 0 && !reply.len);
+	for (i = 0; i < sizeof(get) * 8; i++) {
+		m[i / 8] ^= 1U << (i % 8);
+		assert(WIRE(sizeof(get)) < 0 && !reply.len);
+		m[i / 8] ^= 1U << (i % 8);
+	}
+	assert(!WIRE(sizeof(get)) && reply.len == sizeof(response) && !memcmp(r, response, sizeof(response)));
+	assert(!WIRE(sizeof(get)) && !memcmp(r, response, sizeof(response)));
+	m[1]--;
+	assert(!extended(&b, m, 1966, &reply));
+	m[1975] ^= 1;
+	assert(extended(&b, m, 1966, &reply) == -EPROTO);
+	assert(WIRE(1981) == -EMSGSIZE);
+	m[1]--;
+	assert(extended(&b, m, 1, &reply) == -EMSGSIZE);
+#undef WIRE
+#define EXT(mt, me, id, ...) do { \
+	const unsigned char v[] = { 0, __VA_ARGS__ }; \
+	memset(m, 0, sizeof(m)); uf_put16(m, ++tci); m[2] = mt; \
+	uf_put16(m + 4, me); uf_put16(m + 6, id); memcpy(m + 10, v + 1, sizeof(v) - 1); \
+	assert(!extended(&b, m, sizeof(v) - 1, &reply)); \
+} while (0)
+	EXT(0x49, 256, 0, 0xf6, 1);
+	assert(reply.len == 50 && r[10] == 9 && uf_be16(r+13) == 1 && !memcmp(r+21,"TEST",4));
+	EXT(0x49, 5, 0x100, 0xc0, 0);
+	assert(!r[10] && r[17] == 255 && !r[18]);
+	EXT(0x49, 7, 1, 0xf0, 0);
+	assert(!r[10] && !memcmp(r+17, "LAB-B", 5) && !r[31] && !r[32] && r[33]);
+	EXT(0x49, 7, 2, 0xf0, 0);
+	assert(r[10] == 5);
+	EXT(0x48, 7, 0, 0x40, 0, 0);
+	assert(r[10] == 2 && reply.len == 15 && !b.maps);
+	EXT(0x48, 256, 0, 2, 1, 1, 1);
+	assert(r[10] == 9 && reply.len == 19 && uf_be16(r + 11) == 1 &&
+	       uf_be16(r + 13) == 0x0200 && !b.ch.path.admin && !b.maps);
+	EXT(0x49, 263, 1, 0xfe, 0);
+	assert(!r[10] && uf_be16(r+18) == 1 && uf_be16(r+20) == 48 && r[24] == 5 && r[25] == 9);
+	EXT(0x48, 263, 1, 6, 0, 7, 6);
+	assert(r[10] == 3 && reply.len == 15 && !b.maps);
+	EXT(0x48, 263, 1, 6, 0, 6, 8);
+	assert(!r[10] && reply.len == 15 && b.ch.path.sf == 6 && b.ch.path.sd == 8);
+	EXT(0x48, 262, 0x8001, 0x80, 0, 1, 0);
+	assert(!r[10] && b.ch.path.assigned);
+	EXT(0x44, 268, 7, 5, 0x55, 0x80, 1, 3, 0, 0, 0, 0, 0, 0);
+	assert(!r[10] && reply.len == 15 && b.ch.path.created && b.ch.path_format == 11);
+	EXT(0x44, 266, 8, 0, 7, 1, 0, 3, 0, 0, 0, 9);
+	assert(r[10] == 3 && reply.len == 17 && uf_be16(r + 11) == 0x0200 &&
+	       !b.ch.path.iw_present);
+	EXT(0x44, 272, 9, 0, 48);
+	assert(!r[10] && b.ch.path.payload == 48);
+	EXT(0x44, 266, 8, 0, 7, 1, 0, 3, 0, 0, 0, 9);
+	assert(!r[10] && b.ch.path.iw_present && b.ch.path.bridge == 3);
+	before = b.maps;
+	assert(!extended(&b, m, 9, &reply) && b.maps == before);
+	EXT(0x48, 266, 8, 0x22, 0, 0, 4, 0, 10);
+	assert(r[10] == 3 && b.ch.path.bridge == 3 && b.maps == before);
+	EXT(0x48, 268, 7, 0xc0, 0, 5, 0x56, 0, 1);
+	assert(r[10] == 3 && b.ch.path.gem == 0x555 && b.maps == before);
+	EXT(0x48, 266, 8, 0xf3, 0, 0, 7, 1, 0, 4, 0, 0, 0, 9, 0);
+	assert(!r[10] && b.ch.path.bridge == 4);
+	b.expected_gem = 0x556;
+	EXT(0x48, 268, 7, 0xfa, 0x80, 5, 0x56, 0x80, 1, 3, 0, 4, 0, 5, 0, 6, 0, 7);
+	assert(!r[10] && b.ch.path.gem == 0x556 && b.ch.path.upstream == 4 &&
+	       b.ch.path.us_descriptor == 5 && b.ch.path.downstream == 6 &&
+	       b.ch.path.ds_descriptor == 7 && b.maps == before + 2);
+	before = b.maps;
+	m[1] = ++tci;
+	assert(extended(&b, m, 14, &reply) == -EMSGSIZE && b.maps == before);
+	EXT(0x46, 272, 9, );
+	assert(r[10] == 6 && b.maps == before);
+	EXT(0x46, 268, 7, );
+	assert(r[10] == 6 && b.maps == before);
+	EXT(0x48, 256, 0, 2, 0, 1);
+	assert(!r[10] && !uf_path_ready(&b.ch.assignments,42,&b.ch.path));
+	EXT(0x4d, 2, 0, );
+	assert(uf_be16(r+10) == 11);
+	EXT(0x48, 256, 0, 2, 0, 0);
+	assert(!r[10] && uf_path_ready(&b.ch.assignments,42,&b.ch.path));
+	for (i = 0; i < 11; i++) {
+		EXT(0x4e, 2, 0, 0, i);
+		assert(reply.len == 22U + uf_be16(r+10) && uf_be16(r+16));
+		if (i == 1)
+			assert(uf_be16(r+12) == 256 && r[46] == 1);
+		if (i == 10)
+			assert(uf_be16(r+12) == 266 && uf_be16(r+14) == 8 && uf_be16(r+18) == 7);
+	}
+	EXT(0x4e, 2, 0, 0, 11);
+	assert(reply.len == 14);
+	EXT(0x46, 266, 8, );
+	assert(!r[10] && !b.ch.path.iw_present);
+	EXT(0x46, 272, 9, );
+	assert(!r[10] && !b.ch.path.gal_present);
+	EXT(0x4f, 2, 0, );
+	assert(!r[10] && !b.ch.mib.sync && !b.ch.path.created && !b.ch.path.assigned);
+	assert(!b.ch.path_format);
+#undef EXT
+	puts("OMCI extended integrity, inventory, ANI, GAL, interworking, lock and reset passed");
+}
+
+#include "test_omci_sequence.h"
+
+int main(int argc, char **argv)
 {
 	struct bench b;
 
+	if (argc == 2 && !strcmp(argv[1], "--sequence"))
+		return replay_sequence();
+	assert(argc == 1);
 	test_reads(0);
 	test_reads(1);
 	test_controls();
 	test_auto_filters();
 	test_fifo();
 	test_sequence();
+	test_activation_timeout();
 	test_registration();
 	test_allocations();
 	test_provision();
 	test_frames();
 	test_discovery_vectors();
 	test_common_profile();
+	test_extended_inventory();
+	test_mib_timing();
+	test_mib_contents();
 	init(&b, 1);
 	assert(!attempt(&b, 1) && b.tx == 1 && b.a.requested);
 	assert(attempt(&b, 1) == -ESTALE && b.tx == 1);

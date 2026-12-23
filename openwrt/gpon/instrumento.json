@@ -1,0 +1,36 @@
+{
+  "formato": "instrumento-v1",
+  "origem": null,
+  "crc32": null,
+  "rodada": null,
+  "placa": null,
+  "transceptor": null,
+  "calibracao": null,
+  "olt": null,
+  "ponto": null,
+  "diagrama": null,
+  "interrupcao": null,
+  "retorno_bancada": null,
+  "isolada": null,
+  "atenuacao_db": null,
+  "instrumento": null,
+  "modelo": null,
+  "certificado": null,
+  "inicio_validade": null,
+  "fim_validade": null,
+  "data_medicao": null,
+  "medidor_rajadas": null,
+  "incerteza_min_ns": null,
+  "rx": {
+    "min_dbm": null,
+    "max_dbm": null,
+    "incerteza_min_db": null,
+    "janela_min_ns": null
+  },
+  "tx": {
+    "min_dbm": null,
+    "max_dbm": null,
+    "incerteza_min_db": null,
+    "janela_min_ns": null
+  }
+}

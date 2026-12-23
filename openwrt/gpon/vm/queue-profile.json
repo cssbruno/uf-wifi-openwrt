@@ -1,0 +1,75 @@
+{
+  "formato": "v1",
+  "origem": "simulacao",
+  "crc32": "21d1b9a1",
+  "sid_omcc": 64,
+  "slot_omcc": 0,
+  "rotas": [
+    {
+      "tcont": 32769,
+      "ctp": 325,
+      "fila_us": 32770,
+      "fila_ds": 35,
+      "descritor_us": 0,
+      "descritor_ds": 0,
+      "sid_rx": 53,
+      "sid_tx": 87,
+      "slot": 17,
+      "trafego": 2,
+      "sem_tag": false,
+      "vlans": [
+        600
+      ],
+      "local_us": 11,
+      "seletor_ds": 2,
+      "repouso_us": 0,
+      "repouso_ds": 3
+    },
+    {
+      "tcont": 32769,
+      "ctp": 325,
+      "fila_us": 32770,
+      "fila_ds": 35,
+      "descritor_us": 0,
+      "descritor_ds": 0,
+      "sid_rx": 53,
+      "sid_tx": 87,
+      "slot": 17,
+      "trafego": 2,
+      "sem_tag": true,
+      "vlans": [
+        202,
+        303,
+        600,
+        4083
+      ],
+      "local_us": 11,
+      "seletor_ds": 2,
+      "repouso_us": 0,
+      "repouso_ds": 3
+    },
+    {
+      "tcont": 32769,
+      "ctp": 325,
+      "fila_us": 32770,
+      "fila_ds": 35,
+      "descritor_us": 0,
+      "descritor_ds": 0,
+      "sid_rx": 57,
+      "sid_tx": 88,
+      "slot": 17,
+      "trafego": 2,
+      "sem_tag": true,
+      "vlans": [
+        202,
+        303,
+        600,
+        4083
+      ],
+      "local_us": 29,
+      "seletor_ds": 1,
+      "repouso_us": 0,
+      "repouso_ds": 3
+    }
+  ]
+}

@@ -3,14 +3,19 @@
 import argparse
 from contextlib import redirect_stdout, suppress
 import getpass
+import os
 import re
+import shutil
 import subprocess
 import sys
 import time
 import warnings
+import zlib
 
 import guarded
 import serial_test as serial
+import image
+from bench_records import BITS
 from verify import check
 
 FIELDS = {
@@ -51,6 +56,106 @@ def status(cmd):
     return tuple(v.decode('ascii') for v in matches[0].groups())
 
 
+OPTICS = {
+    b'matched': 'Duas cópias conferidas em RAM',
+    b'missing': 'Cópia ausente',
+    b'invalid': 'Falha de integridade',
+    b'mismatch': 'Cópias divergentes',
+    b'unsupported': 'Formato incompatível',
+    b'unavailable': 'Leitura indisponível',
+}
+
+
+def read_optics(cmd):
+    line = 'uf-gpon optics'+RC
+    rows = checked(cmd(line))
+    if rows[:1] == [line.encode()]:
+        rows = rows[1:]
+    message = 'Resposta do leitor óptico inválida.'
+    check(len(rows) == 1, message)
+    match = re.fullmatch(rb'europa_v1 state=([a-z]+) calibration=unverified', rows[0])
+    check(match and match[1] in OPTICS, message)
+    return match[1]
+
+
+def optics_report(cmd):
+    return OPTICS[read_optics(cmd)]+'. Calibração óptica sem validação.'
+
+
+def confirm_kernel(cmd, digest):
+    line = 'sha256sum /sys/kernel/notes'+RC
+    rows = checked(cmd(line))
+    if rows[:1] == [line.encode()]:
+        rows = rows[1:]
+    check(rows == [digest.encode()+b'  /sys/kernel/notes'],
+          'O identificador do kernel em execução não confere com o kit de RAM.')
+
+
+def idle_sample(cmd):
+    before = status(cmd)
+    check(before[2:] == ('1f', '0', '0'), 'A conferência requer a via desligada e o MAC inativo.')
+    line = 'cat /sys/class/net/pon0/onu_preflight'+RC
+    rows = checked(cmd(line))
+    if rows[:1] == [line.encode()]:
+        rows = rows[1:]
+    check(len(rows) == 4 and
+          rows[0] == ('serial=%s mac=%s lane=off mode=0x1f reset=unconfirmed' % before[:2]).encode() and
+          rows[2] == b'controller_state_code=unavailable' and
+          rows[3] == b'clock_lock=unverified physical_tx=unknown driver_tx=disabled registration=unsupported',
+          'Leituras incompatíveis com a via desligada.')
+    bits = re.fullmatch(rb'clock_stop=([01]) override125=([01]) burst_override=([01])', rows[1])
+    check(bits, 'Leitura dos controles digitais inválida.')
+    check(read_optics(cmd) == b'matched', 'O driver não confirmou as duas cópias do perfil óptico.')
+    check(status(cmd) == before, 'O estado do driver mudou durante a leitura.')
+    return before, tuple(map(int, bits.groups()))
+
+
+def boot_marker(cmd):
+    line = 'cat /proc/sys/kernel/random/boot_id'+RC
+    rows = checked(cmd(line))
+    if rows[:1] == [line.encode()]:
+        rows = rows[1:]
+    check(len(rows) == 1 and re.fullmatch(
+        rb'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}', rows[0]),
+        'Referência da inicialização indisponível.')
+    return rows[0]
+
+
+def confirm_board(cmd, digest, crc, *, report=False):
+    """Read an idle board only. Leave active link tests to bancada."""
+    confirm_kernel(cmd, digest)
+    if report:
+        marker = boot_marker(cmd)
+    with redirect_stdout(None):
+        guarded.runtime(cmd)
+    serial.verify_service(cmd)
+    samples = [idle_sample(cmd)]
+    for _ in range(2):
+        time.sleep(1)
+        samples.append(idle_sample(cmd))
+        check(samples[-1] == samples[0], 'O controlador mudou entre as três amostras.')
+    if report:
+        check(boot_marker(cmd) == marker, 'A inicialização mudou durante a conferência.')
+    confirm_kernel(cmd, digest)
+    if report:
+        # Save only validated fields. The boot UUID and identity flags stay in memory.
+        readings = [
+            dict(perfil='matched', modo='0x'+state[2], rst_done=int(state[3]),
+                 soft_rst=int(state[4]), **dict(zip(BITS, bits))) for state, bits in samples
+        ]
+        record = dict(formato='v1', origem='bancada', crc32=f'{crc:08x}',
+                      kernel_antes=digest, kernel_depois=digest, mesma_inicializacao=True,
+                      amostras=readings, luci=None)
+        print('Arquivo privado ·', serial.save_private(record, 'gpon-amostras-'))
+        print('Comparação com o LuCI pendente. Transcreva o painel em uma cópia do arquivo.')
+    stop, clk, burst = samples[0][1]
+    print(f'[x] Identificador do kernel compatível com a imagem de RAM {crc:08x}.')
+    print('[x] Árvore de dispositivos, proteções do kernel e perfil óptico conferidos.')
+    print('[x] Três amostras iguais. Via desligada. Reset sem confirmação.')
+    print(f'clock_stop={stop} override125={clk} burst_override={burst}')
+    print('Potência, sincronismo e registro na OLT permanecem sem validação física.')
+
+
 def parse_vlans(line):
     message = 'Amostra de VLAN inválida.'
     number = rb'(?:0|[1-9][0-9]{0,9})'
@@ -61,7 +166,7 @@ def parse_vlans(line):
     tags = {}
     for item in m[4].split():
         vid, count = map(int,item.split(b'='))
-        check(vid < 4095 and vid not in tags, message)
+        check(vid <= 4083 and vid not in tags, message)
         tags[vid] = count
     check(max(untagged,other,*tags.values()) <= 0xffffffff and
           (live or not (untagged or other or tags)),message)
@@ -289,16 +394,51 @@ def operate(cmd, action, field='both', *, supplied=None):
     return after
 
 
+def host_check():
+    """Check the local kit and the selected device node without opening the UART."""
+    with redirect_stdout(None):
+        data = guarded.verify()
+    print(f'[x] Imagem de RAM e árvore de dispositivos conferidas. CRC32 {zlib.crc32(data):08x}')
+    tools = {name: shutil.which(name) for name in ('fuser', 'sb')}
+    for name, found in tools.items():
+        print('[x]' if found else '[ ]', name, 'disponível' if found else 'ausente')
+    try:
+        port = serial.boot.serial_device()
+    except (OSError, ValueError, RuntimeError):
+        print('[ ] Confira o adaptador e o caminho UF_SERIAL em /dev/serial/by-id/.')
+        return 2
+    print('[x] Adaptador selecionado em', port)
+    if not os.access(port, os.R_OK | os.W_OK):
+        print('[ ] Sem permissão de leitura e escrita. Consulte a seção de USB do guia.')
+        return 2
+    print('[x] Permissão de leitura e escrita')
+    if not tools['fuser']:
+        print('[ ] Não foi possível conferir o uso da porta.')
+        return 2
+    try:
+        serial.boot.require_idle(port, tools['fuser'])
+    except ValueError as error:
+        print('[ ]', error)
+        return 2
+    print('[x] Nenhum uso da porta detectado pelo fuser')
+    return 0 if tools['sb'] else 2
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, epilog=(
         'Keep fiber disconnected. Use the technician-assigned four vendor characters plus eight '
         'hex digits and six colon-separated unicast MAC pairs. Run salvar to persist edits.'))
     actions = p.add_subparsers(dest='action', required=True)
+    actions.add_parser('diagnostico', help='Conferir o kit e a USB sem abrir a porta serial')
+    confirm = actions.add_parser('conferir', help='Comparar o kernel em execução e três leituras da placa com o kit')
+    confirm.add_argument('--relatorio', action='store_true',
+                         help='Conferir a mesma inicialização e salvar as amostras em private/reports/')
     actions.add_parser('preparar', help='Abrir o LuCI no UF-WIFI pela LAN')
     actions.add_parser('salvar', help='Gravar o perfil atual no segundo banco, reiniciar e conferir')
     mode = actions.add_parser('perfil', help='Consultar ou alterar o modo da OLT nesta sessão em RAM')
     mode.add_argument('mode', nargs='?', choices=tuple(PROFILES))
     actions.add_parser('status', help='Check the driver without showing identifiers')
+    actions.add_parser('optics', help='Conferir as duas cópias do perfil óptico de fábrica')
     actions.add_parser('vlan', help='Consultar VLAN da WAN e detecção passiva do tráfego recebido')
     actions.add_parser('channel', help='Read the GTC counter, alarms and upstream queue flags over USB')
     actions.add_parser('irq-test', help='Check the switch interrupt path using a LAN link event')
@@ -310,6 +450,16 @@ def main():
     actions.add_parser('test', help='Check assignment and ranging in memory, with no transmission')
     actions.add_parser('rx-tx', help='Run one local Ethernet and VLAN loopback test without optical traffic')
     args = p.parse_args()
+    if args.action == 'diagnostico':
+        print('Verificação do PC. A porta serial permanece fechada.')
+        raise SystemExit(host_check())
+    if args.action == 'conferir':
+        with redirect_stdout(None):
+            data, kernel = image.verified_image()
+        digest = image.sha(image.kernel_notes(kernel))
+        with serial.console() as cmd:
+            confirm_board(cmd, digest, zlib.crc32(data), report=args.relatorio)
+        return
     if args.action == 'preparar':
         import webbrowser
         url = 'https://192.168.58.1/cgi-bin/luci/admin/network/gpon'
@@ -335,6 +485,9 @@ def main():
             return
         with redirect_stdout(None):
             guarded.runtime(cmd)
+        if args.action == 'optics':
+            print(optics_report(cmd))
+            return
         print('Native pon0 verified. Keep fiber disconnected. Use salvar to persist edits.', flush=True)
         if args.action == 'perfil':
             actual = set_profile(cmd, args.mode)

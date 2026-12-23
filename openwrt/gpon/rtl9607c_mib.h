@@ -10,7 +10,7 @@
 struct uf_mib {
 	struct uf_path snapshot;
 	unsigned long long last_ns;
-	unsigned int count;
+	unsigned int count, format;
 	unsigned char sync, snapshot_sync;
 };
 
@@ -25,120 +25,159 @@ static inline unsigned char uf_mib_increment(unsigned char value)
 	return value == 255 ? 1 : value + 1;
 }
 
-/* Only expose attributes backed by the current implementation. No inferred
- * encryption, optical levels, queue capabilities or vendor-specific MEs.
- * Get has 25 bytes for values, Upload Next has 26. The largest set below
- * is 21 bytes. Omitted attributes never occupy space in the wire image.
- */
-static inline unsigned int uf_mib_mask(unsigned int entity)
+/* Each value is appended in attribute order. Capabilities and software
+ * inventory are supplied by the owner, never inferred from a boot flag. */
+static inline unsigned int uf_mib_mask(const struct uf_mib_profile *p, unsigned int entity)
 {
 	switch (entity) {
-	case 2:   return 0x8000; /* ONU data */
-	case 256: return 0xa000; /* ONU-G vendor and serial */
-	case 257: return 0xc000; /* ONU2-G equipment and OMCC message set */
-	case 262: return 0xe000; /* T-CONT allocation, deprecated, null policy */
-	case 268: return 0xfa80; /* GEM CTP, excluding UNI count and encryption */
+	case 2:   return 0x8000;
+	case 5:   return p->present ? 0xc000 : 0;
+	case 7:   return p->present ? 0xf000 : 0;
+	case 256: return p->present ? 0xf600 : 0xa000;
+	case 257: return p->present ? 0xdf00 : 0xc000;
+	case 262: return 0xe000;
+	case 263: return p->present ? 0xfe00 : 0;
+	case 266: return 0xf300;
+	case 268: return 0xfa80;
+	case 272: return 0x8000;
 	default:  return 0;
 	}
 }
 
-static inline void uf_mib_values(const struct uf_onu_serial *sn, unsigned int tcont,
-				 const struct uf_path *path, unsigned int sync,
-				 unsigned int entity, unsigned int mask, unsigned char *p)
+/* At most 29 bytes (ONU-G). The caller splits long baseline reports. */
+static inline unsigned int uf_mib_values(const struct uf_mib_profile *profile,
+					 const struct uf_onu_serial *sn, unsigned int tcont,
+					 const struct uf_path *path, unsigned int sync,
+					 unsigned int entity, unsigned int instance,
+					 unsigned int mask, unsigned char *dst)
 {
 	static const unsigned char equipment[20] = "UF-WIFI rev. A";
+	unsigned char *p = dst;
 
+#define UF_BYTE(bit, v) do { if (mask & (bit)) *p++ = (v); } while (0)
+#define UF_WORD(bit, v) do { if (mask & (bit)) { uf_put16(p, (v)); p += 2; } } while (0)
+#define UF_COPY(bit, v, n) do { if (mask & (bit)) { memcpy(p, (v), (n)); p += (n); } } while (0)
 	switch (entity) {
 	case 2:
-		if (mask & 0x8000)
-			*p = sync;
+		UF_BYTE(0x8000, sync);
+		break;
+	case 5:
+		UF_BYTE(0x8000, profile->unit);
+		UF_BYTE(0x4000, path->expected_type);
+		break;
+	case 7:
+		if (instance > 1)
+			return 0;
+		UF_COPY(0x8000, profile->image[instance].version, 14);
+		UF_BYTE(0x4000, profile->image[instance].committed);
+		UF_BYTE(0x2000, profile->image[instance].active);
+		UF_BYTE(0x1000, profile->image[instance].valid);
 		break;
 	case 256:
-		if (mask & 0x8000) {
-			memcpy(p, sn->bytes, 4);
-			p += 4;
-		}
-		if (mask & 0x2000)
-			memcpy(p, sn->bytes, sizeof(sn->bytes));
+		UF_COPY(0x8000, sn->bytes, 4);
+		UF_COPY(0x4000, profile->version, 14);
+		UF_COPY(0x2000, sn->bytes, 8);
+		UF_BYTE(0x1000, profile->traffic);
+		UF_BYTE(0x0400, 0);
+		UF_BYTE(0x0200, path->admin);
 		break;
 	case 257:
-		if (mask & 0x8000) {
-			memcpy(p, equipment, sizeof(equipment));
-			p += sizeof(equipment);
-		}
-		if (mask & 0x4000)
-			*p = 0xa4; /* Annex A baseline only */
+		UF_COPY(0x8000, equipment, sizeof(equipment));
+		UF_BYTE(0x4000, profile->extended ? 0xb4 : 0xa4);
+		UF_BYTE(0x1000, profile->security);
+		UF_BYTE(0x0800, profile->security);
+		UF_WORD(0x0400, profile->queues);
+		UF_BYTE(0x0200, profile->schedulers);
+		UF_BYTE(0x0100, 1);
 		break;
 	case 262:
-		if (mask & 0x8000) {
-			uf_put16(p, path->assigned ? path->alloc : 0xffff);
-			p += 2;
-		}
-		if (mask & 0x4000)
-			*p++ = 1;
-		if (mask & 0x2000)
-			*p = 0;
+		UF_WORD(0x8000, path->assigned ? path->alloc : 0xffff);
+		UF_BYTE(0x4000, 1);
+		UF_BYTE(0x2000, 0);
+		break;
+	case 263:
+		UF_BYTE(0x8000, 0);
+		UF_WORD(0x4000, 1);
+		UF_WORD(0x2000, path->block ? path->block : 48);
+		UF_BYTE(0x1000, 4);
+		UF_BYTE(0x0800, 0);
+		UF_BYTE(0x0400, path->sf ? path->sf : 5);
+		UF_BYTE(0x0200, path->sd ? path->sd : 9);
+		break;
+	case 266:
+		UF_WORD(0x8000, path->ctp);
+		UF_BYTE(0x4000, 1);
+		UF_WORD(0x2000, path->bridge);
+		UF_WORD(0x1000, 0);
+		UF_WORD(0x0200, path->gal);
+		UF_BYTE(0x0100, 0);
 		break;
 	case 268:
-		if (mask & 0x8000) {
-			uf_put16(p, path->gem);
-			p += 2;
-		}
-		if (mask & 0x4000) {
-			uf_put16(p, tcont);
-			p += 2;
-		}
-		if (mask & 0x2000)
-			*p++ = 3;
-		if (mask & 0x1000) {
-			uf_put16(p, path->upstream);
-			p += 2;
-		}
-		if (mask & 0x0800) {
-			uf_put16(p, path->us_descriptor);
-			p += 2;
-		}
-		if (mask & 0x0200) {
-			uf_put16(p, path->downstream);
-			p += 2;
-		}
-		if (mask & 0x0080)
-			uf_put16(p, path->ds_descriptor);
+		UF_WORD(0x8000, path->gem);
+		UF_WORD(0x4000, tcont);
+		UF_BYTE(0x2000, 3);
+		UF_WORD(0x1000, path->upstream);
+		UF_WORD(0x0800, path->us_descriptor);
+		UF_WORD(0x0200, path->downstream);
+		UF_WORD(0x0080, path->ds_descriptor);
+		break;
+	case 272:
+		UF_WORD(0x8000, path->payload);
 		break;
 	}
+#undef UF_BYTE
+#undef UF_WORD
+#undef UF_COPY
+	return p - dst;
 }
 
-static inline unsigned int uf_mib_instance(unsigned int entity, unsigned int tcont,
-					    const struct uf_path *path)
+static inline int uf_mib_instance(unsigned int entity, unsigned int tcont,
+				   const struct uf_path *path, unsigned int id)
 {
-	return entity == 262 ? tcont : entity == 268 ? path->ctp : 0;
-}
-
-/* G.988 A.3.6-8. Replies arrive zeroed. Do not use unknown masks to
- * parse variable-width Set payloads or to change a subset of the object.
- */
-static inline void uf_mib_get(const struct uf_onu_serial *sn, unsigned int tcont,
-			      const struct uf_path *path, unsigned int sync,
-			      const unsigned char *m, unsigned char *r)
-{
-	unsigned int entity = uf_be16(m + 4), mask = uf_be16(m + 8);
-	unsigned int supported = uf_mib_mask(entity);
-
-	if (!supported) {
-		r[8] = 4;
-	} else if ((entity == 268 && !path->created) ||
-		   uf_be16(m + 6) != uf_mib_instance(entity, tcont, path)) {
-		r[8] = 5;
-	} else if (!mask) {
-		r[8] = 3;
-	} else {
-		if (mask & ~supported) {
-			r[8] = 9;
-			uf_put16(r + 36, mask & ~supported);
-		}
-		uf_put16(r + 9, mask & supported);
-		uf_mib_values(sn, tcont, path, sync, entity, mask & supported, r + 11);
+	switch (entity) {
+	case 5:   return id == 0x100;
+	case 7:   return id <= 1;
+	case 262: return id == tcont;
+	case 263: return id == 1;
+	case 266: return path->iw_present && id == path->iw;
+	case 268: return path->created && id == path->ctp;
+	case 272: return path->gal_present && id == path->gal;
+	default:  return !id;
 	}
+}
+
+/* A.2.8 reserves the masks before the values. A.3.8 puts them at the
+ * end of the message. Return the exact extended content length. */
+static inline unsigned int uf_mib_get(const struct uf_mib_profile *profile,
+				       const struct uf_onu_serial *sn, unsigned int tcont,
+				       const struct uf_path *path, unsigned int sync,
+				       const unsigned char *m, unsigned char *r, int ext)
+{
+	unsigned int entity = uf_be16(m + 4), id = uf_be16(m + 6), mask = uf_be16(m + 8);
+	unsigned int supported = uf_mib_mask(profile, entity), size = 0;
+	unsigned char values[32];
+
+	if (!supported)
+		r[0] = 4;
+	else if (!uf_mib_instance(entity, tcont, path, id))
+		r[0] = 5;
+	else if (!mask)
+		r[0] = 3;
+	else {
+		size = uf_mib_values(profile, sn, tcont, path, sync, entity, id,
+				     mask & supported, values);
+		if (!ext && size > 25) {
+			r[0] = 3;
+			return 0;
+		}
+		if (mask & ~supported) {
+			r[0] = 9;
+			uf_put16(r + (ext ? 3 : 28), mask & ~supported);
+		}
+		uf_put16(r + 1, mask & supported);
+		memcpy(r + (ext ? 7 : 3), values, size);
+	}
+	return 7 + size;
 }
 
 static inline void uf_mib_set_sync(struct uf_mib *mib, const unsigned char *m,
@@ -152,35 +191,74 @@ static inline void uf_mib_set_sync(struct uf_mib *mib, const unsigned char *m,
 		mib->sync = uf_mib_increment(m[10]);
 }
 
-/* One snapshot per OMCC. Sequence numbers are zero-based; invalid,
- * expired or missing snapshots produce a zero-filled response body.
- */
-static inline void uf_mib_upload(struct uf_mib *mib, const struct uf_onu_serial *sn,
-				 unsigned int tcont, const struct uf_path *path,
-				 unsigned long long now, const unsigned char *m, unsigned char *r)
+/* Freeze all mutable fields at Upload. An extended report includes the
+ * value length before the ME. Baseline reports split at attribute boundaries. */
+struct uf_mib_row {
+	unsigned int entity, id, mask;
+};
+
+static inline unsigned int uf_mib_rows(const struct uf_mib_profile *p,
+					const struct uf_path *path, unsigned int tcont,
+					int ext, unsigned int seq, struct uf_mib_row *row)
 {
-	static const unsigned int entities[] = { 2, 256, 257, 262, 268 };
-	unsigned int seq = uf_be16(m + 8), entity, mask;
+	unsigned int count = 0;
+
+#define UF_ROW(me, inst, bits) do { if (count++ == seq) *row = (struct uf_mib_row){ (me), (inst), (bits) }; } while (0)
+	UF_ROW(2, 0, 0x8000);
+	UF_ROW(256, 0, ext ? uf_mib_mask(p, 256) : 0xa000);
+	UF_ROW(257, 0, ext ? uf_mib_mask(p, 257) : 0xc000);
+	UF_ROW(262, tcont, 0xe000);
+	if (path->created)
+		UF_ROW(268, path->ctp, 0xfa80);
+	if (p->present) {
+		UF_ROW(5, 0x100, 0xc000);
+		UF_ROW(7, 0, 0xf000);
+		UF_ROW(7, 1, 0xf000);
+		UF_ROW(263, 1, 0xfe00);
+		if (!ext) {
+			UF_ROW(256, 0, 0x5600);
+			UF_ROW(257, 0, 0x1f00);
+		}
+	}
+	if (path->gal_present)
+		UF_ROW(272, path->gal, 0x8000);
+	if (path->iw_present)
+		UF_ROW(266, path->iw, 0xf300);
+#undef UF_ROW
+	return count;
+}
+
+static inline unsigned int uf_mib_upload(struct uf_mib *mib, const struct uf_mib_profile *p,
+					  const struct uf_onu_serial *sn, unsigned int tcont,
+					  const struct uf_path *path, unsigned long long now,
+					  const unsigned char *m, unsigned char *r, int ext)
+{
+	struct uf_mib_row row = { 0 };
+	unsigned int seq = uf_be16(m + 8), size;
+	unsigned char *me = r + (ext ? 2 : 0);
 
 	if (m[2] == 0x4d) {
 		mib->snapshot = *path;
 		mib->snapshot_sync = mib->sync;
 		mib->last_ns = now;
-		mib->count = sizeof(entities) / sizeof(entities[0]) - !path->created;
-		uf_put16(r + 8, mib->count);
-		return;
+		mib->format = ext;
+		mib->count = uf_mib_rows(p, path, tcont, ext, 0, &row);
+		uf_put16(r, mib->count);
+		return 2;
 	}
 	if (now < mib->last_ns || now - mib->last_ns >= 60000000000ULL)
 		mib->count = 0;
-	if (seq >= mib->count)
-		return;
+	if (seq >= mib->count || mib->format != (unsigned int)ext)
+		return 0;
 	mib->last_ns = now;
-	entity = entities[seq];
-	mask = uf_mib_mask(entity);
-	uf_put16(r + 8, entity);
-	uf_put16(r + 10, uf_mib_instance(entity, tcont, &mib->snapshot));
-	uf_put16(r + 12, mask);
-	uf_mib_values(sn, tcont, &mib->snapshot, mib->snapshot_sync, entity, mask, r + 14);
+	uf_mib_rows(p, &mib->snapshot, tcont, ext, seq, &row);
+	uf_put16(me, row.entity);
+	uf_put16(me + 2, row.id);
+	uf_put16(me + 4, row.mask);
+	size = uf_mib_values(p, sn, tcont, &mib->snapshot, mib->snapshot_sync,
+			     row.entity, row.id, row.mask, me + 6);
+	if (ext)
+		uf_put16(r, size);
+	return 8 + size;
 }
-
 #endif

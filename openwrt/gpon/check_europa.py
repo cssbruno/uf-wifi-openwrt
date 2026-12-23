@@ -124,11 +124,31 @@ def inspect_object(module):
     # Pin the layout used by the two-copy offline reader. The third
     # initialization call receives length byte 512 and data at 513.
     param = function(b'parameter_init')
+    require_ref(param+0x58, b'ddmi_a0_init')
+    require_ref(param+0x60, b'flash_data')
+    require_ref(param+0x70, b'flash_data')
+    require_ref(param+0x74, b'ddmi_a2_init')
+    expect(text, param+0x5c, 0x0300f809, 0x26250000)
+    expect(text, param+0x70, 0x24a50100, 0x27180000, 0x0300f809, 0x26310000)
     require_ref(param+0x7c, b'flash_data')
     require_ref(param+0x90, b'patch_code_a4_init')
     require_ref(param+0x98, b'flash_data')
     expect(text, param+0x84, 0x92250200)
     expect(text, param+0x94, 0x0300f809, 0x24c60201)
+    # APC values are three unsigned bytes at 1346, in P0, P1, Pavg order.
+    # Validate the flash branch independently of its separate default path.
+    require_ref(param+0xbc, b'flash_data')
+    require_ref(param+0xc0, b'apc_power_init')
+    expect(text, param+0xbc, 0x24a50542, 0x27390000)
+    expect(text, param+0xc8, 0x03200008)
+    apc = function(b'apc_power_init')
+    expect(text, apc+0x14, 0x24020001)
+    expect(text, apc+0x1c, 0x10820024, 0x00a0c021)
+    expect(text, apc+0xb0, 0x90a50000, 0x3c100000, 0x93070002, 0xa6050000, 0x93060001)
+    for delta, op, name in ((0xbc,0xa6050000,b'apc_dcl_P0'), (0xcc,0xa6460000,b'apc_dcl_P1'),
+                            (0xd4,0xa6270000,b'apc_dcl_Pavg')):
+        expect(text, apc+delta, op)
+        require_ref(apc+delta, name)
     for obj, length in ((b'local_a4_reg',125), (b'flash_data',2000)):
         pat = rb'(?m)^\s*\d+: [\da-f]+\s+(\d+) OBJECT\s+GLOBAL\s+DEFAULT\s+\d+ '+obj+rb'$'
         require(int(unique(re.findall(pat, out), obj.decode())) == length, 'Unknown object size')
@@ -140,6 +160,15 @@ def inspect_object(module):
            0x1700ffe7, 0x24050054, 0x2606fd00, 0x30c6ffff)
     expect(text, get+0xbc, 0x24050055)
     require_ref(function(b'drv_getAsicRegBits')+0x44, b'getReg')
+    # Both registers are in the direct 0x55 bank. Match the two masked
+    # comparisons and their retry branches, including MIPS delay slots.
+    power_on = function(b'rtl8290_powerOnStatus_get')
+    require_ref(power_on+0x2c, b'drv_getAsicRegBits')
+    expect(text, power_on+0x34, 0x241300c0)
+    expect(text, power_on+0x40, 0x24040383, 0x240500ff, 0x0220f809, 0x27a60010,
+           0x97b80010, 0x2610ffff, 0x331800e0, 0x1713fff6, 0x3210ffff)
+    expect(text, power_on+0x74, 0x24040301, 0x240500ff, 0x0220f809, 0x27a60010,
+           0x97b80010, 0x2610ffff, 0x33180080, 0x1300fff6, 0x3210ffff, 0xae400000)
     for kind, reg in ((b'tx',0x166), (b'rx',0x168)):
         mon = function(b'ddmi_diagnostic_monitor_'+kind+b'_power')
         require_ref(mon+0x1c, b'setReg')

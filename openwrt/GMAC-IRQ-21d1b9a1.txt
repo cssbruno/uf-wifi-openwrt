@@ -1,0 +1,10 @@
+gmac=v5 source=qemu crc32=21d1b9a1
+irqowner=v1 requests=2 foreign=1 stale=11 first=1 next=3
+rxops=v1 invalid=20 foreign=16 released=8 blocked=36 attached=4 retired=3 preserved=4 unsafe=28
+statusbus=v1 refused=11 conflicts=2 released=3 bound=2 preflight=5 retained=2
+rxstorage=v1 bind=4 unbind=10
+rxowner=v1 refused=20 retained=14 preopen=5 conflicts=2 rebound=1
+rxgate=v1 refused=5 stopped=6 opens=34 injected=9 closes=43
+rxirq=v1 refused=2 enabled=163 disabled=163 samples=2473 ack=137 shared=12 lan=41
+rxfence=v1 retained=6 confirmed=600
+rxring=v2 probes=26 retained=26 cursor=2 writes=223 bases=178 samples=4394

@@ -3,7 +3,6 @@
 import argparse
 import os
 import re
-import subprocess
 import sys
 import time
 
@@ -70,7 +69,7 @@ def main():
         verify()
     path=boot.serial_device()
     check(re.fullmatch('/dev/ttyUSB[0-9]+',str(path)), 'Unexpected adapter')
-    check(subprocess.run(['fuser','-s',path]).returncode==1,'Port in use')
+    boot.require_idle(path)
     with boot.serial_port(path,transmit=opt.pause_uboot) as fd, open(os.devnull,'wb') as null:
         return listen(boot.Console(fd,null),opt.seconds,opt.pause_uboot)
 

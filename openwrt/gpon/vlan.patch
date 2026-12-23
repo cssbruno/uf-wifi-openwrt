@@ -1,0 +1,77 @@
+--- a/rtl960x_vlan.c
++++ b/rtl960x_vlan.c
+@@ -36,4 +36,5 @@
+ #include "rtl960x_l2.h"
+ #include "rtl960x_vlan.h"
++#include <linux/rtnetlink.h>
+ 
+ #define RTL960X_VLAN_ENTRY_SIZE			1	/* 32-bit words */
+@@ -64,4 +65,60 @@
+ #define   RTL960X_VLAN_EGR_TAG_MODE_KEEP	1	/* keep the ingress format */
+ 
++#include "rtl9607c_data.h"
++
++/* UF-WIFI rev A only. The controller is registered after DSA setup.
++ * Never change DSA's bridge ownership, membership or PVID shadows. */
++static_assert(RTL960X_BRIDGE_VID_MIN == UF_DSA_FIRST_VID);
++static_assert(RTL960X_VLAN_ENTRY_SIZE == 1);
++static_assert(RTL960X_VLAN_ENTRY_MBR_MSK == GENMASK(10, 0));
++static_assert(RTL960X_VLAN_ENTRY_UNTAG_MSK == GENMASK(21, 11));
++static_assert(RTL960X_VLAN_ENTRY_IVL_MSK == BIT(25));
++static_assert(RTL960X_VLAN_CTRL_REG == 0x13008 && RTL960X_VLAN_CTRL_FILTER_EN_MSK == BIT(0));
++static_assert(RTL960X_VLAN_INGRESS_REG == 0x13004);
++static_assert(RTL960X_VLAN_PB_VID_REG(UF_PON_PORT) == 0x13014);
++static_assert(RTL960X_VLAN_PB_VID_MSK(UF_PON_PORT) == GENMASK(23, 12));
++static_assert(RTL960X_VLAN_EGR_TAG_REG(UF_PON_PORT) == 0x2a014);
++static_assert(RTL960X_VLAN_EGR_TAG_REG(9) == 0x2a024 && RTL960X_VLAN_EGR_TAG_MODE_KEEP == 1);
++
++static int uf_dsa_vlan_read(void *ctx, u16 vid, u32 *word, u32 *lan)
++{
++	struct rtl960x_dsa *priv = ctx;
++	int err;
++
++	ASSERT_RTNL();
++	if (vid >= RTL960X_NUM_VLANS || (lan && vid >= RTL960X_BRIDGE_VID_MIN))
++		return -ERANGE;
++	err = otto_table_read(RTL9607C_TBL_VLAN, vid, word);
++	if (err || !lan)
++		return err;
++	if (vid == RTL960X_STANDALONE_VID)
++		*lan = *word & ~BIT(UF_PON_PORT);
++	else
++		*lan = uf_vlan_lan_word(priv->vlan_member[vid] | priv->transparent,
++					priv->vlan_untag[vid]);
++	return 0;
++}
++
++static int uf_dsa_vlan_write(void *ctx, u16 vid, u32 word)
++{
++	ASSERT_RTNL();
++	if (vid >= RTL960X_BRIDGE_VID_MIN)
++		return -ERANGE;
++	return otto_table_write(RTL9607C_TBL_VLAN, vid, &word);
++}
++
++void rtl9607c_vlan_bind(struct uf_vlan_bank *b, void *ctx)
++{
++	struct rtl960x_dsa *priv = ctx;
++
++	if (!priv || dsa_cpu_ports(priv->ds) != BIT(9) ||
++	    dsa_user_ports(priv->ds) != GENMASK(3, 0))
++		return;
++	*b = (struct uf_vlan_bank) {
++		.ctx = priv, .map = priv->map,
++		.read = uf_dsa_vlan_read, .write = uf_dsa_vlan_write,
++	};
++}
++
+ /**
+  * struct rtl960x_vlan4k - VLAN table entry
+@@ -147,4 +204,7 @@
+ 	u16 user = priv->vlan_member[vid] | priv->transparent;
+ 
++	/* Preserve a live grant across a LAN-only VLAN resync. */
++	if (priv->gpon && uf_vlan_claimed(priv->gpon, vid))
++		user |= BIT(UF_PON_PORT);
+ 	if (user) {
+ 		vlan.member = user | dsa_cpu_ports(priv->ds);

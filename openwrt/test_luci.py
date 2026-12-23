@@ -47,8 +47,15 @@ class LuCI(unittest.TestCase):
         self.secret = root/'tmp/uf-luci/slid'
         self.secret.parent.mkdir(exist_ok=True, mode=0o700)
         for name, value in {
+            'onu_optics': 'europa_v1 state=matched calibration=unverified',
             'onu_status': 'rtl9607c-onu-v1 serial=configured mac=configured mode=0x1f rst_done=0 soft_rst=0 driver_tx=disabled registration=unsupported',
+            'onu_preflight': ('serial=configured mac=configured lane=off mode=0x1f reset=unconfirmed\n'
+                              'clock_stop=0 override125=1 burst_override=1\n'
+                              'controller_state_code=unavailable\n'
+                              'clock_lock=unverified physical_tx=unknown driver_tx=disabled registration=unsupported'),
             'onu_vlans': 'live=0 untagged=0 other=0', 'onu_channel': 'channel=unavailable',
+            'onu_service': 'service=detached',
+            'onu_guard': 'guard=idle last=none phase=0 trips=0',
             'onu_storage': 'profile_v1 state=loaded generation=1', 'onu_profile':'auto',
             'onu_identity':'TEST00000000 02:00:00:00:00:01', 'address':'02:00:00:00:00:01'
         }.items():
@@ -97,6 +104,193 @@ class LuCI(unittest.TestCase):
         self.cookie = cookie[1]
         page = self.request()
         self.assertIn('Aguardando serviço GPON', page)
+        self.assertIn('Sem controlador associado', page)
+        self.assertIn('Duas cópias conferidas em RAM', page)
+        self.assertIn('Sem supervisão ativa', page)
+        self.assertIn('Nenhuma registrada', page)
+        dma = self.pon/'onu_dma'
+        row = 'dma=v1 rx=4294967295 tx=31 stalled=2 stale=8 recovered=2 expired=0'
+        self.assertIn('Eventos do DMA de recepção</dt><dd>Sem leitura', page)
+        dma.write_text(row)
+        page = self.request()
+        self.assertIn('RX aceitos 4294967295 · TX concluídos 31', page)
+        self.assertIn('Fila cheia 2 · Descartes por revisão 8 · Retomadas 2 · Prazos vencidos 0', page)
+        for bad in (row+' EXEMPLO', row.replace('7295', '7296'), row.replace('v1', 'v2'),
+                    row.replace('=31', '=031'), row.replace('=8', '=-1'), row[:-2]):
+            dma.write_text(bad)
+            page = self.request()
+            self.assertIn('Eventos do DMA de recepção</dt><dd>Sem leitura', page)
+            self.assertNotIn('EXEMPLO', page)
+        ingress = self.pon/'onu_ingress'
+        row = 'ingress=v1 accepted=4294967295 stale=3 inactive=1 rejected=4'
+        self.assertIn('Quadros recebidos da PON</dt><dd>Sem leitura', page)
+        ingress.write_text(row)
+        page = self.request()
+        self.assertIn('Aceitos 4294967295 · Rejeitados 4', page)
+        self.assertIn('Sessão anterior 3 · Serviço inativo 1', page)
+        for bad in ('ingress=unavailable', row+' EXEMPLO', row.replace('v1', 'v2'),
+                    row.replace('7295', '7296'), row.replace('=3', '=03'), row[:-2]):
+            ingress.write_text(bad)
+            page = self.request()
+            self.assertIn('Quadros recebidos da PON</dt><dd>Sem leitura', page)
+            self.assertNotIn('EXEMPLO', page)
+        data = self.pon/'onu_data'
+        row = 'data=v1 posted=11 completed=7 discarded=3 pending=1 busy=1 faults=2'
+        self.assertIn('Eventos do DMA de transmissão</dt><dd>Sem leitura', page)
+        data.write_text(row)
+        page = self.request()
+        self.assertIn('Publicados 11 · Concluídos 7 · Pendentes 1', page)
+        self.assertIn('Descartados 3 · Fila cheia 1 · Falhas 2', page)
+        data.write_text(row.replace('11','4294967295').replace('=7 ', '=4294967295 '))
+        self.assertIn('Publicados 4294967295 · Concluídos 4294967295', self.request())
+        for bad in ('data=unavailable', row+' EXEMPLO', row.replace('v1', 'v2'),
+                    row.replace('=11', '=12'), row.replace('=3', '=03'), row+'4294967295',
+                    row.replace('11', '2058').replace('pending=1', 'pending=2048')):
+            data.write_text(bad)
+            page = self.request()
+            self.assertIn('Eventos do DMA de transmissão</dt><dd>Sem leitura', page)
+            self.assertNotIn('EXEMPLO', page)
+        gtc = self.pon/'onu_gtc'
+        row = 'gtc=v1 o5=4 to1=3 polled=4294967295 irq_faults=1'
+        self.assertIn('Eventos GPON</dt><dd>Sem leitura', page)
+        gtc.write_text(row)
+        snapshot = self.request()
+        self.assertIn('Entradas em O5 4 · Prazos TO1 vencidos 3', snapshot)
+        self.assertIn('Eventos tratados pelo monitor 4294967295 · Falhas de interrupção 1', snapshot)
+        for bad in (row.replace('v1', 'v2'), row.replace('7295','7296'), row.replace('=3 ', '=03 '),
+                    row[:-1], row + ' unexpected'):
+            gtc.write_text(bad)
+            snapshot = self.request()
+            self.assertIn('Eventos GPON</dt><dd>Sem leitura', snapshot)
+            self.assertNotIn('unexpected', snapshot)
+        guard = self.pon/'onu_guard'
+        for line, state, last in (
+                ('prepared last=timeout phase=0 trips=1', 'Aguardando partida',
+                 'Prazo de partida esgotado · fora da sessão · Total 1'),
+                ('running last=signal phase=5 trips=7', 'Supervisão ativa', 'Alarme óptico · O5 · Total 7'),
+                ('idle last=activation phase=4 trips=8', 'Sem supervisão ativa',
+                 'Prazo de ativação TO1 esgotado · O4 · Total 8'),
+                ('running last=irq phase=2 trips=9', 'Supervisão ativa', 'Interrupção GPON · O2 · Total 9'),
+                ('idle last=watchdog phase=5 trips=10', 'Sem supervisão ativa',
+                 'Prazo de supervisão esgotado · O5 · Total 10'),
+                ('blocked last=supply phase=2 trips=4294967295', 'Reinício bloqueado',
+                 'Alimentação do transceptor · O2 · Total 4294967295')):
+            guard.write_text('guard='+line)
+            current = self.request()
+            self.assertIn(state, current)
+            self.assertIn(last, current)
+        for bad in ('blocked last=none phase=0 trips=0', 'running last=none phase=5 trips=0',
+                    'idle last=shutdown phase=0 trips=1', 'idle last=data phase=5 trips=0',
+                    'idle last=untrusted phase=1 trips=9', 'idle last=dma phase=5 trips=4294967296',
+                    'idle last=frame phase=0 trips=1 untrusted'):
+            guard.write_text('guard='+bad)
+            current = self.request()
+            self.assertIn('Última falha monitorada</dt><dd>Sem leitura', current)
+            self.assertNotIn('untrusted', current)
+        guard.unlink()
+        self.assertIn('Proteção do transceptor</dt><dd>Sem leitura', self.request())
+        self.assertIn('Calibração óptica pendente', page)
+        self.assertIn('Desligada', page)
+        self.assertIn('override de 125 MHz, override de rajada', page)
+        self.assertIn('Sem medição', page)
+        pre = self.pon/'onu_preflight'
+        off = pre.read_text()
+        node = self.pon/'onu_status'
+        idle = node.read_text()
+        for bad in (off.replace('off', 'gpon'), off.replace('disabled', 'enabled'),
+                    off.replace('unavailable', '5'), off.replace('unknown', 'untrusted'),
+                    off + 'untrusted\n', ''):
+            pre.write_text(bad)
+            sample = self.request()
+            self.assertIn('Via óptica</dt><dd>Sem leitura', sample)
+            self.assertNotIn('untrusted', sample)
+            self.assertNotIn('override de rajada', sample)
+        node.write_text(idle.replace('0x1f rst_done=0', '0x08 rst_done=1'))
+        pre.write_text(off.replace('off mode=0x1f reset=unconfirmed', 'gpon mode=0x08 reset=complete')
+                       .replace('override125=1 burst_override=1', 'override125=0 burst_override=0')
+                       .replace('unavailable', '5'))
+        sample = self.request()
+        self.assertIn('Modo GPON selecionado', sample)
+        self.assertIn('Concluído', sample)
+        self.assertIn('Sem registro na OLT', sample)
+        self.assertIn('Sem medição', sample)
+        service = self.pon/'onu_service'
+        node.write_text(node.read_text().replace('unsupported', 'managed'))
+        info = 'service=configured phase=5 omcc=1 ext=1 sync=255 rx=8 tx=2 tcont=1 gem=1 iw=0 lock=1 live=0'
+        service.write_text(info)
+        sample = self.request()
+        self.assertIn('OMCI básico e estendido · MIB 255', sample)
+        self.assertIn('RX 8/8 · TX 2/8', sample)
+        self.assertIn('Bloqueio administrativo', sample)
+        for bad in (info.replace('255','256'), info.replace('rx=8','rx=9'), info.replace('phase=5','phase=4'),
+                    info.replace('live=0','live=1'), info + ' untrusted'):
+            service.write_text(bad)
+            sample = self.request()
+            self.assertIn('Filas OMCI</dt><dd>Sem leitura', sample)
+            self.assertNotIn('untrusted', sample)
+        node.write_text(node.read_text().replace('disabled', 'enabled'))
+        service.write_text(info.replace('lock=1 live=0','lock=0 live=1'))
+        self.assertIn('Interface de dados ativa', self.request())
+        binding = self.pon/'onu_binding'
+        capture = (image.HERE/'gpon/exemplo-onu.txt').read_text().strip()
+        binding.write_text(capture)
+        wan = self.pon/'onu_wan'
+        row = 'wan=v2 vid=600 ifindex=6 generation=9 allowed=1 up=1 carrier=1 ipv4=1 stale=0'
+        blocked = row.replace('up=1 carrier=1', 'up=0 carrier=0').replace('stale=0', 'stale=1')
+        self.assertIn('WAN na VLAN 600</dt><dd>Sem leitura', self.request())
+        for bad in (row+' EXEMPLO', row.replace('vid=600', 'vid=601'), row.removesuffix(' stale=0'),
+                    row.replace('stale=0', 'stale=1'), blocked.replace('ipv4=1', 'ipv4=0'),
+                    row.replace('generation=9', 'generation=8'), row.replace('allowed=1', 'allowed=0'),
+                    row.replace('ifindex=6', 'ifindex=0'), row.replace('up=1', 'up=0'),
+                    row.replace('ipv4=1', 'ipv4=4294967296'), row.replace('ipv4=1', 'ipv4=01')):
+            wan.write_text(bad)
+            sample = self.request()
+            self.assertIn('WAN na VLAN 600</dt><dd>Sem leitura', sample)
+            self.assertNotIn('EXEMPLO', sample)
+        wan.write_text(blocked)
+        self.assertIn('Reabertura bloqueada · IPv4 da sessão anterior', self.request())
+        wan.write_text(row.replace('ipv4=1', 'ipv4=0'))
+        self.assertIn('Sem endereço IPv4', self.request())
+        wan.write_text(row)
+        sample = self.request()
+        self.assertIn('Endereços IPv4 na interface · 1', sample)
+        for label in ('ONU-ID 42 · GEM de gerência 427 · GEM de dados 1724',
+                      'T-CONT 32769 · Alloc-ID 1451', 'Envio 32770 · Recepção 35',
+                      'Última alteração do serviço</dt><dd>OMCI básico',
+                      'Criptografia do serviço</dt><dd>Inativa', '202, 303, 600, 4083, sem tag'):
+            self.assertIn(label, sample)
+        binding.write_text(capture.replace('criptografado=0', 'criptografado=?').replace('basico','estendido'))
+        sample = self.request()
+        self.assertIn('Última alteração do serviço</dt><dd>OMCI estendido', sample)
+        self.assertIn('Criptografia do serviço</dt><dd>Sem confirmação', sample)
+        for bad in ('binding=unavailable', capture + ' secret=EXEMPLO', capture.replace('202,303','303,202'),
+                    capture.replace('4083','4084'), capture.replace('1724','427'),
+                    capture.replace('42 ', '042 '), capture.replace('generation=9','generation=0')):
+            binding.write_text(bad)
+            sample = self.request()
+            self.assertNotIn('GEM de gerência', sample)
+            self.assertNotIn('EXEMPLO', sample)
+        binding.write_text(capture)
+        service.write_text('service=detached')
+        node.write_text(idle)
+        self.assertIn('WAN na VLAN 600</dt><dd>Sem leitura', self.request())
+        wan.write_text('wan=v2 vid=600 ifindex=6 generation=0 allowed=0 up=0 carrier=0 ipv4=1 stale=0')
+        self.assertIn('IPv4 mantido com a VLAN inativa', self.request())
+        wan.write_text(blocked.replace('generation=9 allowed=1', 'generation=0 allowed=0'))
+        self.assertIn('Reabertura bloqueada · IPv4 da sessão anterior', self.request())
+        self.assertNotIn('GEM de gerência', self.request())
+        pre.write_text(off)
+        optics = self.pon/'onu_optics'
+        for code, label in [('missing', 'Cópia ausente'), ('invalid', 'Falha de integridade'),
+                            ('unsupported', 'Formato incompatível'), ('mismatch', 'Cópias divergentes'),
+                            ('matched secret', 'Leitura indisponível')]:
+            optics.write_text(f'europa_v1 state={code} calibration=unverified')
+            update = self.request()
+            self.assertIn(label, update)
+            self.assertNotIn('Duas cópias conferidas em RAM', update)
+            self.assertNotIn('matched secret', update)
+        optics.unlink()
+        self.assertIn('Leitura indisponível', self.request())
         self.assertIn('600 · pon0.600',page)
         self.assertNotIn('TEST00000000',page)
         token = re.search(r'name="token" value="(\w+)"', page)[1]
@@ -107,13 +301,13 @@ class LuCI(unittest.TestCase):
         def submit(action, **values):
             return self.request(path,dict(token=token, action=action, **values))
         policy = self.secret.parent/'vlans'
-        result = submit('vlans',policy='auto',extra='101, 600, 202, 101 4094')
+        result = submit('vlans',policy='auto',extra='101, 600, 202, 101 4083')
         self.assertIn('Lista recebida',re.search(r'role="status"[^>]*>([^<]*)',result)[1])
-        self.assertEqual(policy.read_text(), 'auto 101 202 4094\n')
-        self.assertIn('101, 202, 4094', self.request())
-        for item in ('4095', '0', '../etc', '2;echo', '1 2 3 4 5 6 7 8 9'):
+        self.assertEqual(policy.read_text(), 'auto 101 202 4083\n')
+        self.assertIn('101, 202, 4083', self.request())
+        for item in ('4084', '4094', '101 4084', '4095', '0', '../etc', '2;echo', '1 2 3 4 5 6 7 8 9'):
             self.assertNotIn('Lista recebida',submit('vlans',policy='manual',extra=item))
-            self.assertEqual(policy.read_text(), 'auto 101 202 4094\n')
+            self.assertEqual(policy.read_text(), 'auto 101 202 4083\n')
         self.assertIn('Lista recebida',submit('vlans',policy='manual',extra=''))
         self.assertEqual(policy.read_text(), 'manual\n')
         self.assertIn('atualizado em RAM', submit('mode',mode='bench'))
@@ -126,6 +320,21 @@ class LuCI(unittest.TestCase):
         self.assertEqual((self.pon/'onu_identity').read_text(), 'both TEST0123ABCD 02:11:22:33:44:55')
         (self.pon/'onu_vlans').write_text('live=1 untagged=0 other=0 600=5 101=4\n')
         self.assertIn('600 (5), 101 (4)', self.request())
+        (self.pon/'onu_vlans').write_text('live=1 untagged=0 other=0 4083=4294967295\n')
+        self.assertIn('4083 (4294967295)', self.request())
+        active = self.secret.parent/'active'
+        active.write_text('600 101 4083\n')
+        self.assertIn('600, 101, 4083', self.request())
+        active.write_text('600 101 4084\n')
+        for sample in ('live=1 untagged=0 other=0 600=5 4084=1',
+                       'live=1 untagged=0 other=0 600=1 600=2',
+                       'live=1 untagged=0 other=0 101=4294967296',
+                       'live=0 untagged=0 other=0 600=5'):
+            (self.pon/'onu_vlans').write_text(sample+'\n')
+            update = self.request()
+            self.assertIn('Detecção automática</dt><dd>Sem leitura', update)
+            self.assertIn('Aguardando confirmação', update)
+            self.assertNotIn('600, 101, 4084', update)
         previous = (self.pon/'onu_status').read_text()
         (self.pon/'onu_status').write_text(previous.replace('0x1f', '0x08'))
         self.assertIn('não está disponível', submit('mode',mode='auto'))

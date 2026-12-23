@@ -5,7 +5,6 @@ import hashlib
 import json
 import os
 import re
-import subprocess
 import tempfile
 import time
 
@@ -21,7 +20,7 @@ REPORTS = HERE.parents[1]/'private/reports'
 def console(*, transport=False):
     path = boot.serial_device()
     check(re.fullmatch('/dev/ttyUSB[0-9]+',str(path)),'Unexpected adapter')
-    check(subprocess.run(['fuser','-s',path]).returncode==1, 'Serial busy')
+    boot.require_idle(path)
     with boot.serial_port(path, transmit=True) as fd, open(os.devnull,'wb') as log:
         c = boot.Console(fd,log)
         def cmd(s, delay=4, *, until=PROMPT):
@@ -172,7 +171,7 @@ def mac_diagnosis(samples):
     return 0, 'Reset complete. '+trend+' Registration and internet access remain unverified.'
 
 
-def save_report(samples, elapsed, ubus_ok, started, folder=REPORTS, *, file=FILE, version='v3'):
+def save_report(samples, elapsed, ubus_ok, started, folder=REPORTS, *, file=FILE, version='v3', ethernet=None):
     """Only parsed readings and local provenance. No serial output or device IDs."""
     check(len(elapsed)==len(samples)>0, 'Missing sample times')
     code, summary = diagnosis(samples)
@@ -185,11 +184,18 @@ def save_report(samples, elapsed, ubus_ok, started, folder=REPORTS, *, file=FILE
         'summary': summary,
         'samples': [dict(row,elapsed_ms=t) for row,t in zip(samples,elapsed)],
     }
+    if ethernet is not None:
+        results['ethernet'] = ethernet
+    return save_private(results, 'gpon-'+version+'-'+started.replace(':','-')+'-', folder)
+
+
+def save_private(results, prefix, folder=REPORTS):
+    """Create a new owner-only report under the existing private workspace."""
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     check(not folder.is_symlink() and folder.stat().st_uid==os.getuid() and
           not folder.stat().st_mode & 0o077, 'Private directory permissions are too broad')
     with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=folder,
-                                     prefix='gpon-'+version+'-'+started.replace(':','-')+'-',
+                                     prefix=prefix,
                                      suffix='.json',delete=False) as f:
         json.dump(results,f,ensure_ascii=False,indent=2)
         f.write('\n')

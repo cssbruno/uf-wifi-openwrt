@@ -1,0 +1,97 @@
+{
+  "formato": "onu-v1",
+  "origem": "simulacao",
+  "rodada": "exemplo-LOS-01",
+  "crc32": "21d1b9a1",
+  "placa": "virtual",
+  "transceptor": "simulado",
+  "calibracao": "ficticia",
+  "sinal_sha256": "643985f5819b77f56926e816b8738b7fce605ecaa510e7d13231782ba8e2c238",
+  "epoch": 175,
+  "geracao": 11,
+  "incerteza_ns": 5,
+  "los": [
+    false,
+    true,
+    false
+  ],
+  "limites_los_ns": {
+    "perda": 100000000,
+    "retorno": 100000000
+  },
+  "tolerancia_db": {
+    "rx": "0.5",
+    "tx": "0.4"
+  },
+  "marcos_ns": {
+    "perda": 189087827064,
+    "retorno": 193285032962,
+    "o2": 193286895270,
+    "o3": 193287324029,
+    "o4": 193287533753,
+    "o5": 193287672723,
+    "servico": 193290416668
+  },
+  "leituras": [
+    {
+      "ordem": 1,
+      "fase": "antes",
+      "rajada": 31,
+      "epoch": 175,
+      "geracao": 11,
+      "rx": {
+        "ns": 189085681348,
+        "dbm": "-19.3"
+      },
+      "tx": {
+        "ns": 189085781348,
+        "dbm": "2.6"
+      }
+    },
+    {
+      "ordem": 2,
+      "fase": "antes",
+      "rajada": 32,
+      "epoch": 175,
+      "geracao": 11,
+      "rx": {
+        "ns": 189086681348,
+        "dbm": "-19.4"
+      },
+      "tx": {
+        "ns": 189086781348,
+        "dbm": "2.6"
+      }
+    },
+    {
+      "ordem": 3,
+      "fase": "depois",
+      "rajada": 33,
+      "epoch": 176,
+      "geracao": 12,
+      "rx": {
+        "ns": 193291416668,
+        "dbm": "-19.5"
+      },
+      "tx": {
+        "ns": 193291516668,
+        "dbm": "2.7"
+      }
+    },
+    {
+      "ordem": 4,
+      "fase": "depois",
+      "rajada": 34,
+      "epoch": 176,
+      "geracao": 12,
+      "rx": {
+        "ns": 193292416668,
+        "dbm": "-19.2"
+      },
+      "tx": {
+        "ns": 193292516668,
+        "dbm": "2.5"
+      }
+    }
+  ]
+}

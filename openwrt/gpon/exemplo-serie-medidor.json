@@ -1,0 +1,87 @@
+{
+  "formato": "medidor-v1",
+  "origem": "simulacao",
+  "rodada": "exemplo-LOS-01",
+  "crc32": "21d1b9a1",
+  "instrumento": "simulador",
+  "olt": "virtual",
+  "ponto": "ficticio",
+  "retorno_bancada": "simulado",
+  "isolada": true,
+  "medidor_rajadas": true,
+  "atenuacao_db": "20.0",
+  "deslocamento_ns": 10000,
+  "incerteza_ns": 10,
+  "perda_ns": 189087671348,
+  "retorno_ns": 193284091808,
+  "leituras": [
+    {
+      "ordem": 1,
+      "fase": "antes",
+      "rajada": 31,
+      "rx": {
+        "inicio_ns": 189085666348,
+        "fim_ns": 189085676348,
+        "dbm": "-19.4",
+        "incerteza_db": "0.2"
+      },
+      "tx": {
+        "inicio_ns": 189085766348,
+        "fim_ns": 189085776348,
+        "dbm": "2.7",
+        "incerteza_db": "0.1"
+      }
+    },
+    {
+      "ordem": 2,
+      "fase": "antes",
+      "rajada": 32,
+      "rx": {
+        "inicio_ns": 189086666348,
+        "fim_ns": 189086676348,
+        "dbm": "-19.4",
+        "incerteza_db": "0.2"
+      },
+      "tx": {
+        "inicio_ns": 189086766348,
+        "fim_ns": 189086776348,
+        "dbm": "2.7",
+        "incerteza_db": "0.1"
+      }
+    },
+    {
+      "ordem": 3,
+      "fase": "depois",
+      "rajada": 33,
+      "rx": {
+        "inicio_ns": 193291401668,
+        "fim_ns": 193291411668,
+        "dbm": "-19.4",
+        "incerteza_db": "0.2"
+      },
+      "tx": {
+        "inicio_ns": 193291501668,
+        "fim_ns": 193291511668,
+        "dbm": "2.7",
+        "incerteza_db": "0.1"
+      }
+    },
+    {
+      "ordem": 4,
+      "fase": "depois",
+      "rajada": 34,
+      "rx": {
+        "inicio_ns": 193292401668,
+        "fim_ns": 193292411668,
+        "dbm": "-19.4",
+        "incerteza_db": "0.2"
+      },
+      "tx": {
+        "inicio_ns": 193292501668,
+        "fim_ns": 193292511668,
+        "dbm": "2.7",
+        "incerteza_db": "0.1"
+      }
+    }
+  ]
+}

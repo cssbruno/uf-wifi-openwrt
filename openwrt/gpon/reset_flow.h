@@ -109,6 +109,10 @@ static inline int uf_step(struct uf_flow *f, const struct uf_conditions *c,
 	case UF_WAIT_RELEASE:
 		if (ev != UF_RELEASE_ACK)
 			break;
+		if (uf_decode_reset(sample, &status))
+			return uf_stop(f, -EIO);
+		if (status.soft_rst)
+			return uf_stop(f, -EAGAIN);
 		f->phase = UF_WAIT_DONE;
 		return 0;
 	case UF_WAIT_DONE:

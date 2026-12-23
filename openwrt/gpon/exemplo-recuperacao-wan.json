@@ -1,0 +1,68 @@
+{
+  "recuperacao": "v4",
+  "crc32": "21d1b9a1",
+  "motivo": "watchdog",
+  "antes": {
+    "olt": {
+      "estado": 5,
+      "onu_id": 42,
+      "omci": "basico",
+      "omcc_gem": 427,
+      "alloc_id": 1451,
+      "tcont": 32769,
+      "gem": 1724,
+      "fila_us": 32770,
+      "fila_ds": 35,
+      "criptografado": false,
+      "sem_tag": true,
+      "vlans": [
+        600,
+        303,
+        4083,
+        202
+      ]
+    },
+    "onu": "binding=v1 epoch=2 revision=4 generation=9 estado=5 onu_id=42 omcc_gem=427 alloc_id=1451 tcont=32769 gem=1724 fila_us=32770 fila_ds=35 omci=basico criptografado=0 sem_tag=1 vlans=202,303,600,4083",
+    "guard": "guard=running last=none phase=0 trips=0",
+    "data": "data=v1 posted=19 completed=19 discarded=0 pending=0 busy=0 faults=0",
+    "ingress": "ingress=v1 accepted=15 stale=2 inactive=0 rejected=3",
+    "gtc": "gtc=v1 o5=1 to1=0 polled=0 irq_faults=0",
+    "dma": "dma=v1 rx=8 tx=8 stalled=0 stale=0 recovered=0 expired=0",
+    "wan": "wan=v2 vid=600 ifindex=6 generation=9 allowed=1 up=1 carrier=1 ipv4=1 stale=0"
+  },
+  "durante": {
+    "onu": "binding=unavailable",
+    "guard": "guard=idle last=watchdog phase=5 trips=1",
+    "data": "data=v1 posted=20 completed=19 discarded=0 pending=1 busy=0 faults=0",
+    "ingress": "ingress=v1 accepted=16 stale=2 inactive=1 rejected=3",
+    "gtc": "gtc=v1 o5=1 to1=0 polled=0 irq_faults=0",
+    "dma": "dma=v1 rx=8 tx=8 stalled=0 stale=0 recovered=0 expired=0",
+    "wan": "wan=v2 vid=600 ifindex=6 generation=0 allowed=0 up=0 carrier=0 ipv4=1 stale=1"
+  },
+  "depois": {
+    "olt": {
+      "estado": 5,
+      "onu_id": 42,
+      "omci": "basico",
+      "omcc_gem": 427,
+      "alloc_id": 1451,
+      "tcont": 32769,
+      "gem": 1724,
+      "fila_us": 32770,
+      "fila_ds": 35,
+      "criptografado": false,
+      "sem_tag": false,
+      "vlans": [
+        600
+      ]
+    },
+    "onu": "binding=v1 epoch=3 revision=4 generation=10 estado=5 onu_id=42 omcc_gem=427 alloc_id=1451 tcont=32769 gem=1724 fila_us=32770 fila_ds=35 omci=basico criptografado=0 sem_tag=0 vlans=600",
+    "guard": "guard=running last=watchdog phase=5 trips=1",
+    "data": "data=v1 posted=20 completed=19 discarded=1 pending=0 busy=0 faults=0",
+    "ingress": "ingress=v1 accepted=16 stale=3 inactive=1 rejected=3",
+    "gtc": "gtc=v1 o5=2 to1=0 polled=1 irq_faults=0",
+    "dma": "dma=v1 rx=13 tx=13 stalled=0 stale=0 recovered=0 expired=0",
+    "wan": "wan=v2 vid=600 ifindex=6 generation=10 allowed=1 up=0 carrier=0 ipv4=0 stale=0",
+    "wan_ativa": "wan=v2 vid=600 ifindex=6 generation=10 allowed=1 up=1 carrier=1 ipv4=1 stale=0"
+  }
+}

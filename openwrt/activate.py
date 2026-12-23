@@ -4,11 +4,10 @@ import hashlib
 import os
 import re
 import stat
-import subprocess
 
 from image import verify, WIFI
 from verify import MODEL
-from boot import Console, HERE, serial_device, require, serial_port
+from boot import Console, HERE, serial_device, require, require_idle, serial_port
 
 SHELL = b'root@uf-wifi-ram:~# '
 ASK = b'WPA2 passphrase (12 to 63 letters, digits, _ or -): '
@@ -70,7 +69,7 @@ def main():
     verify()
     device = serial_device()
     require(re.fullmatch('/dev/ttyUSB[0-9]+', str(device)), 'Unexpected adapter.')
-    require(subprocess.run(['fuser', '-s', device]).returncode == 1, 'Serial port busy.')
+    require_idle(device)
     with serial_port(device, transmit=True) as fd, open(os.devnull, 'wb') as no_log:
         activate(Console(fd, no_log))
 

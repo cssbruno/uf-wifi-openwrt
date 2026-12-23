@@ -51,8 +51,6 @@ def diagnose(cmd, ubus, ethernet, save, init_check=False):
         elapsed.append(round((time.monotonic()-t0)*1000))
     if ubus:
         serial.check_service(cmd, {k:v for k,v in samples[-1].items() if k != 'sds0_mode'})
-    if save:
-        print('Private file', serial.save_report(samples,elapsed,bool(ubus),start,file=FILE,version='v3'))
     code, result = serial.diagnosis(samples)
     if len({s['link_mask'] for s in samples}) == 1:
         copper = [f'lan{i+1}' for i in range(4) if samples[-1]['link_mask'] & (1<<i)]
@@ -62,8 +60,17 @@ def diagnose(cmd, ubus, ethernet, save, init_check=False):
     print(result)
     if code == 2:
         print("Optical status unavailable. Keep fiber disconnected from the UF-WIFI.")
-    if ethernet:
-        link_check.test_link(cmd)
+    extra = {}
+    try:
+        if ethernet:
+            extra['ethernet'] = {'verified': False}
+            link_check.test_link(cmd, sample=extra['ethernet'])
+    finally:
+        # A failed ping or a counter reset must not discard the optical
+        # samples. Ethernet and optical results remain independent.
+        if save:
+            print('Private file', serial.save_report(samples, elapsed, bool(ubus), start,
+                                                      file=FILE, version='v3', **extra))
     return code
 
 

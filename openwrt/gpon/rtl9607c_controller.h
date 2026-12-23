@@ -4,23 +4,54 @@
 
 #include "rtl9607c_channel.h"
 #include "rtl9607c_data.h"
+#include "rtl8290_profile.h"
+#include <linux/atomic.h>
+#include <linux/bitmap.h>
 #include <linux/device.h>
+#include <linux/spinlock.h>
 #include <linux/workqueue.h>
 
 struct uf_controller;
+struct uf_gmac_omcc_rx;
+struct uf_omcc_poller;
 
 /* Supplied by the exclusive board/PHY owner, never from userspace. The
  * MAC handles bandwidth maps, random delay, FEC and burst timing. Only
  * the board owner knows the calibrated optical timing and the IRQ route.
  * qualify() must verify the interlocks, including independent clock lock.
  * hold() inhibits output and prepares calibrated overhead, equalization
- * and the default allocation. Keep the hold until resume() confirms
- * the MAC owns timing again. halt() must work even on bus errors.
+ * and the default allocation. Enter O2 inhibited. The first hold()
+ * prepares O3 with that same inhibit still asserted. Keep the hold until
+ * resume() confirms the MAC owns timing again. halt() must work even on
+ * bus errors and discard staged state, including before the first start.
+ * It runs after closing admission and stopping IRQ dispatch, before the
+ * NAPI drain. Inhibit immediately. Do not reuse or release DMA storage.
  */
 enum uf_tx_order { UF_TX_UNVERIFIED, UF_TX_MSB_FIRST, UF_TX_LSB_FIRST };
 struct uf_optics {
+	/* Copied at attach. Serialize I2C removal against the attachment and
+	 * keep callbacks alive until detach. inhibited() and powered() must
+	 * work with the SMBus segment locked and without a bus transaction. */
+	const struct uf_eu_target *calibration;
 	unsigned int irq;
+	/* Owner-specified limit from the supply request through IRQ setup.
+	 * Includes the time between attach and start. No inferred default. */
+	unsigned int startup_timeout_ms;
+	/* No board defaults. Measure the minimum quiet interval from the
+	 * first confirmed supply feedback. Bound removal through final
+	 * feedback, including the initial halt and IRQ admission cutoff. */
+	unsigned int settle_us, shutdown_timeout_us;
+	/* Maximum interval between successful, complete supervision passes. */
+	unsigned int supervision_timeout_ms;
 	enum uf_tx_order order;
+	/* The owner identifies the revision and verifies the independent
+	 * inhibit before attach. The supply is separate from burst enable.
+	 * power() waits for the transition. powered() must use separate, fast
+	 * feedback without a bus transaction, including on the IRQ path.
+	 * prepare_lane() completes a guarded, bounded MAC reset under hold. */
+	int (*power)(struct uf_controller *, bool);
+	int (*powered)(struct uf_controller *, bool);
+	int (*prepare_lane)(struct uf_controller *);
 	int (*qualify)(struct uf_controller *);
 	int (*hold)(struct uf_controller *, const struct uf_activation *,
 		    const struct uf_activation *);
@@ -28,29 +59,120 @@ struct uf_optics {
 	void (*halt)(struct uf_controller *);
 };
 
+enum uf_trip {
+	UF_TRIP_NONE, UF_TRIP_TIMEOUT, UF_TRIP_SUPPLY, UF_TRIP_INHIBIT,
+	UF_TRIP_PROFILE, UF_TRIP_LANE, UF_TRIP_QUALIFY, UF_TRIP_SIGNAL,
+	UF_TRIP_FRAME, UF_TRIP_ISOLATION, UF_TRIP_DMA, UF_TRIP_OMCC,
+	UF_TRIP_DATA, UF_TRIP_SHUTDOWN, UF_TRIP_ACTIVATION, UF_TRIP_IRQ,
+	UF_TRIP_WATCHDOG,
+};
+
 struct uf_rxtx {
 	struct uf_optics line;
+	struct uf_eu_target monitor;
 	struct delayed_work timer;
 	unsigned long long epoch;
+	u64 start_deadline_ns;
+	atomic64_t supervision_end_ns;
+	enum uf_trip last_trip;
+	unsigned int trip_phase, trips;
+	u32 activations, to1_expired, polled, irq_faults;
+	bool trip_latched, watching;
 	unsigned int consumed;
-	bool requested, running, owns_masks, staged, routed;
+	unsigned int sample_frame, last_frame;
+	bool requested, running, owns_masks, staged, routed, hold_required, power_fault;
 };
 
 /* The board reserves a dedicated bidirectional management SID and
  * the implicit T-CONT for the entire session. gate(false) drains the
- * management rings. halt() must also fence DMA and quarantine slots
- * on an uncertain transaction. submit() must copy the complete reply
- * before returning and recheck the epoch while posting its descriptor.
+ * management stream. Both gate(false) and halt() must stop RX DMA.
+ * The controller drains NAPI and retires only a confirmed idle ring. It
+ * arms RX and reserves UF_OMCC_DEPTH replies on the conduit before the
+ * ACK. Only gate(true) may open the stream. After inhibition the controller
+ * revokes the TX binding without recycling outstanding DMA mappings.
  */
+struct uf_omcc_packet {
+	u64 epoch, cookie, deadline_ns;
+	unsigned int revision, sid, gem;
+	struct uf_omci_frame frame;
+	u8 *long_wire; /* owned RX copy only when larger than frame.bytes */
+};
+
+struct uf_omcc_stats {
+	u32 rx, tx, stalled, stale, recovered, expired;
+};
+
+/* CPU-side copies only. Hardware must never DMA into these slots.
+ * lock protects both rings against IRQ completions. Only RTNL holders
+ * may allocate cookies, submit frames or change the route.
+ */
+struct uf_omcc_queues {
+	spinlock_t lock;
+	struct uf_omcc_stats stats;
+	DECLARE_BITMAP(stale, UF_OMCC_MAX_RX);
+	u32 rx_revision;
+	u64 rx_timeout_ns, held_deadline_ns;
+	int failure;
+	struct delayed_work drain;
+	bool accepting;
+	u64 epoch;
+	unsigned int sid, gem, reason;
+	unsigned int rx_head, rx_count, tx_head, tx_count;
+	u64 last_cookie;
+	struct uf_omcc_packet rx[UF_OMCC_DEPTH], tx[UF_OMCC_DEPTH];
+};
+
+struct uf_rx_layout {
+	u32 base, count, stride, shift;
+};
+
+/* Immutable attachment to the GMAC's two coherent allocations. The
+ * CPU mappings and payload DMA base are never sent to the scheduler. */
+struct uf_rx_storage {
+	struct uf_gmac_omcc_rx *ring;
+	struct uf_gmac_rx_desc *desc;
+	u8 *data;
+	u32 buffers;
+	struct uf_rx_layout layout;
+};
+
+/* Dedicated management RX only. Report every field as 0 or 1 from
+ * hardware, independently of requested state and software bookkeeping.
+ * Idle means the engine has no in-flight accesses to the coherent ring. */
+struct uf_rx_state {
+	u32 gate_open, irq_masked, idle;
+};
+
 struct uf_omcc_ops {
-	unsigned int sid, tcont_slot;
+	unsigned int sid, tcont_slot, completion_timeout_ms, rx_timeout_ms, rx_reason;
+	unsigned int rx_count, rx_stride, rx_shift;
+	/* Dedicated management source only. All four callbacks run under
+	 * the GMAC slot lock with local IRQs off. Never sleep or re-enter.
+	 * pending returns 0, 1 or a negative error. mask verifies the new
+	 * state. ack clears only the sampled management completion latch. */
+	int (*rx_pending)(struct uf_controller *);
+	int (*rx_mask)(struct uf_controller *, bool);
+	int (*rx_ack)(struct uf_controller *);
+	/* Non-destructive. Never infer these bits from the last command. */
+	int (*rx_state)(struct uf_controller *, struct uf_rx_state *);
+	/* Only supply the verified conduit after qualifying its TX format. */
+	struct net_device *tx_dev;
 	int (*gate)(struct uf_controller *, bool);
-	int (*submit)(struct uf_controller *, unsigned long long, unsigned int,
-		      unsigned int, const struct uf_omci_frame *);
+	/* Program the inactive queue. Each non-destructive readback must
+	 * report all four actual hardware fields, also during live service.
+	 * Two consecutive samples must match the attachment under RTNL. */
+	int (*rx_publish)(struct uf_controller *, const struct uf_rx_layout *);
+	int (*rx_readback)(struct uf_controller *, struct uf_rx_layout *);
+	/* Verify engine idle, interrupt masked and poller synchronized.
+	 * Failure retains the binding, descriptors and buffers untouched. */
+	int (*rx_fenced)(struct uf_controller *);
 };
 
 struct uf_omcc {
 	struct uf_omcc_ops ops;
+	struct uf_gmac_omcc_rx *rx;
+	struct uf_rx_storage storage;
+	struct uf_omcc_poller *poller;
 	struct uf_pon_service service;
 	bool active;
 };
@@ -62,9 +184,18 @@ struct uf_omcc {
  */
 struct uf_scheduler {
 	unsigned int tcont;
+	/* Immutable, owned by the scheduler through detach. */
+	const struct uf_queue_route *routes;
+	unsigned int route_count;
+	/* All four state indicators are required, including while live.
+	 * Never synthesize idle from a gate bit or a successful command. */
+	int (*read_queues)(void *, struct uf_queue_sample *);
+	/* Board owner supplies a bound for posting through CPU reclaim. */
+	unsigned int data_timeout_ms;
 	/* Mutually exclusive with the software prepare/submit path. */
 	const struct uf_optics *optics;
 	const struct uf_omcc_ops *management;
+	const struct uf_mib_profile *inventory;
 	struct uf_registration_ops registration;
 	unsigned long long (*now)(void *);
 	int (*prepare)(void *, unsigned long long, const struct uf_auto_sn *);
@@ -74,6 +205,9 @@ struct uf_scheduler {
 	int (*apply)(void *, unsigned long long, const struct uf_change *);
 	int (*map_path)(void *, unsigned long long, unsigned int, const struct uf_path *);
 	int (*reserve)(void *, const struct uf_pon_service *, struct uf_table_lease *);
+	/* Non-destructive, independent, current reading for the reserved data
+	 * path, both gated and live. Without it only UNKNOWN is admissible. */
+	int (*read_encryption)(void *, struct uf_encryption_sample *);
 	int (*publish)(void *, const struct uf_pon_service *);
 	int (*quiesce)(void *, const struct uf_pon_service *);
 	void (*release)(void *, const struct uf_pon_service *, bool);
@@ -85,16 +219,28 @@ struct uf_scheduler {
 struct uf_stream {
 	unsigned long long epoch;
 	unsigned int revision, generation, rx_sid, tx_sid;
+	/* A claim for this generation only. Known states require matching
+	 * engine readback before and after publication and while live. */
+	enum uf_encryption encryption;
+	struct uf_service_vlans vlans;
 };
 
 struct uf_controller {
+	const struct uf_europa *factory; /* Private, uncalibrated, no TX authority. */
 	struct regmap *map;
 	struct uf_pon_provider net;
 	struct uf_activation state;
 	struct uf_channel gtc;
 	struct uf_stream stream;
+	const struct uf_queue_route *routes;
+	unsigned int route_count;
+	struct uf_queue_layout queues_bound;
+	struct delayed_work restore;
+	unsigned int retry_generation, retry_count;
 	struct uf_rxtx io;
 	struct uf_omcc omcc;
+	struct uf_switch_path fabric;
+	struct uf_omcc_queues queues;
 	unsigned int switch_irq, link_tests;
 	struct device_attribute irq_attr;
 	struct attribute *irq_attrs[2];
@@ -102,16 +248,24 @@ struct uf_controller {
 	int (*apply)(void *, unsigned long long, const struct uf_change *);
 	unsigned int online;
 	bool dequeue_low;
-	/* Operations for an exclusive in-kernel scheduler. Only expire()
-	 * can be called from hard IRQ. All others run under RTNL.
+	/* Operations for an exclusive in-kernel scheduler. Only expire(),
+	 * poll_omcc(), enqueue_omcc() and complete_omcc() are IRQ safe. The remaining
+	 * callbacks run under RTNL.
 	 */
 	int (*attach)(struct uf_controller *, struct net_device *, const struct uf_scheduler *);
 	int (*start)(struct uf_controller *, unsigned long long);
 	void (*detach)(struct uf_controller *);
+	/* -EINPROGRESS means a bounded retry of this generation is pending. */
 	int (*offer)(struct uf_controller *, const struct uf_stream *);
 	void (*expire)(struct uf_controller *, unsigned int);
 	int (*drain)(struct uf_controller *, unsigned int);
-	/* A reassembled baseline SDU, after the DMA owner has validated
+	/* NAPI may enqueue RX and report ordered TX completions. */
+	int (*poll_omcc)(struct uf_controller *, unsigned int, unsigned int *);
+	int (*enqueue_omcc)(struct uf_controller *, u64, unsigned int, const struct uf_gmac_rx *,
+			    unsigned int, const u8 *, size_t);
+	int (*drain_omcc)(struct uf_controller *);
+	int (*complete_omcc)(struct uf_controller *, u64, bool);
+	/* A reassembled management SDU, after the DMA owner has validated
 	 * its hardware descriptor. Reject a stale epoch, revision or SID.
 	 * Automatic mode returns the reply only through its queue owner.
 	 */
@@ -123,11 +277,37 @@ struct uf_controller {
 };
 
 int rtl9607c_controller_register(struct device *, struct regmap *, struct uf_controller **);
+/* NAPI enqueues a validated completion and schedules a bounded RTNL
+ * worker. TX completions are in posting order and restart a stalled RX.
+ */
+int uf_omcc_enqueue(struct uf_controller *, u64, unsigned int, const struct uf_gmac_rx *,
+		    unsigned int, const u8 *, size_t);
+int uf_omcc_drain_one(struct uf_controller *);
+int uf_omcc_complete(struct uf_controller *, u64, bool);
+void uf_omcc_flush(struct uf_controller *);
+int uf_omcc_start_irq(struct uf_controller *);
+void uf_omcc_rx_ready(struct uf_controller *);
+int uf_omcc_mask_irq(struct uf_controller *);
+void uf_omcc_drain_irq(struct uf_controller *);
+int uf_omcc_retire_rx(struct uf_controller *);
+bool uf_omcc_rx_bound(const struct uf_controller *);
+int uf_omcc_confirm_rx(struct uf_controller *);
+int uf_omcc_arm_rx(struct uf_controller *);
+int uf_omcc_health(struct uf_controller *);
+int uf_check_paths(struct uf_controller *, bool);
+void uf_ctl_clear_session(struct uf_controller *);
 int uf_irq_bind(struct device *, struct uf_controller *);
 int uf_irq_idle(struct uf_controller *);
 int uf_irq_route(struct uf_controller *, bool);
 int uf_irq_pending(struct uf_controller *);
 int uf_irq_ack(struct uf_controller *);
+int uf_optics_recheck(struct uf_controller *);
+bool uf_supervision_current(struct uf_controller *);
+int uf_guard_trip(struct uf_controller *, enum uf_trip, int);
+int uf_optics_supply(void *);
+void uf_optics_watch(struct uf_controller *);
+int uf_optics_settle(struct uf_controller *);
+void uf_optics_shutdown(struct uf_controller *, u64 started_ns);
 int uf_rxtx_start(struct uf_controller *, unsigned long long);
 void uf_rxtx_stop(struct uf_controller *);
 int uf_rxtx_prepare(void *, unsigned long long, const struct uf_auto_sn *);

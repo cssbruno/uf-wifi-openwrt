@@ -1,0 +1,113 @@
+{
+  "formato": "v1",
+  "origem": "simulacao",
+  "crc32": "21d1b9a1",
+  "carga_bytes": 1000,
+  "limites": {"min_mbps": 50, "perda_max_ppm": 100, "retorno_max_ms": 5000},
+  "portas": [
+    {
+      "conector": 1,
+      "porta": "lan2",
+      "phy": 1,
+      "queda_confirmada": true,
+      "retorno_ms": 2560,
+      "quadros_fora_da_porta": 0,
+      "antes": {
+        "velocidade_mbps": 1000,
+        "duplex": "full",
+        "gmac": "matched",
+        "erros": 0,
+        "descartes": 0,
+        "pc_para_onu": {"enviados": 10000, "recebidos": 10000, "duracao_us": 1000000},
+        "onu_para_pc": {"enviados": 10000, "recebidos": 10000, "duracao_us": 1010000}
+      },
+      "depois": {
+        "velocidade_mbps": 1000,
+        "duplex": "full",
+        "gmac": "matched",
+        "erros": 0,
+        "descartes": 0,
+        "pc_para_onu": {"enviados": 10000, "recebidos": 10000, "duracao_us": 1010000},
+        "onu_para_pc": {"enviados": 10000, "recebidos": 10000, "duracao_us": 1020000}
+      }
+    },
+    {
+      "conector": 2,
+      "porta": "lan1",
+      "phy": 0,
+      "queda_confirmada": true,
+      "retorno_ms": 2660,
+      "quadros_fora_da_porta": 0,
+      "antes": {
+        "velocidade_mbps": 1000,
+        "duplex": "full",
+        "gmac": "matched",
+        "erros": 0,
+        "descartes": 0,
+        "pc_para_onu": {"enviados": 10000, "recebidos": 10000, "duracao_us": 1001000},
+        "onu_para_pc": {"enviados": 10000, "recebidos": 10000, "duracao_us": 1012000}
+      },
+      "depois": {
+        "velocidade_mbps": 1000,
+        "duplex": "full",
+        "gmac": "matched",
+        "erros": 0,
+        "descartes": 0,
+        "pc_para_onu": {"enviados": 10000, "recebidos": 10000, "duracao_us": 1011000},
+        "onu_para_pc": {"enviados": 10000, "recebidos": 10000, "duracao_us": 1022000}
+      }
+    },
+    {
+      "conector": 3,
+      "porta": "lan4",
+      "phy": 3,
+      "queda_confirmada": true,
+      "retorno_ms": 2760,
+      "quadros_fora_da_porta": 0,
+      "antes": {
+        "velocidade_mbps": 1000,
+        "duplex": "full",
+        "gmac": "matched",
+        "erros": 0,
+        "descartes": 0,
+        "pc_para_onu": {"enviados": 10000, "recebidos": 10000, "duracao_us": 1002000},
+        "onu_para_pc": {"enviados": 10000, "recebidos": 10000, "duracao_us": 1014000}
+      },
+      "depois": {
+        "velocidade_mbps": 1000,
+        "duplex": "full",
+        "gmac": "matched",
+        "erros": 0,
+        "descartes": 0,
+        "pc_para_onu": {"enviados": 10000, "recebidos": 10000, "duracao_us": 1012000},
+        "onu_para_pc": {"enviados": 10000, "recebidos": 10000, "duracao_us": 1024000}
+      }
+    },
+    {
+      "conector": 4,
+      "porta": "lan3",
+      "phy": 2,
+      "queda_confirmada": true,
+      "retorno_ms": 2860,
+      "quadros_fora_da_porta": 0,
+      "antes": {
+        "velocidade_mbps": 1000,
+        "duplex": "full",
+        "gmac": "matched",
+        "erros": 0,
+        "descartes": 0,
+        "pc_para_onu": {"enviados": 10000, "recebidos": 10000, "duracao_us": 1003000},
+        "onu_para_pc": {"enviados": 10000, "recebidos": 10000, "duracao_us": 1016000}
+      },
+      "depois": {
+        "velocidade_mbps": 1000,
+        "duplex": "full",
+        "gmac": "matched",
+        "erros": 0,
+        "descartes": 0,
+        "pc_para_onu": {"enviados": 10000, "recebidos": 10000, "duracao_us": 1013000},
+        "onu_para_pc": {"enviados": 10000, "recebidos": 10000, "duracao_us": 1026000}
+      }
+    }
+  ]
+}

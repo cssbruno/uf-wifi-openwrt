@@ -16,6 +16,33 @@ static int uf_map_read(void *ctx, unsigned int reg, unsigned int *value)
 	return regmap_read(ctx, reg, value);
 }
 
+static int uf_deadlines_valid(const struct uf_reset_guard *guard)
+{
+	unsigned long long previous = 0;
+	unsigned int i;
+
+	if (!guard || !guard->observe || !guard->wait || !guard->deadline)
+		return 0;
+	for (i = 0; i < UF_MAC_CONFIRMED - UF_WAIT_MODE; i++) {
+		if (!guard->phase_end[i] || guard->phase_end[i] < previous)
+			return 0;
+		previous = guard->phase_end[i];
+	}
+	return 1;
+}
+
+static unsigned long long uf_cutoff(const struct uf_reset_guard *guard, enum uf_phase phase)
+{
+	unsigned long long end = guard->deadline;
+
+	if (phase == UF_IDLE)
+		phase = UF_WAIT_MODE;
+	if (phase >= UF_WAIT_MODE && phase < UF_MAC_CONFIRMED &&
+	    guard->phase_end[phase - UF_WAIT_MODE] < end)
+		end = guard->phase_end[phase - UF_WAIT_MODE];
+	return end;
+}
+
 static int uf_clock_confirm(const struct uf_reset_tx *tx, struct regmap *map);
 
 /* This is an additional veto, never a substitute for the external interlock.
@@ -42,8 +69,14 @@ static int uf_refresh(struct uf_reset_tx *tx, struct regmap *map,
 		      struct uf_conditions *c)
 {
 	unsigned long long now = ~0ULL;
+	unsigned int mode;
 	int err;
 
+	if (tx->flow.phase >= UF_WAIT_LANE) {
+		err = uf_word(map, uf_map_read, UF_SDS0, &mode);
+		if (err || (mode & UF_MODE_MASK) != UF_MODE_GPON)
+			return err ? err : -EAGAIN;
+	}
 	if (tx->tx_captured) {
 		err = uf_tx_confirm(tx, map);
 		if (err)
@@ -60,7 +93,7 @@ static int uf_refresh(struct uf_reset_tx *tx, struct regmap *map,
 		return err;
 	if (now < tx->last_time)
 		return -EIO;
-	if (now >= guard->deadline)
+	if (now >= uf_cutoff(guard, tx->flow.phase))
 		return -ETIMEDOUT;
 	tx->last_time = now;
 	return uf_conditions_ok(c, tx->flow.phase);
@@ -74,10 +107,7 @@ static int uf_reset_read(struct uf_reset_tx *tx, const struct uf_reset_guard *gu
 
 	if (err)
 		return err;
-	err = regmap_read(map, UF_RESET, word);
-	if (err)
-		return err;
-	return *word == ~0U ? -EIO : 0;
+	return uf_word(map, uf_map_read, UF_RESET, word);
 }
 
 /* Never retry a write or toggle reset as cleanup after a lost interlock.
@@ -88,7 +118,9 @@ int uf_reset_mac(struct uf_reset_tx *tx, struct regmap *map,
 {
 	struct uf_conditions c;
 	struct uf_flow *f;
+	struct uf_startup state;
 	unsigned int word;
+	bool changed = false;
 	int err;
 
 	if (!tx)
@@ -96,7 +128,7 @@ int uf_reset_mac(struct uf_reset_tx *tx, struct regmap *map,
 	f = &tx->flow;
 	if (f->phase == UF_STOPPED)
 		return f->error ? f->error : -EPROTO;
-	if (!map || !guard || !guard->observe || !guard->wait || !guard->deadline)
+	if (!map || !uf_deadlines_valid(guard))
 		return uf_stop(f, -EINVAL);
 	if (tx->effect != UF_UNTOUCHED || f->phase != UF_WAIT_ASSERT || tx->tx_captured != 1 ||
 	    (tx->clock_effect != UF_CLOCK_RELEASED && tx->clock_effect != UF_CLOCK_ALREADY_CLEAR) ||
@@ -106,28 +138,24 @@ int uf_reset_mac(struct uf_reset_tx *tx, struct regmap *map,
 	err = uf_refresh(tx, map, guard, &c);
 	if (err)
 		return uf_stop(f, err);
-	err = uf_word(map, uf_map_read, UF_MODEL, &word);
-	if (err || word != UF_9607C_A)
-		return uf_stop(f, err ? err : -ENODEV);
-	err = uf_word(map, uf_map_read, UF_VERSION, &word);
-	if (err || word != UF_GTC_V1)
-		return uf_stop(f, err ? err : -ENODEV);
-	err = uf_reset_read(tx, guard, &c, map, &word);
-	if (err)
-		return uf_stop(f, err);
-	if (word & UF_SOFT_RST)
+	err = uf_startup_read(map, uf_map_read, &state);
+	if (err || state.mode != UF_MODE_GPON)
+		return uf_stop(f, err ? err : -EAGAIN);
+	if (state.soft_rst)
 		return uf_stop(f, -EBUSY);
-	if (word & UF_RST_DONE)
+	if (state.rst_done)
 		return uf_stop(f, -EALREADY);
 
 	err = uf_refresh(tx, map, guard, &c);
 	if (err)
 		return uf_stop(f, err);
 	tx->effect = UF_ASSERT_UNCERTAIN;
-	err = regmap_update_bits(map, UF_RESET, UF_SOFT_RST, UF_SOFT_RST);
-	if (err)
-		return uf_stop(f, err);
+	err = regmap_update_bits_check(map, UF_RESET, UF_SOFT_RST, UF_SOFT_RST, &changed);
+	if (err || !changed)
+		return uf_stop(f, err ? err : -EAGAIN);
 	err = uf_reset_read(tx, guard, &c, map, &word);
+	if (!err)
+		err = uf_refresh(tx, map, guard, &c);
 	if (err)
 		return uf_stop(f, err);
 	err = uf_step(f, &c, UF_ASSERT_ACK, word);
@@ -135,33 +163,43 @@ int uf_reset_mac(struct uf_reset_tx *tx, struct regmap *map,
 		return err;
 	tx->effect = UF_ASSERT_SEEN;
 
+	/* Require a fresh, stable assertion. Do not clear a reset that has
+	 * already ended, even if the first assertion read looked correct. */
+	err = uf_startup_read(map, uf_map_read, &state);
+	if (err || state.mode != UF_MODE_GPON || !state.soft_rst || state.rst_done)
+		return uf_stop(f, err ? err : -EAGAIN);
 	err = uf_refresh(tx, map, guard, &c);
 	if (err)
 		return uf_stop(f, err);
+	changed = false;
 	tx->effect = UF_RELEASE_UNCERTAIN;
-	err = regmap_update_bits(map, UF_RESET, UF_SOFT_RST, 0);
+	err = regmap_update_bits_check(map, UF_RESET, UF_SOFT_RST, 0, &changed);
+	if (err || !changed)
+		return uf_stop(f, err ? err : -EAGAIN);
+	err = uf_reset_read(tx, guard, &c, map, &word);
+	if (!err)
+		err = uf_refresh(tx, map, guard, &c);
 	if (err)
 		return uf_stop(f, err);
-	err = uf_step(f, &c, UF_RELEASE_ACK, 0);
+	err = uf_step(f, &c, UF_RELEASE_ACK, word);
 	if (err)
 		return err;
+	tx->effect = UF_RELEASE_SEEN;
 
+	/* The release sample can already contain DONE. Count it once. */
 	for (;;) {
-		err = uf_reset_read(tx, guard, &c, map, &word);
-		if (err)
-			return uf_stop(f, err);
-		err = uf_refresh(tx, map, guard, &c);
-		if (err)
-			return uf_stop(f, err);
 		err = uf_step(f, &c, UF_SAMPLE, word);
 		if (err)
 			return err;
-		tx->effect = UF_RELEASE_SEEN;
 		if (f->phase == UF_MAC_CONFIRMED) {
 			tx->effect = UF_COMPLETION_SEEN;
 			return 0;
 		}
-		err = guard->wait(guard->ctx, guard->deadline);
+		err = guard->wait(guard->ctx, uf_cutoff(guard, f->phase));
+		if (!err)
+			err = uf_reset_read(tx, guard, &c, map, &word);
+		if (!err)
+			err = uf_refresh(tx, map, guard, &c);
 		if (err)
 			return uf_stop(f, err);
 	}
@@ -222,7 +260,8 @@ static int uf_clock_handoff(struct uf_reset_tx *tx, struct regmap *map,
 			    const struct uf_reset_guard *guard)
 {
 	struct uf_conditions c;
-	unsigned int before;
+	unsigned int before, latest;
+	bool changed = false;
 	int err;
 
 	if (tx->clock_effect != UF_CLOCK_UNCHECKED || tx->flow.phase != UF_WAIT_ASSERT ||
@@ -238,26 +277,30 @@ static int uf_clock_handoff(struct uf_reset_tx *tx, struct regmap *map,
 	if ((before & UF_FORCE_125) && !(before & UF_VALUE_125))
 		return -EAGAIN;
 	tx->clock_expected = before & ~UF_FORCE_125;
+	err = uf_prepared(map);
+	if (!err)
+		err = uf_clock_word(map, &latest);
+	if (err || latest != before)
+		return err ? err : -EAGAIN;
 	err = uf_refresh(tx, map, guard, &c);
 	if (err)
 		return err;
 	if (before & UF_FORCE_125) {
 		tx->clock_effect = UF_CLOCK_UNCERTAIN;
-		err = regmap_update_bits(map, UF_DIG00, UF_FORCE_125, 0);
-		if (err)
-			return err;
+		err = regmap_update_bits_check(map, UF_DIG00, UF_FORCE_125, 0, &changed);
+		if (err || !changed)
+			return err ? err : -EAGAIN;
 	}
 	err = uf_refresh(tx, map, guard, &c);
 	if (!err)
 		err = uf_clock_confirm(tx, map);
 	if (!err)
 		err = uf_prepared(map);
-	if (!err)
-		err = uf_refresh(tx, map, guard, &c);
 	if (err)
 		return err;
 	tx->clock_effect = (before & UF_FORCE_125) ? UF_CLOCK_RELEASED : UF_CLOCK_ALREADY_CLEAR;
-	return 0;
+	/* Include the confirmed clock in the final guard before finish(). */
+	return uf_refresh(tx, map, guard, &c);
 }
 
 int uf_init_mac(struct uf_reset_tx *tx, struct regmap *map,
@@ -276,8 +319,8 @@ int uf_init_mac(struct uf_reset_tx *tx, struct regmap *map,
 	f = &tx->flow;
 	if (f->phase == UF_STOPPED)
 		return f->error ? f->error : -EPROTO;
-	if (!map || !result || !guard || !guard->observe || !guard->wait ||
-	    !guard->deadline || !lane || !lane->prepare || !lane->wait_sample ||
+	if (!map || !result || !uf_deadlines_valid(guard) ||
+	    !lane || !lane->prepare || !lane->wait_sample ||
 	    !lane->finish)
 		return uf_stop(f, -EINVAL);
 	if (f->phase != UF_IDLE || f->attempts || f->lane_attempts || f->error ||
@@ -306,26 +349,28 @@ int uf_init_mac(struct uf_reset_tx *tx, struct regmap *map,
 	tx->tx_captured = 1;
 	err = uf_refresh(tx, map, guard, &c);
 	if (!err)
-		err = lane->prepare(guard->ctx, guard->deadline);
+		err = lane->prepare(guard->ctx, uf_cutoff(guard, f->phase));
 	if (!err)
 		err = uf_refresh(tx, map, guard, &c);
 	if (!err)
 		err = uf_prepared(map);
+	if (!err)
+		err = uf_refresh(tx, map, guard, &c);
 	if (err)
 		return uf_stop(f, err);
 	err = uf_step(f, &c, UF_MODE_OK, 0);
 	if (err)
 		return err;
 	do {
-		err = lane->wait_sample(guard->ctx, guard->deadline);
+		err = uf_refresh(tx, map, guard, &c);
+		if (!err)
+			err = lane->wait_sample(guard->ctx, uf_cutoff(guard, f->phase));
 		if (!err)
 			err = uf_refresh(tx, map, guard, &c);
 		if (!err)
-			err = uf_word(map, uf_map_read, UF_SDS0, &value);
-		if (!err && (value & UF_MODE_MASK) != UF_MODE_GPON)
-			err = -EAGAIN;
-		if (!err)
 			err = uf_word(map, uf_map_read, UF_LANE_STATUS, &value);
+		if (!err)
+			err = uf_refresh(tx, map, guard, &c);
 		if (err)
 			return uf_stop(f, err);
 		err = uf_step(f, &c, UF_LANE_SAMPLE, !!(value & UF_LANE_FLAG));
@@ -334,7 +379,7 @@ int uf_init_mac(struct uf_reset_tx *tx, struct regmap *map,
 	} while (f->phase == UF_WAIT_LANE);
 	err = uf_clock_handoff(tx, map, guard);
 	if (!err)
-		err = lane->finish(guard->ctx, guard->deadline);
+		err = lane->finish(guard->ctx, uf_cutoff(guard, f->phase));
 	if (!err)
 		err = uf_refresh(tx, map, guard, &c);
 	if (!err)

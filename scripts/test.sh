@@ -3,6 +3,14 @@
 set -euo pipefail
 cd "$(dirname "$0")/../openwrt"
 unset UF_NIC UF_SERIAL PYTHONOPTIMIZE
+if [[ -z ${1:-} || ${1:-} == --full ]]; then
+    python3 -B ../scripts/test_console.py
+    python3 -B test_wifi_record.py
+    python3 -B gpon/test_replay.py
+    python3 -B gpon/test_optical_series.py
+    python3 -B gpon/test_wiring.py
+    python3 -B gpon/test_olt_profile.py
+fi
 case ${1:-} in
     --mips|--bridge)
         : "${UF_QEMU_MIPS:?Set UF_QEMU_MIPS to the qemu-mips-static executable}"
@@ -11,9 +19,11 @@ case ${1:-} in
         # network namespace. Only /tmp and /var inside the sandbox are writable.
         [[ $EUID -ne 0 ]] || { echo 'Run the MIPS tests as an ordinary user.' >&2; exit 1; }
         options=()
-        command='python3 -B test_wifi.py && python3 -B gpon/test_mips.py && python3 -B test_luci.py'
+        command='python3 -B test_wifi.py && python3 -B gpon/test_mips.py && python3 -B test_vlans.py --mips && python3 -B test_luci.py'
         if [[ $1 == --bridge ]]; then
-            options=(--cap-add CAP_NET_ADMIN --cap-add CAP_NET_RAW --setenv UF_PARENT_NET "$(readlink /proc/self/ns/net)")
+            # Only inside the private network, for dnsmasq and the client (67/68).
+            options=(--cap-add CAP_NET_ADMIN --cap-add CAP_NET_RAW --cap-add CAP_NET_BIND_SERVICE
+                     --setenv UF_PARENT_NET "$(readlink /proc/self/ns/net)")
             command='python3 -B test_bridge.py'
         fi
         exec bwrap --unshare-all --uid 0 --gid 0 --die-with-parent \
@@ -25,17 +35,17 @@ case ${1:-} in
             "${options[@]}" --chdir /src /bin/sh -ec "$command"
         ;;
     --full)
-        for file in test_offline.py test_vlans.py test_ap.py test_wifi.py gpon/test_{monitor,startup,guarded,controls,features,onu_id,native_id}.py; do
+        for file in test_offline.py test_vlans.py test_ap.py test_wifi.py gpon/test_{europa,monitor,startup,guarded,controls,features,onu_id,native_id}.py; do
             python3 -B "$file"
         done
         ;;
     '')
-        python3 -B -m unittest test_offline.OfflineTests.test_rx_only test_vlans
+        python3 -B -m unittest test_offline.OfflineTests.{test_rx_only,test_soc_window,test_gmac_route} test_offline.TreeTests test_offline.ServiceTests test_offline.ProtectionTests test_vlans
         python3 -B -m unittest test_wifi.WifiModes test_ap.{Activation,RadioCheck,BoardImage.test_no_transfer_to_unexpected_receiver}
         (cd gpon && python3 -B -m unittest \
-            test_onu_id test_native_id test_monitor.TestImage.{test_core,test_activation,test_channel,test_storage,test_no_write_methods,test_cli} \
+            test_europa test_onu_id test_native_id test_monitor.TestImage.{test_core,test_activation,test_channel,test_storage,test_no_write_methods,test_cli,test_guard_history,test_gtc_history,test_dma_history,test_data_history,test_ingress_history,test_recovery_export,test_dhcp_history,test_guest_status_contention,test_gmac_irq,test_gmac_owner,test_gmac_ring2,test_omcc_gate,test_queue_map,test_gem_status,test_supply_gpio,test_calibration,test_lane_guard,test_receiver,test_wan_read_contention,test_lease_timer_history,test_queue_trace,test_cutover_history,test_endpoint_snapshot,test_management,test_tcp_stats,test_ipv4_route,test_virtual_paths} \
             test_monitor.{TestLink,TestReadout} test_startup.TestReplay test_controls.TestControls \
-            test_guarded.TestGuarded.{test_native_pon,test_runtime_checks,test_wrong_europa_module,test_no_sampling_after_failed_guard,test_partial_status_kept_as_partial} \
+            test_guarded.TestGuarded.{test_native_pon,test_runtime_checks,test_wrong_europa_module,test_no_sampling_after_failed_guard,test_partial_status_kept_as_partial,test_failed_ethernet_keeps_optical_samples} \
             test_features.TestFeatures.{test_radio,test_incomplete_data,test_client_link,test_wrong_wpad,test_no_existing_clients_touched,test_remove_only_created_interface})
         ;;
     *) echo 'Usage: bash scripts/test.sh [--full|--mips|--bridge]' >&2; exit 2 ;;

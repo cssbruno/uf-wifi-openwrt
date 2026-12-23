@@ -13,16 +13,27 @@ from capture import serial_port, new_log, LOG_DIR
 HERE = Path(__file__).resolve().parent
 
 
-def serial_device():
+def serial_device(adapter=None):
     """Never guess which USB adapter is connected to the board."""
-    value = os.environ.get('UF_SERIAL', '')
-    path = Path(value)
+    path = Path(os.environ.get('UF_SERIAL', '') if adapter is None else adapter)
     if path.parent != Path('/dev/serial/by-id') or not path.is_symlink():
         raise ValueError('Set UF_SERIAL to the verified adapter path under /dev/serial/by-id/.')
     device = path.resolve(strict=True)
     if not re.fullmatch(r'/dev/ttyUSB[0-9]+', str(device)) or not device.is_char_device():
         raise ValueError('Unexpected serial adapter.')
     return device
+
+
+def require_idle(port, fuser='fuser'):
+    """A quiet no-match is the only usable result. This does not lock the TTY."""
+    try:
+        result = subprocess.run([fuser, '-s', port], capture_output=True, timeout=3)
+    except (OSError, subprocess.TimeoutExpired):
+        result = None
+    if result is not None and result.returncode == 0:
+        raise ValueError('Porta ocupada. Feche o outro terminal.')
+    if result is None or result.returncode != 1 or result.stdout or result.stderr:
+        raise ValueError('Não foi possível conferir o uso da porta.')
 
 
 PROMPT = b'9607C/9603C# '

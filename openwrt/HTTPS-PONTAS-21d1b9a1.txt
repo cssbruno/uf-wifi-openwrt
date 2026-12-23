@@ -1,0 +1,108 @@
+endpoints=v6 source=qemu crc32=21d1b9a1 traffic_sha256=fb2e938b30d9ec2b84fde3218596d25b2240409acb3f42900975fa1376db2286
+endpoint=v1 before pon0 pon0 index=6 rx=13 tx=20 rx_errors=0 tx_errors=0 rx_dropped=8 tx_dropped=1 ns=87559160753
+endpoint=v1 before pon0 ufwan0 index=4 rx=0 tx=1 rx_errors=0 tx_errors=0 rx_dropped=0 tx_dropped=0 ns=87559365727
+endpoint=v1 after pon0 pon0 index=6 rx=259 tx=241 rx_errors=0 tx_errors=0 rx_dropped=8 tx_dropped=1 ns=87718092182
+endpoint=v1 after pon0 ufwan0 index=4 rx=221 tx=247 rx_errors=0 tx_errors=0 rx_dropped=0 tx_dropped=0 ns=87718293338
+endpoint=v1 before pon0.600 pon0 index=6 rx=266 tx=244 rx_errors=0 tx_errors=0 rx_dropped=8 tx_dropped=1 ns=90829210804
+endpoint=v1 before pon0.600 ufwan0 index=4 rx=224 tx=254 rx_errors=0 tx_errors=0 rx_dropped=0 tx_dropped=0 ns=90829441056
+endpoint=v1 after pon0.600 pon0 index=6 rx=486 tx=493 rx_errors=0 tx_errors=0 rx_dropped=8 tx_dropped=1 ns=90874392823
+endpoint=v1 after pon0.600 ufwan0 index=4 rx=473 tx=474 rx_errors=0 tx_errors=0 rx_dropped=0 tx_dropped=0 ns=90874597914
+endpoint=v1 before pon0.303 pon0 index=6 rx=510 tx=529 rx_errors=0 tx_errors=0 rx_dropped=18 tx_dropped=4 ns=156624653139
+endpoint=v1 before pon0.303 ufwan0 index=4 rx=498 tx=495 rx_errors=0 tx_errors=0 rx_dropped=0 tx_dropped=0 ns=156624895214
+endpoint=v1 after pon0.303 pon0 index=6 rx=730 tx=750 rx_errors=0 tx_errors=0 rx_dropped=18 tx_dropped=4 ns=156711242344
+endpoint=v1 after pon0.303 ufwan0 index=4 rx=719 tx=715 rx_errors=0 tx_errors=0 rx_dropped=0 tx_dropped=0 ns=156711522251
+endpoint=v1 before pon0.600 pon0 index=6 rx=737 tx=753 rx_errors=0 tx_errors=0 rx_dropped=18 tx_dropped=4 ns=178085459045
+endpoint=v1 before pon0.600 ufwan0 index=4 rx=722 tx=722 rx_errors=0 tx_errors=0 rx_dropped=0 tx_dropped=0 ns=178085696766
+endpoint=v1 after pon0.600 pon0 index=6 rx=968 tx=974 rx_errors=0 tx_errors=0 rx_dropped=18 tx_dropped=4 ns=178207248900
+endpoint=v1 after pon0.600 ufwan0 index=4 rx=943 tx=953 rx_errors=0 tx_errors=0 rx_dropped=0 tx_dropped=0 ns=178207527075
+endpoint=v1 before pon0 pon0 index=6 rx=973 tx=975 rx_errors=0 tx_errors=0 rx_dropped=18 tx_dropped=4 ns=178465455687
+endpoint=v1 before pon0 ufwan0 index=4 rx=944 tx=958 rx_errors=0 tx_errors=0 rx_dropped=0 tx_dropped=0 ns=178465630846
+endpoint=v1 after pon0 pon0 index=6 rx=1193 tx=1224 rx_errors=0 tx_errors=0 rx_dropped=18 tx_dropped=4 ns=178505893212
+endpoint=v1 after pon0 ufwan0 index=4 rx=1193 tx=1178 rx_errors=0 tx_errors=0 rx_dropped=0 tx_dropped=0 ns=178506202122
+endpoint=v1 before pon0.600 pon0 index=6 rx=1203 tx=1241 rx_errors=0 tx_errors=0 rx_dropped=28 tx_dropped=7 ns=214907110555
+endpoint=v1 before pon0.600 ufwan0 index=4 rx=1196 tx=1185 rx_errors=0 tx_errors=0 rx_dropped=0 tx_dropped=0 ns=214907332693
+endpoint=v1 after pon0.600 pon0 index=6 rx=1423 tx=1462 rx_errors=0 tx_errors=0 rx_dropped=28 tx_dropped=7 ns=214948302343
+endpoint=v1 after pon0.600 ufwan0 index=4 rx=1417 tx=1405 rx_errors=0 tx_errors=0 rx_dropped=0 tx_dropped=0 ns=214948513149
+endpoint=v1 before pon0.600 pon0 index=6 rx=1428 tx=1465 rx_errors=0 tx_errors=0 rx_dropped=28 tx_dropped=7 ns=228177412926
+endpoint=v1 before pon0.600 ufwan0 index=4 rx=1420 tx=1410 rx_errors=0 tx_errors=0 rx_dropped=0 tx_dropped=4 ns=228177627186
+endpoint=v1 after pon0.600 pon0 index=6 rx=1648 tx=1686 rx_errors=0 tx_errors=0 rx_dropped=28 tx_dropped=7 ns=228246381354
+endpoint=v1 after pon0.600 ufwan0 index=4 rx=1641 tx=1630 rx_errors=0 tx_errors=0 rx_dropped=0 tx_dropped=4 ns=228246588154
+endpoint=v1 before pon0.600 pon0 index=6 rx=1660 tx=1689 rx_errors=0 tx_errors=0 rx_dropped=28 tx_dropped=7 ns=244486566964
+endpoint=v1 before pon0.600 ufwan0 index=4 rx=1644 tx=1640 rx_errors=0 tx_errors=0 rx_dropped=0 tx_dropped=4 ns=244487486468
+endpoint=v1 after pon0.600 pon0 index=6 rx=1880 tx=1910 rx_errors=0 tx_errors=0 rx_dropped=28 tx_dropped=7 ns=244597374677
+endpoint=v1 after pon0.600 ufwan0 index=4 rx=1865 tx=1860 rx_errors=0 tx_errors=0 rx_dropped=0 tx_dropped=4 ns=244597787198
+endpoint=v1 before pon0.600 pon0 index=6 rx=1888 tx=1913 rx_errors=0 tx_errors=0 rx_dropped=28 tx_dropped=7 ns=268077705278
+endpoint=v1 before pon0.600 ufwan0 index=4 rx=1868 tx=1868 rx_errors=0 tx_errors=0 rx_dropped=0 tx_dropped=6 ns=268078739931
+endpoint=v1 after pon0.600 pon0 index=6 rx=2108 tx=2134 rx_errors=0 tx_errors=0 rx_dropped=28 tx_dropped=7 ns=268174793911
+endpoint=v1 after pon0.600 ufwan0 index=4 rx=2089 tx=2088 rx_errors=0 tx_errors=0 rx_dropped=0 tx_dropped=6 ns=268175430329
+endpoint=v1 before pon0.600 pon0 index=6 rx=2116 tx=2137 rx_errors=0 tx_errors=0 rx_dropped=28 tx_dropped=7 ns=291800956888
+endpoint=v1 before pon0.600 ufwan0 index=4 rx=2092 tx=2096 rx_errors=0 tx_errors=0 rx_dropped=0 tx_dropped=8 ns=291801859871
+endpoint=v1 after pon0.600 pon0 index=6 rx=2336 tx=2358 rx_errors=0 tx_errors=0 rx_dropped=28 tx_dropped=7 ns=291910868496
+endpoint=v1 after pon0.600 ufwan0 index=4 rx=2313 tx=2316 rx_errors=0 tx_errors=0 rx_dropped=0 tx_dropped=8 ns=291911637316
+endpoint=v1 before pon0.600 pon0 index=6 rx=2343 tx=2361 rx_errors=0 tx_errors=0 rx_dropped=28 tx_dropped=7 ns=312248677687
+endpoint=v1 before pon0.600 ufwan0 index=4 rx=2316 tx=2323 rx_errors=0 tx_errors=0 rx_dropped=0 tx_dropped=10 ns=312249423371
+endpoint=v1 after pon0.600 pon0 index=6 rx=2563 tx=2582 rx_errors=0 tx_errors=0 rx_dropped=28 tx_dropped=7 ns=312363747696
+endpoint=v1 after pon0.600 ufwan0 index=4 rx=2537 tx=2543 rx_errors=0 tx_errors=0 rx_dropped=0 tx_dropped=10 ns=312364635409
+fallback=v1 phase=initial peer=refused dns=refused restored=2
+fib=v1 active pon0 stamp_ns=87619162269 index=6 peer=direct dns=gateway mgmt=separate lookups=8
+fib=v1 active pon0.600 stamp_ns=90855414298 index=7 peer=direct dns=gateway mgmt=separate lookups=8
+fib=v1 active pon0.600 stamp_ns=92092660669 index=7 peer=direct dns=gateway mgmt=separate lookups=8
+fib=v1 active pon0.600 stamp_ns=108162470982 index=7 peer=direct dns=gateway mgmt=separate lookups=8
+fib=v1 active pon0.600 stamp_ns=141172483211 index=7 peer=direct dns=gateway mgmt=separate lookups=8
+fib=v1 active pon0.303 stamp_ns=156688548559 index=17 peer=direct dns=gateway mgmt=separate lookups=8
+fib=v1 active pon0.600 stamp_ns=178139978970 index=7 peer=direct dns=gateway mgmt=separate lookups=8
+fib=v1 active pon0 stamp_ns=178486191161 index=6 peer=direct dns=gateway mgmt=separate lookups=8
+fib=v1 active pon0.600 stamp_ns=214928651158 index=7 peer=direct dns=gateway mgmt=separate lookups=8
+fib=v1 withdrawn los closed_ns=214953278942 peer=absent dns=absent lookups=8
+fallback=v1 phase=signal peer=refused dns=refused restored=2
+fib=v1 active pon0.600 stamp_ns=228228317022 index=7 peer=direct dns=gateway mgmt=separate lookups=8
+fib=v1 active pon0.600 stamp_ns=244546892243 index=7 peer=direct dns=gateway mgmt=separate lookups=8
+fib=v1 withdrawn supply closed_ns=244606659963 peer=absent dns=absent lookups=8
+fallback=v1 phase=supply peer=refused dns=refused restored=2
+fib=v1 active pon0.600 stamp_ns=268121374459 index=7 peer=direct dns=gateway mgmt=separate lookups=8
+fib=v1 withdrawn isolation closed_ns=268192187126 peer=absent dns=absent lookups=8
+fallback=v1 phase=isolation peer=refused dns=refused restored=2
+fib=v1 active pon0.600 stamp_ns=291863743074 index=7 peer=direct dns=gateway mgmt=separate lookups=8
+fib=v1 withdrawn watchdog closed_ns=291925995148 peer=absent dns=absent lookups=8
+fallback=v1 phase=watchdog peer=refused dns=refused restored=2
+fib=v1 active pon0.600 stamp_ns=312320522600 index=7 peer=direct dns=gateway mgmt=separate lookups=8
+rxfailover=v1 old=1 copper=2
+rxfailover=v1 old=2 copper=4
+rxfailover=v1 old=3 copper=6
+rxfailover=v1 old=4 copper=8
+lanudp=v1 signal antes ns=209992790584 packets=8+8 bytes=6144+6144 duplicates=0
+lanudp=v1 signal durante ns=216412835451 packets=8+8 bytes=6144+6144 duplicates=0
+lanudp=v1 signal depois ns=224903640981 packets=8+8 bytes=6144+6144 duplicates=0
+lanudp=v1 supply antes ns=239898715449 packets=8+8 bytes=6144+6144 duplicates=0
+lanudp=v1 supply durante ns=248076350004 packets=8+8 bytes=6144+6144 duplicates=0
+lanudp=v1 supply depois ns=261236684642 packets=8+8 bytes=6144+6144 duplicates=0
+lanudp=v1 isolation antes ns=262960672197 packets=8+8 bytes=6144+6144 duplicates=0
+lanudp=v1 isolation durante ns=271918553607 packets=8+8 bytes=6144+6144 duplicates=0
+lanudp=v1 isolation depois ns=284416259603 packets=8+8 bytes=6144+6144 duplicates=0
+lanudp=v1 watchdog antes ns=286536382957 packets=8+8 bytes=6144+6144 duplicates=0
+lanudp=v1 watchdog durante ns=294405375461 packets=8+8 bytes=6144+6144 duplicates=0
+lanudp=v1 watchdog depois ns=306973342921 packets=8+8 bytes=6144+6144 duplicates=0
+tcpacct=v1 pon0 index=6 begin=87589667219 split=87603258003 end=87617789981 seq_up=32768,32768,32768,0,0,23,23,46,46 seq_down=32768,32768,32768,0,0,23,23,46,46 duplex_up=131072,131072,131072,0,0,96,96,106,106 duplex_down=131072,131072,131072,0,0,96,96,131,131
+tcpacct=v1 pon0.600 index=7 begin=90832245295 split=90836367443 end=90855152504 seq_up=32768,32768,32768,0,0,23,23,46,46 seq_down=32768,32768,32768,0,0,23,23,46,46 duplex_up=131072,131072,131072,0,0,96,96,134,134 duplex_down=131072,131072,131072,0,0,96,96,106,106
+tcpacct=v1 pon0.303 index=17 begin=156634447078 split=156655945218 end=156688215479 seq_up=32768,32768,32768,0,0,23,23,46,46 seq_down=32768,32768,32768,0,0,23,23,46,46 duplex_up=131072,131072,131072,0,0,96,96,106,106 duplex_down=131072,131072,131072,0,0,96,96,106,106
+tcpacct=v1 pon0.600 index=7 begin=178108566070 split=178121973962 end=178138507372 seq_up=32768,32768,32768,0,0,23,23,46,46 seq_down=32768,32768,32768,0,0,23,23,46,46 duplex_up=131072,131072,131072,0,0,96,96,106,106 duplex_down=131072,131072,131072,0,0,96,96,117,117
+tcpacct=v1 pon0 index=6 begin=178468975196 split=178472203172 end=178485881995 seq_up=32768,32768,32768,0,0,23,23,46,46 seq_down=32768,32768,32768,0,0,23,23,46,46 duplex_up=131072,131072,131072,0,0,96,96,134,134 duplex_down=131072,131072,131072,0,0,96,96,106,106
+tcpacct=v1 pon0.600 index=7 begin=214910285688 split=214913625092 end=214927931814 seq_up=32768,32768,32768,0,0,23,23,46,46 seq_down=32768,32768,32768,0,0,23,23,46,46 duplex_up=131072,131072,131072,0,0,96,96,106,106 duplex_down=131072,131072,131072,0,0,96,96,106,106
+tcpacct=v1 pon0.600 index=7 begin=228186527987 split=228200724293 end=228227679872 seq_up=32768,32768,32768,0,0,23,23,46,46 seq_down=32768,32768,32768,0,0,23,23,46,46 duplex_up=131072,131072,131072,0,0,96,96,106,106 duplex_down=131072,131072,131072,0,0,96,96,106,106
+tcpacct=v1 pon0.600 index=7 begin=244496467961 split=244507231660 end=244545253144 seq_up=32768,32768,32768,0,0,23,23,46,46 seq_down=32768,32768,32768,0,0,23,23,46,46 duplex_up=131072,131072,131072,0,0,96,96,106,106 duplex_down=131072,131072,131072,0,0,96,96,106,106
+tcpacct=v1 pon0.600 index=7 begin=268084874132 split=268092610268 end=268120276006 seq_up=32768,32768,32768,0,0,23,23,46,46 seq_down=32768,32768,32768,0,0,23,23,46,46 duplex_up=131072,131072,131072,0,0,96,96,106,106 duplex_down=131072,131072,131072,0,0,96,96,106,106
+tcpacct=v1 pon0.600 index=7 begin=291811527791 split=291817871614 end=291861927281 seq_up=32768,32768,32768,0,0,23,23,46,46 seq_down=32768,32768,32768,0,0,23,23,46,46 duplex_up=131072,131072,131072,0,0,96,96,106,106 duplex_down=131072,131072,131072,0,0,96,96,106,106
+tcpacct=v1 pon0.600 index=7 begin=312255552307 split=312261522249 end=312319676648 seq_up=32768,32768,32768,0,0,23,23,46,46 seq_down=32768,32768,32768,0,0,23,23,46,46 duplex_up=131072,131072,131072,0,0,96,96,106,106 duplex_down=131072,131072,131072,0,0,96,96,106,106
+languard=v1 allowed=24 denied=96 rx_native=4 rx_vid=8
+lanhttps=v1 ns=211963915110 tls=verified name=uf-wifi-ram status=200 index=matched
+lanhttps=v1 ns=217172537898 tls=verified name=uf-wifi-ram status=200 index=matched
+lanhttps=v1 ns=225172522876 tls=verified name=uf-wifi-ram status=200 index=matched
+lanhttps=v1 ns=240411185156 tls=verified name=uf-wifi-ram status=200 index=matched
+lanhttps=v1 ns=248719727784 tls=verified name=uf-wifi-ram status=200 index=matched
+lanhttps=v1 ns=261701782317 tls=verified name=uf-wifi-ram status=200 index=matched
+lanhttps=v1 ns=263394535124 tls=verified name=uf-wifi-ram status=200 index=matched
+lanhttps=v1 ns=272566931122 tls=verified name=uf-wifi-ram status=200 index=matched
+lanhttps=v1 ns=284839390526 tls=verified name=uf-wifi-ram status=200 index=matched
+lanhttps=v1 ns=286942975836 tls=verified name=uf-wifi-ram status=200 index=matched
+lanhttps=v1 ns=294951806518 tls=verified name=uf-wifi-ram status=200 index=matched
+lanhttps=v1 ns=307446213863 tls=verified name=uf-wifi-ram status=200 index=matched

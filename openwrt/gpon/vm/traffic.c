@@ -13,14 +13,17 @@
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "traffic check failed at %d\n", __LINE__); exit(1); } } while (0)
 
-static unsigned long drops(void)
+static unsigned long counter(const char *path)
 {
 	unsigned long n;
-	FILE *fp = fopen("/sys/class/net/pon0/statistics/rx_dropped", "r");
+	FILE *fp = fopen(path, "r");
 	CHECK(fp && fscanf(fp, "%lu", &n) == 1);
 	fclose(fp);
 	return n;
 }
+
+#define drops() counter("/sys/class/net/pon0/statistics/rx_dropped")
+#define tx_drops() counter("/sys/class/net/pon0/statistics/tx_dropped")
 
 static void exchange(int fd, unsigned int len, int vlan, unsigned int mode, int accept)
 {
@@ -80,11 +83,28 @@ int main(int argc, char **argv)
 		exchange(fd, 60, 0, 1, 0);
 		puts("Expired service blocked.");
 	} else if (argc == 2 && !strcmp(argv[1], "learn")) {
+		unsigned long rx, tx;
+
 		exchange(fd, 1518, 303, 1, 1);
-		exchange(fd, 128, 4094, 1, 1);
+		exchange(fd, 128, 4083, 1, 1);
 		exchange(fd, 128, 202, 1, 1);
-		exchange(fd, 128, 304, 2, 0);
-		exchange(fd, 128, 305, 3, 0);
+		tx = tx_drops();
+		exchange(fd, 128, 304, 1, 0);
+		exchange(fd, 128, 4084, 1, 0);
+		exchange(fd, 128, 4094, 1, 0);
+		CHECK(tx_drops() == tx + 3);
+		rx = drops();
+		exchange(fd, 128, 600, 4, 0);
+		exchange(fd, 128, 600, 5, 0);
+		exchange(fd, 128, 600, 6, 0);
+		exchange(fd, 128, 600, 7, 0);
+		exchange(fd, 128, 600, 8, 0);
+		exchange(fd, 128, 600, 9, 0);
+		exchange(fd, 128, 600, 10, 0);
+		exchange(fd, 1518, 600, 11, 0);
+		CHECK(drops() == rx + 8);
+		puts("Guest rejected missing descriptors, trap, wrong destination, reserve buffers and oversize RX.");
+		puts("Guest verified VLAN admission on RX and TX and rejected stacked tags.");
 	} else {
 		unsigned long baseline;
 		exchange(fd, 60, 0, 1, 1);

@@ -302,8 +302,67 @@ def check_auto_serial(b, up):
     expect(b, up+0x5c, 0x24040552, 0x24050a1f, 0x27a60010)
 
 
+def check_omcc_route(b):
+    """Confirm the 9607 RX branch and management TX metadata without running firmware."""
+    rx = symbol(b, 'rtk_gponapp_omci_rx')
+    site = unique(references(b, call(rx)), 'OMCI RX callback')
+    # 0x96070001 falls through with reason 229 in the branch delay slot.
+    # Other 0x9607 variants take the default path, also matching 229.
+    expect(b, site-0xac, 0x3c029601, 0x24430002, 0x13030020, 0, 0x24420003,
+           0x0302102b, 0x1440000e, 0x3c029603, 0x24420002, 0x13020005,
+           0x240300f6, 0x3c029607, 0x24420001, 0x1702000e, 0x240300e5,
+           0x8cd80008, 0x7f183d40, 0x13030016, 0x24020001, 0x03e00008, 0)
+    expect(b, site-0x3c, 0x8cd80008, 0x240300e5, 0x7f183d40, 0x1703fff3,
+           0x24020001, 0x08000000 | ((site-8) >> 2), 0x27bdffe8)
+    expect(b, site-12, 0x27bdffe8, 0xafbf0014, 0x8ca400b8, call(rx), 0x8ca50058)
+
+    tx = symbol(b, 'rtk_gponapp_omci_tx')
+    sender = callee(b, tx+0x80)
+    expect(b, tx+0x7c, 0x02202821, call(sender), 0x8f040008)
+    # Zero 20 bytes, set bits 20,21,23 and the 7-bit SID. No L34_KEEP.
+    # The port mask is computed at runtime, not a constant from this sequence.
+    emit = callee(b, sender+0x20c)
+    expect(b, sender+0x1bc, 0x27a40048, 0x00002821, call(symbol(b, 'memset')),
+           0x24060014, 0x8fa20054, 0x24180001, 0x8fa30050, 0x8fa5005c, 0x8e2405d8,
+           0x7f02a504, 0x7f02ad44, 0x7f02bdc4, 0x7f03ffc4, 0x00b8c004, 0x7c823004,
+           0x7f03d404, 0x02002021, 0x24050030, 0x27a60048, 0xafa30050,
+           call(emit), 0xafa20054)
+    nic = symbol(b, 're8686_send_with_txInfo')
+    expect(b, emit+0x3c, 0x2e780641, 0x17000011, 0x00402021)
+    expect(b, emit+0x8c, 0x02602821, 0x8e0400b8, 0x02603021, call(symbol(b, 'memcpy')),
+           0x02202821, 0x02002021, 0x02402821, 0x8fbf0024, 0x8fb30020,
+           0x8fb2001c, 0x8fb10018, 0x8fb00014, 0x24060004,
+           0x08000000 | (nic >> 2), 0x27bd0028)
+    expect(b, nic+0x210, 0xac450004, 0x8e040008, 0xac440008, 0x8e04000c,
+           0xac44000c, 0x8e040010, 0xac440010, 0x0000000f)
+
+    # a2 -> s8. Each GMAC has five logical queues. The per-queue
+    # descriptor pointer, head and tail use index times four.
+    expect(b, nic+0x4c, 0x00c0f021)
+    expect(b, nic+0xe8, 0x001eb080, 0x00022080, 0x00821021, 0x005e1021, 0x00021080)
+    expect(b, nic+0x100, 0x0236b021, 0x01021021, 0x8c440000, 0x8ec50098,
+           0x8e8200b0, 0x8ed50084)
+    upper, lower = word(b, nic+0xe4), word(b, nic+0xfc)
+    require(upper >> 16 == 0x3c08 and lower >> 16 == 0x2508, 'Unexpected ring table')
+    table = ((upper & 0xffff) << 16) + ((lower & 0xffff) ^ 0x8000) - 0x8000 - BASE
+    expect(b, table, 1024, 64, 64, 64, 64)
+    # The single-buffer case uses a 20-byte stride. The first word is
+    # stored after the four remaining words and a sync barrier.
+    expect(b, nic+0x164, 0x8ec4005c, 0x8e890058, 0x00155080, 0x00155900,
+           0x014b1021, 0x152000a4, 0x00821021, 0x8e0c0000, 0x3c04b880,
+           0x01244825, 0x3c04077e, 0x8e8500b8, 0x01842024, 0x01244825)
+    expect(b, nic+0x23c, 0xac450000)
+    expect(b, nic+0x278, 0x02f3c021, 0x031ec021, 0x0018c080, 0x0118c021,
+           0x8f180000, 0x26b50001, 0x2718ffff, 0x0315a824, 0xaed50084)
+    # Poll bit = 1 << (4 - queue). The OMCI call uses index 4.
+    expect(b, nic+0x334, 0x24180004, 0x031e3823, 0x24420001, 0x04e0002a,
+           0xae220118, 0x28e20004, 0x1440001a, 0x24020001)
+    expect(b, nic+0x3c8, 0x00e23804, 0x8f021434, 0x00e23825, 0xaf071434)
+
+
 def scan(b):
     confirm_fields(b)
+    check_omcc_route(b)
     api = {name: symbol(b, 'rtk_'+name) for name in GPON + PLOAM + GPIO + (MODE, ACK)}
     rd, wr, ms, us = (symbol(b, name) for name in
                       ('reg_field_read', 'reg_field_write', 'osal_time_mdelay', 'osal_time_udelay'))
@@ -375,7 +434,8 @@ def scan(b):
             'burst power-down enable 0, TXDIS delay code 2, burst force mode 0 | '
             'switch reset | GPIO 4 | MAC reset and poll | T-CONT and GEM tables | '
             'PLOAM 6 high-byte-first words | '
-            'RX dequeue edge | automatic SN template | urgent ACK queue')
+            'RX dequeue edge | automatic SN template | urgent ACK queue | '
+            '9607 OMCI RX reason 229, TX 48 bytes, flags 0xb0, NIC index 4 -> poll bit 0, 20-byte stride')
 
 
 def profile_evidence(ui, server):

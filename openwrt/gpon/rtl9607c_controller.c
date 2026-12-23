@@ -11,6 +11,10 @@
 #include <linux/regmap.h>
 #include <linux/rtnetlink.h>
 #include "rtl9607c_controller.h"
+#include "rtl9607c_dma.h"
+
+static_assert(UF_9607C_OMCI_MAX == UF_OMCI_MAX);
+static_assert(UF_9607C_OMCI_BYTES == UF_OMCI_SIZE);
 
 #define UF_ACK_QUEUE 0x7050c0U
 #define UF_ACK_URGENT 0x100U
@@ -52,6 +56,68 @@ static int uf_ctl_read(void *ctx, unsigned int reg, unsigned int *value)
 
 	return regmap_read(c->map, reg, value);
 }
+
+#ifdef CONFIG_MIPS
+/* The controller has no flash writer. Only fixed blocks in the two NOR
+ * partitions checked against this board's backup are mapped. No user
+ * input can select a partition, offset, length or device.
+ */
+static int uf_eu_block(void *ctx, unsigned int offset, unsigned char *block)
+{
+	void __iomem *rom;
+	unsigned char *confirm = ctx;
+
+	if (offset % UF_EU_BLOCK ||
+	    !((offset >= 0x44000 && offset < 0x80000) ||
+	      (offset >= 0x1fe0000 && offset < 0x1ff0000)))
+		return -ERANGE;
+	rom = ioremap(0x14000000U + offset, UF_EU_BLOCK);
+	if (!rom)
+		return -ENODEV;
+	memcpy_fromio(block, rom, UF_EU_BLOCK);
+	memcpy_fromio(confirm, rom, UF_EU_BLOCK);
+	iounmap(rom);
+	return memcmp(block, confirm, UF_EU_BLOCK) ? -EIO : 0;
+}
+
+static void uf_eu_release(void *p)
+{
+	kfree_sensitive(p);
+}
+
+static int uf_eu_probe(struct device *dev, struct uf_controller *c)
+{
+	struct uf_eu_work *work;
+	struct uf_europa *profile;
+	unsigned char *confirm;
+	struct uf_startup s;
+	int rc;
+
+	if (!of_machine_is_compatible("ubnt,uf-wifi") ||
+	    !of_property_read_bool(dev->of_node, "ubnt,gpon-read-only") ||
+	    uf_startup_read(c, uf_ctl_read, &s) || s.mode != UF_MODE_OFF ||
+	    s.rst_done || s.soft_rst)
+		return -ENODEV;
+
+	profile = kzalloc(sizeof(*profile), GFP_KERNEL);
+	if (!profile)
+		return -ENOMEM;
+	work = kvzalloc(sizeof(*work), GFP_KERNEL);
+	confirm = kmalloc(UF_EU_BLOCK, GFP_KERNEL);
+	rc = work && confirm ? uf_europa_load(confirm, uf_eu_block, work, profile) : -ENOMEM;
+	kvfree_sensitive(work, sizeof(*work));
+	kfree_sensitive(confirm);
+	if (rc) {
+		kfree_sensitive(profile);
+		return rc;
+	}
+	rc = devm_add_action_or_reset(dev, uf_eu_release, profile);
+	if (rc)
+		return rc;
+	c->factory = profile;
+	return 1;
+}
+#endif
 
 static unsigned long long uf_ctl_time(void *ctx)
 {
@@ -104,6 +170,807 @@ static int uf_ack_ready(struct uf_controller *c, unsigned long long epoch, unsig
 	return status & UF_ACK_FULL ? -ENOSPC : 0;
 }
 
+/* Drain only CPU-owned copies. The physical owner must fence DMA first. */
+void uf_omcc_flush(struct uf_controller *c)
+{
+	struct uf_omcc_queues *q = &c->queues;
+	unsigned long flags;
+
+	ASSERT_RTNL();
+	spin_lock_irqsave(&q->lock, flags);
+	q->accepting = false;
+	q->epoch = 0;
+	q->rx_revision = 0;
+	q->rx_timeout_ns = q->held_deadline_ns = 0;
+	bitmap_zero(q->stale, UF_OMCC_MAX_RX);
+	q->sid = q->gem = q->reason = 0;
+	while (q->rx_count) {
+		kfree_sensitive(q->rx[q->rx_head].long_wire);
+		q->rx_head = (q->rx_head + 1) % UF_OMCC_DEPTH;
+		q->rx_count--;
+	}
+	q->rx_head = 0;
+	memzero_explicit(q->rx, sizeof(q->rx));
+	q->tx_head = 0;
+	WRITE_ONCE(q->tx_count, 0);
+	q->failure = 0;
+	memzero_explicit(q->tx, sizeof(q->tx));
+	spin_unlock_irqrestore(&q->lock, flags);
+	/* A submission failure may call flush from the worker itself. */
+	cancel_delayed_work(&q->drain);
+	/* Never reuse an old completion cookie after a new assignment. */
+}
+
+static void uf_omcc_count(u32 *value)
+{
+	if (*value != U32_MAX)
+		(*value)++;
+}
+
+/* TX is ordered. A held DMA request can predate any CPU copy, including
+ * one queued directly during a stall. Check all eight RX slots. */
+static int uf_omcc_status_locked(struct uf_omcc_queues *q)
+{
+	struct uf_controller *c = container_of(q, struct uf_controller, queues);
+	unsigned int i;
+	u64 now;
+
+	lockdep_assert_held(&q->lock);
+	/* Only automatic sessions publish the management queue. Disarming
+	 * supervision also closes admission during asynchronous teardown. */
+	if (!q->failure && q->accepting && !uf_supervision_current(c))
+		q->failure = -ETIMEDOUT;
+	if (q->failure || (!q->tx_count && !q->rx_count && !q->held_deadline_ns))
+		return q->failure;
+	now = ktime_get_ns();
+	if (q->tx_count && now >= q->tx[q->tx_head].deadline_ns)
+		q->failure = -ETIMEDOUT;
+	for (i = 0; i < q->rx_count; i++)
+		if (now >= q->rx[(q->rx_head + i) % UF_OMCC_DEPTH].deadline_ns)
+			break;
+	if (i < q->rx_count || (q->held_deadline_ns && now >= q->held_deadline_ns)) {
+		uf_omcc_count(&q->stats.expired);
+		q->failure = -ETIMEDOUT;
+	}
+	return q->failure;
+}
+
+static int uf_omcc_enqueue_locked(struct uf_controller *c, u64 epoch, unsigned int revision,
+				  const struct uf_gmac_rx *desc, unsigned int gem, const u8 *wire,
+				  size_t len, u64 deadline)
+{
+	struct uf_omcc_queues *q = &c->queues;
+	struct uf_omcc_packet *slot;
+	int err = 0;
+
+	lockdep_assert_held(&q->lock);
+	if (!q->accepting)
+		err = -ENOLINK;
+	else if (uf_omcc_status_locked(q)) {
+		/* An RX interrupt can precede the next watchdog tick. */
+		err = q->failure;
+		schedule_delayed_work(&q->drain, 0);
+	} else if (epoch != q->epoch || gem != q->gem || revision != q->rx_revision ||
+		   revision != READ_ONCE(c->gtc.revision))
+		err = -ESTALE;
+	else
+		err = uf_gmac_mgmt_rx_size(desc, q->reason, q->sid, len,
+					    c->gtc.profile.extended && len >= 14 && wire[3] == 11);
+	if (!err && q->rx_count == UF_OMCC_DEPTH)
+		err = -ENOSPC;
+	if (!err) {
+		slot = &q->rx[(q->rx_head + q->rx_count) % UF_OMCC_DEPTH];
+		if (len > sizeof(slot->frame.bytes)) {
+			slot->long_wire = kmemdup(wire, len, GFP_ATOMIC);
+			if (!slot->long_wire)
+				return -ENOMEM;
+		} else {
+			memcpy(slot->frame.bytes, wire, len);
+		}
+		slot->frame.len = len;
+		slot->deadline_ns = deadline ?: ktime_get_ns() + q->rx_timeout_ns;
+		slot->epoch = epoch;
+		slot->revision = revision;
+		slot->sid = q->sid;
+		slot->gem = gem;
+		q->rx_count++;
+		uf_omcc_count(&q->stats.rx);
+		if (q->rx_count == 1)
+			schedule_delayed_work(&q->drain, 0);
+	}
+	return err;
+}
+
+int uf_omcc_enqueue(struct uf_controller *c, u64 epoch, unsigned int revision,
+		    const struct uf_gmac_rx *desc, unsigned int gem, const u8 *wire, size_t len)
+{
+	struct uf_omcc_queues *q = &c->queues;
+	unsigned long flags;
+	int err;
+
+	if (!wire || len < 14 || len > UF_OMCI_MAX)
+		return -EMSGSIZE;
+	spin_lock_irqsave(&q->lock, flags);
+	err = uf_omcc_enqueue_locked(c, epoch, revision, desc, gem, wire, len, 0);
+	spin_unlock_irqrestore(&q->lock, flags);
+	return err;
+}
+
+/* A successful command is not proof that the device acted on it.
+ * Sample the dedicated gate, mask and engine under the same lock as
+ * the ISR. A live engine may legitimately alternate between busy and
+ * idle. During shutdown only the mask is known until gate closure. */
+enum uf_rx_phase { UF_RX_CLOSED, UF_RX_OPEN, UF_RX_STOPPING };
+
+static struct uf_rx_storage uf_rx_storage_of(struct uf_gmac_omcc_rx *r)
+{
+	return (struct uf_rx_storage){
+		.ring = r, .desc = r->desc, .data = r->data, .buffers = lower_32_bits(r->buffers),
+		.layout = { .base = lower_32_bits(r->base), .count = r->count,
+			    .stride = r->stride, .shift = r->shift },
+	};
+}
+
+/* Valid dimensions alone do not identify an allocation. In particular
+ * a new stride can be legal yet extend beyond the original buffers.
+ * The binding stays immutable until IRQ dispatch and NAPI are drained. */
+bool uf_omcc_rx_bound(const struct uf_controller *c)
+{
+	const struct uf_rx_storage *s = &c->omcc.storage;
+	const struct uf_gmac_omcc_rx *r = c->omcc.rx;
+
+	return r && r == s->ring && r->desc == s->desc && r->data == s->data &&
+		r->base == s->layout.base && r->buffers == s->buffers &&
+		r->stride == s->layout.stride && r->shift == s->layout.shift &&
+		r->count == s->layout.count;
+}
+
+static int uf_rx_observe_locked(struct uf_controller *c, enum uf_rx_phase phase, bool masked)
+{
+	struct uf_rx_state state = { U32_MAX, U32_MAX, U32_MAX };
+	int err;
+
+	lockdep_assert_held(&c->omcc.poller->lock);
+	err = c->omcc.ops.rx_state(c, &state);
+	if (err)
+		return err < 0 ? err : -EIO;
+	if (state.gate_open > 1 || state.idle > 1 || state.irq_masked != masked)
+		return -EIO;
+	if (phase == UF_RX_CLOSED && (state.gate_open || !state.idle))
+		return -EBUSY;
+	if (phase == UF_RX_OPEN && !state.gate_open)
+		return -ENOLINK;
+	return 0;
+}
+
+/* A closed gate and an idle engine do not imply an empty interrupt
+ * latch. Do not mask, acknowledge or drain an earlier user's event. */
+static int uf_rx_quiet_locked(struct uf_controller *c)
+{
+	int err = uf_rx_observe_locked(c, UF_RX_CLOSED, true);
+
+	if (err)
+		return err;
+	err = c->omcc.ops.rx_pending(c);
+	if (err > 0)
+		return err == 1 ? -EBUSY : -EIO;
+	return err;
+}
+
+/* The owner's fence can sleep. Check the poller again after it returns
+ * and require a fresh idle snapshot before touching either allocation. */
+static int uf_rx_fence(struct uf_controller *c)
+{
+	struct uf_omcc_poller *p = c->omcc.poller;
+	struct uf_controller *owner;
+	unsigned long flags;
+	int err;
+
+	ASSERT_RTNL();
+	if (!p || p->owner || p->enabled)
+		return -EBUSY;
+	if (!uf_omcc_rx_bound(c))
+		return -ESTALE;
+	owner = c->omcc.rx->owner;
+	err = c->omcc.ops.rx_fenced(c);
+	if (err)
+		return err < 0 ? err : -EIO;
+	if (p != c->omcc.poller || !uf_omcc_rx_bound(c) || c->omcc.rx->owner != owner)
+		return -ESTALE;
+	spin_lock_irqsave(&p->lock, flags);
+	err = p->owner || p->enabled ? -EBUSY : uf_rx_observe_locked(c, UF_RX_CLOSED, true);
+	spin_unlock_irqrestore(&p->lock, flags);
+	if (!err && (p != c->omcc.poller || !uf_omcc_rx_bound(c) || c->omcc.rx->owner != owner))
+		return -ESTALE;
+	return err;
+}
+
+int uf_omcc_retire_rx(struct uf_controller *c)
+{
+	struct uf_gmac_omcc_rx *r = c->omcc.rx;
+	int err;
+
+	ASSERT_RTNL();
+	if (!r && !c->omcc.storage.ring)
+		return 0;
+	if (!uf_omcc_rx_bound(c))
+		return -ESTALE;
+	if (!r->owner)
+		return r->epoch ? -ESTALE : 0;
+	if (r->owner != c)
+		return -ESTALE;
+	err = uf_rx_fence(c);
+	if (err)
+		return err;
+	dma_rmb();
+	return uf_gmac_omcc_rx_discard_fenced(r, c);
+}
+
+static bool uf_rx_current(const struct uf_controller *c)
+{
+	const struct uf_gmac_omcc_rx *r = c->omcc.rx;
+
+	return uf_omcc_rx_bound(c) && r->owner == c && r->epoch && r->epoch == c->gtc.epoch &&
+		r->epoch == c->omcc.service.epoch && r->gem == c->omcc.service.gem;
+}
+
+/* RTNL pins the device, but a reset or a stale completion may have
+ * changed the shared layout since optical startup. Check both shared
+ * rings, including disjoint DMA spans, before inspecting the source.
+ * Never hold the IRQ lock over register walks or descriptor scans. */
+static int uf_rx_prepare_check(struct uf_controller *c, bool armed)
+{
+	struct uf_omcc *m = &c->omcc;
+	struct uf_gmac_tx_port *port = rtl9607c_gmac_data_port(m->ops.tx_dev);
+	struct uf_omcc_poller *p = m->poller;
+	struct uf_gmac_omcc_rx *r = m->rx;
+	unsigned long flags;
+	int err;
+
+	ASSERT_RTNL();
+	if (!port || port->ndev != c->net.conduit || port->ndev != m->ops.tx_dev ||
+	    port->rx != r || &port->poller != p)
+		return -ENODEV;
+	err = uf_gmac_check_shared(port);
+	if (err)
+		return err;
+	spin_lock_irqsave(&p->lock, flags);
+	if (p->enabled || p->owner || p->interrupt || p->armed)
+		err = -EBUSY;
+	else
+		err = uf_rx_quiet_locked(c);
+	spin_unlock_irqrestore(&p->lock, flags);
+	if (err)
+		return err;
+	if (!c->io.running || c->queues.accepting || m->active ||
+	    !c->gtc.epoch || m->service.epoch != c->gtc.epoch ||
+	    !uf_omcc_rx_bound(c) || r != m->rx || port->rx != r || p != m->poller ||
+	    r->held_revision || r->head)
+		return -ESTALE;
+	if (!armed)
+		return r->owner || r->epoch || r->gem ? -EBUSY : 0;
+	return uf_rx_current(c) ? uf_gmac_omcc_rx_pristine(r) : -ESTALE;
+}
+
+int uf_omcc_confirm_rx(struct uf_controller *c)
+{
+	const struct uf_rx_layout *expected = &c->omcc.storage.layout;
+	unsigned int pass;
+	int err;
+
+	ASSERT_RTNL();
+	if (!uf_rx_current(c))
+		return -ESTALE;
+	for (pass = 0; pass < 2; pass++) {
+		/* Never let a short second read inherit an earlier value.
+		 * Count and stride are nonzero. Base and shift may be zero. */
+		struct uf_rx_layout actual = { .base = ~expected->base, .shift = ~expected->shift };
+
+		err = c->omcc.ops.rx_readback(c, &actual);
+		if (err)
+			return err < 0 ? err : -EIO;
+		if (!uf_rx_current(c))
+			return -ESTALE;
+		if (actual.base != expected->base || actual.count != expected->count ||
+		    actual.stride != expected->stride || actual.shift != expected->shift)
+			return -EIO;
+	}
+	return 0;
+}
+
+/* Called with the stream gated, the old poller drained and RTNL held.
+ * Preserve ownership on any publication error until a confirmed fence. */
+int uf_omcc_arm_rx(struct uf_controller *c)
+{
+	struct uf_gmac_omcc_rx *r = c->omcc.rx;
+	struct uf_rx_layout layout;
+	unsigned int i;
+	int err;
+
+	ASSERT_RTNL();
+	if (!c->io.running || !uf_omcc_rx_bound(c) ||
+	    !c->gtc.epoch || c->gtc.epoch != c->omcc.service.epoch)
+		return -ENOLINK;
+	if (r->owner || r->epoch || r->head || r->held_revision || c->omcc.active || c->queues.accepting)
+		return -EBUSY;
+	err = uf_rx_fence(c);
+	if (!err)
+		err = uf_rx_prepare_check(c, false);
+	if (err)
+		return err;
+	r->owner = c;
+	r->epoch = c->omcc.service.epoch;
+	r->gem = c->omcc.service.gem;
+	for (i = 0; i < r->count; i++)
+		uf_gmac_rx_arm(&r->desc[i], r->buffers + i * r->stride,
+			       r->stride, i == r->count - 1);
+	layout = c->omcc.storage.layout;
+	dma_wmb();
+	err = uf_rx_prepare_check(c, true);
+	if (err)
+		return err;
+	err = c->omcc.ops.rx_publish(c, &layout);
+	if (err)
+		return err < 0 ? err : -EIO;
+	err = uf_omcc_confirm_rx(c);
+	return err ?: uf_rx_prepare_check(c, true);
+}
+
+/* One serialized poller. Count both accepted and dropped frames against
+ * budget. Report the first drop, unless a stall or fault takes priority.
+ * -ENOSPC leaves the descriptor with the CPU until rx_ready(). A changed
+ * address or end marker makes further DMA unsafe. Fence via the worker.
+ */
+static int uf_omcc_poll(struct uf_controller *c, unsigned int budget, unsigned int *done)
+{
+	struct uf_gmac_omcc_rx *r = c->omcc.rx;
+	struct uf_omcc_queues *q = &c->queues;
+	unsigned long flags;
+	int dropped = 0;
+
+	*done = 0;
+	if (!r)
+		return -ENOLINK;
+	while (*done < budget) {
+		u32 offset;
+		struct uf_gmac_rx_desc *d;
+		bool last;
+		struct uf_gmac_rx meta;
+		u32 revision;
+		int rc;
+
+		spin_lock_irqsave(&q->lock, flags);
+		if (!q->accepting || q->failure) {
+			rc = q->failure ?: -ENOLINK;
+			spin_unlock_irqrestore(&q->lock, flags);
+			return rc;
+		}
+		if (!uf_omcc_rx_bound(c) || r->owner != c || r->head >= r->count)
+			goto bad_ring;
+		offset = r->head * r->stride;
+		d = &r->desc[r->head];
+		last = r->head == r->count - 1;
+		rc = uf_gmac_rx_done(&meta, d, r->buffers + offset, r->stride - r->shift);
+		if (rc == -EAGAIN) {
+			spin_unlock_irqrestore(&q->lock, flags);
+			break;
+		}
+		if (rc == -EIO || !!(READ_ONCE(d->opts1) & BIT(30)) != last)
+			goto bad_ring;
+		revision = r->held_revision ?: q->rx_revision;
+		if (__test_and_clear_bit(r->head, q->stale))
+			rc = -ESTALE;
+		else if (rc >= 0)
+			rc = uf_omcc_enqueue_locked(c, r->epoch, revision, &meta, r->gem,
+						    r->data + offset + r->shift, rc, q->held_deadline_ns);
+		if (rc == -ENOSPC || q->failure) {
+			if (rc == -ENOSPC && !r->held_revision) {
+				uf_omcc_count(&q->stats.stalled);
+				r->held_revision = revision;
+				if (!q->held_deadline_ns)
+					q->held_deadline_ns = ktime_get_ns() + q->rx_timeout_ns;
+			}
+			spin_unlock_irqrestore(&q->lock, flags);
+			return rc;
+		}
+		if (rc == -ESTALE)
+			uf_omcc_count(&q->stats.stale);
+		if (rc && !dropped)
+			dropped = rc;
+		r->held_revision = 0;
+		q->held_deadline_ns = 0;
+		memzero_explicit(r->data + offset, r->stride);
+		uf_gmac_rx_arm(d, r->buffers + offset, r->stride, last);
+		r->head = last ? 0 : r->head + 1;
+		spin_unlock_irqrestore(&q->lock, flags);
+		(*done)++;
+	}
+	return dropped;
+bad_ring:
+	q->failure = -EIO;
+	schedule_delayed_work(&q->drain, 0);
+	spin_unlock_irqrestore(&q->lock, flags);
+	return -EIO;
+}
+
+/* IRQ, NAPI completion and a space notification share this lock. None
+ * of them may take RTNL. A bus fault is terminal for the binding, even
+ * if a later read succeeds. Leave cleanup to the RTNL worker. */
+static void uf_rx_irq_fault(struct uf_omcc_poller *p)
+{
+	struct uf_controller *c = p->owner;
+	struct uf_omcc_queues *q = &c->queues;
+
+	lockdep_assert_held(&p->lock);
+	p->armed = false;
+	p->failed = true;
+	c->omcc.ops.rx_mask(c, true);
+	spin_lock(&q->lock);
+	if (!q->failure)
+		q->failure = -EIO;
+	schedule_delayed_work(&q->drain, 0);
+	spin_unlock(&q->lock);
+}
+
+static void uf_rx_schedule_locked(struct uf_omcc_poller *p, bool ack)
+{
+	struct uf_controller *c = p->owner;
+
+	lockdep_assert_held(&p->lock);
+	if (!p->enabled || p->failed)
+		return;
+	p->armed = false;
+	p->waiting = false;
+	if (c->omcc.ops.rx_mask(c, true) || uf_rx_observe_locked(c, UF_RX_OPEN, true) ||
+	    (ack && c->omcc.ops.rx_ack(c))) {
+		uf_rx_irq_fault(p);
+		return;
+	}
+	if (napi_schedule_prep(&p->napi))
+		__napi_schedule(&p->napi);
+}
+
+static bool uf_omcc_irq_locked(struct uf_omcc_poller *p)
+{
+	int pending = p->owner->omcc.ops.rx_pending(p->owner);
+
+	lockdep_assert_held(&p->lock);
+	if (!pending)
+		return false;
+	if (pending != 1)
+		uf_rx_irq_fault(p);
+	else
+		uf_rx_schedule_locked(p, true);
+	return true;
+}
+
+/* After the periodic route and ring checks, recover a missed interrupt
+ * through the normal masked NAPI path. Never clear a shared LAN event.
+ * Take the GMAC lock before the queue lock, as in uf_rx_irq_fault(). */
+static int uf_omcc_watch_rx(struct uf_controller *c)
+{
+	struct uf_omcc_poller *p = c->omcc.poller;
+	struct uf_gmac_omcc_rx *r = c->omcc.rx;
+	struct uf_omcc_queues *q = &c->queues;
+	unsigned long flags;
+	bool ready = false;
+	int pending, err = 0;
+
+	ASSERT_RTNL();
+	if (!p)
+		return -ENOLINK;
+	spin_lock_irqsave(&p->lock, flags);
+	if (p->owner != c || !p->enabled || p->failed) {
+		err = -EIO;
+		goto out;
+	}
+	if (!p->armed || p->waiting)
+		goto out;
+	spin_lock(&q->lock);
+	if (!uf_omcc_rx_bound(c) || !q->accepting || q->epoch != r->epoch ||
+	    q->rx_revision != c->gtc.revision || r->head >= r->count)
+		err = -ESTALE;
+	else if (uf_omcc_status_locked(q))
+		err = q->failure;
+	else if (!(READ_ONCE(r->desc[r->head].opts1) & BIT(31))) {
+		ready = true;
+		if (!q->held_deadline_ns)
+			q->held_deadline_ns = ktime_get_ns() + q->rx_timeout_ns;
+	}
+	spin_unlock(&q->lock);
+	if (ready) {
+		pending = c->omcc.ops.rx_pending(c);
+		if (pending != 0 && pending != 1)
+			uf_rx_irq_fault(p);
+		else
+			uf_rx_schedule_locked(p, pending == 1);
+		if (p->failed)
+			err = -EIO;
+		else {
+			spin_lock(&q->lock);
+			uf_omcc_count(&q->stats.recovered);
+			spin_unlock(&q->lock);
+		}
+	}
+out:
+	spin_unlock_irqrestore(&p->lock, flags);
+	return err;
+}
+
+/* A completion can land between the last empty poll and unmask. Check
+ * both the latch and the next descriptor, including a device that does
+ * not latch events while masked. Limit empty repeats on a stuck latch. */
+static void uf_rx_rearm_locked(struct uf_omcc_poller *p, unsigned int done)
+{
+	struct uf_controller *c = p->owner;
+	struct uf_gmac_omcc_rx *r = c->omcc.rx;
+	int pending;
+	bool ready;
+
+	lockdep_assert_held(&p->lock);
+	if (!uf_omcc_rx_bound(c) || r->head >= r->count ||
+	    c->omcc.ops.rx_mask(c, false) || uf_rx_observe_locked(c, UF_RX_OPEN, false)) {
+		uf_rx_irq_fault(p);
+		return;
+	}
+	p->armed = true;
+	pending = c->omcc.ops.rx_pending(c);
+	ready = !(READ_ONCE(r->desc[r->head].opts1) & BIT(31));
+	if ((pending != 0 && pending != 1) || (pending && !ready && !done && p->replay)) {
+		uf_rx_irq_fault(p);
+		return;
+	}
+	p->replay = pending && !ready && !done;
+	if (pending || ready)
+		uf_rx_schedule_locked(p, pending);
+}
+
+/* Budget exhaustion asks NAPI for another pass, including the exact
+ * boundary case. While stalled leave the source masked. Only a dequeue
+ * can supply the space needed by this same CPU-owned descriptor. */
+static int uf_omcc_napi(struct napi_struct *napi, int budget)
+{
+	struct uf_omcc_poller *p = container_of(napi, struct uf_omcc_poller, napi);
+	unsigned long flags;
+	unsigned int done;
+	int rc;
+
+	if (budget <= 0)
+		return 0;
+	rc = uf_omcc_poll(p->owner, budget, &done);
+	if (done == budget)
+		return budget;
+	spin_lock_irqsave(&p->lock, flags);
+	if (napi_complete_done(napi, done) && p->enabled && !p->failed) {
+		if (rc == -ENOSPC)
+			p->waiting = true;
+		else if (rc == -EIO || rc == -ENOLINK || rc == -ETIMEDOUT)
+			p->failed = true;
+		else
+			uf_rx_rearm_locked(p, done);
+	}
+	spin_unlock_irqrestore(&p->lock, flags);
+	return done;
+}
+
+/* No source is unmasked until Configure_Port-ID has been acknowledged
+ * and the controller is accepting requests. Refuse a stale interrupt
+ * rather than clearing somebody else's completion on attachment. */
+int uf_omcc_start_irq(struct uf_controller *c)
+{
+	struct uf_omcc_poller *p = c->omcc.poller;
+	struct uf_omcc_ops *ops = &c->omcc.ops;
+	unsigned long flags;
+	int err;
+
+	ASSERT_RTNL();
+	if (!p || !uf_omcc_rx_bound(c) || c->omcc.rx->owner != c || !netif_running(ops->tx_dev))
+		return -ENOLINK;
+	if (p->enabled || p->owner)
+		return -EBUSY;
+	spin_lock_irqsave(&p->lock, flags);
+	err = ops->rx_mask(c, true);
+	if (!err)
+		err = uf_rx_quiet_locked(c);
+	spin_unlock_irqrestore(&p->lock, flags);
+	if (err)
+		return err < 0 ? err : -EBUSY;
+	netif_napi_add_weight(ops->tx_dev, &p->napi, uf_omcc_napi, UF_OMCC_DEPTH);
+	napi_enable(&p->napi);
+	spin_lock_irqsave(&p->lock, flags);
+	p->owner = c;
+	p->interrupt = uf_omcc_irq_locked;
+	p->armed = p->waiting = p->failed = p->replay = false;
+	WRITE_ONCE(p->enabled, true);
+	spin_unlock_irqrestore(&p->lock, flags);
+	return 0;
+}
+
+/* Stop admission and rearming without waiting for NAPI. On line failure
+ * the optical interlock must run before the potentially sleeping drain.
+ * RTNL keeps this poller attached across both steps. */
+int uf_omcc_mask_irq(struct uf_controller *c)
+{
+	struct uf_omcc_poller *p = c->omcc.poller;
+	unsigned long flags;
+	int err;
+
+	ASSERT_RTNL();
+	spin_lock_irqsave(&c->queues.lock, flags);
+	c->queues.accepting = false;
+	spin_unlock_irqrestore(&c->queues.lock, flags);
+	if (!p || !p->owner)
+		return 0;
+	if (p->owner != c)
+		return -ESTALE;
+	spin_lock_irqsave(&p->lock, flags);
+	WRITE_ONCE(p->enabled, false);
+	p->armed = false;
+	err = c->omcc.ops.rx_mask(c, true);
+	if (!err)
+		err = uf_rx_observe_locked(c, UF_RX_STOPPING, true);
+	p->interrupt = NULL;
+	spin_unlock_irqrestore(&p->lock, flags);
+	return err;
+}
+
+void uf_omcc_drain_irq(struct uf_controller *c)
+{
+	struct uf_omcc_poller *p = c->omcc.poller;
+	unsigned long flags;
+
+	ASSERT_RTNL();
+	if (!p || p->owner != c)
+		return;
+	napi_disable(&p->napi);
+	netif_napi_del(&p->napi);
+	spin_lock_irqsave(&p->lock, flags);
+	memset(&p->napi, 0, sizeof(p->napi));
+	p->owner = NULL;
+	spin_unlock_irqrestore(&p->lock, flags);
+}
+
+void uf_omcc_rx_ready(struct uf_controller *c)
+{
+	struct uf_omcc_poller *p = c->omcc.poller;
+	unsigned long flags;
+
+	ASSERT_RTNL();
+	spin_lock_irqsave(&p->lock, flags);
+	/* Mark a concurrent NAPI pass missed even if it has not yet
+	 * reported its wait. The dequeue already made space for it. */
+	if (p->owner == c && c->omcc.active)
+		uf_rx_schedule_locked(p, false);
+	spin_unlock_irqrestore(&p->lock, flags);
+}
+
+int uf_omcc_drain_one(struct uf_controller *c)
+{
+	struct uf_omcc_queues *q = &c->queues;
+	struct uf_omcc_packet packet;
+	unsigned long flags;
+	bool wake;
+	int err;
+
+	ASSERT_RTNL();
+	spin_lock_irqsave(&q->lock, flags);
+	if (uf_omcc_status_locked(q) || !q->rx_count) {
+		err = q->failure ?: (q->accepting ? -EAGAIN : -ENOLINK);
+		if (q->failure)
+			schedule_delayed_work(&q->drain, 0);
+		spin_unlock_irqrestore(&q->lock, flags);
+		return err;
+	}
+	/* Preserve a pending request until TX completion frees capacity. */
+	if (q->tx_count == UF_OMCC_DEPTH || q->last_cookie == U64_MAX) {
+		err = q->tx_count == UF_OMCC_DEPTH ? -ENOSPC : -EOVERFLOW;
+		spin_unlock_irqrestore(&q->lock, flags);
+		return err;
+	}
+	packet = q->rx[q->rx_head];
+	memzero_explicit(&q->rx[q->rx_head], sizeof(packet));
+	q->rx_head = (q->rx_head + 1) % UF_OMCC_DEPTH;
+	wake = q->rx_count == UF_OMCC_DEPTH && c->omcc.rx && c->omcc.rx->held_revision;
+	q->rx_count--;
+	spin_unlock_irqrestore(&q->lock, flags);
+	/* Recheck assignment and revision after dequeue, outside the IRQ lock. */
+	err = c->receive_omcc(c, packet.epoch, packet.revision, packet.sid, packet.gem,
+			      packet.long_wire ?: packet.frame.bytes, packet.frame.len);
+	if (wake && c->omcc.active)
+		uf_omcc_rx_ready(c);
+	kfree_sensitive(packet.long_wire);
+	memzero_explicit(&packet, sizeof(packet));
+	return err;
+}
+
+static void uf_omcc_kick(struct uf_omcc_queues *q, unsigned long delay)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&q->lock, flags);
+	if (q->failure || (q->accepting && q->rx_count && q->tx_count < UF_OMCC_DEPTH))
+		schedule_delayed_work(&q->drain, delay);
+	spin_unlock_irqrestore(&q->lock, flags);
+}
+
+/* An RX producer may run in softirq context. Processing can sleep and
+ * change netdevices. Never wait for RTNL while detach cancels this work.
+ */
+static void uf_omcc_worker(struct work_struct *work)
+{
+	struct uf_omcc_queues *q = container_of(to_delayed_work(work),
+					       struct uf_omcc_queues, drain);
+	struct uf_controller *c = container_of(q, struct uf_controller, queues);
+	unsigned int budget;
+
+	if (!rtnl_trylock()) {
+		uf_omcc_kick(q, 1);
+		return;
+	}
+	if (uf_omcc_health(c)) {
+		uf_guard_trip(c, UF_TRIP_OMCC, -EIO);
+		uf_rxtx_stop(c);
+		rtnl_unlock();
+		return;
+	}
+	for (budget = UF_OMCC_DEPTH; budget && READ_ONCE(q->tx_count) < UF_OMCC_DEPTH; budget--) {
+		int rc = uf_omcc_drain_one(c);
+
+		if (rc == -EOVERFLOW && q->last_cookie == U64_MAX) {
+			uf_rxtx_stop(c);
+			break;
+		}
+		/* Bad or stale frames have been consumed. A rejected frame
+		 * must not prevent the next valid request from progressing.
+		 */
+		if (rc == -EAGAIN || rc == -ENOLINK || rc == -EIO || rc == -ETIMEDOUT)
+			break;
+	}
+	uf_omcc_kick(q, 0);
+	rtnl_unlock();
+}
+
+int uf_omcc_health(struct uf_controller *c)
+{
+	struct uf_omcc_queues *q = &c->queues;
+	unsigned long flags;
+	int err;
+
+	spin_lock_irqsave(&q->lock, flags);
+	err = uf_omcc_status_locked(q);
+	spin_unlock_irqrestore(&q->lock, flags);
+	return err;
+}
+
+int uf_omcc_complete(struct uf_controller *c, u64 cookie, bool success)
+{
+	struct uf_omcc_queues *q = &c->queues;
+	struct uf_omcc_packet *slot;
+	unsigned long flags;
+	int err = -ESTALE;
+
+	spin_lock_irqsave(&q->lock, flags);
+	slot = &q->tx[q->tx_head];
+	/* Cookies are unique even across detach. No unlocked epoch reads. */
+	if (q->accepting && q->tx_count && slot->cookie == cookie) {
+		err = uf_omcc_status_locked(q);
+		if (!err && !success)
+			err = q->failure = -EIO;
+		if (!err) {
+			memzero_explicit(slot, sizeof(*slot));
+			q->tx_head = (q->tx_head + 1) % UF_OMCC_DEPTH;
+			WRITE_ONCE(q->tx_count, q->tx_count - 1);
+			uf_omcc_count(&q->stats.tx);
+		}
+		/* Teardown takes RTNL, so defer to process context even when
+		 * there is no pending RX to wake the worker. */
+		if (err || q->rx_count)
+			schedule_delayed_work(&q->drain, 0);
+	}
+	spin_unlock_irqrestore(&q->lock, flags);
+	return err;
+}
+
 /* Configure_Port-ID is the sole source of the management GEM. The
  * stream is pinned by the ring owner, never derived from the GEM ID.
  * A table error aborts the activation. No further writes to uncertain
@@ -130,7 +997,20 @@ static int uf_omcc_assign(struct uf_controller *c, const struct uf_change *chang
 	c->expire(c, c->stream.generation);
 	if (netif_running(c->net.pon))
 		dev_close(c->net.pon);
-	err = m->ops.gate(c, false);
+	err = uf_omcc_mask_irq(c);
+	uf_omcc_drain_irq(c);
+	if (!err)
+		err = m->ops.gate(c, false);
+	if (!err)
+		err = uf_switch_close(c->map, &c->fabric);
+	if (!err)
+		err = uf_omcc_retire_rx(c);
+	if (!err)
+		err = rtl9607c_gmac_release(m->ops.tx_dev, c);
+	if (!err && m->rx->owner)
+		err = -EBUSY;
+	if (!err)
+		uf_omcc_flush(c);
 	if (!err)
 		err = uf_word(c, c->gtc.read, UF_OMCI_SELECTOR, &selector);
 	if (err || (selector & UF_MAX_SID) != m->ops.sid)
@@ -150,8 +1030,157 @@ static int uf_omcc_assign(struct uf_controller *c, const struct uf_change *chang
 		.alloc = c->state.id, .gem = change->id,
 		.rx_sid = m->ops.sid, .tx_sid = m->ops.sid,
 	};
-	err = uf_tables_install(&lease, &m->service);
-	return err ? err : uf_tables_management(c->map, m->ops.sid, change->id);
+	/* Do not acknowledge or program a route that cannot carry replies.
+	 * On any later fault the line halt revokes this reservation. */
+	err = uf_omcc_arm_rx(c);
+	if (!err)
+		err = uf_omcc_start_irq(c);
+	if (!err) {
+		const struct uf_gmac_omcc_binding b = {
+			.owner = c, .complete = c->complete_omcc, .health = uf_omcc_health,
+			.epoch = m->service.epoch, .sid = m->service.tx_sid, .gem = m->service.gem,
+			.last_cookie = c->queues.last_cookie, .extended = c->gtc.profile.extended,
+		};
+
+		err = rtl9607c_gmac_reserve(m->ops.tx_dev, &b);
+	}
+	if (!err)
+		err = uf_tables_install(&lease, &m->service);
+	if (!err)
+		err = uf_tables_management(c->map, m->ops.sid, change->id);
+	return err ? err : uf_switch_open(c->map, &c->fabric);
+}
+
+/* RTNL excludes a producer between queuing the reply and publishing OWN.
+ * Reclaim holds the GMAC lock through its completion callback. Follow that
+ * same lock order here. Bound work by the eight management slots even on
+ * the 2048-entry shared ring. Never inspect a DMA-owned descriptor or SDU. */
+static int uf_omcc_tx_pending(const struct uf_gmac_tx_ring *r, const struct uf_omcc_queues *q)
+{
+	u32 used, previous = 0, i;
+
+	lockdep_assert_held(&q->lock);
+	if (r->head >= r->count || r->tail >= r->count || q->tx_head >= UF_OMCC_DEPTH ||
+	    r->pending != q->tx_count || r->pending > UF_OMCC_DEPTH || q->last_cookie < r->pending)
+		return -ESTALE;
+	used = (r->head - r->tail) & (r->count - 1);
+	if (used < r->pending || r->data_pending > used - r->pending)
+		return -ESTALE;
+	for (i = 0; i < r->pending; i++) {
+		const struct uf_omcc_packet *pkt = &q->tx[(q->tx_head + i) % UF_OMCC_DEPTH];
+		u64 cookie = q->last_cookie - (r->pending - i - 1);
+		u32 index = r->omcc_index[cookie % UF_OMCC_DEPTH];
+		u32 distance = (index - r->tail) & (r->count - 1);
+		const struct uf_gmac_tx_slot *slot;
+
+		if (index >= r->count || distance >= used || (i && distance <= previous) ||
+		    pkt->epoch != r->omcc.epoch || pkt->cookie != cookie ||
+		    pkt->gem != r->omcc.gem || pkt->sid != r->omcc.sid)
+			return -ESTALE;
+		slot = &r->slot[index];
+		if (slot->cookie != cookie || slot->generation || !slot->skb ||
+		    slot->skb->len != pkt->frame.len)
+			return -ESTALE;
+		previous = distance;
+	}
+	return 0;
+}
+
+/* Recheck the GMAC reservation under the same lock as submit and reclaim.
+ * The queue lock must never be held while taking this lock. RTNL serializes
+ * producers and binding changes, but completions may still be in flight. */
+static int uf_omcc_tx_check(struct uf_controller *c)
+{
+	struct uf_omcc *m = &c->omcc;
+	struct uf_gmac_tx_port *p = rtl9607c_gmac_data_port(m->ops.tx_dev);
+	const struct uf_gmac_omcc_binding *b;
+	unsigned long flags;
+	int err = 0;
+
+	ASSERT_RTNL();
+	if (!p || !p->ring || !p->lock || p->ndev != m->ops.tx_dev ||
+	    p->rx != m->rx || &p->poller != m->poller)
+		return -ENODEV;
+	err = uf_gmac_check_shared(p);
+	if (err)
+		return err;
+	spin_lock_bh(p->lock);
+	b = &p->ring->omcc;
+	if (!uf_gmac_port_live(p) || !p->kick)
+		err = -ENETDOWN;
+	else if (b->owner != c || b->epoch != c->gtc.epoch || b->sid != m->ops.sid ||
+		 b->gem != m->service.gem || b->complete != c->complete_omcc ||
+		 b->health != uf_omcc_health || b->extended != !!c->gtc.profile.extended ||
+		 (b->extended && !p->extended) || b->last_cookie != c->queues.last_cookie ||
+		 (!m->active && p->ring->pending))
+		err = -ESTALE;
+	else {
+		spin_lock_irqsave(&c->queues.lock, flags);
+		err = uf_omcc_tx_pending(p->ring, &c->queues);
+		spin_unlock_irqrestore(&c->queues.lock, flags);
+	}
+	spin_unlock_bh(p->lock);
+	return err;
+}
+
+/* Validate the unopened route twice. A fault before the enqueue must
+ * suppress the ACK. After enqueue it must prevent opening the stream.
+ * Neither check may clear a pending source or consume a descriptor. */
+static int uf_omcc_preopen(struct uf_controller *c, unsigned int gem)
+{
+	struct uf_omcc *m = &c->omcc;
+	struct uf_omcc_poller *p = m->poller;
+	unsigned long flags;
+	int err;
+
+	ASSERT_RTNL();
+	if (m->active || c->queues.accepting || !p || m->service.gem != gem ||
+	    m->service.epoch != c->gtc.epoch || m->service.revision != c->gtc.revision)
+		return uf_guard_trip(c, UF_TRIP_OMCC, -ESTALE);
+	err = c->fabric.owned ? uf_switch_check(c->map, true) : -ESTALE;
+	if (!err)
+		err = uf_vlan_audit(&c->net.bank);
+	if (err)
+		return uf_guard_trip(c, UF_TRIP_ISOLATION, err);
+	err = uf_tables_management(c->map, m->ops.sid, gem);
+	if (err)
+		return uf_guard_trip(c, UF_TRIP_OMCC, err);
+	err = uf_omcc_tx_check(c);
+	if (!err)
+		err = uf_omcc_confirm_rx(c);
+	if (!err)
+		err = uf_gmac_omcc_rx_pristine(m->rx);
+	if (err)
+		return uf_guard_trip(c, UF_TRIP_DMA, err);
+	spin_lock_irqsave(&p->lock, flags);
+	if (p->owner != c || !p->enabled || p->armed || p->waiting || p->failed ||
+	    p->interrupt != uf_omcc_irq_locked)
+		err = -ESTALE;
+	else
+		err = uf_rx_quiet_locked(c);
+	spin_unlock_irqrestore(&p->lock, flags);
+	return err ? uf_guard_trip(c, UF_TRIP_DMA, err > 0 ? -EBUSY : err) : 0;
+}
+
+/* Before admitting the first frame, the source must still be masked.
+ * During service, NAPI owns masking until the poller is armed again. */
+static int uf_omcc_verify_gate(struct uf_controller *c, bool opening)
+{
+	struct uf_omcc_poller *p = c->omcc.poller;
+	unsigned long flags;
+	int err;
+
+	ASSERT_RTNL();
+	if (!p)
+		return -ENOLINK;
+	spin_lock_irqsave(&p->lock, flags);
+	if (p->owner != c || !p->enabled || p->failed || p->interrupt != uf_omcc_irq_locked ||
+	    (opening && (p->armed || p->waiting)) || (p->armed && p->waiting))
+		err = -ESTALE;
+	else
+		err = uf_rx_observe_locked(c, UF_RX_OPEN, !p->armed);
+	spin_unlock_irqrestore(&p->lock, flags);
+	return err;
 }
 
 /* Only the two directed O5 management commands handled by the parser
@@ -165,6 +1194,7 @@ static int uf_ctl_configure(void *ctx, unsigned long long epoch, const struct uf
 	struct uf_controller *c = ctx;
 	const struct uf_ploam_words *ack = &change->ack;
 	bool management = c->gtc.automatic && change->type == UF_CONFIG_PORT;
+	bool opening = management && change->changed && change->enable;
 	unsigned int id = c->state.id, i;
 	int err;
 
@@ -187,27 +1217,93 @@ static int uf_ctl_configure(void *ctx, unsigned long long epoch, const struct uf
 		err = management ? uf_omcc_assign(c, change) : c->apply(c, epoch, change);
 	for (i = 0; !err && i < UF_PLOAM_WORDS; i++)
 		err = uf_rxtx_word(c, i, ack->data[i]);
+	if (!err && opening)
+		err = uf_omcc_preopen(c, change->id);
 	if (!err)
 		err = uf_ack_ready(c, epoch, id);
+	if (!err && c->gtc.automatic && !uf_supervision_current(c))
+		err = uf_guard_trip(c, UF_TRIP_WATCHDOG, -ETIMEDOUT);
 	if (!err)
 		err = regmap_write(c->map, UF_ACK_QUEUE, UF_ACK_URGENT | UF_ACK_ENQUEUE);
-	if (!err && management && change->changed && change->enable) {
-		err = uf_rxtx_check(c);
+	if (!err && opening) {
+		err = uf_omcc_preopen(c, change->id);
 		if (!err)
-			err = uf_tables_management(c->map, c->omcc.ops.sid, change->id);
-		if (!err)
+			err = uf_rxtx_check(c);
+		if (!err) {
 			err = c->omcc.ops.gate(c, true);
+			if (!err)
+				err = uf_omcc_confirm_rx(c);
+			if (!err)
+				err = uf_omcc_verify_gate(c, true);
+			if (err)
+				return uf_guard_trip(c, UF_TRIP_DMA, err);
+		}
 		if (!err)
+			err = uf_rxtx_check(c);
+		if (!err) {
+			unsigned long flags;
+
 			c->omcc.active = true;
+			spin_lock_irqsave(&c->queues.lock, flags);
+			c->queues.epoch = epoch;
+			c->queues.sid = c->omcc.ops.sid;
+			c->queues.gem = change->id;
+			c->queues.reason = c->omcc.ops.rx_reason;
+			c->queues.rx_revision = c->gtc.revision;
+			c->queues.rx_timeout_ns = (u64)c->omcc.ops.rx_timeout_ms * NSEC_PER_MSEC;
+			c->queues.accepting = true;
+			spin_unlock_irqrestore(&c->queues.lock, flags);
+			uf_omcc_rx_ready(c);
+			err = uf_omcc_health(c);
+		}
 	}
 	return err;
+}
+
+bool uf_vlan_claimed(const struct uf_controller *c, u16 vid)
+{
+	const struct uf_vlan_bank *b = &c->net.bank;
+
+	ASSERT_RTNL();
+	return !b->blocked && b->generation && uf_vlan_permitted(&b->grant, vid);
 }
 
 static bool uf_ctl_live(void *ctx, unsigned int generation)
 {
 	struct uf_controller *c = ctx;
 
-	return generation && READ_ONCE(c->online) == generation;
+	return generation && (!READ_ONCE(c->gtc.automatic) || uf_supervision_current(c)) &&
+		READ_ONCE(c->online) == generation;
+}
+
+/* One read-only snapshot under RTNL. No register reads, counter resets,
+ * subscriber identifiers, or unlocked reads of the interrupt queues. */
+static ssize_t uf_ctl_service_status(void *ctx, bool live, char *buf)
+{
+	struct uf_controller *c = ctx;
+	struct uf_channel *ch = &c->gtc;
+	struct uf_omcc_queues *q = &c->queues;
+	unsigned long flags;
+	unsigned int rx, tx, phase;
+	bool enabled, fault, ready;
+
+	ASSERT_RTNL();
+	if (!c->net.conduit)
+		return sysfs_emit(buf, "service=detached\n");
+	spin_lock_irqsave(&q->lock, flags);
+	rx = q->rx_count;
+	tx = q->tx_count;
+	enabled = q->accepting;
+	fault = q->failure || ch->fault;
+	spin_unlock_irqrestore(&q->lock, flags);
+	phase = ch->epoch ? c->state.phase : 0;
+	ready = !fault && phase == UF_OPERATION && ch->operational &&
+		ch->assignments.configured && (!ch->automatic || (enabled && c->omcc.active));
+	return sysfs_emit(buf, "service=%s phase=%u omcc=%u ext=%u sync=%u rx=%u tx=%u tcont=%u gem=%u iw=%u lock=%u live=%u\n",
+			  fault ? "fault" : ready ? "configured" : "waiting", phase, ready,
+			  ready && ch->profile.extended, ready ? ch->mib.sync : 0, rx, tx,
+			  ready && ch->path.assigned, ready && ch->path.created,
+			  ready && ch->path.iw_present, ready && ch->path.admin, ready && live);
 }
 
 /* An interrupt for a previous service must not withdraw a replacement. */
@@ -217,11 +1313,86 @@ static void uf_ctl_expire(struct uf_controller *c, unsigned int generation)
 		cmpxchg(&c->online, generation, 0U);
 }
 
+static void uf_ctl_retire(void *ctx, unsigned int generation)
+{
+	uf_ctl_expire(ctx, generation);
+}
+
+/* Controller history only. No access to GPIO, SMBus or read-to-clear
+ * registers, and no subscriber or service identifiers. */
+static ssize_t uf_ctl_dma_status(void *ctx, char *buf)
+{
+	struct uf_controller *c = ctx;
+	struct uf_omcc_queues *q = &c->queues;
+	struct uf_omcc_stats s;
+	unsigned long flags;
+
+	ASSERT_RTNL();
+	spin_lock_irqsave(&q->lock, flags);
+	s = q->stats;
+	spin_unlock_irqrestore(&q->lock, flags);
+	return sysfs_emit(buf, "dma=v1 rx=%u tx=%u stalled=%u stale=%u recovered=%u expired=%u\n",
+			  s.rx, s.tx, s.stalled, s.stale, s.recovered, s.expired);
+}
+
+static ssize_t uf_ctl_gtc_status(void *ctx, char *buf)
+{
+	struct uf_controller *c = ctx;
+	const struct uf_rxtx *io = &c->io;
+
+	ASSERT_RTNL();
+	return sysfs_emit(buf, "gtc=v1 o5=%u to1=%u polled=%u irq_faults=%u\n",
+			  io->activations, io->to1_expired, io->polled, io->irq_faults);
+}
+
+static ssize_t uf_ctl_guard_status(void *ctx, char *buf)
+{
+	static const char * const names[] = {
+		[UF_TRIP_NONE] = "none", [UF_TRIP_TIMEOUT] = "timeout",
+		[UF_TRIP_SUPPLY] = "supply", [UF_TRIP_INHIBIT] = "inhibit",
+		[UF_TRIP_PROFILE] = "profile", [UF_TRIP_LANE] = "lane",
+		[UF_TRIP_QUALIFY] = "qualify", [UF_TRIP_SIGNAL] = "signal",
+		[UF_TRIP_FRAME] = "frame", [UF_TRIP_ISOLATION] = "isolation",
+		[UF_TRIP_DMA] = "dma", [UF_TRIP_OMCC] = "omcc",
+		[UF_TRIP_DATA] = "data", [UF_TRIP_SHUTDOWN] = "shutdown",
+		[UF_TRIP_ACTIVATION] = "activation", [UF_TRIP_IRQ] = "irq",
+		[UF_TRIP_WATCHDOG] = "watchdog",
+	};
+	struct uf_controller *c = ctx;
+	const struct uf_rxtx *io = &c->io;
+
+	ASSERT_RTNL();
+	return sysfs_emit(buf, "guard=%s last=%s phase=%u trips=%u\n",
+			  io->power_fault ? "blocked" : io->running ? "running" :
+			  io->start_deadline_ns ? "prepared" : "idle",
+			  names[io->last_trip], io->trip_phase, io->trips);
+}
+
+static int uf_ctl_queues(struct uf_controller *c, const struct uf_stream *stream,
+			 struct uf_queue_layout *out)
+{
+	const struct uf_path *path = &c->gtc.path;
+	struct uf_queue_layout key = {
+		.tcont = c->gtc.tcont, .ctp = path->ctp,
+		.upstream = path->upstream, .downstream = path->downstream,
+		.us_descriptor = path->us_descriptor, .ds_descriptor = path->ds_descriptor,
+		.rx_sid = stream->rx_sid, .tx_sid = stream->tx_sid,
+	};
+
+	return uf_queue_select(c->routes, c->route_count, &key, &stream->vlans,
+			       c->gtc.automatic ? c->omcc.ops.tcont_slot : ~0U,
+			       path->alloc == c->state.id, out);
+}
+
 static int uf_ctl_resolve(void *ctx, const unsigned char serial[8], struct uf_pon_service *s)
 {
 	struct uf_controller *c = ctx;
 	const struct uf_channel *ch = &c->gtc;
 	const struct uf_stream *stream = &c->stream;
+	struct uf_queue_layout layout;
+	struct uf_omcc_queues *q = &c->queues;
+	unsigned long flags;
+	bool ready;
 
 	ASSERT_RTNL();
 	if (!c->net.conduit || !uf_ctl_live(c, stream->generation) ||
@@ -230,13 +1401,114 @@ static int uf_ctl_resolve(void *ctx, const unsigned char serial[8], struct uf_po
 	    !c->state.serial.present || memcmp(c->state.serial.bytes, serial, 8) ||
 	    !uf_path_ready(&ch->assignments, c->state.id, &ch->path))
 		return -ENOLINK;
+	if (ch->automatic) {
+		spin_lock_irqsave(&q->lock, flags);
+		ready = c->omcc.active && q->accepting && !q->failure &&
+			q->epoch == ch->epoch && q->gem == ch->assignments.omcc &&
+			q->sid == c->omcc.ops.sid;
+		spin_unlock_irqrestore(&q->lock, flags);
+		if (!ready)
+			return -ENOLINK;
+	}
+	if (uf_ctl_queues(c, stream, &layout) || !uf_queue_layout_equal(&layout, &c->queues_bound))
+		return -ESTALE;
 	*s = (struct uf_pon_service){
 		.lower = c->net.conduit, .epoch = ch->epoch, .revision = ch->revision,
 		.onu_id = c->state.id, .alloc = ch->path.alloc, .gem = ch->path.gem,
 		.rx_sid = stream->rx_sid, .tx_sid = stream->tx_sid,
-		.generation = stream->generation,
+		.generation = stream->generation, .vlans = stream->vlans,
+		.encryption = stream->encryption, .queues = layout,
 	};
 	return 0;
+}
+
+/* Only a refusal before or at reserve() without side effects is retryable. Never replay
+ * table writes or restart the optics. Each open re-reads the assignment. */
+static int uf_ctl_refresh(struct uf_controller *c)
+{
+	struct uf_pon_provider *p = &c->net;
+	unsigned int gen = c->stream.generation;
+	int err;
+
+	ASSERT_RTNL();
+	p->retryable = 0;
+	err = p->refresh(p->pon);
+	if (err == -EAGAIN && p->retryable == gen && uf_ctl_live(c, gen)) {
+		if (c->retry_count < 3) {
+			unsigned int delay = 50U << c->retry_count++;
+
+			WRITE_ONCE(c->retry_generation, gen);
+			schedule_delayed_work(&c->restore, msecs_to_jiffies(delay));
+			return -EINPROGRESS;
+		}
+		err = -ETIMEDOUT;
+	}
+	if (err && c->retry_count)
+		uf_ctl_expire(c, gen);
+	WRITE_ONCE(c->retry_generation, 0);
+	c->retry_count = 0;
+	return err;
+}
+
+static void uf_ctl_restore(struct work_struct *work)
+{
+	struct uf_controller *c = container_of(to_delayed_work(work), struct uf_controller, restore);
+	unsigned int gen;
+
+	/* Detach and replacement cancel synchronously while holding RTNL. */
+	if (!rtnl_trylock()) {
+		if (READ_ONCE(c->retry_generation))
+			schedule_delayed_work(&c->restore, 1);
+		return;
+	}
+	gen = c->retry_generation;
+	if (gen && gen == c->stream.generation && uf_ctl_live(c, gen) &&
+	    c->net.conduit && c->net.pon && !netif_running(c->net.pon) &&
+	    (!c->gtc.automatic || (c->io.running && c->omcc.active && !uf_omcc_health(c)))) {
+		uf_ctl_refresh(c);
+	} else {
+		if (!c->net.pon || !netif_running(c->net.pon))
+			uf_ctl_expire(c, gen);
+		WRITE_ONCE(c->retry_generation, 0);
+		c->retry_count = 0;
+	}
+	rtnl_unlock();
+}
+
+static void uf_ctl_cancel_restore(struct uf_controller *c)
+{
+	ASSERT_RTNL();
+	WRITE_ONCE(c->retry_generation, 0);
+	cancel_delayed_work_sync(&c->restore);
+	c->retry_count = 0;
+}
+
+/* Called after the software queues and the data path are closed. Retain
+ * the epoch, generation floor and last TX cookie so delayed callbacks
+ * cannot match the next service. DMA mappings remain with the GMAC. */
+void uf_ctl_clear_session(struct uf_controller *c)
+{
+	struct uf_channel *ch = &c->gtc;
+	unsigned int generation = c->stream.generation;
+
+	ASSERT_RTNL();
+	/* A stop can originate inside the recovery worker. Detach waits
+	 * synchronously for it after the generation has been invalidated. */
+	WRITE_ONCE(c->retry_generation, 0);
+	cancel_delayed_work(&c->restore);
+	c->retry_count = 0;
+	uf_channel_clear_mib(ch);
+	ch->assignments = (struct uf_assignments){};
+	ch->path = (struct uf_path){};
+	ch->revision = ch->last_frame = 0;
+	ch->last_ticket = ch->expires = 0;
+	ch->granted = UF_INITIAL;
+	c->stream = (struct uf_stream){ .generation = generation };
+	c->queues_bound = (struct uf_queue_layout){};
+	c->omcc.service = (struct uf_pon_service){};
+	memzero_explicit(&c->state, sizeof(c->state));
+	c->state.phase = UF_INITIAL;
+	c->state.id = UF_UNASSIGNED;
 }
 
 static int uf_ctl_offer(struct uf_controller *c, const struct uf_stream *stream)
@@ -260,26 +1532,74 @@ static int uf_ctl_offer(struct uf_controller *c, const struct uf_stream *stream)
 	if (ch->automatic && (!c->omcc.active || stream->rx_sid == c->omcc.ops.sid ||
 	    stream->tx_sid == c->omcc.ops.sid))
 		return -EACCES;
+	if ((unsigned int)stream->encryption > UF_ENCRYPTION_ACTIVE ||
+	    !uf_vlans_valid(&stream->vlans))
+		return -EINVAL;
+	if (ch->automatic && (!c->fabric.owned || uf_switch_check(c->map, true))) {
+		uf_guard_trip(c, UF_TRIP_ISOLATION, -ENOLINK);
+		uf_rxtx_stop(c);
+		return -ENOLINK;
+	}
+	if (c->net.bank.blocked)
+		return -EIO;
 	if (stream->generation == old->generation) {
 		/* Idempotent delivery cannot bring an expired mapping back. */
 		if (!uf_ctl_live(c, old->generation) || old->epoch != stream->epoch ||
+		    old->encryption != stream->encryption ||
 		    old->revision != stream->revision || old->rx_sid != stream->rx_sid ||
-		    old->tx_sid != stream->tx_sid) {
+		    old->tx_sid != stream->tx_sid || !uf_vlans_equal(&old->vlans, &stream->vlans)) {
 			uf_ctl_expire(c, old->generation);
+			uf_ctl_cancel_restore(c);
 			if (netif_running(c->net.pon))
 				dev_close(c->net.pon);
 			return -ESTALE;
 		}
+		if (c->retry_generation)
+			return -EINPROGRESS;
 	} else {
+		struct uf_queue_layout layout;
+		int err = uf_ctl_queues(c, stream, &layout);
+
+		/* Do not withdraw the current service or touch its tables for
+		 * a new allocation outside the owner's provisioned routes. */
+		if (err)
+			return err;
+		uf_ctl_cancel_restore(c);
 		uf_ctl_expire(c, old->generation);
+		c->queues_bound = layout;
 		c->stream = *stream;
 		WRITE_ONCE(c->online, stream->generation);
 	}
-	return c->net.refresh(c->net.pon);
+	return uf_ctl_refresh(c);
+}
+
+/* The descriptor carries no service revision. Quarantine every completion
+ * visible at cutover, including ones beyond a gap or a stalled head.
+ * NAPI still checks address and EOR, wipes and rearms each marked slot. */
+static void uf_omcc_advance_revision(struct uf_controller *c)
+{
+	struct uf_gmac_omcc_rx *r = c->omcc.rx;
+	struct uf_omcc_queues *q = &c->queues;
+	unsigned long flags;
+	u32 i;
+
+	ASSERT_RTNL();
+	if (!c->omcc.active || c->gtc.fault || !c->gtc.operational)
+		return;
+	spin_lock_irqsave(&q->lock, flags);
+	if (q->accepting && q->epoch == c->gtc.epoch && q->rx_revision != c->gtc.revision &&
+	    uf_omcc_rx_bound(c) && r->owner == c && r->epoch == q->epoch) {
+		for (i = 0; i < r->count; i++)
+			if (!(READ_ONCE(r->desc[i].opts1) & BIT(31)))
+				__set_bit(i, q->stale);
+		q->rx_revision = c->gtc.revision;
+	}
+	spin_unlock_irqrestore(&q->lock, flags);
 }
 
 static void uf_ctl_retire_stale(struct uf_controller *c)
 {
+	uf_omcc_advance_revision(c);
 	if (c->gtc.fault || !c->gtc.operational || c->stream.epoch != c->gtc.epoch ||
 	    c->stream.revision != c->gtc.revision) {
 		uf_ctl_expire(c, c->stream.generation);
@@ -305,13 +1625,53 @@ static int uf_ctl_omci(struct uf_controller *c, unsigned long long epoch,
 	return err;
 }
 
+int uf_check_paths(struct uf_controller *c, bool periodic)
+{
+	int err;
+
+	ASSERT_RTNL();
+	err = uf_switch_check(c->map, c->omcc.active);
+	if (!err && periodic && c->omcc.active)
+		err = uf_vlan_audit(&c->net.bank);
+	if (err)
+		return uf_guard_trip(c, UF_TRIP_ISOLATION, err);
+	if (c->omcc.active) {
+		err = uf_omcc_verify_gate(c, false);
+		if (err)
+			return uf_guard_trip(c, UF_TRIP_DMA, err);
+		/* Check both rings before changing the MIB and before the reply,
+		 * including requests that arrive between watchdog passes. */
+		err = uf_omcc_tx_check(c);
+		if (!err)
+			err = uf_omcc_confirm_rx(c);
+		if (err)
+			return uf_guard_trip(c, UF_TRIP_DMA, err);
+		err = uf_tables_management(c->map, c->omcc.ops.sid, c->omcc.service.gem);
+		if (err)
+			return uf_guard_trip(c, UF_TRIP_OMCC, err);
+	}
+	if (netif_running(c->net.pon)) {
+		err = uf_onu_check_service(c->net.pon);
+		if (err)
+			return uf_guard_trip(c, UF_TRIP_DATA, err);
+	}
+	if (periodic && c->omcc.active) {
+		err = uf_omcc_watch_rx(c);
+		if (err)
+			return uf_guard_trip(c, UF_TRIP_DMA, err);
+	}
+	return 0;
+}
+
 static int uf_omcc_check(struct uf_controller *c)
 {
 	int err = uf_rxtx_check(c);
 
-	if (!err)
-		err = uf_tables_management(c->map, c->omcc.ops.sid, c->omcc.service.gem);
-	return err;
+	if (err)
+		return err;
+	if (!c->omcc.active)
+		return uf_guard_trip(c, UF_TRIP_OMCC, -ENOLINK);
+	return uf_check_paths(c, false);
 }
 
 static int uf_omcc_rx(struct uf_controller *c, unsigned long long epoch,
@@ -330,6 +1690,11 @@ static int uf_omcc_rx(struct uf_controller *c, unsigned long long epoch,
 	    revision != c->gtc.revision || sid != m->ops.sid ||
 	    gem != m->service.gem || gem != c->gtc.assignments.omcc)
 		return -ESTALE;
+	/* Reserve capacity before any MIB side effect. */
+	if (READ_ONCE(c->queues.tx_count) == UF_OMCC_DEPTH)
+		return -ENOSPC;
+	if (c->queues.last_cookie == U64_MAX)
+		return -EOVERFLOW;
 	err = uf_omcc_check(c);
 	if (err)
 		goto halt;
@@ -344,8 +1709,41 @@ static int uf_omcc_rx(struct uf_controller *c, unsigned long long epoch,
 	 * any expired Ethernet service. Never retry an uncertain enqueue.
 	 */
 	err = uf_omcc_check(c);
-	if (!err)
-		err = m->ops.submit(c, epoch, sid, gem, &reply);
+	if (!err) {
+		struct uf_omcc_queues *q = &c->queues;
+		struct uf_omcc_packet *slot;
+		struct uf_gmac_omcc_tx tx = {
+			.owner = c, .epoch = epoch, .sid = sid, .gem = gem,
+			.extended = reply.bytes[3] == 11,
+		};
+		unsigned long flags;
+
+		err = uf_gmac_mgmt_tx(&tx.route, sid);
+		if (err)
+			goto halt;
+
+		spin_lock_irqsave(&q->lock, flags);
+		err = uf_omcc_status_locked(q);
+		if (err) {
+			spin_unlock_irqrestore(&q->lock, flags);
+			goto halt;
+		}
+		/* Only this RTNL holder can add frames. IRQ completions can
+		 * only increase the available space since the earlier check. */
+		slot = &q->tx[(q->tx_head + q->tx_count) % UF_OMCC_DEPTH];
+		tx.cookie = ++q->last_cookie;
+		*slot = (struct uf_omcc_packet){
+			.epoch = epoch, .cookie = tx.cookie, .revision = c->gtc.revision,
+			.deadline_ns = ktime_get_ns() + (u64)m->ops.completion_timeout_ms * NSEC_PER_MSEC,
+			.sid = sid, .gem = gem, .frame = reply,
+		};
+		WRITE_ONCE(q->tx_count, q->tx_count + 1);
+		spin_unlock_irqrestore(&q->lock, flags);
+		/* The completion may free the slot before submit returns. */
+		err = rtl9607c_gmac_submit(m->ops.tx_dev, &tx, reply.bytes, reply.len);
+		if (!err)
+			err = uf_omcc_health(c);
+	}
 	if (!err)
 		return 0;
 halt:
@@ -390,34 +1788,118 @@ static void uf_ctl_detach(struct uf_controller *c)
 	struct uf_pon_provider *p = &c->net;
 
 	ASSERT_RTNL();
+	uf_ctl_cancel_restore(c);
 	uf_rxtx_stop(c);
+	cancel_delayed_work_sync(&c->queues.drain);
 	uf_ctl_expire(c, c->stream.generation);
 	uf_channel_flag(&c->gtc.fault, 1);
 	uf_channel_flag(&c->gtc.operational, 0);
 	if (p->pon && netif_running(p->pon))
 		dev_close(p->pon);
+	uf_ctl_clear_session(c);
 	p->conduit = NULL;
+	p->data_timeout_ms = 0;
 	c->gtc.prepare = NULL;
 	c->gtc.submit = NULL;
 	c->gtc.automatic = 0;
+	c->gtc.profile = (struct uf_mib_profile){};
 	memset(&c->omcc, 0, sizeof(c->omcc));
 	memset(&c->io.line, 0, sizeof(c->io.line));
 	c->gtc.configure = NULL;
 	c->gtc.registration = (struct uf_registration_ops){};
 	c->apply = NULL;
 	c->gtc.map_path = NULL;
-	uf_channel_clear_mib(&c->gtc);
 	c->gtc.now = uf_ctl_time;
+	c->routes = NULL;
+	c->route_count = 0;
 	p->reserve = NULL;
+	p->read_queues = NULL;
+	p->read_encryption = NULL;
 	p->publish = NULL;
 	p->quiesce = NULL;
 	p->release = NULL;
-	memset(&c->state, 0, sizeof(c->state));
 }
 
 static void uf_ctl_disconnect(void *ctx)
 {
 	uf_ctl_detach(ctx);
+}
+
+int uf_optics_recheck(struct uf_controller *c)
+{
+	int err;
+
+	ASSERT_RTNL();
+	if (c->io.running || !c->io.hold_required)
+		return -EBUSY;
+	err = uf_eu_recheck(c->factory, &c->io.monitor);
+	return err ? uf_guard_trip(c, UF_TRIP_PROFILE, err) : 0;
+}
+
+static int uf_optics_stage(struct uf_controller *c, const struct uf_optics *line)
+{
+	const struct uf_eu_target *t = line->calibration;
+	struct uf_eu_target guarded;
+	int err;
+
+	if (!t || !t->validate || !t->inhibited || !t->stage || !t->abort_stage ||
+	    !t->readback || !t->status_client || !c->factory)
+		return -EINVAL;
+	/* Never take over an already powered module. Verify ownership before
+	 * the first command and do not keep a pointer to the staging API. */
+	c->io.trip_latched = false;
+	guarded = *t;
+	err = uf_eu_pin(&guarded);
+	if (err)
+		return uf_guard_trip(c, UF_TRIP_PROFILE, err);
+	err = uf_switch_check(c->map, false);
+	if (err) {
+		uf_eu_unpin(&guarded);
+		return uf_guard_trip(c, UF_TRIP_ISOLATION, err);
+	}
+	err = t->inhibited(t->ctx);
+	if (err) {
+		uf_eu_unpin(&guarded);
+		return uf_guard_trip(c, UF_TRIP_INHIBIT, err);
+	}
+	err = line->powered(c, false);
+	if (err) {
+		uf_eu_unpin(&guarded);
+		return uf_guard_trip(c, UF_TRIP_SUPPLY, err);
+	}
+	/* The supply observation may take time. Do not issue a power
+	 * request on the strength of an earlier inhibit indication. */
+	err = guarded.inhibited(guarded.ctx);
+	if (err) {
+		uf_eu_unpin(&guarded);
+		return uf_guard_trip(c, UF_TRIP_INHIBIT, err);
+	}
+	c->io.line = *line;
+	c->io.line.calibration = NULL;
+	guarded.power_ctx = c;
+	guarded.power_ok = uf_optics_supply;
+	c->io.monitor = guarded;
+	c->io.monitor.validate = NULL;
+	c->io.monitor.stage = NULL;
+	c->io.monitor.abort_stage = NULL;
+	c->io.hold_required = true;
+	c->io.start_deadline_ns = ktime_get_boottime_ns() +
+				 (u64)line->startup_timeout_ms * NSEC_PER_MSEC;
+	err = line->power(c, true);
+	if (err)
+		err = uf_guard_trip(c, UF_TRIP_SUPPLY, err);
+	else
+		err = uf_optics_settle(c);
+	if (!err) {
+		err = uf_eu_apply(c->factory, &guarded);
+		if (err)
+			err = uf_guard_trip(c, UF_TRIP_PROFILE, err);
+	}
+	if (err) {
+		uf_optics_shutdown(c, ktime_get_boottime_ns());
+		c->io.line = (struct uf_optics){};
+	}
+	return err;
 }
 
 static int uf_ctl_attach(struct uf_controller *c, struct net_device *lower,
@@ -429,9 +1911,14 @@ static int uf_ctl_attach(struct uf_controller *c, struct net_device *lower,
 	if (!p->pon || !lower || lower == p->pon || lower->reg_state != NETREG_REGISTERED ||
 	    !net_eq(dev_net(p->pon), dev_net(lower)))
 		return -ENODEV;
-	if (p->conduit || netif_running(p->pon))
+	if (p->conduit || netif_running(p->pon) || c->fabric.owned || p->bank.generation)
 		return -EBUSY;
-	if (!ops || ops->tcont > 0xffff ||
+	if (c->io.power_fault || p->bank.blocked)
+		return -EIO;
+	if (!ops || !ops->data_timeout_ms || !ops->read_queues ||
+	    !uf_queue_routes_valid(ops->routes, ops->route_count, ops->tcont,
+				   ops->management ? ops->management->sid : ~0U) ||
+	    (ops->inventory && !uf_inventory_valid(ops->inventory)) ||
 	    (!!ops->registration.load != !!ops->registration.queue) ||
 	    !ops->apply || !ops->map_path || !ops->reserve || !ops->publish ||
 	    !ops->quiesce || !ops->release)
@@ -439,20 +1926,63 @@ static int uf_ctl_attach(struct uf_controller *c, struct net_device *lower,
 	if (ops->optics) {
 		const struct uf_optics *line = ops->optics;
 		const struct uf_omcc_ops *m = ops->management;
+		struct uf_gmac_omcc_rx *rx;
+		struct uf_rx_storage storage;
+		struct uf_omcc_poller *poller;
+		int rc;
 
-		if (!m || !m->gate || !m->submit || m->sid > UF_MAX_SID || m->tcont_slot >= 32 ||
-		    !line->irq || !line->qualify || !line->hold || !line->resume || !line->halt ||
+		if (!m || !m->rx_mask || !m->rx_ack || !m->rx_pending ||
+		    !m->rx_fenced || !m->rx_state || m->tx_dev != lower ||
+		    !m->gate || !m->rx_publish || !m->rx_readback || !m->completion_timeout_ms ||
+		    !m->rx_timeout_ms ||
+		    !uf_gmac_mgmt_reason(m->rx_reason) ||
+		    m->sid > UF_MAX_SID || m->tcont_slot >= 32 ||
+		    !line->irq || !line->startup_timeout_ms || !line->supervision_timeout_ms ||
+		    !line->shutdown_timeout_us || !line->settle_us ||
+		    line->settle_us >= (u64)line->startup_timeout_ms * USEC_PER_MSEC ||
+		    !line->power || !line->powered || !line->prepare_lane ||
+		    !line->qualify || !line->hold || !line->resume || !line->halt ||
 		    line->irq != c->switch_irq ||
 		    (line->order != UF_TX_MSB_FIRST && line->order != UF_TX_LSB_FIRST) ||
 		    ops->prepare || ops->submit || ops->now)
 			return -EINVAL;
-		c->io.line = *line;
+		poller = rtl9607c_gmac_rx_poller(lower);
+		if (!poller || poller->owner)
+			return poller ? -EBUSY : -ENODEV;
+		rc = uf_gmac_data_idle(rtl9607c_gmac_data_port(lower));
+		if (rc)
+			return rc;
+		rx = rtl9607c_gmac_prepare_rx(lower, m->rx_count, m->rx_stride, m->rx_shift,
+					       ops->inventory && ops->inventory->extended);
+		if (IS_ERR(rx))
+			return PTR_ERR(rx);
+		if (!uf_gmac_omcc_rx_valid(rx) || rx->count != m->rx_count ||
+		    rx->stride != m->rx_stride || rx->shift != m->rx_shift)
+			return -ESTALE;
+		storage = uf_rx_storage_of(rx);
+		rc = uf_vlan_preflight(&p->bank);
+		if (rc)
+			return rc;
+		rc = uf_optics_stage(c, line);
+		if (rc)
+			return rc;
+		c->omcc.poller = poller;
+		c->omcc.rx = rx;
+		c->omcc.storage = storage;
 		c->omcc.ops = *m;
 	} else if (!ops->prepare || !ops->submit || ops->management) {
 		return -EINVAL;
+	} else {
+		int rc = uf_vlan_preflight(&p->bank);
+
+		if (rc)
+			return rc;
 	}
 	c->dequeue_low = false;
+	c->gtc.profile = ops->inventory ? *ops->inventory : (struct uf_mib_profile){};
 	c->gtc.tcont = ops->tcont;
+	c->routes = ops->routes;
+	c->route_count = ops->route_count;
 	c->gtc.automatic = !!ops->optics;
 	c->gtc.prepare = ops->optics ? uf_rxtx_prepare : ops->prepare;
 	c->gtc.submit = ops->submit;
@@ -462,10 +1992,15 @@ static int uf_ctl_attach(struct uf_controller *c, struct net_device *lower,
 	c->gtc.map_path = ops->map_path;
 	c->gtc.now = ops->now ? ops->now : uf_ctl_time;
 	p->reserve = ops->reserve;
+	p->read_queues = ops->read_queues;
+	p->read_encryption = ops->read_encryption;
 	p->publish = ops->publish;
 	p->quiesce = ops->quiesce;
 	p->release = ops->release;
+	p->data_timeout_ms = ops->data_timeout_ms;
 	p->conduit = lower;
+	if (ops->optics)
+		uf_optics_watch(c);
 	return 0;
 }
 
@@ -481,6 +2016,9 @@ int rtl9607c_controller_register(struct device *dev, struct regmap *map,
 	c = devm_kzalloc(dev, sizeof(*c), GFP_KERNEL);
 	if (!c)
 		return -ENOMEM;
+	spin_lock_init(&c->queues.lock);
+	INIT_DELAYED_WORK(&c->queues.drain, uf_omcc_worker);
+	INIT_DELAYED_WORK(&c->restore, uf_ctl_restore);
 	c->map = map;
 	c->attach = uf_ctl_attach;
 	c->start = uf_rxtx_start;
@@ -490,14 +2028,28 @@ int rtl9607c_controller_register(struct device *dev, struct regmap *map,
 	c->drain = uf_ctl_drain;
 	c->omci = uf_ctl_omci;
 	c->receive_omcc = uf_omcc_rx;
+	c->poll_omcc = uf_omcc_poll;
+	c->enqueue_omcc = uf_omcc_enqueue;
+	c->drain_omcc = uf_omcc_drain_one;
+	c->complete_omcc = uf_omcc_complete;
 	c->gtc.ctx = c;
 	c->gtc.read = uf_ctl_read;
 	c->gtc.now = uf_ctl_time;
 	c->gtc.dequeue = uf_ctl_dequeue;
+#ifdef CONFIG_MIPS
+	/* Failure must leave LAN, diagnosis and OpenWrt available for recovery. */
+	rtl9607c_vlan_bind(&c->net.bank, dev_get_drvdata(dev));
+	c->net.optics_status = uf_eu_probe(dev, c);
+#endif
 	c->net.activation = &c->state;
 	c->net.disconnect = uf_ctl_disconnect;
+	c->net.service_status = uf_ctl_service_status;
+	c->net.guard_status = uf_ctl_guard_status;
+	c->net.dma_status = uf_ctl_dma_status;
+	c->net.gtc_status = uf_ctl_gtc_status;
 	c->net.channel = &c->gtc;
 	c->net.live = uf_ctl_live;
+	c->net.retire = uf_ctl_retire;
 	c->net.resolve = uf_ctl_resolve;
 	err = rtl9607c_onu_register(dev, c, uf_ctl_read, &c->net);
 	if (!err)

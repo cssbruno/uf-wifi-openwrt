@@ -6,7 +6,7 @@ import image
 from verify import get_initramfs, read_cpio
 
 
-def extract_tools(root):
+def extract_tools(root, *, web=False):
     """Extract only the verified user-mode tools and their libraries for QEMU."""
     _, kernel = image.verified_image()
     files = read_cpio(get_initramfs(kernel))
@@ -14,7 +14,11 @@ def extract_tools(root):
     (root / 'modules').mkdir()
     for name, (mode, body, _) in files.items():
         path = Path(name)
-        if name in ('bin/busybox', 'usr/bin/jsonfilter', 'sbin/uci', 'usr/sbin/wpad',
+        if web and name in ('usr/sbin/px5g', 'usr/sbin/uhttpd', 'www/index.html'):
+            if not stat.S_ISREG(mode):
+                raise ValueError('Expected a regular web fixture')
+            dest = root / path.name
+        elif name in ('bin/busybox', 'usr/bin/jsonfilter', 'sbin/uci', 'usr/sbin/wpad',
                     'usr/bin/ucode', 'sbin/ubusd', 'bin/ubus', 'usr/bin/uf-reset-test'):
             dest = root / path.name
         elif name in ('usr/lib/ucode/fs.so', 'usr/lib/ucode/uloop.so', 'usr/lib/ucode/ubus.so'):
@@ -30,5 +34,5 @@ def extract_tools(root):
             dest.symlink_to(target)
         else:
             dest.write_bytes(body)
-            dest.chmod(0o700)
+            dest.chmod(0o644 if name == 'www/index.html' else 0o700)
     (root / 'wpa_supplicant').symlink_to('wpad')

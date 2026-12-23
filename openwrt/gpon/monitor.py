@@ -3,7 +3,6 @@
 from pathlib import Path
 import os
 import re
-import subprocess
 import sys
 
 HERE = Path(__file__).resolve().parent
@@ -19,7 +18,7 @@ WORK = HERE.parents[1] / 'work/gpon'
 def load(data):
     port = boot.serial_device()
     check(re.fullmatch('/dev/ttyUSB[0-9]+', str(port)), 'Unexpected serial device')
-    check(subprocess.run(['fuser','-s',port]).returncode == 1, 'Port in use')
+    boot.require_idle(port)
     os.umask(0o077)
     with boot.serial_port(port, transmit=True) as fd, boot.new_log(boot.LOG_DIR) as log:
         print('Private boot log',log.name,flush=True)

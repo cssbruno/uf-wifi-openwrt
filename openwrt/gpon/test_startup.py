@@ -158,10 +158,19 @@ class TestReplay(unittest.TestCase):
             exe = Path(tmp)/'sim'
             subprocess.run(['cc','-std=c11','-pedantic','-Wall','-Wextra','-Werror','-O2',
                             HERE/'test_reset.c',HERE/'reset_writer.c','-o',exe],check=True)
-            lines = subprocess.check_output([exe], timeout=5).splitlines()
-            self.assertIn(replay.SUCCESS, lines)
-            self.assertIn(replay.INITIALIZED, lines)
-            self.assertIn(b'No hardware writes.',lines[0])
+            output = subprocess.check_output([exe], timeout=5)
+            replay.check_output(output)
+            self.assertIn(b'No hardware writes.',output.splitlines()[0])
+
+    def test_reset_output_requires_one_ordered_run(self):
+        lines = [replay.BOUNDARIES, replay.INITIALIZED, replay.SUCCESS, b'SIM_EXIT_OK']
+        replay.check_output(b'\r\n'.join(lines), console_exit=True)
+        for i in range(len(lines)):
+            for replaced in ([], [lines[i]] * 2, [lines[i] + b' extra']):
+                with self.subTest(index=i, replacement=replaced), self.assertRaisesRegex(ValueError, 'simulation failed'):
+                    replay.check_output(b'\n'.join(lines[:i] + replaced + lines[i+1:]), console_exit=True)
+        with self.assertRaises(ValueError):
+            replay.check_output(b'\n'.join(lines[::-1]), console_exit=True)
 
     def test_require_verified_test_binary(self):
         cmd = Mock(return_value=b'wrong digest')
@@ -171,7 +180,7 @@ class TestReplay(unittest.TestCase):
 
     def test_stable_board_state(self):
         row = (replay.DIGEST+'  '+replay.TEST).encode()
-        ok = replay.INITIALIZED+b'\n'+replay.SUCCESS+b'\nSIM_EXIT_OK\n'
+        ok = b'\n'.join([replay.BOUNDARIES, replay.INITIALIZED, replay.SUCCESS, b'SIM_EXIT_OK', b''])
         for result, after, error in ((ok, 1, None), (ok, 0, 'Board state'),
                                      (replay.SUCCESS+b'\nSIM_EXIT_OK\n', 1, 'simulation failed'),
                                      (replay.SUCCESS, 1, 'simulation failed'), (b'SIM_EXIT_OK', 1, 'simulation failed')):
@@ -188,10 +197,11 @@ class TestReplay(unittest.TestCase):
 
     def test_no_hardware_binding(self):
         writer = (HERE/'reset_writer.c').read_text()
-        self.assertEqual(writer.count('regmap_update_bits('),3)
-        self.assertIn('regmap_update_bits(map, UF_DIG00, UF_FORCE_125, 0)',writer)
-        self.assertIn('regmap_update_bits(map, UF_RESET, UF_SOFT_RST, UF_SOFT_RST)',writer)
-        self.assertIn('regmap_update_bits(map, UF_RESET, UF_SOFT_RST, 0)',writer)
+        self.assertNotIn('regmap_update_bits(',writer)
+        self.assertEqual(writer.count('regmap_update_bits_check('),3)
+        self.assertIn('regmap_update_bits_check(map, UF_DIG00, UF_FORCE_125, 0, &changed)',writer)
+        self.assertIn('regmap_update_bits_check(map, UF_RESET, UF_SOFT_RST, UF_SOFT_RST, &changed)',writer)
+        self.assertIn('regmap_update_bits_check(map, UF_RESET, UF_SOFT_RST, 0, &changed)',writer)
         for name in ('rtl9607c_gpon.c','dsa.patch','ufiber.uc'):
             contents = (HERE/name).read_text()
             self.assertNotIn('uf_reset_mac',contents)

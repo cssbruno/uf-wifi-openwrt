@@ -144,9 +144,13 @@ struct uf_channel {
 	struct uf_assignments assignments;
 	struct uf_path path;
 	struct uf_mib mib;
-	struct uf_omci_retry retry[2];
+	struct uf_mib_profile profile;
+	struct uf_omci_retry retry[3]; /* two baseline priorities and one extended */
+	unsigned char extended_request[UF_OMCI_MAX];
+	unsigned int extended_len;
 	struct uf_registration_ops registration;
 	unsigned int tcont, revision;
+	unsigned int path_format; /* Device identifier of the last committed OMCI change. */
 	unsigned long long epoch, last_ticket, expires;
 	unsigned int last_frame;
 	enum uf_onu_phase granted;
@@ -157,6 +161,9 @@ struct uf_channel {
 static inline void uf_channel_clear_mib(struct uf_channel *ch)
 {
 	memset(ch->retry, 0, sizeof(ch->retry));
+	memset(ch->extended_request, 0, sizeof(ch->extended_request));
+	ch->extended_len = 0;
+	ch->path_format = 0;
 	memset(&ch->mib, 0, sizeof(ch->mib));
 }
 
@@ -197,7 +204,7 @@ static inline int uf_channel_revise(struct uf_channel *ch)
 	return 0;
 }
 
-/* Only the baseline receiver passes a checked SDU here. */
+/* Both wire formats pass normalized, checked attributes here. */
 static inline int uf_channel_omci(struct uf_channel *ch, const struct uf_activation *a,
 				  unsigned long long epoch, unsigned int revision,
 				  unsigned int omcc, const unsigned char *m, size_t len)
@@ -211,7 +218,12 @@ static inline int uf_channel_omci(struct uf_channel *ch, const struct uf_activat
 		return -ENOLINK;
 	if (epoch != ch->epoch || revision != ch->revision || omcc != ch->assignments.omcc)
 		return -ESTALE;
-	err = uf_path_request(&ch->assignments, a->id, ch->tcont, m, len, &next);
+	if (m && len == 40 && m[3] == 10 && m[2] == 0x48 &&
+	    (uf_be16(m + 4) == 5 || uf_be16(m + 4) == 256 ||
+	     uf_be16(m + 4) == 257 || uf_be16(m + 4) == 263))
+		err = uf_equipment_set(&ch->profile, m, &next);
+	else
+		err = uf_path_request(&ch->assignments, a->id, ch->tcont, m, len, &next);
 	if (err)
 		return err;
 	err = uf_channel_sample(ch->ctx, ch->read, &sample);
@@ -226,6 +238,7 @@ static inline int uf_channel_omci(struct uf_channel *ch, const struct uf_activat
 	if (err)
 		return uf_channel_fail(ch, err);
 	ch->path = next;
+	ch->path_format = 0;
 	uf_channel_flag(&ch->operational, 1);
 	return 0;
 }
@@ -235,51 +248,89 @@ static inline int uf_channel_omci(struct uf_channel *ch, const struct uf_activat
  * original result even if another transaction has since changed the ME.
  * Never execute a different command with a still outstanding TCI.
  */
-static inline int uf_channel_frame(struct uf_channel *ch, const struct uf_activation *a,
+static inline int uf_channel_dispatch(struct uf_channel *ch, const struct uf_activation *a,
 				   unsigned long long epoch, unsigned int revision,
 				   unsigned int omcc, const unsigned char *wire, size_t len,
 				   struct uf_omci_frame *reply)
 {
 	struct uf_channel_sample sample;
 	struct uf_omci_retry *last;
-	struct uf_omci_frame request, response = {0};
-	unsigned char *m = request.bytes, *r = response.bytes;
-	int err;
+	unsigned char m[40] = { 0 }, baseline[48] = { 0 };
+	struct uf_omci_frame response = { 0 };
+	unsigned char *r = baseline;
+	unsigned int body = 0, entity;
+	int ext, err;
 
-	if (!reply)
-		return -EINVAL;
-	/* Copy before verifying or clearing, including for in-place replies. */
-	if (!wire || len != sizeof(request)) {
-		memset(reply, 0, sizeof(*reply));
+	if (!wire || len < 4 || len > UF_OMCI_MAX)
 		return -EMSGSIZE;
+	ext = wire[3] == 11;
+	if (ext) {
+		if (!ch->profile.extended)
+			return -EOPNOTSUPP;
+		err = uf_omci_extended_check(wire, len);
+		if (err)
+			return err;
+		memcpy(m, wire, 8);
+		m[3] = 10;
+		memcpy(m + 8, wire + 10, len - 14 > 32 ? 32 : len - 14);
+	} else {
+		if (len != UF_OMCI_SIZE)
+			return -EMSGSIZE;
+		memcpy(m, wire, sizeof(m));
 	}
-	memcpy(m, wire, sizeof(request));
-	memset(reply, 0, sizeof(*reply));
 	if (!ch->epoch || ch->fault || !ch->operational || !ch->map_path || !ch->now ||
 	    !ch->assignments.configured || a->phase != UF_OPERATION || !a->serial.present)
 		return -ENOLINK;
 	if (epoch != ch->epoch || revision != ch->revision || omcc != ch->assignments.omcc)
 		return -ESTALE;
-	err = uf_omci_check(m, len);
+	entity = uf_be16(m + 4);
+	err = ext ? 0 : uf_omci_check(wire, len);
 	if (err)
 		return err;
 	err = uf_check_assignment(ch->ctx, ch->read, a->id);
 	if (err)
 		return uf_channel_fail(ch, err);
-	last = &ch->retry[m[0] >> 7];
+	last = &ch->retry[ext ? 2 : m[0] >> 7];
 	if (last->valid && uf_be16(last->request) == uf_be16(m)) {
-		if (memcmp(last->request, m, sizeof(last->request)))
+		if (ext ? ch->extended_len != len || memcmp(ch->extended_request, wire, len) :
+		    memcmp(last->request, m, sizeof(last->request)))
 			return -EPROTO;
 	} else {
+		unsigned char *content = ext ? response.bytes + 10 : r + 8;
+
 		memcpy(r, m, 8);
 		r[2] = (m[2] & 0x1f) | 0x20;
+
 		if (m[2] == 0x49)
-			uf_mib_get(&a->serial, ch->tcont, &ch->path, ch->mib.sync, m, r);
+			body = uf_mib_get(&ch->profile, &a->serial, ch->tcont, &ch->path,
+					  ch->mib.sync, m, content, ext);
+		else if (m[2] >= 0x4d && m[2] <= 0x4f && (entity != 2 || uf_be16(m + 6)))
+			return -EOPNOTSUPP;
 		else if (m[2] == 0x4d || m[2] == 0x4e)
-			uf_mib_upload(&ch->mib, &a->serial, ch->tcont, &ch->path,
-				      ch->now(ch->ctx), m, r);
-		else if (m[2] == 0x48 && uf_be16(m + 4) == 2)
+			body = uf_mib_upload(&ch->mib, &ch->profile, &a->serial, ch->tcont,
+					     &ch->path, ch->now(ch->ctx), m, content, ext);
+		else if (ext && !uf_mib_mask(&ch->profile, entity))
+			r[8] = 4;
+		else if (ext && m[2] == 0x48 && !uf_mib_instance(entity, ch->tcont, &ch->path,
+								 uf_be16(m + 6)))
+			r[8] = 5;
+		else if (ext && m[2] == 0x48 && entity == 7)
+			r[8] = 2;
+		else if (ext && m[2] == 0x48 &&
+			 (uf_be16(m + 8) & ~uf_mib_mask(&ch->profile, entity))) {
+			/* Unknown sizes preclude decoding the following fields.
+			 * Keep the transaction atomic and report both masks. */
+			unsigned int supported = uf_mib_mask(&ch->profile, entity);
+			unsigned int mask = uf_be16(m + 8);
+
+			r[8] = 9;
+			uf_put16(r + 9, mask & ~supported);
+			uf_put16(r + 11, mask & supported);
+		} else if (m[2] == 0x48 && entity == 2)
 			uf_mib_set_sync(&ch->mib, m, r);
+		else if (ext && ((m[2] == 0x44 || m[2] == 0x46) &&
+				  entity != 268 && entity != 266 && entity != 272))
+			r[8] = 2;
 		else
 			err = uf_channel_omci(ch, a, epoch, revision, omcc, m, 40);
 		/* A failed hardware commit must never become a negative
@@ -288,14 +339,22 @@ static inline int uf_channel_frame(struct uf_channel *ch, const struct uf_activa
 		if (ch->fault)
 			return err;
 		if (err == -EEXIST)
-			r[8] = ch->path.ctp == uf_be16(m + 6) ? 7 : 1;
+			r[8] = uf_mib_instance(entity, ch->tcont, &ch->path, uf_be16(m + 6)) ? 7 : 1;
+		else if (err == -EBUSY)
+			r[8] = 6;
 		else if (err == -ENOENT && m[2] != 0x44)
 			r[8] = 5;
 		else if (err == -EINVAL || err == -EACCES || err == -ENOENT ||
 			 (err == -EOPNOTSUPP && (m[2] == 0x44 || m[2] == 0x48))) {
 			r[8] = 3;
-			if (m[2] == 0x44)
+			if (m[2] == 0x44 && entity == 268)
 				r[9] = err == -ENOENT ? 0x40 : err == -EINVAL ? 0x80 : 0x20;
+			else if (m[2] == 0x44 && entity == 272)
+				r[9] = 0x80;
+			else if (m[2] == 0x44 && entity == 266)
+				r[9] = (!ch->path.created || uf_be16(m + 8) != ch->path.ctp) ? 0x80 :
+					err == -ENOENT ? 0x02 : m[10] != 1 ? 0x40 :
+					!uf_be16(m + 11) ? 0x20 : uf_be16(m + 13) ? 0x10 : 0;
 		} else if (err) {
 			return err;
 		} else if (m[2] == 0x4f) {
@@ -304,10 +363,37 @@ static inline int uf_channel_frame(struct uf_channel *ch, const struct uf_activa
 			 */
 			memset(&ch->mib, 0, sizeof(ch->mib));
 		} else if (ch->revision != revision) {
+			if (ch->path.created)
+				ch->path_format = ext ? 11 : 10;
 			ch->mib.sync = uf_mib_increment(ch->mib.sync);
 		}
 		memcpy(last->request, m, sizeof(last->request));
-		uf_omci_finish(r);
+		if (ext) {
+			unsigned int crc;
+
+			if (m[2] != 0x49 && m[2] != 0x4d && m[2] != 0x4e) {
+				/* G.988 A.2.2 and A.2.6 omit the masks on success. */
+				body = 1;
+				if (m[2] == 0x44 && r[8] == 3)
+					body += 2;
+				if (m[2] == 0x48 && r[8] == 9)
+					body += 4;
+				memcpy(content, r + 8, body);
+			}
+			memcpy(response.bytes, r, 8);
+			response.bytes[3] = 11;
+			uf_put16(response.bytes + 8, body);
+			crc = uf_omci_crc_n(response.bytes, 10 + body);
+			uf_put16(content + body, crc >> 16);
+			uf_put16(content + body + 2, crc);
+			response.len = 14 + body;
+			memcpy(ch->extended_request, wire, len);
+			ch->extended_len = len;
+		} else {
+			uf_omci_finish(r);
+			memcpy(response.bytes, r, UF_OMCI_SIZE);
+			response.len = UF_OMCI_SIZE;
+		}
 		last->reply = response;
 		last->valid = 1;
 	}
@@ -319,6 +405,23 @@ static inline int uf_channel_frame(struct uf_channel *ch, const struct uf_activa
 		return uf_channel_fail(ch, err);
 	*reply = last->reply;
 	return 0;
+}
+
+/* Defer all writes to the caller until the request has been consumed,
+ * including when the request aliases the reply. */
+static inline int uf_channel_frame(struct uf_channel *ch, const struct uf_activation *a,
+				   unsigned long long epoch, unsigned int revision,
+				   unsigned int omcc, const unsigned char *wire, size_t len,
+				   struct uf_omci_frame *reply)
+{
+	int err;
+
+	if (!reply)
+		return -EINVAL;
+	err = uf_channel_dispatch(ch, a, epoch, revision, omcc, wire, len, reply);
+	if (err)
+		memset(reply, 0, sizeof(*reply));
+	return err;
 }
 
 /* The controller reports sync and O2 only after its PHY is ready. Start
@@ -506,6 +609,15 @@ static inline int uf_channel_rx(struct uf_channel *ch, struct uf_activation *a)
 		}
 	}
 	if (!parsed && a->phase == UF_STANDBY && next.phase == UF_SERIAL) {
+		/* Start the same TO1 before touching the automatic slot. Include
+		 * time spent sampling and acknowledging the overhead message. */
+		if (ch->expires || !next.remaining_us ||
+		    start > ~0ULL - (unsigned long long)next.remaining_us * 1000)
+			return uf_channel_fail(ch, -ETIMEDOUT);
+		ch->expires = start + (unsigned long long)next.remaining_us * 1000;
+		end = ch->now(ch->ctx);
+		if (end < start || end >= ch->expires)
+			return uf_channel_fail(ch, -ETIMEDOUT);
 		err = uf_rtl_auto_sn(&next, &sn);
 		if (!err)
 			err = ch->prepare(ch->ctx, ch->epoch, &sn);
@@ -517,14 +629,13 @@ static inline int uf_channel_rx(struct uf_channel *ch, struct uf_activation *a)
 		return uf_channel_fail(ch, -ETIMEDOUT);
 	if (parsed)
 		return parsed;
-	/* TO1 spans both O3 and O4. Do not restart it on each FIFO event. */
-	if (next.remaining_us && !ch->expires) {
-		ch->expires = start + (unsigned long long)next.remaining_us * 1000;
-		if (ch->expires <= end)
-			return uf_channel_fail(ch, -ETIMEDOUT);
-	} else if (!next.remaining_us) {
+	/* Automatic ranging proposes O5. Only the hardware commit can
+	 * end TO1. An explicit-grant owner finishes in this parser. */
+	if (next.remaining_us && !ch->expires)
+		return uf_channel_fail(ch, -ETIMEDOUT);
+	if (!next.remaining_us && !(ch->automatic && a->phase == UF_RANGING &&
+				    next.phase == UF_OPERATION))
 		ch->expires = 0;
-	}
 	if (next.phase != a->phase)
 		ch->granted = UF_INITIAL;
 	if (next.phase != UF_OPERATION && a->phase == UF_OPERATION) {

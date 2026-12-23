@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #ifndef UF_TEST_REGMAP_H
 #define UF_TEST_REGMAP_H
+#include <stdbool.h>
 
 #ifdef __KERNEL__
 #error "The RAM fixture is for userspace tests only"
@@ -18,10 +19,15 @@ struct regmap {
 	unsigned int tx_force, tx_reads, tx_change_at, tx_change_mask, tx_change_reg;
 	unsigned int reads_at_write[2], clock_at_write[2], tx_at_write[2];
 	unsigned int clock_at_downstream;
+	unsigned int missing_read, positive_read, skipped_change;
+	unsigned int checks, checks_at_write[2];
+	unsigned int reset_reads, reset_change_at, reset_change_mask, reset_at_write[2];
+	unsigned int lane_reads, lane_change_at, lane_at_write[2];
+	bool prequalified;
 };
 
 int regmap_read(struct regmap *map, unsigned int reg, unsigned int *value);
-int regmap_update_bits(struct regmap *map, unsigned int reg,
-		       unsigned int mask, unsigned int value);
+int regmap_update_bits_check(struct regmap *map, unsigned int reg,
+			     unsigned int mask, unsigned int value, bool *changed);
 
 #endif

@@ -1,0 +1,10 @@
+{
+  "medicoes": "v1",
+  "origem": "simulacao",
+  "crc32": "21d1b9a1",
+  "atenuacao_db": "20.0",
+  "medidor_rajadas": true,
+  "los": [false, true, false],
+  "rx": {"referencia_dbm": "-19.4", "incerteza_db": "0.2", "onu_dbm": "-19.3", "tolerancia_db": "0.5"},
+  "tx": {"referencia_dbm": "2.7", "incerteza_db": "0.1", "onu_dbm": "2.6", "tolerancia_db": "0.4"}
+}

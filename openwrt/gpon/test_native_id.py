@@ -2,6 +2,7 @@
 from contextlib import redirect_stdout
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import pty
@@ -24,6 +25,137 @@ OK = b'\r\nUF_NATIVE_RC=0\r\n'
 READY = BEFORE.replace(b'0x1f', b'0x08').replace(b'rst_done=0', b'rst_done=1')
 SAMPLE = (b'channel=sampled state=5 superframe=12 los=0 lof=0 lom=0 fec=0 rx_crc=1 '
           b'tx_checks=1 us_fec=0 normal_empty=1 urgent_empty=1 suppression=1')
+
+
+class ConsoleAccess(unittest.TestCase):
+    def check_host(self, available=True, access=True, missing='', result=1, stderr=b''):
+        port = Path('/dev/ttyUSB90')
+        output = io.StringIO()
+        with patch('guarded.verify', return_value=b'123456789'), \
+                patch('shutil.which', side_effect=lambda x: None if x == missing else '/bin/'+x), \
+                patch.object(boot, 'serial_device', return_value=port,
+                             side_effect=None if available else ValueError('untrusted')), \
+                patch('os.access', return_value=access), \
+                patch('subprocess.run', return_value=Mock(returncode=result, stdout=b'', stderr=stderr)) as run, \
+                patch.object(boot, 'serial_port') as uart, redirect_stdout(output):
+            rc = editor.host_check()
+        uart.assert_not_called()
+        if available and access and missing != 'fuser':
+            run.assert_called_once_with(['/bin/fuser', '-s', port], capture_output=True, timeout=3)
+        else:
+            run.assert_not_called()
+        self.assertIn('CRC32 cbf43926', output.getvalue())
+        self.assertNotIn('untrusted', output.getvalue())
+        return rc, output.getvalue()
+
+    def test_host_no_open(self):
+        self.assertEqual(self.check_host()[0], 0)
+        for opts, note in [({'available': False}, 'UF_SERIAL'), ({'access': False}, 'permissão'),
+                           ({'missing': 'sb'}, 'sb ausente'), ({'missing': 'fuser'}, 'fuser ausente'),
+                           ({'result': 0}, 'ocupada'), ({'result': 2}, 'conferir o uso'),
+                           ({'stderr': b'untrusted'}, 'conferir o uso')]:
+            with self.subTest(opts=opts):
+                code, output = self.check_host(**opts)
+                self.assertEqual(code, 2)
+                self.assertIn(note, output)
+
+    def test_diagnostic_stops_on_invalid_image(self):
+        with patch('guarded.verify', side_effect=ValueError('SHA256 mismatch')), \
+                patch.object(boot, 'serial_device') as device, self.assertRaises(ValueError):
+            editor.host_check()
+        device.assert_not_called()
+
+    def test_adapter_permission_denied(self):
+        for tx, mode in ((True, 'leitura e escrita'), (False, 'leitura')):
+            with self.subTest(tx=tx), patch('capture.os.open', side_effect=PermissionError), \
+                    self.assertRaisesRegex(ValueError, f'{mode} na porta serial /dev/ttyUSB0'):
+                with boot.serial_port('/dev/ttyUSB0', transmit=tx):
+                    self.fail('Opened an inaccessible port')
+
+
+class RunningImage(unittest.TestCase):
+    digest = 'b2' * 32
+    notes = digest.encode() + b'  /sys/kernel/notes' + OK
+    sample = (b'serial=configured mac=configured lane=off mode=0x1f reset=unconfirmed\r\n'
+              b'clock_stop=0 override125=1 burst_override=1\r\n'
+              b'controller_state_code=unavailable\r\n'
+              b'clock_lock=unverified physical_tx=unknown driver_tx=disabled registration=unsupported')
+    matched = b'europa_v1 state=matched calibration=unverified'
+
+    def test_notes_require_complete_unique_section(self):
+        header = bytes.fromhex('00000004 00000014 00000003 474e5500')
+        notes = (header + bytes(range(20)) +
+                 bytes.fromhex('00000006 00000004 00000101 4c696e75 78000000 00000000 '
+                               '00000006 00000001 00000100 4c696e75 78000000 00000000'))
+        self.assertEqual(editor.image.kernel_notes(header + notes + header), notes)
+        for bad in (notes[:-1], notes + notes, notes[4:], b'x'+notes, header + bytes(20) + notes[36:]):
+            with self.assertRaises(ValueError):
+                editor.image.kernel_notes(bad)
+
+    def test_confirm_board_stable(self):
+        replies = [AFTER+OK, self.sample+OK, self.matched+OK, AFTER+OK]
+        cmd = Mock(side_effect=[self.notes] + replies * 3 + [self.notes])
+        with patch('guarded.runtime'), patch('serial_test.verify_service'), \
+                patch('native_id.time.sleep'), redirect_stdout(io.StringIO()) as out:
+            editor.confirm_board(cmd, self.digest, 0x123)
+        self.assertEqual(cmd.call_count, 14)
+        self.assertIn('00000123', out.getvalue())
+        self.assertIn('override125=1 burst_override=1', out.getvalue())
+        self.assertNotIn(self.digest, out.getvalue())
+        for call in cmd.call_args_list:
+            self.assertIn(call.args[0], [x+editor.RC for x in
+                ('uf-gpon identity status', 'uf-gpon optics', 'cat /sys/class/net/pon0/onu_preflight',
+                 'sha256sum /sys/kernel/notes')])
+
+    def test_wrong_kernel_or_changed_sample(self):
+        replies = [AFTER+OK, self.sample+OK, self.matched+OK, AFTER+OK]
+        good = [self.notes] + replies * 3 + [self.notes]
+        for index, bad in [(0, self.notes.replace(b'b2', b'a1')), (0, self.notes * 2),
+                           (2, self.sample.replace(b'physical_tx=unknown', b'physical_tx=untrusted')+OK),
+                           (3, self.matched.replace(b'matched', b'invalid')+OK),
+                           (4, BEFORE+OK), (6, self.sample.replace(b'125=1', b'125=0')+OK),
+                           (-1, self.notes.replace(b'b2', b'a1'))]:
+            changed = good.copy()
+            changed[index] = bad
+            cmd = Mock(side_effect=changed)
+            with patch('guarded.runtime'), patch('serial_test.verify_service'), \
+                    patch('native_id.time.sleep'), redirect_stdout(io.StringIO()) as out, \
+                    self.assertRaises(ValueError):
+                editor.confirm_board(cmd, self.digest, 0x123)
+            self.assertEqual(out.getvalue(), '')
+            if not index:
+                self.assertEqual(cmd.call_count, 1)
+
+    def test_idle_record_does_not_copy_identity_or_fill_in_panel(self):
+        from bench_records import idle_readings
+        marker = b'14530000-1000-4000-8000-000000000000'
+        replies = [AFTER+OK, self.sample+OK, self.matched+OK, AFTER+OK]
+        cmd = Mock(side_effect=[self.notes, marker+OK] + replies * 3 + [marker+OK, self.notes])
+        with patch('guarded.runtime'), patch('serial_test.verify_service'), \
+                patch('native_id.time.sleep'), patch('serial_test.save_private') as save, \
+                redirect_stdout(io.StringIO()) as out:
+            editor.confirm_board(cmd, self.digest, 0x123, report=True)
+        save.assert_called_once()
+        record = save.call_args.args[0]
+        self.assertIsNone(record['luci'])
+        result, issues = idle_readings(record, '00000123', self.digest)
+        self.assertEqual(len(result['amostras']), 3)
+        self.assertEqual(len(issues), 1)
+        self.assertIn('LuCI', issues[0])
+        for field in (marker.decode(), 'configured', 'serial=', 'mac=', 'calibration'):
+            self.assertNotIn(field, json.dumps(record) + out.getvalue())
+
+    def test_idle_record_rejects_reboot_in_same_kernel(self):
+        marker = b'14530000-1000-4000-8000-000000000000'
+        replies = [AFTER+OK, self.sample+OK, self.matched+OK, AFTER+OK]
+        for changed in (marker.replace(b'1453', b'1234'), marker+b'\n'+marker, b''):
+            cmd = Mock(side_effect=[self.notes, marker+OK] + replies * 3 + [changed+OK, self.notes])
+            with patch('guarded.runtime'), patch('serial_test.verify_service'), \
+                    patch('native_id.time.sleep'), patch('serial_test.save_private') as save, \
+                    redirect_stdout(io.StringIO()) as out, self.assertRaises(ValueError):
+                editor.confirm_board(cmd, self.digest, 0x123, report=True)
+            save.assert_not_called()
+            self.assertEqual(out.getvalue(), '')
 
 
 class PersistentProfile(unittest.TestCase):
@@ -127,10 +259,31 @@ class PersistentProfile(unittest.TestCase):
 
 
 class NativeBench(unittest.TestCase):
+    def test_optics_report(self):
+        line = 'uf-gpon optics'+editor.RC
+        for state in (b'matched', b'missing', b'invalid', b'mismatch', b'unsupported', b'unavailable'):
+            for echo in (b'', line.encode()+b'\r\n'):
+                cmd = Mock(return_value=echo+b'europa_v1 state='+state+b' calibration=unverified'+OK)
+                result = editor.optics_report(cmd)
+                self.assertEqual('conferidas' in result, state == b'matched')
+                self.assertIn('sem validação', result)
+                cmd.assert_called_once_with(line)
+
+    def test_untrusted_optics_reply(self):
+        row = b'europa_v1 state=matched calibration=unverified'
+        for bad in (b'', row+b'\n'+row, row+b' SECRET', row.replace(b'unverified', b'ok'),
+                    row.replace(b'matched', b'unknown'), b'SECRET\n'+row):
+            with self.assertRaises(ValueError) as error:
+                editor.optics_report(Mock(return_value=bad+OK))
+            self.assertNotIn('SECRET', str(error.exception))
+
     def test_observed_vlans(self):
         self.assertEqual(editor.parse_vlans(b'live=1 untagged=3 other=1 600=47 23=2'),
                          (True,3,1,{600:47,23:2}))
+        self.assertEqual(editor.parse_vlans(b'live=1 untagged=0 other=0 4083=4294967295'),
+                         (True,0,0,{4083:4294967295}))
         for bad in (b'live=0 untagged=1 other=0', b'live=1 untagged=0 other=0 600=3 600=4',
+                    b'live=1 untagged=0 other=0 4084=1', b'live=1 untagged=0 other=0 4094=1',
                     b'live=1 untagged=0 other=0 4095=1',b'live=1 untagged=0 other=0 0=100',
                     b'live=1 untagged=0 other=4294967296',b'live=1 untagged=0 other=0 600=0'):
             with self.assertRaises(ValueError):
@@ -319,7 +472,7 @@ class NativeBench(unittest.TestCase):
         output = io.StringIO()
         with patch.object(boot, 'serial_device', return_value=Path('/dev/ttyUSB99')), \
                 patch.object(boot, 'serial_port', side_effect=lambda *a, **kw: serial_port(target, **kw)), \
-                patch('serial_test.subprocess.run', return_value=Mock(returncode=1)), \
+                patch('subprocess.run', return_value=Mock(returncode=1, stdout=b'', stderr=b'')), \
                 patch('native_id.getpass.getpass', side_effect=[SN, MAC]), redirect_stdout(output):
             thread = threading.Thread(target=peer, daemon=True)
             thread.start()

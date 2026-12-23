@@ -1,0 +1,14 @@
+gmac=v8 source=qemu crc32=21d1b9a1
+txfeedback=v1 refused=6 stale=10 aliases=2 retained=12 live=4 samples=5501 active=3871 busy=3
+omcctx=v1 refused=12 aborted=6 live=4 retained=2 opens=29 closed=29
+rxfeedback=v1 refused=8 retained=20 status=11272 format=5304 open=6177 busy=46
+irqowner=v1 requests=2 foreign=1 stale=11 first=1 next=3
+rxops=v1 invalid=20 foreign=16 released=8 blocked=36 attached=4 retired=3 preserved=4 unsafe=28
+statusbus=v1 refused=11 conflicts=2 released=3 bound=2 preflight=5 retained=2
+rxstorage=v1 bind=4 unbind=10
+rxowner=v1 refused=20 retained=14 preopen=5 conflicts=2 rebound=1
+rxgate=v1 refused=5 stopped=6 opens=34 injected=9 closes=43
+rxirq=v1 refused=2 enabled=163 disabled=163 samples=2563 ack=137 shared=12 lan=41
+rxfence=v1 retained=6 confirmed=600
+rxring=v2 probes=26 retained=26 cursor=2 writes=223 bases=178 samples=4416
+irqstop=v1 attached=3 retained=8 released=3 stops=2 reopened=1 last=6

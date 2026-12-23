@@ -1,0 +1,176 @@
+{
+  "formato": "v1",
+  "origem": "simulacao",
+  "crc32": "21d1b9a1",
+  "modos": [
+    "ap",
+    "wds"
+  ],
+  "dispensa": null,
+  "ensaios": [
+    {
+      "modo": "ap",
+      "fibra_desconectada": true,
+      "radio_desligado_antes": true,
+      "dhcp_local_desligado": true,
+      "https_local_desligado": true,
+      "administracao_isolada": true,
+      "mesmo_cliente_sem_rota_alternativa": true,
+      "radio_desligado_depois": true,
+      "limite_retomada_ms": 5000,
+      "fases": [
+        {
+          "fase": "inicial",
+          "queda_ms": null,
+          "retorno_ms": null,
+          "associacao_ms": 200,
+          "dhcp_ms": 450,
+          "trafego_ms": 800,
+          "lans_ativas": 1,
+          "fontes_dhcp": 1,
+          "dhcp_externo": true,
+          "dns": true,
+          "wds": null,
+          "subida": {
+            "enviados": 64,
+            "recebidos": 64
+          },
+          "descida": {
+            "enviados": 64,
+            "recebidos": 64
+          }
+        },
+        {
+          "fase": "apos_enlace",
+          "queda_ms": 10000,
+          "retorno_ms": 12000,
+          "associacao_ms": 12500,
+          "dhcp_ms": 12870,
+          "trafego_ms": 13500,
+          "lans_ativas": 1,
+          "fontes_dhcp": 1,
+          "dhcp_externo": true,
+          "dns": true,
+          "wds": null,
+          "subida": {
+            "enviados": 64,
+            "recebidos": 64
+          },
+          "descida": {
+            "enviados": 64,
+            "recebidos": 63
+          }
+        },
+        {
+          "fase": "apos_ap",
+          "queda_ms": 33000,
+          "retorno_ms": 36000,
+          "associacao_ms": 36800,
+          "dhcp_ms": 37290,
+          "trafego_ms": 38200,
+          "lans_ativas": 1,
+          "fontes_dhcp": 1,
+          "dhcp_externo": true,
+          "dns": true,
+          "wds": null,
+          "subida": {
+            "enviados": 64,
+            "recebidos": 64
+          },
+          "descida": {
+            "enviados": 64,
+            "recebidos": 64
+          }
+        }
+      ]
+    },
+    {
+      "modo": "wds",
+      "fibra_desconectada": true,
+      "radio_desligado_antes": true,
+      "dhcp_local_desligado": true,
+      "https_local_desligado": true,
+      "administracao_isolada": true,
+      "mesmo_cliente_sem_rota_alternativa": true,
+      "radio_desligado_depois": true,
+      "limite_retomada_ms": 5000,
+      "fases": [
+        {
+          "fase": "inicial",
+          "queda_ms": null,
+          "retorno_ms": null,
+          "associacao_ms": 600,
+          "dhcp_ms": 850,
+          "trafego_ms": 1450,
+          "lans_ativas": 0,
+          "fontes_dhcp": 1,
+          "dhcp_externo": true,
+          "dns": true,
+          "wds": {
+            "par_associado": true,
+            "quatro_enderecos": true,
+            "cliente_na_ponte": true
+          },
+          "subida": {
+            "enviados": 64,
+            "recebidos": 64
+          },
+          "descida": {
+            "enviados": 64,
+            "recebidos": 64
+          }
+        },
+        {
+          "fase": "apos_enlace",
+          "queda_ms": 10000,
+          "retorno_ms": 12000,
+          "associacao_ms": 12900,
+          "dhcp_ms": 13270,
+          "trafego_ms": 14150,
+          "lans_ativas": 0,
+          "fontes_dhcp": 1,
+          "dhcp_externo": true,
+          "dns": true,
+          "wds": {
+            "par_associado": true,
+            "quatro_enderecos": true,
+            "cliente_na_ponte": true
+          },
+          "subida": {
+            "enviados": 64,
+            "recebidos": 63
+          },
+          "descida": {
+            "enviados": 64,
+            "recebidos": 63
+          }
+        },
+        {
+          "fase": "apos_ap",
+          "queda_ms": 33000,
+          "retorno_ms": 36000,
+          "associacao_ms": 37200,
+          "dhcp_ms": 37690,
+          "trafego_ms": 38850,
+          "lans_ativas": 0,
+          "fontes_dhcp": 1,
+          "dhcp_externo": true,
+          "dns": true,
+          "wds": {
+            "par_associado": true,
+            "quatro_enderecos": true,
+            "cliente_na_ponte": true
+          },
+          "subida": {
+            "enviados": 64,
+            "recebidos": 62
+          },
+          "descida": {
+            "enviados": 64,
+            "recebidos": 64
+          }
+        }
+      ]
+    }
+  ]
+}

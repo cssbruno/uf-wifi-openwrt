@@ -1,0 +1,6 @@
+queues=v1 source=qemu crc32=21d1b9a1
+scheduler=v1 generation=7 installed=5 restored=4
+scheduler=v1 generation=11 installed=8 restored=8
+scheduler=v1 generation=12 installed=9 restored=9
+scheduler=v1 generation=254 installed=97 restored=250
+qmap=v1 refused=18 aborted=4 writes=1218 opened=101 closed=101 restored=254

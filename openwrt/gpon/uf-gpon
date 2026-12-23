@@ -88,6 +88,18 @@ case "$1" in
         irq=/sys/class/net/pon0/device/uf_switch_irq
         printf 'link\n' > "$irq" || { echo 'Switch IRQ test unavailable or failed.' >&2; exit 1; }
         cat "$irq" ;;
+    optics) cat /sys/class/net/pon0/onu_optics ;;
+    binding) cat /sys/class/net/pon0/onu_binding ;;
+    guard) cat /sys/class/net/pon0/onu_guard ;;
+    gmac)
+        set -- /sys/class/net/*/uf_gmac_rings
+        [ "$#" -eq 1 ] && [ -r "$1" ] || { echo 'gmac=unavailable'; exit 1; }
+        cat "$1" ;;
+    dma) cat /sys/class/net/pon0/onu_dma ;;
+    data) cat /sys/class/net/pon0/onu_data ;;
+    ingress) cat /sys/class/net/pon0/onu_ingress ;;
+    wan) cat /sys/class/net/pon0/onu_wan ;;
+    gtc) cat /sys/class/net/pon0/onu_gtc ;;
     irq-status) cat /sys/class/net/pon0/device/uf_switch_irq ;;
     activation-check)
         cat /sys/class/net/pon0/onu_preflight || exit 1
@@ -109,5 +121,5 @@ case "$1" in
     init-check|diagnose|snapshot|serve)
         exec /usr/bin/ucode /usr/share/uf-wifi/ufiber.uc "$1"
         ;;
-    *) echo 'Usage: uf-gpon identity | activation-check | ports | status | init-check | pin-check | clock-check | tx-check | diagnose | snapshot | serve | test-reset'; exit 2 ;;
+    *) echo 'Usage: uf-gpon identity | optics | binding | guard | gmac | dma | data | ingress | wan | gtc | activation-check | ports | status | init-check | pin-check | clock-check | tx-check | diagnose | snapshot | serve | test-reset'; exit 2 ;;
 esac

@@ -64,8 +64,7 @@ class TestMipsService(unittest.TestCase):
         cmd = [*self.runner,self.root/'busybox','ash','-c',script,'uf-gpon','test-reset']
         env = dict(os.environ, QEMU=self.runner[0], GUEST=str(self.root))
         result = subprocess.run(cmd, env=env, capture_output=True, check=True, timeout=5)
-        self.assertIn(replay_reset.SUCCESS, result.stdout.splitlines())
-        self.assertIn(replay_reset.INITIALIZED, result.stdout.splitlines())
+        replay_reset.check_output(result.stdout)
         self.assertIn(b'No hardware writes.', result.stdout)
 
     def identity_script(self):

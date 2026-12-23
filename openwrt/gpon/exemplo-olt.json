@@ -1,0 +1,5 @@
+{
+  "estado": 5, "onu_id": 42, "omci": "basico", "omcc_gem": 427,
+  "alloc_id": 1451, "tcont": 32769, "gem": 1724, "fila_us": 32770,
+  "fila_ds": 35, "criptografado": false, "sem_tag": true, "vlans": [600, 303, 4083, 202]
+}

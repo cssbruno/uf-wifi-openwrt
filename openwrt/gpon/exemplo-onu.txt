@@ -1,0 +1,1 @@
+binding=v1 epoch=2 revision=4 generation=9 estado=5 onu_id=42 omcc_gem=427 alloc_id=1451 tcont=32769 gem=1724 fila_us=32770 fila_ds=35 omci=basico criptografado=0 sem_tag=1 vlans=202,303,600,4083

@@ -1,0 +1,119 @@
+{
+  "formato": "servico-gem-v1",
+  "origem": "simulacao",
+  "crc32": "21d1b9a1",
+  "limite_ns": 1000,
+  "leituras": [
+    {
+      "evento": "inicial",
+      "retirada": null,
+      "olt": {
+        "inicio_ns": 100000,
+        "fim_ns": 105000,
+        "erro_ns": 250,
+        "servico": {
+          "estado": 5,
+          "onu_id": 42,
+          "omci": "basico",
+          "omcc_gem": 427,
+          "alloc_id": 1451,
+          "tcont": 32769,
+          "gem": 1724,
+          "fila_us": 32770,
+          "fila_ds": 35,
+          "criptografado": false,
+          "sem_tag": true,
+          "vlans": [
+            600,
+            303,
+            4083,
+            202
+          ]
+        }
+      },
+      "onu": {
+        "inicio_ns": 101000,
+        "fim_ns": 104000,
+        "antes": "binding=v1 epoch=2 revision=4 generation=9 estado=5 onu_id=42 omcc_gem=427 alloc_id=1451 tcont=32769 gem=1724 fila_us=32770 fila_ds=35 omci=basico criptografado=0 sem_tag=1 vlans=202,303,600,4083",
+        "depois": "binding=v1 epoch=2 revision=4 generation=9 estado=5 onu_id=42 omcc_gem=427 alloc_id=1451 tcont=32769 gem=1724 fila_us=32770 fila_ds=35 omci=basico criptografado=0 sem_tag=1 vlans=202,303,600,4083"
+      },
+      "motor": "gemwindow=v1 start=102000 first=102100 last=102450 end=102500 epoch=2 revision=4 generation=9 onu_id=42 alloc_id=1451 gem=1724 sid_rx=53 sid_tx=87 encrypted=0"
+    },
+    {
+      "evento": "reconfiguracao",
+      "retirada": {
+        "ns": 195000,
+        "onu": "binding=unavailable"
+      },
+      "olt": {
+        "inicio_ns": 200000,
+        "fim_ns": 205000,
+        "erro_ns": 250,
+        "servico": {
+          "estado": 5,
+          "onu_id": 42,
+          "omci": "basico",
+          "omcc_gem": 427,
+          "alloc_id": 1451,
+          "tcont": 32769,
+          "gem": 1724,
+          "fila_us": 32770,
+          "fila_ds": 35,
+          "criptografado": false,
+          "sem_tag": true,
+          "vlans": [
+            600,
+            303,
+            4083,
+            202
+          ]
+        }
+      },
+      "onu": {
+        "inicio_ns": 201000,
+        "fim_ns": 204000,
+        "antes": "binding=v1 epoch=2 revision=6 generation=10 estado=5 onu_id=42 omcc_gem=427 alloc_id=1451 tcont=32769 gem=1724 fila_us=32770 fila_ds=35 omci=basico criptografado=0 sem_tag=1 vlans=202,303,600,4083",
+        "depois": "binding=v1 epoch=2 revision=6 generation=10 estado=5 onu_id=42 omcc_gem=427 alloc_id=1451 tcont=32769 gem=1724 fila_us=32770 fila_ds=35 omci=basico criptografado=0 sem_tag=1 vlans=202,303,600,4083"
+      },
+      "motor": "gemwindow=v1 start=202000 first=202100 last=202450 end=202500 epoch=2 revision=6 generation=10 onu_id=42 alloc_id=1451 gem=1724 sid_rx=53 sid_tx=87 encrypted=0"
+    },
+    {
+      "evento": "novo_registro",
+      "retirada": {
+        "ns": 295000,
+        "onu": "binding=unavailable"
+      },
+      "olt": {
+        "inicio_ns": 300000,
+        "fim_ns": 305000,
+        "erro_ns": 250,
+        "servico": {
+          "estado": 5,
+          "onu_id": 43,
+          "omci": "basico",
+          "omcc_gem": 427,
+          "alloc_id": 1452,
+          "tcont": 32769,
+          "gem": 1724,
+          "fila_us": 32770,
+          "fila_ds": 35,
+          "criptografado": false,
+          "sem_tag": true,
+          "vlans": [
+            600,
+            303,
+            4083,
+            202
+          ]
+        }
+      },
+      "onu": {
+        "inicio_ns": 301000,
+        "fim_ns": 304000,
+        "antes": "binding=v1 epoch=3 revision=4 generation=11 estado=5 onu_id=43 omcc_gem=427 alloc_id=1452 tcont=32769 gem=1724 fila_us=32770 fila_ds=35 omci=basico criptografado=0 sem_tag=1 vlans=202,303,600,4083",
+        "depois": "binding=v1 epoch=3 revision=4 generation=11 estado=5 onu_id=43 omcc_gem=427 alloc_id=1452 tcont=32769 gem=1724 fila_us=32770 fila_ds=35 omci=basico criptografado=0 sem_tag=1 vlans=202,303,600,4083"
+      },
+      "motor": "gemwindow=v1 start=302000 first=302100 last=302450 end=302500 epoch=3 revision=4 generation=11 onu_id=43 alloc_id=1452 gem=1724 sid_rx=53 sid_tx=87 encrypted=0"
+    }
+  ]
+}

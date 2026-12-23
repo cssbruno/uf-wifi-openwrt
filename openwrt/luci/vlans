@@ -10,7 +10,14 @@ mkdir -p "$run" || exit 1
 
 valid() {
     case "$1" in ''|0*|*[!0-9]*) return 1;; esac
-    [ "${#1}" -le 4 ] && [ "$1" -le 4094 ]
+    # VIDs 4084 through 4094 belong to the DSA switch.
+    [ "${#1}" -le 4 ] && [ "$1" -le 4083 ]
+}
+
+counter() {
+    case "$1" in 0) return 0;; ''|0*|*[!0-9]*) return 1;; esac
+    # Avoid signed arithmetic on the 32-bit target.
+    [ "${#1}" -lt 10 ] || { [ "${#1}" -eq 10 ] && [ "$1" \< 4294967296 ]; }
 }
 
 owned() {
@@ -40,13 +47,19 @@ reconcile() {
     [ "$count" -le 9 ] || return 1
     if [ "$mode" = auto ]; then
         read -r live untagged other tags < "$net/pon0/onu_vlans" || return 1
+        case "$untagged $other" in 'untagged='*' other='*) ;; *) return 1;; esac
+        counter "${untagged#*=}" && counter "${other#*=}" || return 1
         case "$live" in
-            live=0) ;;
+            live=0) [ "$untagged $other" = 'untagged=0 other=0' ] && [ -z "$tags" ] || return 1;;
             live=1)
+                seen= samples=0
                 for token in $tags; do
-                    frames=${token#*=}
-                    case "$frames" in ''|0*|*[!0-9]*) return 1;; esac
-                    [ "$frames" != "$token" ] && add "${token%%=*}" || return 1
+                    vid=${token%%=*} frames=${token#*=}
+                    [ "$frames" != "$token" ] && [ "$frames" != 0 ] && counter "$frames" || return 1
+                    [ "$samples" -lt 8 ] && add "$vid" || return 1
+                    case " $seen " in *" $vid "*) return 1;; esac
+                    seen="$seen $vid"
+                    samples=$((samples+1))
                 done ;;
             *) return 1 ;;
         esac
@@ -54,12 +67,22 @@ reconcile() {
     managed=
     if [ -f "$run/managed" ]; then
         read -r previous < "$run/managed" || return 1
-        for v in $previous; do
-            valid "$v" && [ "$v" != 600 ] || return 1
+        # A name alone may now identify a manually recreated interface.
+        # Validate the entire ownership list before deleting any device.
+        for entry in $previous; do
+            v=${entry%:*} idx=${entry#*:}
+            valid "$v" && [ "$v" != 600 ] && [ "$idx" != "$entry" ] &&
+                [ "$idx" != 0 ] && counter "$idx" || return 1
+        done
+        for entry in $previous; do
+            v=${entry%:*} idx=${entry#*:}
             [ -e "$net/pon0.$v" ] || continue
+            current=$(cat "$net/pon0.$v/ifindex") || return 1
+            [ "$current" = "$idx" ] || continue
             case " $want " in
-                *" $v "*) managed="$managed $v";;
-                *) if ! owned "$v" || ! ip link del dev "pon0.$v"; then managed="$managed $v"; fi ;;
+                *" $v "*) managed="$managed $entry";;
+                *) if ! owned "$v" || [ "$(cat "$net/pon0.$v/ifindex")" != "$idx" ] ||
+                      ! ip link del dev "pon0.$v"; then managed="$managed $entry"; fi ;;
             esac
         done
     fi
@@ -68,12 +91,14 @@ reconcile() {
         # A parent service restart must not open observation VLANs.
         if [ ! -e "$net/pon0.$v" ] &&
            ip link add link pon0 name "pon0.$v" type vlan id "$v" loose_binding on; then
-            managed="$managed $v"
+            idx=$(cat "$net/pon0.$v/ifindex") || return 1
+            [ "$idx" != 0 ] && counter "$idx" || return 1
+            managed="$managed $v:$idx"
         fi
     done
     printf '%s\n' "$managed" > "$run/managed.new" && mv "$run/managed.new" "$run/managed" || return 1
     for v in $want; do owned "$v" || return 1; done
-    for v in $managed; do case " $want " in *" $v "*) ;; *) return 1;; esac; done
+    for entry in $managed; do case " $want " in *" ${entry%:*} "*) ;; *) return 1;; esac; done
     printf '%s\n' "$want" > "$run/active.new" && mv "$run/active.new" "$run/active"
 }
 while :; do

@@ -48,6 +48,23 @@ static int replay(struct step *a, unsigned int count, unsigned int fail, struct 
 	return rc;
 }
 
+struct incomplete_read {
+	struct trace trace;
+	unsigned int at;
+	int status;
+};
+
+static int incomplete(void *data, unsigned int reg, unsigned int *word)
+{
+	struct incomplete_read *r = data;
+	unsigned int actual;
+
+	assert(!feed(&r->trace, reg, &actual));
+	if (r->trace.cursor != r->at || r->status)
+		*word = actual;
+	return r->trace.cursor == r->at ? r->status : 0;
+}
+
 static void test_gtc(void)
 {
 	struct step a[LEN(stock)];
@@ -62,12 +79,28 @@ static void test_gtc(void)
 	assert(s.state == 1 && s.optical == 7 && !s.cdr && !s.filter && !s.superframe);
 	saved = s;
 	for (i = 1; i <= LEN(a); i++) {
+		struct incomplete_read r = { .trace = { a, LEN(a), 0, 0 }, .at = i };
+
+		/* The output is pre-populated with a plausible older snapshot. */
+		assert(uf_read_gtc(&r, incomplete, &s) == -EIO && r.trace.cursor == i);
+		assert(!memcmp(&s, &saved, sizeof(s)));
+		r.trace.cursor = 0;
+		r.status = 1;
+		assert(uf_read_gtc(&r, incomplete, &s) == -EIO && r.trace.cursor == i);
+		assert(!memcmp(&s, &saved, sizeof(s)));
 		assert(replay(a, i, i, &s) == -EIO);
 		assert(!memcmp(&s, &saved, sizeof(s)));
 		a[i-1].value = ~0U;
 		assert(replay(a, i, 0, &s) == -EIO);
 		assert(!memcmp(&s, &saved, sizeof(s)));
 		a[i-1] = stock[i-1];
+	}
+	{
+		unsigned int destination = 0x12345678;
+		struct incomplete_read r = { .trace = { a, LEN(a), 0, 0 }, .at = 1, .status = -ENXIO };
+
+		assert(uf_word(&r, incomplete, a[0].reg, &destination) == -ENXIO);
+		assert(destination == 0x12345678);
 	}
 	a[5].value = UF_FRAME_MASK;
 	assert(!replay(a, LEN(a), 0, &s) && s.superframe == UF_FRAME_MASK);
@@ -378,11 +411,19 @@ static void test_preflight(void)
 	assert(!uf_preflight_read(&t, feed, &out) && t.cursor == t.count);
 	assert(out.observed && out.state == 1);
 	for (i = 1; i <= LEN(steps); i++) {
+		struct incomplete_read r = { .trace = { steps, LEN(steps), 0, 0 }, .at = i };
+		struct uf_preflight saved = out;
+
+		assert(uf_preflight_read(&r, incomplete, &out) == -EIO && r.trace.cursor == i);
+		assert(!memcmp(&out, &saved, sizeof(out)));
+		r.trace.cursor = 0;
+		r.status = 1;
+		assert(uf_preflight_read(&r, incomplete, &out) == -EIO && r.trace.cursor == i);
+		assert(!memcmp(&out, &saved, sizeof(out)));
 		t.cursor = 0;
 		t.fail = i;
-		out = (struct uf_preflight){ .digital = 99, .state = 99 };
 		assert(uf_preflight_read(&t, feed, &out) == -EIO && t.cursor == i);
-		assert(out.digital == 99 && out.state == 99);
+		assert(!memcmp(&out, &saved, sizeof(out)));
 	}
 }
 
@@ -420,7 +461,19 @@ static void test_assignment(void)
 			reads[j].value ^= 0x100;
 		}
 	}
+	/* Use a matching synthetic assignment, so rejection can only be
+	 * attributed to the injected read failure, even in the last slot. */
+	reads[19].value = reads[23].value = reads[32].value = (42U << 8) | 5;
+	reads[31].value = reads[33].value = 42U << 8;
+	t.cursor = 0;
+	assert(!uf_check_assignment(&t, feed, 42) && t.cursor == t.count);
 	for (i = 0; i < t.count; i++) {
+		struct incomplete_read r = { .trace = { reads, LEN(reads), 0, 0 }, .at = i + 1 };
+
+		assert(uf_check_assignment(&r, incomplete, 42) == -EIO && r.trace.cursor == r.at);
+		r.trace.cursor = 0;
+		r.status = 1;
+		assert(uf_check_assignment(&r, incomplete, 42) == -EIO && r.trace.cursor == r.at);
 		t.cursor = 0;
 		t.fail = i + 1;
 		assert(uf_check_assignment(&t, feed, 42) == -EIO && t.cursor == t.fail);
@@ -497,6 +550,126 @@ static void test_onu_identity(void)
 	assert(!memcmp(edit.mac, initial, 6));
 }
 
+static void test_gmac_capacity(void)
+{
+	unsigned int count, head, tail, pending;
+
+	assert(!uf_gmac_lan_space(0, 0, 0, 0, 0));
+	assert(!uf_gmac_lan_space(0, 0, 15, 0, 1));
+	assert(!uf_gmac_lan_space(16, 0, 16, 0, 1));
+	assert(!uf_gmac_lan_space(0, 16, 16, 0, 1));
+	for (count = 2; count <= 2048; count *= 2) {
+		for (tail = 0; tail < count; tail++) {
+			for (head = 0; head < count; head++) {
+				unsigned int used = head >= tail ? head - tail : count - tail + head;
+
+				for (pending = 0; pending <= UF_OMCC_DEPTH + 1; pending++) {
+					unsigned int lan = 0, shared = 0;
+
+					if (pending <= used && pending <= UF_OMCC_DEPTH) {
+						unsigned int occupied = used - pending + UF_OMCC_DEPTH;
+
+						lan = count - 1 - used;
+						if (occupied < count)
+							shared = count - 1 - occupied;
+					}
+					assert(uf_gmac_lan_space(head, tail, count, pending, 0) == lan);
+					assert(uf_gmac_lan_space(head, tail, count, pending, 1) == shared);
+				}
+			}
+		}
+	}
+}
+
+static void test_gmac_management(void)
+{
+	struct uf_gmac_rx rx = { 0x70000030, 0x9ca00000, 0x00050000 };
+	struct uf_gmac_tx_route tx;
+	struct uf_gmac_tx_plan plan;
+	unsigned int count, slot;
+	unsigned int sid, other, bit;
+
+	for (sid = 0; sid < 128; sid++) {
+		rx.opts3 = 0xe0050000U | (sid << 22);
+		assert(!uf_gmac_mgmt_tx(&tx, sid));
+		assert(tx.opts2 == 0x80200000U && tx.opts3 == 0x00b00000U + sid && tx.queue == 4);
+		for (other = 0; other < 128; other++)
+			assert(uf_gmac_mgmt_rx(&rx, 229, other, 48) == (other == sid ? 0 : -EACCES));
+	}
+	for (count = 2; count <= 2048; count *= 2) {
+		for (slot = 0; slot < count; slot++) {
+			unsigned int next = (slot + 1) % count;
+
+			assert(!uf_gmac_tx_plan(&plan, &tx, 127, 48, slot, slot, count, 0x7fffffff));
+			assert(plan.opts1 == (next ? 0x38800030U : 0x78800030U));
+			assert(plan.opts2 == 0x80200000 && plan.opts3 == 0xb0007f && !plan.opts4);
+			assert(plan.next == next && plan.poll == 1);
+			/* Reuse this management slot for a DSA frame. */
+			assert(!uf_gmac_tx_plan(&plan, NULL, 0, 60, slot, slot, count, plan.opts1));
+			assert(plan.opts1 == (next ? 0x3080003cU : 0x7080003cU));
+			assert(!plan.opts2 && !plan.opts3 && !plan.opts4 && plan.next == next);
+			assert(uf_gmac_tx_plan(&plan, NULL, 0, 60, slot, next, count, 0) == -EBUSY);
+			assert(uf_gmac_tx_plan(&plan, NULL, 0, 60, slot, slot, count, 1U << 31) == -EBUSY);
+			assert(uf_gmac_tx_plan(&plan, &tx, 127, 48, slot, next, count, 0) == -EBUSY);
+			assert(!plan.opts1 && !plan.opts2 && !plan.opts3 && !plan.poll);
+			assert(uf_gmac_tx_plan(&plan, &tx, 127, 48, slot, slot, count, 1U << 31) == -EBUSY);
+		}
+	}
+	assert(uf_gmac_tx_plan(&plan, &tx, 127, 48, 0, 0, 3, 0) == -EINVAL);
+	assert(uf_gmac_tx_plan(&plan, &tx, 127, 48, 64, 0, 64, 0) == -EINVAL);
+	assert(uf_gmac_tx_plan(&plan, &tx, 127, 48, 0, 64, 64, 0) == -EINVAL);
+	assert(uf_gmac_tx_plan(&plan, &tx, 127, 60, 0, 0, 64, 0) == -EMSGSIZE);
+	assert(uf_gmac_tx_plan(&plan, &tx, 126, 48, 0, 0, 64, 0) == -EPROTO);
+	assert(uf_gmac_tx_plan(&plan, NULL, 1, 60, 0, 0, 64, 0) == -EINVAL);
+	for (other = 0; other <= 0x4000; other++) {
+		int rc = uf_gmac_tx_plan(&plan, NULL, 0, other, 0, 0, 2048, 0);
+
+		if (other < 60 || other > 0xfff) {
+			assert(rc == -EMSGSIZE && !plan.opts1 && !plan.poll);
+		} else {
+			assert(!rc && plan.opts1 == (0x30800000U | other));
+			assert(!plan.opts2 && !plan.opts3 && !plan.opts4 && plan.poll == 1);
+		}
+	}
+	tx.queue = 0;
+	assert(uf_gmac_tx_plan(&plan, &tx, 127, 48, 0, 0, 64, 0) == -EPROTO);
+	assert(uf_gmac_mgmt_tx(&tx, 128) == -ERANGE && !tx.opts2 && !tx.opts3 && !tx.queue);
+	for (other = 0; other < 16384; other++) {
+		struct uf_gmac_rx candidate = rx;
+
+		candidate.opts1 = 0x30000000U | other;
+		assert(uf_gmac_mgmt_rx(&candidate, 229, 127, other) ==
+		       (other == 48 ? 0 : -EMSGSIZE));
+	}
+	assert(uf_gmac_mgmt_rx(NULL, 229, 127, 48) == -EINVAL);
+	assert(uf_gmac_mgmt_rx(&rx, 229, 127, 47) == -EMSGSIZE);
+	for (other = 0; other < 256; other++) {
+		struct uf_gmac_rx candidate = rx;
+
+		candidate.opts2 = 0x80000000U | (other << 21);
+		assert((uf_gmac_mgmt_rx(&candidate, other, 127, 48) == 0) == (other == 229));
+		assert((uf_gmac_mgmt_rx(&candidate, 229, 127, 48) == 0) == (other == 229));
+	}
+	for (bit = 0; bit < 32; bit++) {
+		struct uf_gmac_rx bad = rx;
+		unsigned int mask = 1U << bit;
+
+		if (mask & 0xb9203fffU) {
+			bad.opts1 ^= mask;
+			assert(uf_gmac_mgmt_rx(&bad, 229, 127, 48) < 0);
+		}
+		bad = rx;
+		if (mask & 0xffe10000U) {
+			bad.opts2 ^= mask;
+			assert(uf_gmac_mgmt_rx(&bad, 229, 127, 48) < 0);
+		}
+	}
+	for (other = 0; other < 16; other++) {
+		rx.opts3 = other << 16;
+		assert((uf_gmac_mgmt_rx(&rx, 229, 0, 48) == 0) == (other == 5));
+	}
+}
+
 static void test_tags(void)
 {
 	unsigned char tag[UF_TAG_LEN];
@@ -533,9 +706,171 @@ static void test_tags(void)
 	}
 }
 
+static void test_service_vlans(void)
+{
+	struct uf_service_vlans v = { 0, 3, { 1, 600, 4083 } }, alt = v;
+	unsigned int i;
+
+	assert(uf_vlans_valid(&v) && uf_vlans_equal(&v, &alt));
+	for (i = 0; i <= 4095; i++)
+		assert(uf_vlan_permitted(&v, i) == (i == 1 || i == 600 || i == 4083));
+	alt.native = 1;
+	assert(!uf_vlans_equal(&v, &alt) && uf_vlan_permitted(&alt, 0));
+	alt.count = 0;
+	assert(uf_vlans_valid(&alt) && !uf_vlan_permitted(&alt, 600));
+	alt.native = 0;
+	assert(!uf_vlans_valid(&alt));
+	v.vid[2] = 4084;
+	assert(!uf_vlans_valid(&v));
+	v.vid[2] = 600;
+	assert(!uf_vlans_valid(&v));
+	v.vid[2] = 599;
+	assert(!uf_vlans_valid(&v));
+	v.count = UF_SERVICE_VIDS + 1;
+	assert(!uf_vlans_valid(&v) && !uf_vlan_permitted(&v, 1));
+}
+
+static void test_queue_routes(void)
+{
+	const struct uf_queue_route base = {
+		.layout = { .tcont = 0x8001, .ctp = 0x145, .upstream = 0x8002,
+			.downstream = 0x23, .us_descriptor = 0, .ds_descriptor = 0xffff,
+			.rx_sid = 0, .tx_sid = 127, .tcont_slot = 31, .traffic = 2 },
+		.vlans = { 0, 1, { 600 } },
+	};
+	struct uf_queue_route routes[] = { base, base };
+	struct uf_queue_layout key, picked, zero = { 0 };
+	unsigned int rx, tx, vid, i, ok = 0;
+
+	assert(!uf_queue_routes_valid(NULL, 1, 0x8001, 64));
+	assert(!uf_queue_routes_valid(routes, 0, 0x8001, 64));
+	assert(!uf_queue_routes_valid(routes, 1, 0x8002, 64));
+	assert(!uf_queue_routes_valid(routes, 1, 0x8001, 0));
+	assert(!uf_queue_routes_valid(routes, 1, 0x8001, 127));
+	routes[1].layout.tcont_slot = 13;
+	assert(!uf_queue_routes_valid(routes, 2, 0x8001, 64));
+	assert(uf_queue_select(routes, 2, &base.layout, &base.vlans, 17, 0, &picked) == -EACCES);
+	assert(uf_queue_layout_equal(&picked, &zero));
+	routes[1].layout.rx_sid = 127;
+	routes[1].layout.tx_sid = 0;
+	assert(uf_queue_routes_valid(routes, 2, 0x8001, 64));
+	for (rx = 0; rx < 128; rx++) {
+		for (tx = 0; tx < 128; tx++) {
+			key = base.layout;
+			key.rx_sid = rx;
+			key.tx_sid = tx;
+			int rc = uf_queue_select(routes, 2, &key, &base.vlans, 17, 0, &picked);
+
+			if ((!rx && tx == 127) || (rx == 127 && !tx)) {
+				assert(!rc && uf_queue_layout_equal(&picked, &routes[!!rx].layout));
+				ok++;
+			} else {
+				assert(rc == -EACCES && uf_queue_layout_equal(&picked, &zero));
+			}
+		}
+	}
+	assert(ok == 2);
+	for (vid = 0; vid < 4096; vid++) {
+		struct uf_service_vlans v = { 0, 1, { vid } };
+
+		assert(uf_queue_select(routes, 2, &base.layout, &v, 17, 0, &picked) ==
+		       (vid == 600 ? 0 : -EACCES));
+		v.native = 1;
+		assert(uf_queue_select(routes, 2, &base.layout, &v, 17, 0, &picked) == -EACCES);
+	}
+	for (i = 0; i < 6; i++) {
+		unsigned int *fields[] = { &key.tcont, &key.ctp, &key.upstream, &key.downstream,
+					   &key.us_descriptor, &key.ds_descriptor };
+
+		key = base.layout;
+		*fields[i] ^= 1;
+		assert(uf_queue_select(routes, 2, &key, &base.vlans, 17, 0, &picked) == -EACCES);
+		*fields[i] = 65536;
+		routes[0].layout = key;
+		assert(!uf_queue_routes_valid(routes, 2, 0x8001, 64));
+		routes[0] = base;
+	}
+	assert(!uf_queue_select(routes, 2, &base.layout, &base.vlans, 31, 1, &picked));
+	assert(uf_queue_select(routes, 2, &base.layout, &base.vlans, 31, 0, &picked) == -EACCES);
+	assert(uf_queue_select(routes, 2, &base.layout, &base.vlans, 0, 1, &picked) == -EACCES);
+	for (i = 0; i < 32; i++) {
+		routes[0].layout.traffic = i;
+		assert(uf_queue_routes_valid(routes, 2, 0x8001, 64) ==
+		       (i == 2 || i == 3 || i == 18 || i == 19));
+	}
+	routes[0] = base;
+	routes[0].layout.tcont_slot = 32;
+	assert(!uf_queue_routes_valid(routes, 2, 0x8001, 64));
+	routes[0] = base;
+	routes[0].vlans.vid[0] = 4084;
+	assert(!uf_queue_routes_valid(routes, 2, 0x8001, 64));
+	puts("Queue routes: 16384 SID pairs, 4096 VIDs with and without native traffic, 32 traffic types");
+}
+
+static void test_data_admission(void)
+{
+	struct uf_service_vlans v = { 0, 3, { 1, 600, 4083 } };
+	unsigned char f[1527] = { [20] = 0x81, [22] = 2, [23] = 88, [24] = 8 };
+	unsigned int n;
+
+	for (n = 0; n < 256; n++) {
+		unsigned char tag[8] = { 0x88, 0x99, 4, 202, 0, n };
+
+		assert(!uf_gmac_from_pon(tag, 5));
+		assert(uf_gmac_from_pon(tag, 6) == ((n & 15) == UF_PON_PORT));
+		assert(uf_gmac_from_pon(tag, 8) == (uf_tag_rx(tag, 0) != -ENOENT));
+		tag[2] = 3;
+		assert(!uf_gmac_from_pon(tag, 8));
+	}
+
+	for (n = 0; n < 128; n++) {
+		assert(!uf_tag_tx(f + 12, n));
+		assert(uf_gmac_targets_pon(f, sizeof(f)));
+		assert(!uf_gmac_data_frame(f, 1526, n, &v));
+		assert(uf_gmac_data_frame(f, 68, n ^ 1, &v) == -EACCES);
+	}
+	for (n = 0; n < 256; n++) {
+		f[15] = n;
+		assert(!!uf_gmac_targets_pon(f, 68) == !!(n & 32));
+		assert(!uf_gmac_targets_pon(f, 15));
+		assert(!uf_gmac_data_frame(f, 68, 127, &v) == (n == 32));
+	}
+	assert(!uf_tag_tx(f + 12, 87));
+	for (n = 0; n < 64; n++) {
+		f[12 + n / 8] ^= 1U << (n % 8);
+		assert(uf_gmac_data_frame(f, 68, 87, &v) == -EACCES);
+		f[12 + n / 8] ^= 1U << (n % 8);
+	}
+	for (n = 0; n < 4096; n++) {
+		f[22] = 0xf0 | (n >> 8);
+		f[23] = n;
+		assert(!uf_gmac_data_frame(f, 68, 87, &v) == (n == 1 || n == 600 || n == 4083));
+	}
+	f[22] = f[23] = 0;
+	v.native = 1;
+	assert(!uf_gmac_data_frame(f, 68, 87, &v));
+	f[24] = 0x81;
+	assert(uf_gmac_data_frame(f, 68, 87, &v) == -EACCES);
+	f[24] = 0x88;
+	f[25] = 0xa8;
+	assert(uf_gmac_data_frame(f, 68, 87, &v) == -EACCES);
+	f[20] = 0x88;
+	f[21] = 0xa8;
+	assert(uf_gmac_data_frame(f, 68, 87, &v) == -EACCES);
+	f[20] = 8;
+	f[21] = 0;
+	for (n = 0; n <= sizeof(f); n++)
+		assert(!uf_gmac_data_frame(f, n, 87, &v) == (n >= 68 && n <= 1522));
+}
+
 int main(void)
 {
+	test_queue_routes();
+	test_data_admission();
+	test_service_vlans();
 	test_tags();
+	test_gmac_capacity();
+	test_gmac_management();
 	test_preflight();
 	test_onu_identity();
 	test_assignment();
@@ -544,6 +879,7 @@ int main(void)
 	test_reset_sequence();
 	test_startup();
 	test_control_pages();
+	puts("GTC, preflight and assignment: 75 empty and 75 positive read results rejected");
 	puts("OK: GTC, LOS, frame mask, model, reset, switch, SDS0, read errors and transitions");
 	return 0;
 }

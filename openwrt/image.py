@@ -25,6 +25,25 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def kernel_notes(kernel):
+    """Locate the pinned MIPS .notes section, including its GNU build ID.
+
+    Linux exports the whole section in /sys/kernel/notes. Cross-check its
+    exact boundaries against the linker symbols on every image build.
+    """
+    gnu = struct.pack('>III4s', 4, 20, 3, b'GNU')
+    linux = (struct.pack('>III8sI', 6, 4, 0x101, b'Linux', 0) +
+             struct.pack('>III8sI', 6, 1, 0x100, b'Linux', 0))
+    # The initramfs can also contain GNU build IDs. Require the pair of
+    # Linux notes immediately following the kernel's own ID.
+    end = kernel.find(linux)
+    pos = end - len(gnu) - 20
+    check(pos >= 0 and pos % 4 == 0 and kernel.find(linux, end+1) < 0,
+          'Missing or ambiguous Linux notes')
+    check(kernel.startswith(gnu, pos) and any(kernel[end-20:end]), 'Unexpected MIPS kernel notes')
+    return kernel[pos:end+len(linux)]
+
+
 def check_image(data, dtb):
     check(len(data) <= 4 * 1024 * 1024, 'RAM image size limit exceeded')
     check(len(data) > HEADER.size, 'truncated image')
@@ -57,8 +76,9 @@ def check_image(data, dtb):
     check(all(tag in kernel for tag in (b'uf_switch_irq\0', b'uf-wifi-link-test\0',
           b'uf-wifi-gtc\0', b'UF-WIFI switch IRQ %d mapped')), 'Missing switch IRQ driver')
     check(b'rtl9607c-onu-v1 serial=' in kernel and
-          all(name+b'\0' in kernel for name in (b'onu_identity', b'onu_profile', b'onu_storage', b'onu_status', b'onu_test', b'onu_preflight',
-                                                b'onu_loopback', b'onu_channel', b'onu_vlans'))
+          all(name+b'\0' in kernel for name in (b'onu_identity', b'onu_profile', b'onu_storage', b'onu_optics', b'onu_status', b'onu_test', b'onu_preflight',
+                                                b'onu_loopback', b'onu_channel', b'onu_vlans', b'onu_service',
+                                                b'onu_binding', b'onu_guard', b'onu_dma', b'onu_data', b'onu_ingress', b'onu_wan', b'onu_gtc'))
           and b'Simulated O1-O5' in kernel and b'controller_state_code=unavailable' in kernel,
           'Missing native pon0 driver')
     check(b'rst_done=%u soft_rst=%u\n' in kernel, 'Missing reset fields')
@@ -94,7 +114,8 @@ def check_image(data, dtb):
     check(files['usr/share/uf-wifi/ufiber.uc'][1] == (HERE/'gpon/ufiber.uc').read_bytes(), 'GPON service')
     mode, identity, _ = files['usr/bin/uf-id']
     check(mode & 0o111 and identity == (HERE/'uf-id').read_bytes(), 'Identity editor')
-    check(network.count(b" list ports 'lan4'\n") == 1 and b"'wan'" not in network and
+    check([s.strip() for s in network.splitlines() if s.strip().startswith(b'list ports ')] ==
+          [f"list ports 'lan{i}'".encode() for i in range(1, 5)] and b"'wan'" not in network and
           all(files[path][1] == network for path in ('etc/config/network', 'usr/share/uf-wifi/network')),
           'Default bridge and Ethernet WAN rollback template')
     check(not any(name == 'root/.uf-id' or name.startswith('root/.uf-id/') for name in files),
@@ -133,8 +154,12 @@ def build(linux, source_dtb, output):
     raw = check_image(image,dtb)
     check(raw == (linux/'arch/mips/boot/compressed/vmlinux.bin').read_bytes(), 'kernel mismatch')
     symbols = {p[2]:int(p[0],16) for line in (linux/'System.map').read_text().splitlines()
-               if len(p:=line.split())==3 and p[2] in ('_text','__appended_dtb','_end','kernel_entry')}
+               if len(p:=line.split())==3 and p[2] in ('_text','__appended_dtb','_end','kernel_entry',
+                                                        '__start_notes','__stop_notes')}
     check(symbols['_text']==KERNEL and symbols['__appended_dtb']==KERNEL+len(raw), 'kernel DTB')
+    first, last = (symbols[name] - KERNEL for name in ('__start_notes', '__stop_notes'))
+    check(0 <= first < last <= len(raw) and raw[first:last] == kernel_notes(raw),
+          'Unexpected kernel .notes boundaries')
     check(symbols['_end']<LOAD, 'kernel overlap')
     command = (linux/'arch/mips/boot/compressed/.head.o.cmd').read_text()
     target = int(re.search(r'KERNEL_ENTRY=(0x[0-9a-f]+)',command)[1],16) & 0xffffffff

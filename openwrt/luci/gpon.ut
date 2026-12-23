@@ -12,8 +12,35 @@
 <section class="cbi-section">
 <h3>Estado da ONU</h3>
 <dl>
-<dt>Recepção óptica (RX)</dt><dd>{{ state.rx }}</dd>
-<dt>Transmissão (TX)</dt><dd>{{ state.tx }}</dd>
+<dt>Perfil óptico de fábrica</dt><dd>{{ state.optics }}</dd>
+<dt>Proteção do transceptor</dt><dd>{{ state.guard.state }}</dd>
+<dt>Última falha monitorada</dt><dd>{{ state.guard.last }}</dd>
+<dt>Ativação desde a inicialização</dt><dd>{{ state.gtc.phases }}</dd>
+<dt>Eventos GPON</dt><dd>{{ state.gtc.events }}</dd>
+<dt>Via óptica</dt><dd>{{ state.startup.lane }}</dd>
+<dt>Reset do MAC GPON</dt><dd>{{ state.startup.reset }}</dd>
+<dt>Controles digitais</dt><dd>{{ state.startup.controls }}</dd>
+<dt>Recepção no controlador</dt><dd>{{ state.rx }}</dd>
+<dt>Gerenciamento GPON</dt><dd>{{ state.service.omcc }}</dd>
+<dt>Filas OMCI</dt><dd>{{ state.service.queues }}</dd>
+<dt>OMCI desde a inicialização</dt><dd>{{ state.dma.totals }}</dd>
+<dt>Eventos do DMA de recepção</dt><dd>{{ state.dma.events }}</dd>
+<dt>Serviço de dados</dt><dd>{{ state.service.data }}</dd>
+<dt>Quadros recebidos da PON</dt><dd>{{ state.ingress.totals }}</dd>
+<dt>Descartes por troca ou perda de serviço</dt><dd>{{ state.ingress.drops }}</dd>
+<dt>WAN na VLAN 600</dt><dd>{{ state.wan }}</dd>
+<dt>Descritores DMA de transmissão da PON</dt><dd>{{ state.data_tx.totals }}</dd>
+<dt>Eventos do DMA de transmissão</dt><dd>{{ state.data_tx.events }}</dd>
+{% if (state.service.grant): %}
+<dt>Identificadores</dt><dd>{{ state.service.grant.ids }}</dd>
+<dt>Alocação</dt><dd>{{ state.service.grant.path }}</dd>
+<dt>Filas de dados</dt><dd>{{ state.service.grant.queues }}</dd>
+<dt>Última alteração do serviço</dt><dd>{{ state.service.grant.format }}</dd>
+<dt>Criptografia do serviço</dt><dd>{{ state.service.grant.encryption }}</dd>
+<dt>VLANs autorizadas</dt><dd>{{ state.service.grant.vlans }}</dd>
+{% endif %}
+<dt>TX pelo driver</dt><dd>{{ state.tx }}</dd>
+<dt>Potência óptica</dt><dd>Sem medição</dd>
 <dt>VLAN da WAN</dt><dd>{{ state.vlan ? '600 · pon0.600' : 'Sem confirmação' }}</dd>
 <dt>Detecção automática</dt><dd>{{ state.observed }}</dd>
 <dt>Perfil de inicialização</dt><dd>{{ state.profile ? 'Carregado da flash' : 'Sem perfil confirmado' }}</dd>
@@ -30,7 +57,7 @@
 <option value="auto" {{ state.manual ? '' : 'selected' }}>Automática e manual</option>
 <option value="manual" {{ state.manual ? 'selected' : '' }}>Somente manual</option></select></div>
 <div><label for="extra">VLANs extras</label><input id="extra" name="extra" value="{{ entityencode(state.extra, true) }}" maxlength="100" placeholder="Ex. 100, 200">
-<small>Até 8 IDs de 1 a 4094. A VLAN 600 é fixa.</small></div>
+<small>Até 8 IDs de 1 a 4083. A VLAN 600 é fixa.</small></div>
 </div>
 <div class="uf-row"><span>O modo automático adiciona as VLANs observadas no serviço GPON.</span>
 <button class="btn cbi-button-apply">Aplicar VLANs</button></div>

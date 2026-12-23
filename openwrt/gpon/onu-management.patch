@@ -1,0 +1,31 @@
+--- a/rtl9607c_onu.c
++++ b/rtl9607c_onu.c
+@@ -20,4 +20,5 @@
+ #include "rtl9607c_channel.h"
+ #include "onu_storage.h"
++#include "rtl9607c_management.h"
+ 
+ #define UF_WAN_VID 600
+@@ -781,4 +782,5 @@
+ {
+ 	struct uf_vlan_sample *v = &onu->vlans;
++	unsigned int offset = rx ? 0 : ETH_HLEN;
+ 	struct vlan_hdr header;
+ 	__be16 proto = rx ? skb->protocol : ((struct ethhdr *)skb->data)->h_proto;
+@@ -791,11 +793,14 @@
+ 		vid = skb_vlan_tag_get_id(skb);
+ 	} else if (proto == htons(ETH_P_8021Q)) {
+-		if (skb_copy_bits(skb, rx ? 0 : ETH_HLEN, &header, sizeof(header)) ||
++		if (skb_copy_bits(skb, offset, &header, sizeof(header)) ||
+ 		    eth_type_vlan(header.h_vlan_encapsulated_proto))
+ 			return false;
+ 		vid = ntohs(header.h_vlan_TCI) & VLAN_VID_MASK;
++		proto = header.h_vlan_encapsulated_proto;
++		offset += VLAN_HLEN;
+ 	} else if (eth_type_vlan(proto))
+ 		return false;
+-	if (!uf_vlan_permitted(&onu->service.vlans, vid))
++	if (!uf_vlan_permitted(&onu->service.vlans, vid) ||
++	    !uf_management_skb(skb, proto, offset))
+ 		return false;
+ 	if (!rx)

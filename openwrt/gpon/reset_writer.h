@@ -11,13 +11,17 @@ struct regmap;
  * observe() must fail on loss of mode or lane preparation. It must check
  * the input reference and lane lock separately, without deriving lock
  * from the mode selector, clock enables or lane poll. All times use
- * the same monotonic clock. wait() must respect the supplied deadline.
+ * the same monotonic clock. Supply ordered absolute cutoffs for mode,
+ * lane polling, assertion (including clock handoff), release and DONE.
+ * The overall deadline caps every phase and result delivery. A new
+ * poll cannot extend any deadline. wait() must respect its argument.
  */
 struct uf_reset_guard {
 	void *ctx;
 	int (*observe)(void *ctx, struct uf_conditions *out, unsigned long long *now);
 	int (*wait)(void *ctx, unsigned long long deadline);
 	unsigned long long deadline;
+	unsigned long long phase_end[UF_MAC_CONFIRMED - UF_WAIT_MODE];
 };
 
 /* Preserve the last side effect on error. A failed bus transaction may

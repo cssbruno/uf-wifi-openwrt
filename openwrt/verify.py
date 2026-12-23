@@ -9,9 +9,12 @@ import struct
 
 MODEL = b'Ubiquiti UFiber WiFi (UF-WIFI) GPON monitor v3 RAM'
 GPIO = '/soc/gpio-controller@3300'
+# RJ45 ports, https://dl.ui.com/qsg/UF-WIFI/UF-WIFI_EN.html
+LAN_SPEEDS = (10, 100, 1000)
 # Pin the bench tree including the switch's interrupt resource.
 TREE_SHA256 = '165a7f1f481afd0eafda51b4c2d3cef7c5157bd3b8fd56f674b59fbac6335b9c'
 MIB = 1 << 20
+INITRD = ('linux,initrd-start', 'linux,initrd-end')
 
 
 def check(ok, message):
@@ -20,18 +23,25 @@ def check(ok, message):
 
 
 def read_tree(blob):
+    check(len(blob) >= 40, "DTB header")
     magic, size, start, strings, _, ver, _, _, nstr, nstruct = struct.unpack_from(">10I", blob)
     check((magic, size, ver) == (0xd00dfeed, len(blob), 17), "DTB header")
-    check(start+nstruct <= strings and strings+nstr <= size, "DTB bounds")
+    check(start >= 40 and start % 4 == nstruct % 4 == 0 and
+          start+nstruct <= strings and strings+nstr <= size, "DTB bounds")
     stream = blob[start:start+nstruct]
     names = blob[strings:strings+nstr]
     stack, tree, pos = [], {}, 0
+    parents = set()
     while pos < nstruct:
         token, = struct.unpack_from(">I", stream, pos)
         pos += 4
         if token == 1:
             end = stream.index(0, pos)
-            stack.append(stream[pos:end].decode())
+            name = stream[pos:end].decode('ascii')
+            check('/' not in name and (bool(name) if stack else not name and not tree), "DT node name")
+            if stack:
+                parents.add("/".join(stack) or "/")
+            stack.append(name)
             path = "/".join(stack) or "/"
             check(path not in tree, "duplicate DT node")
             tree[path] = {}
@@ -40,18 +50,62 @@ def read_tree(blob):
             check(stack, "unmatched DT node")
             stack.pop()
         elif token == 3:
+            check(stack and pos + 8 <= nstruct, "DT property header")
+            path = "/".join(stack) or "/"
+            check(path not in parents, "DT property after child")
             length, off = struct.unpack_from(">II", stream, pos)
             pos += 8
-            key = names[off:names.index(0, off)].decode()
+            key = names[off:names.index(0, off)].decode('ascii')
+            check(key and key not in tree[path], "empty or duplicate DT property")
             check(pos+length <= nstruct, "DT property size")
-            tree["/".join(stack) or "/"][key] = stream[pos:pos+length]
+            tree[path][key] = stream[pos:pos+length]
             pos = (pos+length+3) & ~3
         elif token == 9:
-            check(not stack, "unclosed DT node")
+            check(tree and not stack and pos == nstruct, "DT structure end")
             return tree
         else:
             check(token == 4, "DT token")
     raise ValueError("missing DT end")
+
+
+def tree_differences(expected, live):
+    """Name only fields from the reference. Keep captured values and unknown names private."""
+    issues = []
+    extra = 0
+    if live.keys() - expected.keys():
+        issues.append('Nós adicionais na árvore')
+    for path, properties in expected.items():
+        if path not in live:
+            issues.append(f'Nó ausente · {path}')
+            continue
+        actual = live[path]
+        added = actual.keys() - properties.keys()
+        if added:
+            if (path == '/chosen' and added == set(INITRD)
+                    and all(len(actual[k]) == 4 for k in INITRD)
+                    and actual[INITRD[0]] <= actual[INITRD[1]]):
+                extra = 2
+            else:
+                issues.append(f'Propriedades adicionais ou intervalo de initrd inválido · {path}')
+        for key, value in properties.items():
+            if actual.get(key) != value:
+                issues.append(f'Propriedade ausente ou divergente · {path} · {key}')
+    return extra, issues
+
+
+def compare_fdt(reference, blob):
+    """Compare a local flattened tree to the pinned monitor, without a serial dependency."""
+    check(56 <= len(blob) <= 16384, 'Unexpected FDT size')
+    verify_tree(reference)
+    live = read_tree(blob)
+    extra, issues = tree_differences(read_tree(reference), live)
+    # This monitor has one empty reservation terminator. Size and offsets
+    # of the strings block can change when the loader adds initrd bounds.
+    if (blob[8:12] != reference[8:12] or blob[16:32] != reference[16:32] or
+            blob[40:56] != reference[40:56]):
+        issues.append('Cabeçalho ou reservas de memória divergentes')
+    return dict(nos=len(live), propriedades=sum(map(len, live.values())),
+                propriedades_initrd=extra, bytes_identicos=blob == reference), issues
 
 
 def verify_tree(dtb):
@@ -59,7 +113,69 @@ def verify_tree(dtb):
     check(hashlib.sha256(dtb).hexdigest() == TREE_SHA256, "Board tree differs from the bench reference")
 
 
+def check_soc(dt):
+    # The pinned DTS calls this bus /soc despite its nonempty ranges.
+    # Validate its translation independently of the dtc naming warning.
+    one = struct.pack('>I', 1)
+    soc = dt.get('/soc', {})
+    check(soc.get('compatible') == b'simple-bus\0' and
+          all(n.get(k) == one for n in (dt['/'], soc) for k in ('#address-cells', '#size-cells')),
+          'SoC bus geometry')
+    size = 0x20000
+    check(soc.get('ranges') == struct.pack('>III', 0, 0x18000000, size), 'SoC address translation')
+    regions = []
+    for path, node in dt.items():
+        if not path.startswith('/soc/') or path.count('/') != 2:
+            continue
+        if '@' not in path and 'reg' not in node:
+            continue
+        reg = node.get('reg', b'')
+        check(reg and len(reg) % 8 == 0, 'SoC register pairs')
+        check(path.endswith('@' + format(int.from_bytes(reg[:4], 'big'), 'x')), 'SoC unit address')
+        for start, length in struct.iter_unpack('>II', reg):
+            check(length and start + length <= size, 'SoC register range')
+            regions.append((start, start + length))
+    regions.sort()
+    check(len(regions) == 23, 'Incomplete SoC register map')
+    check(all(a[1] <= b[0] for a, b in zip(regions, regions[1:])), 'Overlapping SoC regions')
+    return len(regions)
+
+
+def check_gmac(dt):
+    """Validate the physical conduit in the pinned board tree, before use."""
+    def handle(path):
+        node = dt.get(path, {})
+        token = node.get('phandle')
+        check(token and len(token) == 4 and token not in (bytes(4), b'\xff' * 4)
+              and sum(n.get('phandle') == token for n in dt.values()) == 1
+              and node.get('status', b'okay\0') == b'okay\0', 'Invalid GMAC reference')
+        return token
+
+    path = '/soc/ethernet@12000'
+    mac = dt.get(path, {})
+    gic = '/interrupt-controller@1fbc0000'
+    reset = '/soc/reset-controller@600'
+    cpu = '/ethernet-switch@1b000000/ethernet-ports/port@9'
+    check(mac.get('compatible') == b'realtek,rtl9607c-gmac\0'
+          and mac.get('reg') == struct.pack('>II', 0x12000, 0x2000), 'GMAC0 register window')
+    check(mac.get('interrupt-parent') == handle(gic) and
+          mac.get('interrupts') == struct.pack('>III', 0, 36, 4), 'GMAC0 IRQ route')
+    check(mac.get('resets') == handle(reset) + struct.pack('>I', 1) and
+          dt[reset].get('compatible') == b'snps,dw-low-reset\0', 'GMAC0 reset')
+    check(mac.get('clocks') == handle('/clock-controller') + struct.pack('>I', 2),
+          'GMAC0 LXB clock')
+    check(dt.get(cpu, {}).get('ethernet') == handle(path)
+          and dt[cpu].get('phy-mode') == b'internal\0' and
+          dt.get(cpu + '/fixed-link') == {'speed': struct.pack('>I', 1000), 'full-duplex': b''},
+          'GMAC0 CPU port')
+    for addr in ('14000', '16000'):
+        check(dt.get('/soc/ethernet@' + addr, {}).get('status') == b'disabled\0',
+              'Unexpected secondary GMAC')
+
+
 def check_tree(dt):
+    check_soc(dt)
+    check_gmac(dt)
     check(dt['/'].get('model') == MODEL + bytes(1), 'Model')
     check(dt[GPIO].get('gpio-reserved-ranges') == struct.pack('>4I', 0, 5, 8, 2), 'Reserved GPIOs')
     check(dt[GPIO].get('ubnt,uf-wifi-check-gpio-mask') == b'', 'GPIO mask check missing')
@@ -75,6 +191,17 @@ def check_tree(dt):
           and dt[sw].get('interrupt-names') == b'switch\0', 'Switch IRQ route')
     check(dt[sw]['reg'].hex() == '1b00000001000000', 'Switch map')
     check(sw+'/ethernet-ports/port@5' not in dt, 'Unexpected PON interface')
+    ports = sw + '/ethernet-ports/'
+    check({k[len(ports):] for k in dt if k.startswith(ports) and '/' not in k[len(ports):]} ==
+          {f'port@{n}' for n in (0, 1, 2, 3, 9)}, 'Unexpected DSA port layout')
+    for n in (0, 1, 2, 3, 9):
+        check(dt[ports+f'port@{n}']['reg'] == struct.pack('>I', n), 'DSA port index')
+    for index, offset in enumerate((0xb4, 0xb8)):
+        bus = sw + f'/i2c@{offset:x}'
+        check(dt[bus].get('compatible') == b'realtek,rtl9607c-i2c\0' and
+              dt[bus].get('reg') == struct.pack('>II', offset, 4) and
+              dt[bus].get('realtek,scl') == struct.pack('>I', index) and
+              not any(p.startswith(bus + '/') for p in dt), 'Unexpected I2C routing or client')
     for path in ('/soc/spi@1200', '/soc/spi@1a400', '/soc/ecc@1a600',
                  '/pcie@18b20000', '/pcie@18b00000', '/phy@18b21000', '/phy@18b01000',
                  sw+'/i2c@b4', sw+'/i2c@b8'):

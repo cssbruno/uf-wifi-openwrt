@@ -25,7 +25,11 @@ def receive_port(port):
 @contextlib.contextmanager
 def serial_port(port, *, transmit):
     access = os.O_RDWR if transmit else os.O_RDONLY
-    fd = os.open(port, access | os.O_NOCTTY | os.O_NONBLOCK)
+    try:
+        fd = os.open(port, access | os.O_NOCTTY | os.O_NONBLOCK)
+    except PermissionError as error:
+        mode = 'leitura e escrita' if transmit else 'leitura'
+        raise ValueError(f'Sem permissão de {mode} na porta serial {port}.') from error
     try:
         if not os.isatty(fd):
             raise ValueError("Expected a serial TTY")

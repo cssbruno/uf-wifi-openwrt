@@ -62,6 +62,13 @@ class BoardImage(unittest.TestCase):
 
 
 class Activation(unittest.TestCase):
+    def test_unconfirmed_console_never_opens(self):
+        with patch.object(activate, 'verify'), patch.object(activate, 'serial_device', return_value=Path('/dev/ttyUSB90')), \
+                patch('subprocess.run', side_effect=subprocess.TimeoutExpired('fuser', 3)), \
+                patch.object(activate, 'serial_port') as uart, self.assertRaisesRegex(ValueError, 'conferir'):
+            activate.main()
+        uart.assert_not_called()
+
     def test_require_identified_usb_adapter(self):
         for path in ('', '/dev/ttyUSB0', '/tmp/ttyUSB0', '/dev/serial/by-id/../other'):
             with self.subTest(path=path), patch.dict(os.environ, UF_SERIAL=path), self.assertRaises(ValueError):

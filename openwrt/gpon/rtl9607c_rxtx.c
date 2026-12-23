@@ -11,6 +11,7 @@
 #include <linux/rtnetlink.h>
 #include <linux/swab.h>
 #include "rtl9607c_controller.h"
+#include "rtl9607c_dma.h"
 
 #define TOP_MASK        0x700040
 #define DS_DELTA        0x701000
@@ -34,6 +35,143 @@ static int port_read(struct uf_controller *c, unsigned int reg, unsigned int *va
 	return uf_word(c, c->gtc.read, reg, value);
 }
 
+/* Also called under GMAC and OMCC spinlocks. Zero is disarmed, -1 is
+ * expired. A late worker must never reopen a session a reader rejected. */
+bool uf_supervision_current(struct uf_controller *c)
+{
+	atomic64_t *deadline = &c->io.supervision_end_ns;
+	s64 end;
+
+	do {
+		end = atomic64_read(deadline);
+		if (end <= 0)
+			return false;
+		if (ktime_get_boottime_ns() < end)
+			return true;
+	} while (atomic64_cmpxchg(deadline, end, -1) != end);
+	return false;
+}
+
+static s64 supervision_end(struct uf_controller *c, u64 now)
+{
+	return now + (u64)c->io.line.supervision_timeout_ms * NSEC_PER_MSEC;
+}
+
+/* RTNL serializes the whole attempt. Preserve the first trip across
+ * cleanup and reattachment, including a subsequent shutdown failure. */
+int uf_guard_trip(struct uf_controller *c, enum uf_trip reason, int err)
+{
+	ASSERT_RTNL();
+	if (!c->io.trip_latched) {
+		if (reason == UF_TRIP_OMCC && c->io.running && !uf_supervision_current(c))
+			reason = UF_TRIP_WATCHDOG;
+		c->io.trip_latched = true;
+		c->io.last_trip = reason;
+		c->io.trip_phase = c->io.running ? c->state.phase : 0;
+		if (c->io.trips != U32_MAX)
+			c->io.trips++;
+		if (reason == UF_TRIP_ACTIVATION && c->io.to1_expired != U32_MAX)
+			c->io.to1_expired++;
+		if (reason == UF_TRIP_IRQ && c->io.irq_faults != U32_MAX)
+			c->io.irq_faults++;
+	}
+	return err < 0 ? err : -EIO;
+}
+
+/* The owner must bound each operation independently. A delayed worker
+ * cannot preempt an in-flight operation or serve as a hardware cutoff. */
+int uf_optics_supply(void *ctx)
+{
+	struct uf_controller *c = ctx;
+	u64 end = c->io.start_deadline_ns;
+	int err;
+
+	ASSERT_RTNL();
+	if (!c->io.monitor.inhibited || (!end && !c->io.running))
+		return -ENODEV;
+	if (end && ktime_get_boottime_ns() >= end)
+		return uf_guard_trip(c, UF_TRIP_TIMEOUT, -ETIMEDOUT);
+	err = c->io.line.powered(c, true);
+	if (err)
+		return uf_guard_trip(c, UF_TRIP_SUPPLY, err);
+	if (end && ktime_get_boottime_ns() >= end)
+		return uf_guard_trip(c, UF_TRIP_TIMEOUT, -ETIMEDOUT);
+	return 0;
+}
+
+/* The GTC clock is distinct from the supply watchdog's boot-time clock.
+ * TO1 is armed in the parser before staging and survives the O5 proposal. */
+static int check_deadlines(struct uf_controller *c)
+{
+	u64 end = c->gtc.expires;
+
+	if (c->io.running && !uf_supervision_current(c))
+		return uf_guard_trip(c, UF_TRIP_WATCHDOG, -ETIMEDOUT);
+	if (end && c->gtc.now(c) >= end)
+		return uf_guard_trip(c, UF_TRIP_ACTIVATION, -ETIMEDOUT);
+	return 0;
+}
+
+static int qualify_line(struct uf_controller *c)
+{
+	int err = uf_optics_supply(c);
+
+	if (!err)
+		err = c->io.line.qualify(c);
+	return err ? uf_guard_trip(c, UF_TRIP_QUALIFY, err) : check_deadlines(c);
+}
+
+/* A successful hold request is not a readback. The board's independent
+ * interlock must stay asserted across the entire protected interval.
+ * Never start an I2C transaction on the interrupt path. */
+static int check_hold(void *ctx)
+{
+	struct uf_controller *c = ctx;
+	const struct uf_eu_target *t = &c->io.monitor;
+	int rc;
+
+	if (!c->io.hold_required || !t->inhibited)
+		return -ENOLINK;
+	rc = t->inhibited(t->ctx);
+	if (rc)
+		return uf_guard_trip(c, UF_TRIP_INHIBIT, rc);
+	rc = uf_optics_supply(c);
+	return rc ? rc : check_deadlines(c);
+}
+
+/* No bus transaction or staging during settling. The minimum starts
+ * after confirming the supply. Recheck both independent signals after
+ * each sleep, including the last one, without moving the global limit.
+ * The owner still needs an asynchronous electrical interlock. */
+int uf_optics_settle(struct uf_controller *c)
+{
+	u64 since, now, end = c->io.start_deadline_ns;
+	u64 duration = (u64)c->io.line.settle_us * NSEC_PER_USEC;
+	int err;
+
+	ASSERT_RTNL();
+	err = check_hold(c);
+	if (err)
+		return err;
+	since = now = ktime_get_boottime_ns();
+	if (!duration || since >= end || duration >= end - since)
+		return uf_guard_trip(c, UF_TRIP_TIMEOUT, -ETIMEDOUT);
+	while (now - since < duration) {
+		u32 ns = min_t(u64, duration - (now - since), NSEC_PER_MSEC);
+		u32 us = DIV_ROUND_UP(ns, NSEC_PER_USEC);
+		u64 prior = now;
+
+		usleep_range(us, us + 1);
+		err = check_hold(c);
+		if (err)
+			return err;
+		now = ktime_get_boottime_ns();
+		if (now <= prior || now >= end)
+			return uf_guard_trip(c, UF_TRIP_TIMEOUT, -ETIMEDOUT);
+	}
+	return 0;
+}
+
 int uf_rxtx_check(struct uf_controller *c)
 {
 	struct uf_channel_sample s;
@@ -44,19 +182,26 @@ int uf_rxtx_check(struct uf_controller *c)
 	if (!c->io.running || !c->gtc.automatic || !c->net.conduit ||
 	    c->gtc.fault || c->io.epoch != c->gtc.epoch || !c->state.serial.present)
 		return -ENOLINK;
-	if (c->gtc.expires && c->gtc.now(c) >= c->gtc.expires)
-		return -ETIMEDOUT;
-	err = c->io.line.qualify(c);
+	err = check_deadlines(c);
+	if (err)
+		return err;
+	err = uf_omcc_health(c);
+	if (err)
+		return uf_guard_trip(c, UF_TRIP_OMCC, err);
+	err = qualify_line(c);
 	if (!err)
 		err = uf_channel_sample(c, c->gtc.read, &s);
 	if (!err)
 		err = port_read(c, UF_UPSTREAM_ID, &id);
 	if (err)
 		return err;
+	if (s.alarms)
+		return uf_guard_trip(c, UF_TRIP_SIGNAL, -ENOLINK);
 	if (!s.auto_ready || s.state != c->state.phase || s.id != c->state.id ||
 	    ((id >> 8) & 255) != c->state.id)
 		return -ENOLINK;
-	return 0;
+	c->io.sample_frame = s.frame;
+	return c->io.hold_required ? check_hold(c) : check_deadlines(c);
 }
 
 /* A 16-bit FIFO slot is not a host-endian byte array. Require the PHY
@@ -70,6 +215,8 @@ int uf_rxtx_word(struct uf_controller *c, unsigned int offset, unsigned int word
 	if (c->gtc.automatic) {
 		if (!c->io.running || c->io.epoch != c->gtc.epoch || c->gtc.fault)
 			return -ENOLINK;
+		if (!uf_supervision_current(c))
+			return uf_guard_trip(c, UF_TRIP_WATCHDOG, -ETIMEDOUT);
 		if (c->io.line.order == UF_TX_LSB_FIRST)
 			word = swab16(word);
 		else if (c->io.line.order != UF_TX_MSB_FIRST)
@@ -87,7 +234,7 @@ static int sn_selected(struct uf_controller *c)
 		err = port_read(c, TX_IND, &ind);
 	if (err)
 		return err;
-	return (ind & 0x701) == TX_SN ? 0 : -ESTALE;
+	return (ind & 0x701) == TX_SN ? check_deadlines(c) : -ESTALE;
 }
 
 /* Entered only on validated Upstream_Overhead while still in O2.
@@ -102,7 +249,7 @@ int uf_rxtx_prepare(void *ctx, unsigned long long epoch, const struct uf_auto_sn
 	int err;
 
 	ASSERT_RTNL();
-	if (epoch != c->io.epoch || !epoch || c->io.staged ||
+	if (epoch != c->io.epoch || !epoch || c->io.staged || !c->gtc.expires ||
 	    c->state.phase != UF_STANDBY || c->state.id != UF_UNASSIGNED)
 		return -ESTALE;
 	if (p->data[0] != 0xff01 || (p->data[5] & ~3U) != 4 || (p->data[5] & 3) == 3)
@@ -115,10 +262,15 @@ int uf_rxtx_prepare(void *ctx, unsigned long long epoch, const struct uf_auto_sn
 		err = regmap_write(c->map, TX_IND, TX_SN);
 	if (!err)
 		err = sn_selected(c);
-	for (i = 0; !err && i < UF_PLOAM_WORDS; i++)
-		err = uf_rxtx_word(c, i, p->data[i]);
+	for (i = 0; !err && i < UF_PLOAM_WORDS; i++) {
+		err = check_hold(c);
+		if (!err)
+			err = uf_rxtx_word(c, i, p->data[i]);
+	}
 	if (!err)
 		err = sn_selected(c);
+	if (!err)
+		err = check_hold(c);
 	if (!err)
 		err = regmap_write(c->map, TX_IND, TX_SN | TX_PUBLISH);
 	if (err)
@@ -138,7 +290,8 @@ static int commit_phase(struct uf_controller *c, const struct uf_activation *old
 	unsigned int before, after, us, ds;
 	int err;
 
-	if (!c->io.staged || next->phase < UF_SERIAL || next->phase > UF_OPERATION ||
+	if (!c->io.staged || (old->phase != UF_OPERATION && !c->gtc.expires) ||
+	    next->phase < UF_SERIAL || next->phase > UF_OPERATION ||
 	    next->phase < old->phase || next->phase > old->phase + 1 ||
 	    (old->id != next->id &&
 	     (old->phase != UF_SERIAL || next->phase != UF_RANGING ||
@@ -149,9 +302,15 @@ static int commit_phase(struct uf_controller *c, const struct uf_activation *old
 	before = (old->id << 8) | old->phase;
 	after = (next->id << 8) | next->phase;
 	uf_channel_flag(&c->gtc.operational, 0);
-	err = c->io.line.qualify(c);
+	err = qualify_line(c);
+	if (!err && c->io.hold_required)
+		err = check_hold(c);
 	if (!err)
 		err = c->io.line.hold(c, old, next);
+	if (!err) {
+		c->io.hold_required = true;
+		err = check_hold(c);
+	}
 	if (!err)
 		err = port_read(c, UF_STATE, &ds);
 	if (!err)
@@ -161,22 +320,33 @@ static int commit_phase(struct uf_controller *c, const struct uf_activation *old
 	if ((ds & 0xff0f) != before || (us & 0xff00) != (before & 0xff00))
 		return -ESTALE;
 	if (old->id != next->id) {
-		err = regmap_update_bits(c->map, UF_UPSTREAM_ID, 0xff00, next->id << 8);
+		err = check_hold(c);
+		if (!err)
+			err = regmap_update_bits(c->map, UF_UPSTREAM_ID, 0xff00, next->id << 8);
 		if (!err)
 			err = port_read(c, UF_UPSTREAM_ID, &us);
 		if (err || (us & 0xff00) != (after & 0xff00))
 			return err ? err : -EIO;
 	}
-	if (before != after)
+	err = check_hold(c);
+	if (!err && before != after)
 		err = regmap_update_bits(c->map, UF_STATE, 0xff0f, after);
 	if (!err)
 		err = uf_rxtx_check(c);
 	if (!err)
 		err = c->io.line.resume(c);
-	if (!err)
+	if (!err) {
+		c->io.hold_required = false;
 		err = uf_rxtx_check(c);
-	if (!err && next->phase == UF_OPERATION)
+	}
+	if (!err && next->phase == UF_OPERATION) {
+		if (old->phase == UF_RANGING) {
+			c->gtc.expires = 0;
+			if (c->io.activations != U32_MAX)
+				c->io.activations++;
+		}
 		uf_channel_flag(&c->gtc.operational, 1);
+	}
 	return err;
 }
 
@@ -198,7 +368,7 @@ static int receive_events(struct uf_controller *c)
 	if (err)
 		return err;
 	if ((us & US_ALARMS) || (ds & UF_DS_LOSS))
-		return -ENOLINK;
+		return uf_guard_trip(c, UF_TRIP_SIGNAL, -ENOLINK);
 	if (c->state.phase == UF_SERIAL || c->state.phase == UF_RANGING) {
 		unsigned int required = c->state.phase == UF_SERIAL ? DS_SERIAL : DS_RANGE;
 
@@ -219,6 +389,8 @@ static int receive_events(struct uf_controller *c)
 		old = c->state;
 		err = c->drain(c, 1);
 		if (err != 1) {
+			if (err == -ETIMEDOUT && c->gtc.expires && check_deadlines(c))
+				return err;
 			/* Foreign or unsupported messages must not pin a FIFO.
 			 * A bus error with the same errno is never a parser skip.
 			 */
@@ -238,14 +410,88 @@ static int receive_events(struct uf_controller *c)
 	return 0;
 }
 
-static int set_mask(struct uf_controller *c, unsigned int reg, unsigned int mask)
+static int check_mask(struct uf_controller *c, unsigned int reg, unsigned int mask)
 {
 	unsigned int check;
-	int err = regmap_write(c->map, reg, mask);
+	int err = port_read(c, reg, &check);
 
-	if (!err)
-		err = port_read(c, reg, &check);
 	return err ? err : check == mask ? 0 : -EIO;
+}
+
+static int set_mask(struct uf_controller *c, unsigned int reg, unsigned int mask, bool enable)
+{
+	unsigned int check;
+	int err = regmap_update_bits(c->map, reg, mask, enable ? mask : 0);
+
+	if (err)
+		return err;
+	if (enable)
+		return check_mask(c, reg, mask);
+	/* A foreign bit can be the very reason for stopping. Preserve it. */
+	err = port_read(c, reg, &check);
+	return err ? err : (check & mask) ? -EIO : 0;
+}
+
+/* RTNL serializes the periodic sample and the threaded IRQ. Acknowledge
+ * only a positively identified GPON latch. Leave the read-to-clear
+ * history alone on a foreign event or an inconsistent route. */
+static int dispatch_gtc(struct uf_controller *c, bool periodic)
+{
+	int pending, err;
+
+	ASSERT_RTNL();
+	if (!c->io.routed || !c->io.requested || !c->io.owns_masks)
+		return uf_guard_trip(c, UF_TRIP_IRQ, -ENOLINK);
+	err = check_mask(c, TOP_MASK, TOP_GTC);
+	if (!err)
+		err = check_mask(c, DS_MASK, DS_EVENTS);
+	if (!err)
+		err = check_mask(c, US_MASK, US_ALARMS);
+	if (err)
+		return uf_guard_trip(c, UF_TRIP_IRQ, err);
+	pending = uf_irq_pending(c);
+	if (pending < 0)
+		return uf_guard_trip(c, UF_TRIP_IRQ, pending);
+	if (!pending)
+		return 0;
+	err = uf_irq_ack(c);
+	if (err)
+		return uf_guard_trip(c, UF_TRIP_IRQ, err);
+	err = receive_events(c);
+	if (!err && periodic && c->io.polled != U32_MAX)
+		c->io.polled++;
+	return err;
+}
+
+void uf_optics_shutdown(struct uf_controller *c, u64 started_ns)
+{
+	const struct uf_optics *line = &c->io.line;
+	const struct uf_eu_target *t = &c->io.monitor;
+	u64 limit = (u64)line->shutdown_timeout_us * NSEC_PER_USEC;
+	int err;
+
+	if (!c->io.monitor.inhibited)
+		return;
+	line->halt(c);
+	/* Always attempt power removal, even if inhibition is uncertain. */
+	err = t->inhibited(t->ctx);
+	err |= line->power(c, false);
+	err |= line->powered(c, false);
+	err |= t->inhibited(t->ctx);
+	/* Never skip removal or its readback on timeout. A late success
+	 * cannot authorize reuse, even when both final samples are off. */
+	err |= line->powered(c, false);
+	if (!limit || ktime_get_boottime_ns() - started_ns > limit)
+		err = -ETIMEDOUT;
+	if (err) {
+		uf_guard_trip(c, UF_TRIP_SHUTDOWN, err);
+		c->io.power_fault = true;
+		netdev_err(c->net.pon, "Optical shutdown unconfirmed, reattach blocked\n");
+	}
+	uf_eu_unpin(&c->io.monitor);
+	c->io.monitor = (struct uf_eu_target){};
+	c->io.start_deadline_ns = 0;
+	c->io.hold_required = false;
 }
 
 /* Stop production before any sleeping cleanup. The owner is responsible
@@ -253,14 +499,34 @@ static int set_mask(struct uf_controller *c, unsigned int reg, unsigned int mask
  */
 static void uf_rxtx_halt(struct uf_controller *c)
 {
-	if (!c->io.running)
+	u64 started_ns = ktime_get_boottime_ns();
+	int mask_err;
+
+	if (!c->io.running) {
+		/* A staged device can be detached before its first start. */
+		uf_optics_shutdown(c, started_ns);
 		return;
+	}
+	if (!uf_supervision_current(c))
+		uf_guard_trip(c, UF_TRIP_WATCHDOG, -ETIMEDOUT);
 	WRITE_ONCE(c->io.running, false);
+	atomic64_set(&c->io.supervision_end_ns, 0);
 	uf_channel_flag(&c->gtc.fault, 1);
 	uf_channel_flag(&c->gtc.operational, 0);
 	c->expire(c, c->stream.generation);
 	c->omcc.active = false;
-	c->io.line.halt(c);
+	mask_err = uf_omcc_mask_irq(c);
+	uf_optics_shutdown(c, started_ns);
+	uf_omcc_drain_irq(c);
+	if (mask_err)
+		netdev_err(c->net.pon, "Management RX interrupt shutdown unconfirmed\n");
+	if (uf_switch_close(c->map, &c->fabric))
+		netdev_err(c->net.pon, "Switch port isolation shutdown unconfirmed\n");
+	if (uf_omcc_retire_rx(c))
+		netdev_err(c->net.pon, "Management RX ring quarantined\n");
+	/* The route is inhibited. Late TX completions stay with the GMAC. */
+	rtl9607c_gmac_release(c->omcc.ops.tx_dev, c);
+	uf_omcc_flush(c);
 	if (c->io.requested)
 		disable_irq_nosync(c->io.line.irq);
 	if (c->io.routed) {
@@ -269,10 +535,10 @@ static void uf_rxtx_halt(struct uf_controller *c)
 		c->io.routed = false;
 	}
 	if (c->io.owns_masks) {
-		int err = set_mask(c, TOP_MASK, 0);
+		int err = set_mask(c, TOP_MASK, TOP_GTC, false);
 
-		err |= set_mask(c, DS_MASK, 0);
-		err |= set_mask(c, US_MASK, 0);
+		err |= set_mask(c, DS_MASK, DS_EVENTS, false);
+		err |= set_mask(c, US_MASK, US_ALARMS, false);
 		if (err)
 			netdev_err(c->net.pon, "GPON interrupt shutdown unconfirmed\n");
 		c->io.owns_masks = false;
@@ -280,6 +546,56 @@ static void uf_rxtx_halt(struct uf_controller *c)
 	if (netif_running(c->net.pon))
 		dev_close(c->net.pon);
 	c->io.staged = false;
+	uf_ctl_clear_session(c);
+}
+
+/* Compare only periodic samples. Two reads on the IRQ path may quite
+ * legitimately land in the same frame. Account for 30-bit rollover. */
+static int check_progress(struct uf_controller *c)
+{
+	atomic64_t *deadline = &c->io.supervision_end_ns;
+	s64 end = atomic64_read(deadline);
+	u64 now;
+	unsigned int advance;
+	int err = uf_rxtx_check(c);
+
+	if (err)
+		return err;
+	advance = (c->io.sample_frame - c->io.last_frame) & UF_FRAME_MASK;
+	if (!advance || advance > UF_FRAME_MASK / 2)
+		return uf_guard_trip(c, UF_TRIP_FRAME, -ENOLINK);
+	c->io.last_frame = c->io.sample_frame;
+	err = dispatch_gtc(c, true);
+	if (!err)
+		err = uf_check_paths(c, true);
+	if (err)
+		return err;
+	/* Neither packet traffic nor IRQs renew the last full observation. */
+	now = ktime_get_boottime_ns();
+	if (end <= 0 || now >= end ||
+	    atomic64_cmpxchg(deadline, end, supervision_end(c, now)) != end)
+		return uf_guard_trip(c, UF_TRIP_WATCHDOG, -ETIMEDOUT);
+	return 0;
+}
+
+static void next_check(struct uf_controller *c)
+{
+	unsigned long delay = msecs_to_jiffies(100);
+	u64 end = c->io.start_deadline_ns;
+
+	if (end) {
+		u64 now = ktime_get_boottime_ns();
+
+		delay = end <= now ? 0 : min_t(u64, delay, nsecs_to_jiffies64(end - now));
+	} else if (c->io.running && c->gtc.expires) {
+		u64 now = c->gtc.now(c);
+
+		end = c->gtc.expires;
+		delay = end <= now ? 0 : min_t(u64, delay, nsecs_to_jiffies64(end - now));
+	}
+	if (c->io.running)
+		delay = min(delay, msecs_to_jiffies(c->io.line.supervision_timeout_ms / 2));
+	mod_delayed_work(system_wq, &c->io.timer, max(1UL, delay));
 }
 
 static void watchdog(struct work_struct *work)
@@ -288,17 +604,27 @@ static void watchdog(struct work_struct *work)
 					      struct uf_controller, io.timer);
 
 	if (!rtnl_trylock()) {
-		if (READ_ONCE(c->io.running))
+		if (READ_ONCE(c->io.watching))
 			schedule_delayed_work(&c->io.timer, 1);
 		return;
 	}
-	if (c->io.running) {
-		if (uf_rxtx_check(c))
+	if (c->io.running || c->io.start_deadline_ns) {
+		if (c->io.running ? check_progress(c) : check_hold(c))
 			uf_rxtx_halt(c);
 		else
-			schedule_delayed_work(&c->io.timer, msecs_to_jiffies(100));
+			next_check(c);
 	}
 	rtnl_unlock();
+}
+
+/* Attach owns the work item before an IRQ exists. Detach cancels it
+ * synchronously even if start was never called or failed halfway. */
+void uf_optics_watch(struct uf_controller *c)
+{
+	ASSERT_RTNL();
+	INIT_DELAYED_WORK(&c->io.timer, watchdog);
+	WRITE_ONCE(c->io.watching, true);
+	next_check(c);
 }
 
 static irqreturn_t uf_rxtx_irq(int irq, void *arg)
@@ -310,16 +636,8 @@ static irqreturn_t uf_rxtx_irq(int irq, void *arg)
 	 */
 	while (READ_ONCE(c->io.running)) {
 		if (rtnl_trylock()) {
-			if (c->io.running) {
-				int pending = uf_irq_pending(c);
-
-				/* Acknowledge the source latch first so an event
-				 * during the FIFO pass can assert the level again.
-				 */
-				if (pending < 0 || (pending &&
-				    (uf_irq_ack(c) || receive_events(c))))
-					uf_rxtx_halt(c);
-			}
+			if (c->io.running && dispatch_gtc(c, false))
+				uf_rxtx_halt(c);
 			rtnl_unlock();
 			break;
 		}
@@ -334,9 +652,53 @@ void uf_rxtx_stop(struct uf_controller *c)
 	uf_rxtx_halt(c);
 	if (c->io.requested) {
 		free_irq(c->io.line.irq, c);
-		cancel_delayed_work_sync(&c->io.timer);
 		c->io.requested = false;
 	}
+	if (c->io.watching) {
+		WRITE_ONCE(c->io.watching, false);
+		cancel_delayed_work_sync(&c->io.timer);
+	}
+}
+
+/* A reset must not disturb the shared Ethernet rings. Repeat the two
+ * live passes on both sides of prepare_lane and after the VLAN walk.
+ * A previous PON transfer cannot be reclaimed just to start a new epoch. */
+static int check_start_dma(struct uf_controller *c)
+{
+	struct uf_omcc *m = &c->omcc;
+	struct uf_gmac_tx_port *p = rtl9607c_gmac_data_port(c->net.conduit);
+	int err;
+
+	ASSERT_RTNL();
+	if (!p || p->ndev != c->net.conduit || m->ops.tx_dev != p->ndev ||
+	    !m->rx || p->rx != m->rx || &p->poller != m->poller)
+		return uf_guard_trip(c, UF_TRIP_DMA, -ENODEV);
+	if (p->poller.owner || p->poller.enabled || m->rx->owner)
+		return uf_guard_trip(c, UF_TRIP_DMA, -EBUSY);
+	if (!uf_omcc_rx_bound(c))
+		return uf_guard_trip(c, UF_TRIP_DMA, -ESTALE);
+	err = uf_gmac_data_idle(p);
+	if (!err) {
+		spin_lock_bh(p->lock);
+		if (p->ring->omcc.owner || p->ring->pending)
+			err = -EBUSY;
+		spin_unlock_bh(p->lock);
+	}
+	return err ? uf_guard_trip(c, UF_TRIP_DMA, err) : 0;
+}
+
+/* A lane reset can disturb the module or switch after staging. Verify
+ * both sides of that reset while the transmitter is still inhibited. */
+static int check_start_profile(struct uf_controller *c)
+{
+	int err = uf_switch_check(c->map, false);
+
+	if (err)
+		return uf_guard_trip(c, UF_TRIP_ISOLATION, err);
+	err = uf_optics_recheck(c);
+	if (!err)
+		err = check_start_dma(c);
+	return err ? err : check_hold(c);
 }
 
 /* Only an in-kernel owner of a calibrated, synchronized O2 line can
@@ -353,17 +715,57 @@ int uf_rxtx_start(struct uf_controller *c, unsigned long long epoch)
 		return -ENODEV;
 	if (c->io.requested || c->io.running)
 		return -EBUSY;
+	if (!c->io.monitor.inhibited || !c->io.watching || !c->io.start_deadline_ns)
+		return -ENODEV;
+	err = check_hold(c);
+	if (err)
+		goto fail;
 	err = uf_irq_idle(c);
 	if (err)
-		return err;
-	err = c->io.line.qualify(c);
+		goto fail;
+	err = check_start_profile(c);
+	if (!err) {
+		err = c->io.line.prepare_lane(c);
+		if (err)
+			err = uf_guard_trip(c, UF_TRIP_LANE, err);
+	}
+	if (!err)
+		err = check_hold(c);
+	if (!err)
+		err = check_start_profile(c);
+	if (!err) {
+		err = uf_vlan_preflight_guarded(&c->net.bank, check_hold, c);
+		if (err)
+			err = uf_guard_trip(c, UF_TRIP_ISOLATION, err);
+	}
+	if (!err)
+		err = qualify_line(c);
+	if (!err)
+		err = check_hold(c);
+	if (!err) {
+		err = uf_switch_check(c->map, false);
+		if (err)
+			err = uf_guard_trip(c, UF_TRIP_ISOLATION, err);
+	}
+	if (!err) {
+		err = uf_irq_idle(c);
+		if (err)
+			err = uf_guard_trip(c, UF_TRIP_IRQ, err);
+	}
+	if (!err)
+		err = check_start_dma(c);
+	if (!err)
+		err = check_hold(c);
 	if (!err)
 		err = c->net.begin(c->net.pon, epoch);
 	if (err)
-		return err;
+		goto fail;
 	c->io.epoch = epoch;
+	atomic64_set(&c->io.supervision_end_ns, supervision_end(c, ktime_get_boottime_ns()));
 	WRITE_ONCE(c->io.running, true);
 	err = uf_rxtx_check(c);
+	if (!err)
+		c->io.last_frame = c->io.sample_frame;
 	for (i = 0; !err && i < ARRAY_SIZE(masks); i++) {
 		err = port_read(c, masks[i], &value);
 		if (!err && value)
@@ -379,25 +781,35 @@ int uf_rxtx_start(struct uf_controller *c, unsigned long long epoch)
 		err = -ESTALE;
 	if (err)
 		goto fail;
-	INIT_DELAYED_WORK(&c->io.timer, watchdog);
+	err = check_hold(c);
+	if (err)
+		goto fail;
 	err = request_threaded_irq(c->io.line.irq, NULL, uf_rxtx_irq, IRQF_ONESHOT,
 				   "uf-wifi-gtc", c);
 	if (err)
 		goto fail;
 	c->io.requested = true;
+	err = check_hold(c);
+	if (err)
+		goto fail;
 	c->io.owns_masks = true;
-	err = set_mask(c, DS_MASK, DS_EVENTS);
+	err = set_mask(c, DS_MASK, DS_EVENTS, true);
 	if (!err)
-		err = set_mask(c, US_MASK, US_ALARMS);
+		err = set_mask(c, US_MASK, US_ALARMS, true);
 	if (!err)
-		err = set_mask(c, TOP_MASK, TOP_GTC);
+		err = set_mask(c, TOP_MASK, TOP_GTC, true);
+	if (!err)
+		err = check_hold(c);
 	if (!err) {
 		c->io.routed = true;
 		err = uf_irq_route(c, true);
 	}
+	if (!err)
+		err = check_hold(c);
 	if (err)
 		goto fail;
-	schedule_delayed_work(&c->io.timer, msecs_to_jiffies(100));
+	c->io.start_deadline_ns = 0;
+	next_check(c);
 	return 0;
 fail:
 	uf_rxtx_stop(c);

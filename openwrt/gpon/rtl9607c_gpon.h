@@ -77,11 +77,17 @@ static inline int uf_decode_reset(unsigned int word, struct uf_gtc *s)
 static inline int uf_word(void *ctx, uf_read_fn read, unsigned int reg,
 			  unsigned int *value)
 {
-	int err = read(ctx, reg, value);
+	/* Never accept a previous value on a short/empty bus completion.
+	 * The reader must return exactly zero and supply a fresh word. */
+	unsigned int word = ~0U;
+	int err = read(ctx, reg, &word);
 
 	if (err)
-		return err;
-	return *value == ~0U ? -EIO : 0;
+		return err < 0 ? err : -EIO;
+	if (word == ~0U)
+		return -EIO;
+	*value = word;
+	return 0;
 }
 
 static inline int uf_model(void *ctx, uf_read_fn read)

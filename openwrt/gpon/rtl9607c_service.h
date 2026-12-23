@@ -110,12 +110,14 @@ static inline void uf_o5_commit(struct uf_assignments *set, const struct uf_chan
 struct uf_path {
 	unsigned int assigned, alloc, created, ctp, gem;
 	unsigned int upstream, downstream, us_descriptor, ds_descriptor, keyring;
+	unsigned int gal_present, gal, payload, iw_present, iw, bridge;
+	unsigned int admin, expected_type, block, sf, sd;
 };
 
 static inline int uf_path_ready(const struct uf_assignments *set, unsigned int onu_id,
 				const struct uf_path *path)
 {
-	return set->configured && path->assigned && path->created &&
+	return set->configured && !path->admin && path->assigned && path->created &&
 		path->gem < UF_PORT_LIMIT && path->gem != set->omcc &&
 		uf_allocated(set, onu_id, path->alloc);
 }
@@ -130,8 +132,12 @@ static inline unsigned int uf_be16(const unsigned char *bytes)
  * completed transaction for each priority, including negative replies.
  */
 #define UF_OMCI_SIZE 48U
+#define UF_OMCI_MAX 1980U
+/* Extended Upload Next is at most 22 + 29 bytes for these MEs.
+ * Never put a full extended PDU on the kernel stack. */
 struct uf_omci_frame {
-	unsigned char bytes[UF_OMCI_SIZE];
+	unsigned char bytes[64];
+	unsigned int len;
 };
 
 struct uf_omci_retry {
@@ -140,16 +146,85 @@ struct uf_omci_retry {
 	unsigned int valid;
 };
 
-static inline unsigned int uf_omci_crc(const unsigned char *p)
+static inline unsigned int uf_omci_crc_n(const unsigned char *p, size_t len)
 {
 	unsigned int crc = ~0U, i, bit;
 
-	for (i = 0; i < 44; i++) {
+	for (i = 0; i < len; i++) {
 		crc ^= (unsigned int)p[i] << 24;
 		for (bit = 0; bit < 8; bit++)
 			crc = (crc << 1) ^ ((crc >> 31) ? 0x04c11db7U : 0);
 	}
 	return ~crc;
+}
+
+static inline unsigned int uf_omci_crc(const unsigned char *p)
+{
+	return uf_omci_crc_n(p, 44);
+}
+
+/* GEM CTP and IW TP have a one-byte option between two-byte pointers.
+ * Count only the writable attributes consumed by uf_gem_set(). */
+static inline unsigned int uf_gem_set_size(unsigned int entity, unsigned int mask)
+{
+	unsigned int fields = mask & (entity == 268 ? 0xda80 : 0xb200);
+	unsigned int bytes = !!(mask & (entity == 268 ? 0x2000 : 0x4000));
+
+	if (entity == 266 && (mask & 0x0100))
+		bytes++;
+	for (; fields; fields &= fields - 1)
+		bytes += 2;
+	return bytes;
+}
+
+/* G.988 11.2 and A.2. Validate the original PDU before extracting the
+ * implemented attributes. Unknown optional trailing fields are part of
+ * the MIC and of the transaction identity, even when ignored by the ME.
+ */
+static inline int uf_omci_extended_check(const unsigned char *p, size_t len)
+{
+	unsigned int crc, body, entity, need;
+
+	if (!p || len < 14 || len > UF_OMCI_MAX)
+		return -EMSGSIZE;
+	body = uf_be16(p + 8);
+	if (body != len - 14)
+		return -EMSGSIZE;
+	crc = ((unsigned int)uf_be16(p + len - 4) << 16) | uf_be16(p + len - 2);
+	if (p[3] != 11 || uf_omci_crc_n(p, len - 4) != crc)
+		return -EBADMSG;
+	entity = uf_be16(p + 4);
+	switch (p[2]) {
+	case 0x44:
+		need = entity == 268 ? 11 : entity == 266 ? 9 : entity == 272 ? 2 : 0;
+		break;
+	case 0x46: case 0x4d: case 0x4f:
+		need = 0;
+		break;
+	case 0x48:
+		if (body < 2)
+			return -EMSGSIZE;
+		need = 2;
+		if (entity == 268 || entity == 266)
+			need += uf_gem_set_size(entity, uf_be16(p + 10));
+		else if ((entity == 262 || entity == 272) && (p[10] & 0x80))
+			need += 2;
+		else if (entity == 263) {
+			unsigned int mask = uf_be16(p + 10);
+
+			need += (mask & 0x2000 ? 2 : 0) + !!(mask & 0x0400) + !!(mask & 0x0200);
+		} else if (entity == 256)
+			need += !!(p[10] & 4) + !!(p[10] & 2);
+		else
+			need++;
+		break;
+	case 0x49: case 0x4e:
+		need = 2;
+		break;
+	default:
+		return -EOPNOTSUPP;
+	}
+	return body < need ? -EMSGSIZE : 0;
 }
 
 static inline int uf_omci_check(const unsigned char *p, size_t len)
@@ -167,8 +242,10 @@ static inline int uf_omci_check(const unsigned char *p, size_t len)
 	entity = uf_be16(p + 4);
 	if (p[2] == 0x49 || (entity == 2 && p[2] == 0x48) ||
 	    (entity == 2 && !uf_be16(p + 6) && p[2] >= 0x4d && p[2] <= 0x4f) ||
-	    (entity == 262 && p[2] == 0x48) ||
-	    (entity == 268 && (p[2] == 0x44 || p[2] == 0x46)))
+	    ((entity == 262 || entity == 5 || entity == 256 || entity == 257 ||
+	      entity == 263) && p[2] == 0x48) ||
+	    ((entity == 266 || entity == 268 || entity == 272) &&
+	     (p[2] == 0x44 || p[2] == 0x46 || p[2] == 0x48)))
 		return 0;
 	return -EOPNOTSUPP;
 }
@@ -186,7 +263,169 @@ static inline void uf_omci_finish(unsigned char *p)
 	p[47] = crc;
 }
 
-/* G.988 baseline, classes 2, 262 and 268. Only reached with a checked SDU
+/* The owner supplies actual, immutable inventory at attach. A board
+ * without this information must not inherit simulator capabilities. */
+struct uf_mib_profile {
+	unsigned int present, extended, traffic, queues, schedulers, security, unit;
+	unsigned char version[14];
+	struct {
+		unsigned char version[14], committed, active, valid;
+	} image[2];
+};
+
+static inline int uf_inventory_valid(const struct uf_mib_profile *p)
+{
+	unsigned int i;
+
+	if (!p || p->present != 1 || p->extended > 1 || p->traffic > 2 ||
+	    p->queues > 65535 || p->schedulers > 255 || !p->unit || p->unit > 255 ||
+	    p->security != 1)
+		return 0;
+	for (i = 0; i < 2; i++)
+		if (p->image[i].committed > p->image[i].valid ||
+		    p->image[i].active > p->image[i].valid || p->image[i].valid > 1)
+			return 0;
+	return p->image[0].active + p->image[1].active == 1 &&
+	       p->image[0].committed + p->image[1].committed <= 1;
+}
+
+/* Single integrated ANI and one Ethernet service. Unsupported hardware
+ * changes fail before the candidate reaches the owner's commit callback. */
+static inline int uf_gem_set(const struct uf_assignments *set, unsigned int tcont,
+			     const unsigned char *m, struct uf_path *next)
+{
+	struct uf_path candidate = *next;
+	unsigned int id = uf_be16(m + 6), mask = uf_be16(m + 8);
+	const unsigned char *v = m + 10;
+
+	if (!mask)
+		return -EINVAL;
+	if (uf_be16(m + 4) == 268) {
+		if (!next->created || next->ctp != id)
+			return -ENOENT;
+		if (mask & ~0xfa80U)
+			return -EOPNOTSUPP;
+		if (mask & 0x8000) {
+			candidate.gem = uf_be16(v);
+			if (candidate.gem >= UF_PORT_LIMIT || candidate.gem == set->omcc)
+				return -EINVAL;
+			v += 2;
+		}
+		if (mask & 0x4000) {
+			if (uf_be16(v) != tcont)
+				return -EINVAL;
+			v += 2;
+		}
+		if ((mask & 0x2000) && *v++ != 3)
+			return -EINVAL;
+		if (mask & 0x1000) {
+			candidate.upstream = uf_be16(v);
+			v += 2;
+		}
+		if (mask & 0x0800) {
+			candidate.us_descriptor = uf_be16(v);
+			v += 2;
+		}
+		if (mask & 0x0200) {
+			candidate.downstream = uf_be16(v);
+			v += 2;
+		}
+		if (mask & 0x0080)
+			candidate.ds_descriptor = uf_be16(v);
+	} else {
+		if (!next->iw_present || next->iw != id)
+			return -ENOENT;
+		if (mask & ~0xf300U)
+			return -EOPNOTSUPP;
+		if (mask & 0x8000) {
+			if (!next->created || uf_be16(v) != next->ctp)
+				return -EINVAL;
+			v += 2;
+		}
+		if ((mask & 0x4000) && *v++ != 1)
+			return -EINVAL;
+		if (mask & 0x2000) {
+			candidate.bridge = uf_be16(v);
+			if (!candidate.bridge)
+				return -EINVAL;
+			v += 2;
+		}
+		if (mask & 0x1000) {
+			if (uf_be16(v))
+				return -EINVAL;
+			v += 2;
+		}
+		if (mask & 0x0200) {
+			if (!next->gal_present || uf_be16(v) != next->gal)
+				return -EINVAL;
+			v += 2;
+		}
+		if ((mask & 0x0100) && *v)
+			return -EINVAL;
+	}
+	*next = candidate;
+	return 0;
+}
+
+static inline int uf_equipment_set(const struct uf_mib_profile *p,
+				    const unsigned char *m, struct uf_path *next)
+{
+	unsigned int instance = uf_be16(m + 6), mask = uf_be16(m + 8);
+	const unsigned char *v = m + 10;
+
+	if (!p->present || !mask)
+		return -EOPNOTSUPP;
+	switch (uf_be16(m + 4)) {
+	case 5:
+		if (instance != 0x100)
+			return -ENOENT;
+		if (mask != 0x4000 || (*v && *v != 255 && *v != p->unit))
+			return -EINVAL;
+		next->expected_type = *v;
+		return 0;
+	case 256:
+		if (instance)
+			return -ENOENT;
+		if ((mask & ~0x0600U) || ((mask & 0x0400) && *v++))
+			return -EINVAL;
+		if (mask & 0x0200) {
+			if (*v > 1)
+				return -EINVAL;
+			next->admin = *v;
+		}
+		return 0;
+	case 257:
+		if (instance)
+			return -ENOENT;
+		return mask == 0x0800 && *v == p->security ? 0 : -EINVAL;
+	case 263:
+		if (instance != 1)
+			return -ENOENT;
+		if (mask & ~0x2600U)
+			return -EINVAL;
+		if (mask & 0x2000) {
+			if (!uf_be16(v))
+				return -EINVAL;
+			next->block = uf_be16(v);
+			v += 2;
+		}
+		if (mask & 0x0400) {
+			if (*v < 3 || *v > 8)
+				return -EINVAL;
+			next->sf = *v++;
+		}
+		if (mask & 0x0200) {
+			if (*v < 4 || *v > 10)
+				return -EINVAL;
+			next->sd = *v;
+		}
+		return (next->sd ? next->sd : 9) > (next->sf ? next->sf : 5) ? 0 : -EINVAL;
+	default:
+		return -EOPNOTSUPP;
+	}
+}
+
+/* G.988, normalized content. Only reached with a checked SDU
  * from the OMCC handler. The transport never supplies an Ethernet frame.
  */
 static inline int uf_path_request(const struct uf_assignments *set, unsigned int onu_id,
@@ -226,12 +465,63 @@ static inline int uf_path_request(const struct uf_assignments *set, unsigned int
 		next->alloc = id;
 		return 0;
 	}
+	if (entity == 272) { /* GAL Ethernet profile */
+		if (m[2] == 0x44) {
+			if (next->gal_present)
+				return -EEXIST;
+		} else if (!next->gal_present || next->gal != instance) {
+			return -ENOENT;
+		}
+		if (m[2] == 0x46) {
+			if (next->iw_present)
+				return -EBUSY;
+			next->gal = next->payload = next->gal_present = 0;
+			return 0;
+		}
+		if (m[2] != 0x44 && (m[2] != 0x48 || uf_be16(m + 8) != 0x8000))
+			return -EOPNOTSUPP;
+		id = uf_be16(m + (m[2] == 0x44 ? 8 : 10));
+		if (!instance || !id || id > 4095)
+			return -EINVAL;
+		next->gal_present = 1;
+		next->gal = instance;
+		next->payload = id;
+		return 0;
+	}
+	if ((entity == 266 || entity == 268) && m[2] == 0x48)
+		return uf_gem_set(set, tcont, m, next);
+	if (entity == 266) { /* GEM IW TP for bridged Ethernet */
+		if (m[2] == 0x44) {
+			if (next->iw_present)
+				return -EEXIST;
+			if (!next->created || uf_be16(m + 8) != next->ctp ||
+			    !next->gal_present || uf_be16(m + 15) != next->gal)
+				return -ENOENT;
+			if (!instance || m[10] != 1 || !uf_be16(m + 11) || uf_be16(m + 13))
+				return -EINVAL;
+			next->iw_present = 1;
+			next->iw = instance;
+			next->bridge = uf_be16(m + 11);
+			return 0;
+		}
+		if (!next->iw_present || next->iw != instance)
+			return -ENOENT;
+		if (m[2] == 0x46) {
+			next->iw_present = next->iw = next->bridge = 0;
+			return 0;
+		}
+		return -EOPNOTSUPP;
+	}
 	if (entity != 268)
 		return -EOPNOTSUPP;
 	if (m[2] == 0x46) { /* Delete the GEM network CTP, retain T-CONT */
 		if (!next->created || next->ctp != instance)
 			return -ENOENT;
-		*next = (struct uf_path){ .assigned = next->assigned, .alloc = next->alloc };
+		if (next->iw_present)
+			return -EBUSY;
+		next->created = next->ctp = next->gem = 0;
+		next->upstream = next->downstream = next->keyring = 0;
+		next->us_descriptor = next->ds_descriptor = 0;
 		return 0;
 	}
 	if (m[2] != 0x44 || m[12] != 3) /* Create, bidirectional only */
