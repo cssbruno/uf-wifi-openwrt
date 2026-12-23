@@ -31,7 +31,7 @@ def address():
 def exercise(lab):
     root = lab/'guest'
     root.mkdir()
-    extract_tools(root)
+    extract_tools(root, candidate=os.environ.get('UF_CANDIDATE') == '1')
     for directory in ('var/run', 'root', 'sys/class/net/br-lan/bridge', 'proc',
                       'etc/config', 'usr/share/uf-wifi'):
         (lab/directory).mkdir(parents=True)
@@ -167,7 +167,87 @@ def dhcp(dev, mac, xid, expect=True):
         return socket.inet_ntoa(offer)
 
 
-def service_test():
+def recover_ap(lab, peer, mac, lease, check_traffic):
+    """Replace the radio and netifd only. Run both candidate commands in MIPS ash."""
+    from test_wifi import GUEST, RADIO_STATUS
+
+    root = lab/'guest'
+    qemu = os.environ['UF_QEMU_MIPS']
+    env = dict(os.environ, LAB=str(lab), ROOT=str(root), QEMU=qemu,
+               AP_RESULT=json.dumps(dict(ssid='UFiber-AP', status='ENABLED', freq=2412)))
+    profile = lab/'etc/config/wireless'
+    template = profile.read_bytes()
+    events = lab/'events'
+    member = lab/'sys/class/net/br-lan/brif/phy0-ap0'
+    member.parent.mkdir()
+    # /sys is deliberately absent from the sandbox. Mirror membership in
+    # the fixture and separately check the kernel's actual link and traffic.
+    services = RADIO_STATUS + GUEST + r"""
+wifi() {
+    echo "$*" >> "$LAB/events"
+    case "$*" in
+        'down radio0')
+            /usr/bin/ip link set ap0 down
+            /usr/bin/ip link set ap0 nomaster
+            rmdir "$bridge/phy0-ap0" 2>/dev/null || :
+            ;;
+        'up radio0')
+            /usr/bin/ip link set ap0 master br-lan
+            /usr/bin/ip link set ap0 up
+            [ "$FAIL_UP" = 0 ] || return 1
+            mkdir "$bridge/phy0-ap0"
+            printf 'wpa=2\nwpa_pairwise=CCMP\n' > "$ap_conf"
+            ;;
+        *) return 1 ;;
+    esac
+}
+"""
+    def run(name, *args, fail=False):
+        program = (root/name).read_text()
+        for path in ('/sys/', '/etc/', '/proc/', '/var/', '/usr/', '/root/'):
+            program = program.replace(path, str(lab)+path)
+        marker = '\nmode=check\n' if name == 'uf-recover' else '\nmode=${1:-check}\n'
+        assert program.count(marker) == 1
+        program = program.replace(marker, services+marker)
+        result = subprocess.run([qemu, '-L', root, root/'busybox', 'ash', '-c', program, name, *args],
+                                env=dict(env, FAIL_UP=str(int(fail))), input='bridge_test_key\n' if args else '',
+                                text=True, capture_output=True, timeout=15)
+        assert 'bridge_test_key' not in result.stdout + result.stderr
+        assert result.returncode == (1 if fail else 0), result.stderr
+        assert not (lab/'var/run/uf-ap.lock').exists()
+        assert not list(profile.parent.glob('.uf-ap.*'))
+
+    def detach(xid):
+        ip('link', 'set', 'ap0', 'nomaster')
+        member.rmdir()
+        assert 'master' not in next(d for d in links() if d['ifname'] == 'ap0')
+        dhcp(peer, mac, xid, expect=False)
+
+    run('uf-ap', 'on')
+    wait_forwarding('ap0')
+    saved = profile.read_bytes()
+    assert saved != template
+    run('uf-recover')
+    assert events.read_text().splitlines() == ['up radio0']
+    detach(301)
+    run('uf-recover')
+    wait_forwarding('ap0')
+    assert profile.read_bytes() == saved and dhcp(peer, mac, 302) == lease
+    assert events.read_text().splitlines() == ['up radio0', 'down radio0', 'up radio0']
+    check_traffic()
+    # Lose the acknowledgement after the kernel already rejoined the AP.
+    detach(303)
+    run('uf-recover', fail=True)
+    port = next(d for d in links() if d['ifname'] == 'ap0')
+    assert 'master' not in port and 'UP' not in port['flags']
+    assert profile.read_bytes() == template and not member.exists()
+    assert events.read_text().splitlines()[3:] == ['down radio0', 'up radio0', 'down radio0', 'reload']
+    run('uf-recover')
+    assert len(events.read_text().splitlines()) == 7
+    print('Candidate AP recovered bridge membership and DHCP, then rolled back a lost restart acknowledgement.')
+
+
+def service_test(lab):
     """Use four wired peers and a bridge-side AP stand-in. No radio."""
     ports = [f'lan{i}' for i in range(1, 5)] + ['ap0', 'pon0']
     peers = {}
@@ -374,6 +454,10 @@ def service_test():
             unicast_matrix()
             duplex_matrix('after')
             concurrent_matrix('after', ports[:-1])
+            if os.environ.get('UF_CANDIDATE') == '1':
+                recover_ap(lab, peers['ap0'], macs['ap0'], leases['ap0'], unicast_matrix)
+                assert dhcp(peers['lan1'], macs['lan1'], 304) == leases['lan1']
+                flood('lan1', members - {'lan1', 'ap0'})
             flood('pon0', set())
             dhcp(peers['pon0'], macs['pon0'], 205, expect=False)
             assert daemon.poll() is None
@@ -394,7 +478,7 @@ def main():
     subprocess.run(['ip','link','set','br-lan','up'],check=True,timeout=5)
     with tempfile.TemporaryDirectory() as folder:
         exercise(Path(folder))
-    service_test()
+        service_test(Path(folder))
 
 
 if __name__ == '__main__':

@@ -6,7 +6,7 @@ Uma ONU pode chegar a O5 e ainda não conseguir trocar mensagens de gerenciament
 
 ## O que o driver verifica
 
-O [controlador](gpon/rtl9607c_controller.c) faz duas verificações com a recepção de gerenciamento bloqueada. A primeira ocorre depois de preparar a sexta palavra da resposta e antes de colocá-la na fila urgente. A segunda ocorre após o enfileiramento e antes de liberar a recepção.
+O [controlador](../gpon/rtl9607c_controller.c) faz duas verificações com a recepção de gerenciamento bloqueada. A primeira ocorre depois de preparar a sexta palavra da resposta e antes de colocá-la na fila urgente. A segunda ocorre após o enfileiramento e antes de liberar a recepção.
 
 | Momento da falha | Comportamento exigido |
 | --- | --- |
@@ -19,7 +19,7 @@ Enfileirar uma confirmação no MAC não prova que a OLT a recebeu. O software n
 
 ## Falhas introduzidas no QEMU
 
-O [ensaio](gpon/vm/guest_activation.h) usa uma sessão nova para cada falha. Os testes de descritores modificam a última posição do anel e mantêm a primeira intacta. Assim, conferir apenas a cabeça da fila seria insuficiente.
+O [ensaio](../gpon/vm/guest_activation.h) usa uma sessão nova para cada falha. Os testes de descritores modificam a última posição do anel e mantêm a primeira intacta. Assim, conferir apenas a cabeça da fila seria insuficiente.
 
 | Recurso | Alterações individuais | Por momento |
 | --- | --- | ---: |
@@ -60,10 +60,10 @@ Os testes do controlador usam o módulo do driver em um kernel x86-64, com GMAC,
 
 | Arquivo | Bytes | SHA-256 |
 | --- | ---: | --- |
-| [UF-WIFI-RAM.uImage](UF-WIFI-RAM.uImage) | 4.131.287 | `bc730839ab70af289a99d4c8162aed860c8e401bfbbbea8e7a654134840e11ef` |
-| [UF-WIFI.dtb](UF-WIFI.dtb) | 9.511 | `165a7f1f481afd0eafda51b4c2d3cef7c5157bd3b8fd56f674b59fbac6335b9c` |
-| [UF-WIFI-RAM-b936d0e2.zip](UF-WIFI-RAM-b936d0e2.zip) | 4.231.526 | `54f660a7d350d1788350ab80452af9c53c5c54d71ae24d24e7c4c38e0b579317` |
-| [QEMU-b936d0e2.zip](QEMU-b936d0e2.zip) | 10.915 | `6eb50a66cb31c39a1d413f1bd277ec445db2fbd6b851de9abb5ecf62dea5c346` |
+| `openwrt/UF-WIFI-RAM.uImage` no kit desta versão | 4.131.287 | `bc730839ab70af289a99d4c8162aed860c8e401bfbbbea8e7a654134840e11ef` |
+| `openwrt/UF-WIFI.dtb` no kit desta versão | 9.511 | `165a7f1f481afd0eafda51b4c2d3cef7c5157bd3b8fd56f674b59fbac6335b9c` |
+| `artifacts/UF-WIFI-RAM-b936d0e2.zip` | 4.231.526 | `54f660a7d350d1788350ab80452af9c53c5c54d71ae24d24e7c4c38e0b579317` |
+| `artifacts/QEMU-b936d0e2.zip` | 10.915 | `6eb50a66cb31c39a1d413f1bd277ec445db2fbd6b851de9abb5ecf62dea5c346` |
 
 Extraia os quatro registros JSON do QEMU na pasta do kit descompactado, junto de `onu-id`. Confira um caso com o comando abaixo.
 
@@ -71,9 +71,9 @@ Extraia os quatro registros JSON do QEMU na pasta do kit descompactado, junto de
 sh onu-id offline --recuperacao qemu-b936d0e2-watchdog.json --json
 ```
 
-O verificador retorna código 1 nos quatro casos. As duas pendências esperadas em cada registro são a criptografia da ONU antes e depois da recuperação. A OLT virtual fornece o perfil esperado, mas o agendador não confirma a negociação de forma independente. Os arquivos descrevem as quatro recuperações de serviço. Os testes de falha na abertura do canal são executados pelo [módulo de teste](gpon/vm/guest_activation.h).
+O verificador retorna código 1 nos quatro casos. As duas pendências esperadas em cada registro são a criptografia da ONU antes e depois da recuperação. A OLT virtual fornece o perfil esperado, mas o agendador não confirma a negociação de forma independente. Os arquivos descrevem as quatro recuperações de serviço. Os testes de falha na abertura do canal são executados pelo [módulo de teste](../gpon/vm/guest_activation.h).
 
-Para repetir os testes na árvore de desenvolvimento, siga as [dependências do ensaio virtual](README.md#optional-virtual-kernel-test) e escolha um novo nome de arquivo para a exportação.
+Para repetir os testes na árvore de desenvolvimento, siga as [dependências do ensaio virtual](../README.md#optional-virtual-kernel-test) e escolha um novo nome de arquivo para a exportação.
 
 ```sh
 bash openwrt/build.sh --recheck
@@ -85,4 +85,4 @@ bash scripts/test.sh --bridge
 python3 -B openwrt/gpon/test_vm.py --recoveries qemu.zip
 ```
 
-As [29 verificações físicas](../ROADMAP.md) permanecem abertas. A versão instalada conhecida continua sendo `9c457380`. Faltam o controle elétrico e a calibração do transceptor, a temporização da via, as filas e interrupções reais do GMAC e a validação do registro e do tráfego em uma OLT de bancada. Mantenha a fibra desconectada.
+As [29 verificações físicas](../../ROADMAP.md) permanecem abertas. A versão instalada conhecida continua sendo `9c457380`. Faltam o controle elétrico e a calibração do transceptor, a temporização da via, as filas e interrupções reais do GMAC e a validação do registro e do tráfego em uma OLT de bancada. Mantenha a fibra desconectada.

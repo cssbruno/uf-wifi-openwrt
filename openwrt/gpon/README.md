@@ -1258,6 +1258,8 @@ board profile or enables the masters in the published device tree.
 
 [The MIPS build](../build.sh) compiles a standalone object and checks its GPIO imports while excluding it from the monitor. [The shared tests](test_supply_gpio.c) use a synthetic clock and pins. [The guest](vm/guest_gpio.h) registers an isolated Linux GPIO chip and connects the feedback and power operations to the virtual controller. Its callbacks model synchronous edges. The monitor still reserves its optical pins and has no board binding.
 
+The [calibration fixture](vm/guest_calibration.h) calls `uf_gpio_calibration_check` for each sample around approval and each transfer. A successful power acknowledgement records the original startup deadline. The check reads inhibition, power and inhibition again. It rejects late observations, a clock moving backwards and any change to the deadline. Halt, cutoff or a failed sample invalidates the remaining checks for that startup. The host and MIPS tests use synthetic pins for all 16 polarity combinations. Physical line assignments, delays and calibration limits remain unknown.
+
 ### Supervising optical startup
 
 An automatic scheduler must supply a positive `startup_timeout_ms`. The controller starts a boot-time clock deadline immediately before requesting power. The interval covers the initial profile transfer, the wait between attach and start, the checks on both sides of lane preparation and IRQ setup. The five-minute allowance in the diskless guest only accommodates emulation. The board has no assigned timeout.

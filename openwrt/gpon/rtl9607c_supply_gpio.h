@@ -29,6 +29,7 @@ struct uf_supply_config {
 
 struct uf_supply_gpio {
 	struct uf_supply_config wiring;
+	u64 confirmed_ns, startup_end_ns;
 	int inhibit_error;
 	bool bound;
 };
@@ -135,6 +136,38 @@ static inline int uf_gpio_inhibited(const struct uf_supply_gpio *s)
 	return err ?: s->inhibit_error;
 }
 
+/* Serialize with power and halt. A calibration sample belongs to one
+ * acknowledged startup only. Never renew its deadline during a transfer.
+ * A lost interlock or a late read invalidates the rest of this startup. */
+static inline int uf_gpio_calibration_check(struct uf_supply_gpio *s, u64 deadline)
+{
+	u64 before, after;
+	int err;
+
+	if (!s || !s->bound)
+		return -ENODEV;
+	before = ktime_get_boottime_ns();
+	if (!s->startup_end_ns || deadline != s->startup_end_ns)
+		err = -ESTALE;
+	else if (before < s->confirmed_ns || before >= deadline)
+		err = -ETIMEDOUT;
+	else {
+		err = uf_gpio_inhibited(s);
+		if (!err)
+			err = uf_gpio_powered(s, true);
+		if (!err)
+			err = uf_gpio_inhibited(s);
+		after = ktime_get_boottime_ns();
+		if (!err && (after < before || after >= deadline))
+			err = -ETIMEDOUT;
+		if (!err)
+			s->confirmed_ns = after;
+	}
+	if (err)
+		s->startup_end_ns = 0;
+	return err;
+}
+
 /* The controller halt callback returns void. Retain the first command or
  * readback failure even if the next sample agrees. Still request cutoff. */
 static inline int uf_gpio_assert_inhibit(struct uf_supply_gpio *s)
@@ -143,6 +176,7 @@ static inline int uf_gpio_assert_inhibit(struct uf_supply_gpio *s)
 
 	if (!s || !s->bound)
 		return -ENODEV;
+	s->startup_end_ns = 0;
 	err = uf_gpio_result(gpiod_set_value(s->wiring.pin[UF_GPIO_INHIBIT], 1));
 	status = uf_gpio_sample(&s->wiring, UF_GPIO_INHIBITED, true);
 	if (!s->inhibit_error)
@@ -162,6 +196,7 @@ static inline int uf_gpio_power(struct uf_supply_gpio *s, bool on, u64 startup_e
 
 	if (!s || !s->bound)
 		return -ENODEV;
+	s->startup_end_ns = 0;
 	cfg = &s->wiring;
 	start = ktime_get_boottime_ns();
 	limit = (u64)(on ? cfg->rise_us : cfg->fall_us) * NSEC_PER_USEC;
@@ -201,7 +236,13 @@ static inline int uf_gpio_power(struct uf_supply_gpio *s, bool on, u64 startup_e
 			if (err)
 				return err;
 			now = ktime_get_boottime_ns();
-			return now < start || now >= end ? -ETIMEDOUT : 0;
+			if (now < start || now >= end)
+				return -ETIMEDOUT;
+			if (on) {
+				s->confirmed_ns = now;
+				s->startup_end_ns = startup_end_ns;
+			}
+			return 0;
 		}
 		now = ktime_get_boottime_ns();
 		if (now < start || now >= end)

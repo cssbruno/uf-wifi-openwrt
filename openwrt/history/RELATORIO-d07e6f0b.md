@@ -2,7 +2,7 @@
 
 **Imagem de RAM d07e6f0b · 22 de dezembro de 2026**
 
-O [controlador GPON](gpon/rtl9607c_rxtx.c) agora repete as verificações do transceptor e do switch depois do reset da via. A partir de O2, se o monitor não concluir a verificação no prazo, o driver bloqueia novos pedidos de gerenciamento e tráfego de dados.
+O [controlador GPON](../gpon/rtl9607c_rxtx.c) agora repete as verificações do transceptor e do switch depois do reset da via. A partir de O2, se o monitor não concluir a verificação no prazo, o driver bloqueia novos pedidos de gerenciamento e tráfego de dados.
 
 O trabalho ocorreu no PC. A máquina virtual usou um kernel x86-64, o módulo de teste com o código do driver, dispositivos sintéticos e ferramentas MIPS extraídas da imagem. A VM não teve disco ou interface externa. Não houve acesso à placa, à porta serial física, à flash ou a uma OLT.
 
@@ -10,7 +10,7 @@ O trabalho ocorreu no PC. A máquina virtual usou um kernel x86-64, o módulo de
 
 O perfil é aplicado uma única vez. O controlador relê A0, A2, A4 e APC na ordem direta e inversa durante a aplicação, antes da preparação da via e após o reset. São 24 leituras de blocos e 24 amostras de estado SMBus por partida bem-sucedida. A verificação termina com TX bloqueado e antes de habilitar a interrupção.
 
-Após o reset, o [controle de VLANs](gpon/rtl9607c_tables.c) repete as cinco verificações de porta e lê novamente as 4.096 entradas, incluindo as reservadas. A cada 32 entradas e ao terminar, o controlador confere o bloqueio de TX, a alimentação e o prazo de partida. Ele preserva a tabela ao encontrar uma divergência.
+Após o reset, o [controle de VLANs](../gpon/rtl9607c_tables.c) repete as cinco verificações de porta e lê novamente as 4.096 entradas, incluindo as reservadas. A cada 32 entradas e ao terminar, o controlador confere o bloqueio de TX, a alimentação e o prazo de partida. Ele preserva a tabela ao encontrar uma divergência.
 
 | Falha introduzida após o reset virtual | Casos |
 | --- | ---: |
@@ -22,7 +22,7 @@ Após o reset, o [controle de VLANs](gpon/rtl9607c_tables.c) repete as cinco ver
 | Porta PON na entrada 4095, erro de leitura ou vencimento após 2.048 entradas | 3 |
 | Mudança de polaridade da interrupção | 1 |
 
-O [ensaio de partida](gpon/vm/fixture.c) exige a interrupção de cada tentativa sem abrir uma sessão, sem assumir a IRQ, sem reescrever a tabela e sem manter alimentação ou perfil parcial. Ao testar a metade da tabela, a primeira simulação alterava o prazo depois que a rotina já o tinha lido. O teste detectou a diferença de 32 entradas. A injeção agora ocorre antes da leitura do prazo.
+O [ensaio de partida](../gpon/vm/fixture.c) exige a interrupção de cada tentativa sem abrir uma sessão, sem assumir a IRQ, sem reescrever a tabela e sem manter alimentação ou perfil parcial. Ao testar a metade da tabela, a primeira simulação alterava o prazo depois que a rotina já o tinha lido. O teste detectou a diferença de 32 entradas. A injeção agora ocorre antes da leitura do prazo.
 
 ## Prazo durante a sessão
 
@@ -53,7 +53,7 @@ As 11 rodadas de tráfego devolveram 352 de 352 datagramas identificados. O perc
 
 ## Conferência local
 
-O [arquivo de registros](QEMU-d07e6f0b.zip) contém somente os quatro ensaios sintéticos em JSON v4. O perfil de OLT vem do cenário de teste. Os contadores e as leituras da WAN vêm da execução. Extraia os JSON na pasta do [kit de RAM](UF-WIFI-RAM-d07e6f0b.zip) já descompactado, junto ao programa `onu-id`. Confira, por exemplo, o caso de supervisão.
+O arquivo de registros (`artifacts/QEMU-d07e6f0b.zip`) contém somente os quatro ensaios sintéticos em JSON v4. O perfil de OLT vem do cenário de teste. Os contadores e as leituras da WAN vêm da execução. Extraia os JSON na pasta do kit de RAM (`artifacts/UF-WIFI-RAM-d07e6f0b.zip`) já descompactado, junto ao programa `onu-id`. Confira, por exemplo, o caso de supervisão.
 
 ```sh
 sh onu-id offline --recuperacao qemu-d07e6f0b-watchdog.json --json
@@ -61,7 +61,7 @@ sh onu-id offline --recuperacao qemu-d07e6f0b-watchdog.json --json
 
 O resultado esperado em cada caso é **código 1**, com a criptografia da ONU sem confirmação nas leituras anterior e posterior. O verificador não presume a negociação. O exemplo fictício `openwrt/gpon/exemplo-recuperacao-wan.json` do kit usa dois lados concordantes e retorna zero.
 
-Para repetir os ensaios na árvore de desenvolvimento, confira as [dependências](README.md#optional-virtual-kernel-test) e use um caminho novo para o ZIP.
+Para repetir os ensaios na árvore de desenvolvimento, confira as [dependências](../README.md#optional-virtual-kernel-test) e use um caminho novo para o ZIP.
 
 ```sh
 bash openwrt/build.sh --recheck
@@ -77,9 +77,9 @@ Passaram 200 testes na suíte completa e 178 na rápida, com casos em comum. Tam
 
 | Arquivo | Bytes | SHA-256 |
 | --- | ---: | --- |
-| [UF-WIFI-RAM.uImage no kit d07e6f0b](UF-WIFI-RAM-d07e6f0b.zip) | 4.130.727 | `eb3e09c7658990fe6f67ec0897d4884b7f3fa0b0a3d688ed8c0b8315b0f3563e` |
-| [UF-WIFI.dtb](UF-WIFI.dtb) | 9.511 | `165a7f1f481afd0eafda51b4c2d3cef7c5157bd3b8fd56f674b59fbac6335b9c` |
-| [UF-WIFI-RAM-d07e6f0b.zip](UF-WIFI-RAM-d07e6f0b.zip) | 4.230.608 | `956fa1bfa6ab52afe9327cd7158caae02c2e0d7f6cbbf6dabd6c56faa51a1aa4` |
-| [QEMU-d07e6f0b.zip](QEMU-d07e6f0b.zip) | 10.895 | `0891fe2043c61de1ff188788ee0e8eba41b6a2038ee5fee05fa0f0c606476d22` |
+| UF-WIFI-RAM.uImage no kit d07e6f0b (`artifacts/UF-WIFI-RAM-d07e6f0b.zip`) | 4.130.727 | `eb3e09c7658990fe6f67ec0897d4884b7f3fa0b0a3d688ed8c0b8315b0f3563e` |
+| `openwrt/UF-WIFI.dtb` no kit desta versão | 9.511 | `165a7f1f481afd0eafda51b4c2d3cef7c5157bd3b8fd56f674b59fbac6335b9c` |
+| `artifacts/UF-WIFI-RAM-d07e6f0b.zip` | 4.230.608 | `956fa1bfa6ab52afe9327cd7158caae02c2e0d7f6cbbf6dabd6c56faa51a1aa4` |
+| `artifacts/QEMU-d07e6f0b.zip` | 10.895 | `0891fe2043c61de1ff188788ee0e8eba41b6a2038ee5fee05fa0f0c606476d22` |
 
-As [29 verificações de bancada](../ROADMAP.md) permanecem abertas. A versão instalada conhecida é `9c457380`. Ainda faltam o controle elétrico e a calibração do transceptor real, a temporização da via, a integração das filas e interrupções físicas do GMAC, o registro na OLT e a confirmação do serviço e do tráfego na placa. Mantenha a fibra desconectada.
+As [29 verificações de bancada](../../ROADMAP.md) permanecem abertas. A versão instalada conhecida é `9c457380`. Ainda faltam o controle elétrico e a calibração do transceptor real, a temporização da via, a integração das filas e interrupções físicas do GMAC, o registro na OLT e a confirmação do serviço e do tráfego na placa. Mantenha a fibra desconectada.

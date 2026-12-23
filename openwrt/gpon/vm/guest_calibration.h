@@ -14,10 +14,14 @@ static int cal_sense(void *ctx, struct uf_cal_sample *sample)
 {
 	unsigned int n;
 	u64 end = ctl->io.start_deadline_ns;
+	int err;
 
 	ASSERT_RTNL();
 	if (ctx != &eu || !end || ctl->io.running || line.gate || ctl->io.routed)
 		return -ENODEV;
+	err = uf_gpio_calibration_check(&guest_gpio_supply, end);
+	if (err)
+		return err;
 	if (!cal_lab.in_use) {
 		cal_lab.in_use = true;
 		eu.ready = false;
@@ -26,8 +30,8 @@ static int cal_sense(void *ctx, struct uf_cal_sample *sample)
 	}
 	n = ++cal_lab.senses;
 	sample->revision = cal_lab.revision;
-	sample->powered = !uf_gpio_powered(&guest_gpio_supply, true);
-	sample->inhibited = !uf_gpio_inhibited(&guest_gpio_supply);
+	sample->powered = 1;
+	sample->inhibited = 1;
 	/* Two samples surround approval, then two per transfer. */
 	if ((cal_lab.fault == 1 && n == 1) || (cal_lab.fault == 2 && n == 2) ||
 	    (cal_lab.fault == 3 && n == 4) || (cal_lab.fault == 4 && n == 106) ||

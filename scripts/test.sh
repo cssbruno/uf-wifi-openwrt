@@ -3,6 +3,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/../openwrt"
 unset UF_NIC UF_SERIAL PYTHONOPTIMIZE
+if (( $# > 1 )) && [[ $# != 2 || $1 != --candidate || $2 != --bridge ]]; then
+    echo 'The only supported option pair is --candidate --bridge.' >&2
+    exit 2
+fi
 if [[ -z ${1:-} || ${1:-} == --full ]]; then
     python3 -B ../scripts/test_console.py
     python3 -B test_wifi_record.py
@@ -12,7 +16,7 @@ if [[ -z ${1:-} || ${1:-} == --full ]]; then
     python3 -B gpon/test_olt_profile.py
 fi
 case ${1:-} in
-    --mips|--bridge)
+    --mips|--bridge|--candidate)
         : "${UF_QEMU_MIPS:?Set UF_QEMU_MIPS to the qemu-mips-static executable}"
         # ubusd expects uid 0 and creates /var/run/ubus before accepting a
         # socket option. Run the entire guest suite in a private user and
@@ -20,10 +24,18 @@ case ${1:-} in
         [[ $EUID -ne 0 ]] || { echo 'Run the MIPS tests as an ordinary user.' >&2; exit 1; }
         options=()
         command='python3 -B test_wifi.py && python3 -B gpon/test_mips.py && python3 -B test_vlans.py --mips && python3 -B test_luci.py'
-        if [[ $1 == --bridge ]]; then
+        if [[ $1 == --candidate ]]; then
+            next="$PWD/../work/uf-wifi-build/next"
+            options=(--ro-bind "$next" /work/uf-wifi-build/next --setenv UF_CANDIDATE 1)
+            command='python3 -B test_luci.py && python3 -B test_wifi.py'
+        fi
+        if [[ $1 == --candidate || $1 == --bridge ]]; then
+            options+=(--cap-add CAP_NET_ADMIN --cap-add CAP_NET_BIND_SERVICE
+                      --setenv UF_PARENT_NET "$(readlink /proc/self/ns/net)")
+        fi
+        if [[ $1 == --bridge || ${2:-} == --bridge ]]; then
             # Only inside the private network, for dnsmasq and the client (67/68).
-            options=(--cap-add CAP_NET_ADMIN --cap-add CAP_NET_RAW --cap-add CAP_NET_BIND_SERVICE
-                     --setenv UF_PARENT_NET "$(readlink /proc/self/ns/net)")
+            options+=(--cap-add CAP_NET_RAW)
             command='python3 -B test_bridge.py'
         fi
         exec bwrap --unshare-all --uid 0 --gid 0 --die-with-parent \
@@ -48,5 +60,5 @@ case ${1:-} in
             test_guarded.TestGuarded.{test_native_pon,test_runtime_checks,test_wrong_europa_module,test_no_sampling_after_failed_guard,test_partial_status_kept_as_partial,test_failed_ethernet_keeps_optical_samples} \
             test_features.TestFeatures.{test_radio,test_incomplete_data,test_client_link,test_wrong_wpad,test_no_existing_clients_touched,test_remove_only_created_interface})
         ;;
-    *) echo 'Usage: bash scripts/test.sh [--full|--mips|--bridge]' >&2; exit 2 ;;
+    *) echo 'Usage: bash scripts/test.sh [--full|--mips|--bridge|--candidate [--bridge]]' >&2; exit 2 ;;
 esac

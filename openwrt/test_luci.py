@@ -1,5 +1,8 @@
 """Run the actual MIPS LuCI dispatcher, CGI, ubusd and rpcd in the private test namespace."""
 import os
+import http.client
+import socket
+import ssl
 from pathlib import Path
 import re
 import stat
@@ -24,8 +27,13 @@ class LuCI(unittest.TestCase):
             os.chroot(root)
             os.chdir('/')
         self.enter = enter
-        _, kernel = image.verified_image()
-        files = read_cpio(get_initramfs(kernel))
+        self.candidate = os.environ.get('UF_CANDIDATE') == '1'
+        if self.candidate:
+            from candidate import verified_files
+            files = verified_files()
+        else:
+            _, kernel = image.verified_image()
+            files = read_cpio(get_initramfs(kernel))
         for name, (mode, body, _) in files.items():
             path = root/name
             if stat.S_ISDIR(mode):
@@ -82,12 +90,55 @@ class LuCI(unittest.TestCase):
                        env=env, preexec_fn=self.enter, input=raw, stdout=sp.PIPE, timeout=8, check=True)
         return reply.stdout.decode()
 
+    def check_ip_https(self, script):
+        # Only the private Bubblewrap network with loopback. No host LAN.
+        parent = os.environ.get('UF_PARENT_NET')
+        self.assertTrue(parent and parent != os.readlink('/proc/self/ns/net'))
+        self.assertEqual(socket.if_nameindex(), [(1, 'lo')])
+        ip = '192.168.58.1'
+        sp.run(['ip', 'addr', 'add', ip+'/32', 'dev', 'lo'], check=True)
+        cert = (self.secret.parent/'cert').read_bytes()
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.load_verify_locations(cadata=ssl.DER_cert_to_PEM_cert(cert))
+        args = shlex.split(next(x for x in script.splitlines() if x.startswith('exec ')).replace('$dir', '/tmp/uf-luci'))
+        server = sp.Popen(['/qemu', *args[1:]], preexec_fn=self.enter)
+        try:
+            for _ in range(50):
+                self.assertIsNone(server.poll())
+                try:
+                    sock = socket.create_connection((ip, 443), timeout=3)
+                    break
+                except ConnectionRefusedError:
+                    time.sleep(.05)
+            else:
+                self.fail('uhttpd did not start')
+            with sock, self.assertRaises(ssl.SSLCertVerificationError) as mismatch:
+                ctx.wrap_socket(sock, server_hostname='192.168.58.2')
+            self.assertIn('IP address mismatch', mismatch.exception.verify_message)
+            for _ in range(2):
+                client = http.client.HTTPSConnection(ip, context=ctx, timeout=5)
+                try:
+                    client.connect()
+                    self.assertEqual(client.sock.getpeercert()['subjectAltName'], (('IP Address', ip),))
+                    client.request('GET', '/index.html')
+                    response = client.getresponse()
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(response.read(), (self.root/'www/index.html').read_bytes())
+                finally:
+                    client.close()
+            print('MIPS HTTPS verified IPv4 SAN, rejected wrong IP and served two exact LuCI pages')
+        finally:
+            server.terminate()
+            server.wait(5)
+
     def test_browser(self):
         script = (self.root/'usr/libexec/uf-luci').read_text().replace(chr(92)+'\n',' ')
         command = next(x for x in script.splitlines() if 'px5g selfsigned' in x)
         args = shlex.split(command.replace('$dir', '/tmp/uf-luci'))
         sp.run(['/qemu', '/usr/sbin/px5g', *args[1:]], preexec_fn=self.enter, check=True)
         self.assertGreater((self.secret.parent/'cert').stat().st_size, 100)
+        if self.candidate:
+            self.check_ip_https(script)
         sp.run(['/qemu','/bin/date','-d','@1797619815'],preexec_fn=self.enter,check=True)
         init = (self.root/'etc/init.d/uf-luci').read_text().replace(chr(92)+'\n',' ')
         args = shlex.split(next(x for x in init.splitlines() if 'command /usr/sbin/dnsmasq' in x))

@@ -7,6 +7,7 @@
 CHECK_GPIO_API(uf_gpio_bind);
 CHECK_GPIO_API(uf_gpio_powered);
 CHECK_GPIO_API(uf_gpio_inhibited);
+CHECK_GPIO_API(uf_gpio_calibration_check);
 CHECK_GPIO_API(uf_gpio_assert_inhibit);
 CHECK_GPIO_API(uf_gpio_power);
 #else
@@ -273,6 +274,46 @@ static void check_faults(void)
 	assert(uf_gpio_power(&s, true, 50000) == -ENXIO && sim.writes == 3);
 }
 
+static void check_calibration(unsigned int mask)
+{
+	struct uf_supply_gpio s = bound(mask);
+	const u64 end = 50000;
+
+	assert(uf_gpio_calibration_check(&s, end) == -ESTALE && !sim.reads);
+	assert(!uf_gpio_power(&s, true, end));
+	assert(!uf_gpio_calibration_check(&s, end));
+	assert(uf_gpio_calibration_check(&s, end + 1) == -ESTALE);
+	assert(uf_gpio_calibration_check(&s, end) == -ESTALE);
+	assert(!uf_gpio_power(&s, false, 0));
+	for (unsigned int fault = 0; fault < 9; fault++) {
+		s = bound(mask);
+		assert(!uf_gpio_power(&s, true, end));
+		assert(!uf_gpio_calibration_check(&s, end));
+		switch (fault) {
+		case 0: sim.now = end; break;
+		case 1: sim.now--; break;
+		case 2: sim.late = sim.reads + 3; break;
+		case 3: sim.drop = sim.reads + 2; break;
+		case 4: pins[UF_GPIO_POWERED].physical ^= 1; break;
+		case 5: assert(!uf_gpio_assert_inhibit(&s)); break;
+		default: sim.fail_read = sim.reads + fault - 5; sim.error = -ENXIO;
+		}
+		assert(uf_gpio_calibration_check(&s, end) ==
+		       (fault < 3 ? -ETIMEDOUT : fault < 5 ? -ENOLINK :
+		        fault == 5 ? -ESTALE : -ENXIO));
+		assert(uf_gpio_calibration_check(&s, end) == -ESTALE);
+		assert(!uf_gpio_assert_inhibit(&s));
+		assert(!uf_gpio_power(&s, false, 0));
+		assert(uf_gpio_calibration_check(&s, end) == -ESTALE);
+	}
+	s = bound(mask);
+	sim.fail_write = 1;
+	sim.error = -ENXIO;
+	assert(uf_gpio_power(&s, true, end) == -ENXIO && sim.desired);
+	assert(uf_gpio_calibration_check(&s, end) == -ESTALE);
+	assert(!uf_gpio_power(&s, false, 0));
+}
+
 int main(void)
 {
 	check_wiring();
@@ -281,6 +322,9 @@ int main(void)
 			check_cycle(mask, lag);
 	check_read_errors();
 	check_faults();
+	for (unsigned int mask = 0; mask < 16; mask++)
+		check_calibration(mask);
+	puts("Calibration: 16 polarities, lost acknowledgements, deadlines and feedback checked.");
 	puts("Supply GPIO: 40 binding refusals, 64 cycles, 18 read faults and 6 late observations passed.");
 	return 0;
 }

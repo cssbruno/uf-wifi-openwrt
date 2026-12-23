@@ -6,15 +6,23 @@ import image
 from verify import get_initramfs, read_cpio
 
 
-def extract_tools(root, *, web=False):
+def extract_tools(root, *, web=False, candidate=False):
     """Extract only the verified user-mode tools and their libraries for QEMU."""
-    _, kernel = image.verified_image()
-    files = read_cpio(get_initramfs(kernel))
+    if candidate:
+        from candidate import verified_files
+        files = verified_files()
+    else:
+        _, kernel = image.verified_image()
+        files = read_cpio(get_initramfs(kernel))
     (root / 'lib').mkdir()
     (root / 'modules').mkdir()
     for name, (mode, body, _) in files.items():
         path = Path(name)
-        if web and name in ('usr/sbin/px5g', 'usr/sbin/uhttpd', 'www/index.html'):
+        if candidate and name in ('usr/bin/uf-ap', 'usr/bin/uf-recover'):
+            if not stat.S_ISREG(mode) or not mode & 0o111:
+                raise ValueError('Expected executable radio controller')
+            dest = root / path.name
+        elif web and name in ('usr/sbin/px5g', 'usr/sbin/uhttpd', 'www/index.html'):
             if not stat.S_ISREG(mode):
                 raise ValueError('Expected a regular web fixture')
             dest = root / path.name

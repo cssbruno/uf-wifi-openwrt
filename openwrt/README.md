@@ -38,6 +38,32 @@ bash openwrt/build.sh --recheck
 
 A regular build regenerates the checksum file. Use `git diff HEAD -- openwrt/SHA256SUMS` to compare against the committed reference. Investigate any differences before a hardware test. The upstream device tree emits a known `unit_address_vs_reg` warning for `/soc`.
 
+### RAM candidate
+
+The candidate includes a corrected IPv4 certificate generator for LuCI and the `uf-recover` command. It keeps the radio disabled at boot and GPON passive. The [recorded image](RELATORIO-21d1b9a1.md), checksums and bench kit keep their original paths. Find earlier reports in the [history index](history/README.md).
+
+Run the following commands from the repository root. Install bzip2 for the Mbed TLS archive. The test needs Bubblewrap, iproute2 and a static big-endian MIPS emulator. The first command downloads missing archives, including Mbed TLS 3.6.7. Use `bash openwrt/build.sh --candidate` for a cached build.
+
+```sh
+bash openwrt/build.sh --candidate --download
+python3 -B openwrt/candidate.py
+bash openwrt/build.sh --candidate --recheck
+UF_QEMU_MIPS="$(command -v qemu-mips-static)" bash scripts/test.sh --candidate
+```
+
+The three outputs are `UF-WIFI-RAM.uImage`, `UF-WIFI.dtb` and `SHA256SUMS` under `work/uf-wifi-build/next/`. The [candidate checker](candidate.py) runs the kernel, device tree and root filesystem checks. It also verifies the executable modes and contents of both changes. The build checks all three files in a temporary directory before publishing them locally. With `--candidate --recheck` it compares the rebuild byte for byte and leaves both sets of outputs intact. Using `--recheck` alone still targets the files in `openwrt/`.
+
+- **LuCI** uses the pinned OpenWrt source for `px5g` and the existing runtime libraries. The new generator encodes `192.168.58.1` as a four-byte IPv4 subject alternative name. The test trusts the temporary self-signed certificate only in its client, checks rejection of a different IP and retrieves the packaged start page twice over HTTPS from MIPS `uhttpd`. A browser still needs to trust the fresh certificate for each boot.
+- **Wi-Fi** recovery is manual. Run `uf-recover` without arguments inside the candidate to check an existing session created by `uf-ap`. Disabled and healthy sessions stay unchanged. A failed link gets one restart with an eight-second teardown limit and a readiness check for up to 15 seconds in AP mode or 40 seconds in WDS mode. A cable conflict in WDS or a failed restart triggers shutdown and removal of the managed key. The command refuses pending UCI edits and leaves an externally changed profile intact. Radio responses are simulated in this test. Client forwarding still needs physical verification.
+
+For a bridge test with the candidate's own `uf-ap` and `uf-recover`, install the [bridge test dependencies](#optional-mips-emulation) and run the following command.
+
+```sh
+UF_QEMU_MIPS="$(command -v qemu-mips-static)" bash scripts/test.sh --candidate --bridge
+```
+
+The test detaches a virtual AP from the Linux bridge while the simulated radio reports a healthy AP. It checks loss of DHCP, runs the MIPS recovery command and verifies the lease and forwarding on all 20 paths. A second attempt injects a failure after the port rejoins. The command must remove the port again and restore the disabled profile while the wired LAN keeps working.
+
 ### Optional MIPS emulation
 
 After building the image, install Bubblewrap and a static big-endian MIPS user-mode emulator on a Linux host with unprivileged user namespaces. Run as an ordinary user. If the emulator is outside the search path, set `UF_QEMU_MIPS` to its absolute path.

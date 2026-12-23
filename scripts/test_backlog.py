@@ -4,6 +4,7 @@ import csv
 from hashlib import sha256
 from io import BytesIO, StringIO
 from pathlib import Path
+import re
 from tempfile import TemporaryDirectory
 import unittest
 from zipfile import ZipFile, ZIP_DEFLATED
@@ -24,6 +25,30 @@ class Evidence(unittest.TestCase):
             cls.rows = read_rows(src)
         cls.roadmap = (ROOT/'ROADMAP.md').read_text(encoding='utf-8').splitlines()
         cls.md = (ROOT/'BACKLOG.md').read_text(encoding='utf-8')
+
+    def test_archived_reports(self):
+        history = ROOT/'openwrt/history'
+        index = (history/'README.md').read_text(encoding='utf-8')
+        reports = {p.name for p in history.glob('RELATORIO-*.md')}
+        self.assertTrue(reports)
+        rows = re.findall(r'^\| \[([0-9a-f]{8})\]\(([^)]+)\)', index, re.M)
+        self.assertCountEqual([name for _, name in rows], reports)
+        for crc, name in rows:
+            self.assertEqual(name, f'RELATORIO-{crc}.md')
+        for page in history.glob('*.md'):
+            body = page.read_text(encoding='utf-8')
+            for link in re.findall(r'\]\(([^)#]+)', body):
+                if link.startswith(('https://', 'http://')):
+                    continue
+                with self.subTest(page=page.name, link=link):
+                    path = (history/link).resolve()
+                    self.assertTrue(path.is_relative_to(ROOT) and path.is_file())
+                    self.assertNotIn(path, (history.parent/'UF-WIFI-RAM.uImage', history.parent/'UF-WIFI.dtb'))
+        for log in history.glob('TENTATIVAS-*.csv'):
+            crc = log.stem.split('-')[1]
+            self.assertIn(f'RELATORIO-{crc}.md', reports)
+            with log.open(encoding='utf-8', newline='') as src:
+                check_attempts(self.rows, src, image=crc)
 
     def test_wifi_record(self):
         base = ROOT/'openwrt'

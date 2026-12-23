@@ -13,6 +13,7 @@ rev=571bfe73483f99db2f062eea13222155ab0ee35c
 sdk=openwrt-toolchain-25.12.6-realtek-rtl838x_gcc-14.3.0_musl.Linux-x86_64
 base=https://downloads.openwrt.org/releases/25.12.6/targets
 kernel=linux-6.18.68
+tls=mbedtls-3.6.7
 export SRC="$ROOT/openwrt-$rev"
 export STAGING_DIR="$ROOT/$sdk/toolchain-mips_24kc_gcc-14.3.0_musl"
 export PATH="$STAGING_DIR/bin:/usr/bin:/bin" LC_ALL=C
@@ -26,17 +27,22 @@ fetch() {
         mv "$1.part" "$1"
     fi
 }
-[[ $# -le 1 ]] || exit 2
-case ${1:-} in
-    --download)
+case "$#:${1:-}:${2:-}" in
+    0::|1:--recheck:|1:--candidate:) ;;
+    2:--candidate:--recheck)
+        python3 -B "$here/candidate.py"
+        ;;
+    1:--download:|2:--candidate:--download)
+        if [[ $1 == --candidate ]]; then
+            fetch "$tls.tar.bz2" "https://github.com/Mbed-TLS/mbedtls/releases/download/$tls/$tls.tar.bz2"
+        fi
         fetch mt76.tar.zst "https://sources.openwrt.org/mt76-2026.12.17~8ff5a5a1.tar.zst"
         fetch openwrt-source.tar.gz "https://codeload.github.com/openwrt/openwrt/tar.gz/$rev"
         fetch "$kernel.tar.xz" "https://cdn.kernel.org/pub/linux/kernel/v6.x/$kernel.tar.xz"
         fetch toolchain.tar.zst "$base/realtek/rtl838x/$sdk.tar.zst"
         fetch userspace.tar.gz "$base/malta/be/openwrt-25.12.6-malta-be-default-rootfs.tar.gz"
         ;;
-    ''|--recheck) ;;
-    *) echo 'Usage: bash openwrt/build.sh [--download|--recheck]' >&2; exit 2 ;;
+    *) echo 'Usage: bash openwrt/build.sh [--download|--recheck|--candidate [--download|--recheck]]' >&2; exit 2 ;;
 esac
 sha256sum --check "$here/sources.sha256"
 if [[ ! -d $SRC ]]; then tar -xf openwrt-source.tar.gz; fi
@@ -75,7 +81,21 @@ cc -std=c11 -pedantic -O2 -Wall -Wextra -Werror "$here"/gpon/{test_activation,on
 cc -std=c11 -pedantic -O2 -Wall -Wextra -Werror "$here"/gpon/{test_channel,onu_activation}.c -o check-channel
 ./check-channel
 cc -O2 -o gen_init_cpio "$tree/usr/gen_init_cpio.c"
-python3 -B "$here/ramfs.py"
+if [[ ${1:-} == --candidate ]]; then
+    # The Malta rootfs has an older px5g that pads IPv4 SANs to 16 bytes.
+    # Build the pinned OpenWrt source against the rootfs ABI. The unstripped
+    # libraries are for the linker only. Keep the original runtime libraries.
+    echo "a7e8bcbec0e6f761b4af24f25677626b35f762f68eef79c08677a363212d11f6  $tls.tar.bz2" | sha256sum -c -
+    tlsbuild=$(mktemp -d "$ROOT/tls.XXXXXXXX")
+    trap 'rm -rf -- "$tlsbuild"' EXIT
+    tar xf "$tls.tar.bz2" -C "$tlsbuild"
+    make -s -j"${JOBS:-6}" -C "$tlsbuild/$tls/library" CC="${CROSS_COMPILE}gcc" SHARED=1 libmbedx509.so
+    "${CROSS_COMPILE}gcc" -Os -s -Wall -I"$tlsbuild/$tls/include" \
+        "$SRC/package/utils/px5g-mbedtls/px5g-mbedtls.c" -L"$tlsbuild/$tls/library" -lmbedx509 -lmbedcrypto -o px5g-ip
+    python3 -B "$here/ramfs.py" --candidate
+else
+    python3 -B "$here/ramfs.py"
+fi
 ./gen_init_cpio -t 1797619815 initramfs.list | xz --check=crc32 --lzma2=dict=1MiB -c > ram.cpio.xz
 
 cd "$tree"
@@ -257,7 +277,7 @@ fi
 for entry in gpiod_get_value gpiod_set_value gpiod_get_direction gpiod_cansleep gpiod_is_active_low; do
     grep -w "$entry" "$ROOT/supply-gpio-imports.txt"
 done
-if grep -Eq ' (keep_)?uf_gpio_(bind|power|powered|inhibited|assert_inhibit)$' System.map; then
+if grep -Eq ' (keep_)?uf_gpio_(bind|power|powered|inhibited|assert_inhibit|calibration_check)($|\.)' System.map; then
     echo 'Unexpected optical GPIO backend linked into the monitor' >&2
     exit 1
 fi
@@ -389,6 +409,25 @@ test "$(od -An -tx1 -v "$ROOT/regmap-init.bin" | tr -d ' \n')" = 03e000080000000
 cpp -nostdinc -undef -x assembler-with-cpp -D__DTS__ -I "$SRC/target/linux/realtek/dts" \
     -I include "$here/uf-wifi.dts" > "$ROOT/uf.dts"
 scripts/dtc/dtc -I dts -O dtb -o "$ROOT/uf.dtb" "$ROOT/uf.dts"
+if [[ ${1:-} == --candidate ]]; then
+    # Verify a complete set before touching existing outputs. A recheck
+    # compares the staged files and never replaces the candidate.
+    python3 -B "$here/image.py" "$tree" "$ROOT/uf.dtb" "$tlsbuild/next"
+    python3 -B "$here/candidate.py" "$tlsbuild/next"
+    if [[ ${2:-} == --recheck ]]; then
+        for file in UF-WIFI-RAM.uImage UF-WIFI.dtb SHA256SUMS; do
+            cmp "$tlsbuild/next/$file" "$ROOT/next/$file"
+        done
+        echo 'RAM candidate matches the rebuild byte for byte.'
+        exit 0
+    fi
+    mkdir -p "$ROOT/next"
+    for file in UF-WIFI-RAM.uImage UF-WIFI.dtb SHA256SUMS; do
+        mv -fT "$tlsbuild/next/$file" "$ROOT/next/$file"
+    done
+    python3 -B "$here/candidate.py"
+    exit 0
+fi
 python3 -B "$here/image.py" "$tree" "$ROOT/uf.dtb" "$ROOT/candidate"
 for file in UF-WIFI-RAM.uImage UF-WIFI.dtb SHA256SUMS; do
     if [[ ${1:-} == --recheck ]]; then

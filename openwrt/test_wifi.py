@@ -9,12 +9,13 @@ import tempfile
 import unittest
 
 import image
+from candidate import recovery_script
 from mips_tools import extract_tools
 
 
 # Never call the host's network tools. Use real files to exercise the controller's
 # rollback, permissions and state across independent shell invocations.
-SERVICES = r"""
+RADIO_STATUS = r"""
 check_radio() { :; }
 sleep() { :; }
 iw() {
@@ -34,6 +35,9 @@ ubus() {
         *) return 1 ;;
     esac
 }
+"""
+
+SERVICES = RADIO_STATUS + r"""
 wifi() {
     echo "$*" >> "$LAB/events"
     case "$*" in
@@ -48,6 +52,7 @@ wifi() {
             fi
             case "$FAULT" in
                 link) echo 1 > "$LAB/sys/class/net/lan3/carrier" ;;
+                edit_failure) echo '# external update' > "$profile"; return 1 ;;
                 failure) return 1 ;;
                 signal) kill -TERM "$$" ;;
             esac
@@ -56,6 +61,7 @@ wifi() {
             rm -f "$LAB/sys/class/net/phy0-ap0/address"
             rmdir "$LAB/sys/class/net/phy0-ap0" 2>/dev/null || :
             rmdir "$bridge/phy0-ap0" "$bridge/phy0-sta0" 2>/dev/null || :
+            if [ "$FAULT" = other ]; then echo '# foreign' > "$profile"; fi
             ;;
         *) return 1 ;;
     esac
@@ -101,7 +107,7 @@ class WifiModes(unittest.TestCase):
             guest = tempfile.TemporaryDirectory()
             cls.addClassCleanup(guest.cleanup)
             cls.root = Path(guest.name)
-            extract_tools(cls.root)
+            extract_tools(cls.root, candidate=os.environ.get('UF_CANDIDATE') == '1')
             runner = [cls.qemu, '-L', guest.name]
             version = subprocess.check_output([*runner, cls.root / 'wpa_supplicant', '-v'])
             if b'wpa_supplicant v' not in version:
@@ -148,9 +154,15 @@ class WifiModes(unittest.TestCase):
         self.network.write_bytes(self.default_network)
         (self.lab/'usr/share/uf-wifi/network').write_bytes(self.default_network)
         identity = (image.HERE/'uf-id').read_text()
-        script = (image.WIFI / 'uf-ap').read_text()
+        if self.qemu and os.environ.get('UF_CANDIDATE') == '1':
+            script = (self.root/'uf-ap').read_text()
+            recovery = (self.root/'uf-recover').read_text()
+        else:
+            script = (image.WIFI/'uf-ap').read_text()
+            recovery = recovery_script()
         for prefix in ('/sys/', '/etc/', '/proc/', '/var/', '/usr/', '/root/'):
             script = script.replace(prefix, lab.name + prefix)
+            recovery = recovery.replace(prefix, lab.name + prefix)
             identity = identity.replace(prefix, lab.name + prefix)
         stub = r"""
 ip() {
@@ -196,6 +208,9 @@ ubus() {
         self.script = script.replace('mode=${1:-check}', SERVICES + (GUEST if self.qemu else HOST) +
                                      '\nmode=${1:-check}')
         self.assertIn(SERVICES, self.script)
+        recovery = recovery.replace('wait_seconds=40', 'wait_seconds=2').replace('wait_seconds=15', 'wait_seconds=2')
+        self.recovery = recovery.replace('mode=check\n', SERVICES + (GUEST if self.qemu else HOST) + '\nmode=check\n')
+        self.assertIn(SERVICES, self.recovery)
 
     def run_ap(self, action, success=True, inputs=None, **options):
         env = dict(PATH=str(self.lab)+':'+os.defpath, PYTHON=sys.executable, LAB=str(self.lab), CIPHER='CCMP', FAULT='',
@@ -205,7 +220,8 @@ ubus() {
         env.update(options)
         if inputs is None:
             inputs = self.params if action == 'repeat' else self.params[3:] if action == 'on' else []
-        result = subprocess.run([*self.shell, '-c', self.script, 'uf-ap', *action.split()],
+        command = [self.recovery, 'uf-recover'] if action == 'recover' else [self.script, 'uf-ap', *action.split()]
+        result = subprocess.run([*self.shell, '-c', *command],
                                 text=True, env=env, input=''.join(line+'\n' for line in inputs),
                                 capture_output=True, timeout=12)
         out = result.stdout + result.stderr
@@ -498,6 +514,66 @@ ubus() {
         self.assertNotIn('uplink', self.profile.read_text())
         self.run_ap('off')
         self.assert_stopped()
+
+    def test_recover_disabled_and_healthy(self):
+        self.assertIn('disabled', self.run_ap('recover'))
+        self.assertFalse((self.lab/'events').exists())
+        self.run_ap('repeat')
+        self.assertIn('Four-address station', self.run_ap('recover'))
+        self.assertEqual((self.lab/'events').read_text(), 'up radio0\n')
+        self.run_ap('off')
+        self.assert_stopped()
+
+    def test_recover_ap_and_station(self):
+        for mode in ('on', 'repeat'):
+            self.ap['freq'] = 2412 if mode == 'on' else 2437
+            self.run_ap(mode)
+            before = self.profile.read_bytes()
+            port = 'phy0-ap0' if mode == 'on' else 'phy0-sta0'
+            (self.net/'br-lan/brif'/port).rmdir()
+            self.assertIn('active', self.run_ap('recover'))
+            self.assertEqual((self.lab/'events').read_text().splitlines()[-2:], ['down radio0', 'up radio0'])
+            self.assertEqual(self.profile.read_bytes(), before)
+            self.run_ap('off')
+            self.assert_stopped()
+
+    def test_recover_invalid_profile(self):
+        self.run_ap('repeat')
+        active = self.profile.read_bytes()
+        for invalid in (active+b"    option key 'invalid'\n", active.replace(b'ccmp', b'tkip'),
+                        active.rsplit(b"    option key ", 1)[0]+b"    option key\n",
+                        active.replace(b"option wds '1'", b"option wds '0'"), active.replace(b'lan', b'wan')):
+            self.profile.write_bytes(invalid)
+            self.run_ap('recover', False)
+            self.assertEqual(self.profile.read_bytes(), invalid)
+        self.assertEqual((self.lab/'events').read_text(), 'up radio0\n')
+
+    def test_recover_failure_restores_radio(self):
+        for options in (dict(FAULT='failure'), dict(FAULT='signal'), dict(FAULT='link'),
+                        dict(CIPHER='TKIP'), dict(FOUR_ADDR='off'), dict(STA_RESULT='{}')):
+            (self.net/'lan3/carrier').write_text('0')
+            self.run_ap('repeat')
+            (self.net/'br-lan/brif/phy0-ap0').rmdir()
+            self.assertIn('Restoring', self.run_ap('recover', False, **options))
+            self.assert_stopped()
+
+    def test_recover_wds_cable_and_concurrent_edit(self):
+        self.run_ap('repeat')
+        (self.net/'lan3/carrier').write_text('1')
+        self.assertIn('conflicts', self.run_ap('recover', False))
+        self.assert_stopped()
+        self.ap['freq'] = 2412
+        self.run_ap('on')
+        (self.net/'br-lan/brif/phy0-ap0').rmdir()
+        self.assertIn('changed', self.run_ap('recover', False, FAULT='other'))
+        self.assertEqual(self.profile.read_text(), '# foreign\n')
+
+    def test_recover_edit_on_failed_restart(self):
+        self.run_ap('repeat')
+        (self.net/'br-lan/brif/phy0-sta0').rmdir()
+        self.assertIn('changed', self.run_ap('recover', False, FAULT='edit_failure'))
+        self.assertEqual(self.profile.read_text(), '# external update\n')
+        self.assertEqual((self.lab/'events').read_text().splitlines()[-1], 'down radio0')
 
     def test_inputs_rejected_before_start(self):
         for i, value in ((0, 'UFiber-AP'), (0, ''), (0, 'x'*33), (0, "in'valid"), (1, '0'), (1, '12'),

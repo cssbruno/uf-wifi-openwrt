@@ -19,13 +19,13 @@ O ensaio manteve a mesma interface Linux e a mesma VLAN durante a troca de servi
 | Nova configuração estática | 10 | Aberta | 1 | 0 | Abertura e novo ciclo administrativo aceitos |
 | Limpeza do ensaio | 10 | Fechada | 0 | 0 | Pronta para a rodada DHCP seguinte |
 
-O [driver](gpon/rtl9607c_onu.c) acompanha o dispositivo VLAN ligado a `pon0`. A remoção do último IPv4 ou o encerramento do registro desse dispositivo desfaz a marca. O driver não guarda nem remove os valores dos endereços. O bloqueio se restringe ao IPv4 da VLAN 600. Ele não verifica IPv6, outras VLANs, tabelas de rotas ou caches DNS.
+O [driver](../gpon/rtl9607c_onu.c) acompanha o dispositivo VLAN ligado a `pon0`. A remoção do último IPv4 ou o encerramento do registro desse dispositivo desfaz a marca. O driver não guarda nem remove os valores dos endereços. O bloqueio se restringe ao IPv4 da VLAN 600. Ele não verifica IPv6, outras VLANs, tabelas de rotas ou caches DNS.
 
-O LuCI mostra **Reabertura bloqueada · IPv4 da sessão anterior**. O [guia do kit](gpon/BANCADA.md#wan-na-vlan-600) explica o campo `stale` em `wan=v2`. O comparador do PC ainda aceita `wan=v1`, que não informa se a reabertura está bloqueada.
+O LuCI mostra **Reabertura bloqueada · IPv4 da sessão anterior**. O [guia do kit](../gpon/BANCADA.md#wan-na-vlan-600) explica o campo `stale` em `wan=v2`. O comparador do PC ainda aceita `wan=v1`, que não informa se a reabertura está bloqueada.
 
 ## DHCP com a sessão GPON mantida
 
-O [ensaio do temporizador](gpon/vm/guest_lease_timer.h) executou o `udhcpc` MIPS da imagem. A VLAN ficou aberta, com enlace e concessão GPON na geração 9 durante toda a sequência. O servidor de teste ofereceu 32 segundos por concessão. A renovação automática manteve o IPv4 e mudou o resolvedor. A rota para o DNS anterior foi removida antes da consulta ao substituto.
+O [ensaio do temporizador](../gpon/vm/guest_lease_timer.h) executou o `udhcpc` MIPS da imagem. A VLAN ficou aberta, com enlace e concessão GPON na geração 9 durante toda a sequência. O servidor de teste ofereceu 32 segundos por concessão. A renovação automática manteve o IPv4 e mudou o resolvedor. A rota para o DNS anterior foi removida antes da consulta ao substituto.
 
 O cliente renovou após **16,134 s** contados do primeiro ACK. Após responder à renovação, o servidor suspendeu as respostas. Os tempos abaixo partem desse segundo ACK e vêm do relógio monotônico da máquina virtual.
 
@@ -48,7 +48,7 @@ O mesmo processo retomou a descoberta, recebeu um endereço diferente, consultou
 - O GMAC virtual registrou 939 publicações, 931 confirmações, oito descartes e nenhuma transmissão pendente no fim. Na recepção, aceitou 924 quadros e descartou 60 antigos, três sem serviço e 18 por critérios de admissão.
 - O kit extraído conferiu sete vínculos de serviço, 14 amostras da WAN, seis da troca OMCI e seis do temporizador. O comparador detectou os estados bloqueados, uma leitura de outra geração e uma imagem alterada. As verificações dos três formatos de recuperação também passaram.
 
-Para repetir o ensaio na árvore de desenvolvimento, consulte os [pré-requisitos do QEMU](README.md#optional-virtual-kernel-test) e execute na raiz do repositório.
+Para repetir o ensaio na árvore de desenvolvimento, consulte os [pré-requisitos do QEMU](../README.md#optional-virtual-kernel-test) e execute na raiz do repositório.
 
 ```sh
 UF_QEMU_MIPS="$(command -v qemu-mips-static)" python3 -B openwrt/gpon/test_vm.py
@@ -58,10 +58,10 @@ UF_QEMU_MIPS="$(command -v qemu-mips-static)" python3 -B openwrt/gpon/test_vm.py
 
 | Artefato | Bytes | SHA-256 |
 | --- | ---: | --- |
-| [Imagem de RAM no kit 74855386](UF-WIFI-RAM-74855386.zip) | 4.130.375 | `f555d737cae28a02da3fab5edbd984126d16e1ae57c9ed23da8155b58d986eaa` |
-| [Árvore de dispositivos](UF-WIFI.dtb) | 9.511 | `165a7f1f481afd0eafda51b4c2d3cef7c5157bd3b8fd56f674b59fbac6335b9c` |
-| [Kit](UF-WIFI-RAM-74855386.zip) | 4.227.901 | `78fad832859d1787157ce8de48510d3fb8d4e3e975eeb5c671d117a4c58bdb0a` |
+| Imagem de RAM no kit 74855386 (`artifacts/UF-WIFI-RAM-74855386.zip`) | 4.130.375 | `f555d737cae28a02da3fab5edbd984126d16e1ae57c9ed23da8155b58d986eaa` |
+| `openwrt/UF-WIFI.dtb` no kit desta versão | 9.511 | `165a7f1f481afd0eafda51b4c2d3cef7c5157bd3b8fd56f674b59fbac6335b9c` |
+| Kit (`artifacts/UF-WIFI-RAM-74855386.zip`) | 4.227.901 | `78fad832859d1787157ce8de48510d3fb8d4e3e975eeb5c671d117a4c58bdb0a` |
 
 Duas compilações da imagem, da árvore de dispositivos e do manifesto coincidiram byte a byte. O aviso anterior sobre o endereço unitário do nó `/soc` permanece. Duas gerações do arquivo ZIP produziram o mesmo SHA-256. O ZIP tem 49 entradas, incluindo o manifesto.
 
-As [29 verificações físicas](../ROADMAP.md) continuam abertas. A VLAN e o acesso por DHCP são hipóteses do ensaio. O controle e a calibração do transceptor, as filas DMA e o agendador físicos, o registro na OLT e o tráfego real ainda dependem da bancada. Mantenha a fibra desconectada.
+As [29 verificações físicas](../../ROADMAP.md) continuam abertas. A VLAN e o acesso por DHCP são hipóteses do ensaio. O controle e a calibração do transceptor, as filas DMA e o agendador físicos, o registro na OLT e o tráfego real ainda dependem da bancada. Mantenha a fibra desconectada.

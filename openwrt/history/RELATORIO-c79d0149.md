@@ -6,9 +6,9 @@
 
 | Artefato | Bytes | SHA-256 |
 | --- | ---: | --- |
-| Imagem de RAM no [kit histórico](UF-WIFI-RAM-c79d0149.zip) | 4.128.007 | `9777658348aa8e47e65c00be2e1920d755713e3cec5b7ad7caf38e4a58f308c5` |
-| [Árvore de dispositivos](UF-WIFI.dtb) | 9.511 | `165a7f1f481afd0eafda51b4c2d3cef7c5157bd3b8fd56f674b59fbac6335b9c` |
-| [Kit de RAM](UF-WIFI-RAM-c79d0149.zip) | 4.220.229 | `2007816d4caebff514936e7205eb2e8317196af372116d62dc026ce7a0268a3c` |
+| Imagem de RAM no kit histórico (`artifacts/UF-WIFI-RAM-c79d0149.zip`) | 4.128.007 | `9777658348aa8e47e65c00be2e1920d755713e3cec5b7ad7caf38e4a58f308c5` |
+| `openwrt/UF-WIFI.dtb` no kit desta versão | 9.511 | `165a7f1f481afd0eafda51b4c2d3cef7c5157bd3b8fd56f674b59fbac6335b9c` |
+| Kit de RAM (`artifacts/UF-WIFI-RAM-c79d0149.zip`) | 4.220.229 | `2007816d4caebff514936e7205eb2e8317196af372116d62dc026ce7a0268a3c` |
 
 A recompilação produziu a mesma imagem e a mesma árvore de dispositivos. O compilador da árvore manteve o aviso já existente de que o nó `/soc` tem propriedade `reg` ou `ranges` sem endereço no nome. Duas gerações do ZIP produziram arquivos idênticos. O manifesto da cópia extraída foi conferido. Uma cópia da imagem com um bit alterado foi rejeitada.
 
@@ -54,10 +54,10 @@ sha256sum -c SHA256SUMS
 sh onu-id offline --recuperacao openwrt/gpon/exemplo-recuperacao.json --json
 ```
 
-O exemplo usa dados fictícios. O [guia](gpon/BANCADA.md) explica o formato. As três comparações com as leituras do QEMU sinalizaram a criptografia sem confirmação em ambas as pontas do intervalo. Nenhuma delas comprova negociação com uma OLT.
+O exemplo usa dados fictícios. O [guia](../gpon/BANCADA.md) explica o formato. As três comparações com as leituras do QEMU sinalizaram a criptografia sem confirmação em ambas as pontas do intervalo. Nenhuma delas comprova negociação com uma OLT.
 
 ## Limites e retorno
 
-As [29 verificações de bancada](../ROADMAP.md) continuam abertas. Faltam medições do transceptor e da via, o agendador de rajadas, a validação do GMAC e do switch, o inventário e o registro na OLT autorizada e o tráfego real. Mantenha a fibra desconectada.
+As [29 verificações de bancada](../../ROADMAP.md) continuam abertas. Faltam medições do transceptor e da via, o agendador de rajadas, a validação do GMAC e do switch, o inventário e o registro na OLT autorizada e o tráfego real. Mantenha a fibra desconectada.
 
 Não há alteração na placa a desfazer neste ensaio. Após um futuro teste em RAM, confira no reinício a versão instalada, o perfil e a LAN. Esse retorno ainda não foi comprovado para esta imagem.

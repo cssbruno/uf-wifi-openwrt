@@ -1,5 +1,5 @@
 """Build a LAN-managed OpenWrt diagnostic archive without root or hardware writes."""
-import hashlib, os, re, subprocess, tarfile
+import hashlib, os, re, subprocess, sys, tarfile
 from pathlib import Path
 from luci import package as luci
 root = Path(os.environ['ROOT']).resolve()
@@ -72,6 +72,15 @@ for name in ('mt7603_e1.bin', 'mt7603_e2.bin', 'regulatory.db', 'regulatory.db.p
 add('etc/config/wireless', (wifi/'wireless').read_text(), 0o600)
 files['usr/share/uf-wifi/wireless'] = files['etc/config/wireless']
 add('usr/bin/uf-ap', (wifi/'uf-ap').read_text(), 0o755)
+if sys.argv[1:] == ['--candidate']:
+    from candidate import recovery_script, PX5G_SHA256
+    generator = (root/'px5g-ip').read_bytes()
+    if hashlib.sha256(generator).hexdigest() != PX5G_SHA256:
+        raise ValueError('Unexpected MIPS px5g build')
+    files['usr/sbin/px5g'] = ('file', generator, 0o755)
+    add('usr/bin/uf-recover', recovery_script(), 0o755)
+elif sys.argv[1:]:
+    raise ValueError('Unknown RAM profile')
 files['usr/bin/phy-status'] = ('file', (root/'phy-status').read_bytes(), 0o755)
 add('etc/board.json','{"model":{"id":"ubnt,uf-wifi","name":"Ubiquiti UFiber WiFi (RAM)"}}\n')
 files['usr/bin/uf-reset-test'] = ('file', (root.parent/'gpon/check-reset-mips').read_bytes(), 0o755)

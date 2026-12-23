@@ -43,9 +43,9 @@ O kit extraído comparou sete capturas de serviço e as três sequências de rec
 
 | Arquivo | Bytes | SHA-256 |
 | --- | ---: | --- |
-| [Imagem de RAM no kit da versão](UF-WIFI-RAM-9bdd34fa.zip) | 4.130.087 | `1a442b7fdd76177dc46b53984fcb39f767a2bf1a56b295c9282996f0658ef1f1` |
-| [Árvore de dispositivos](UF-WIFI.dtb) | 9.511 | `165a7f1f481afd0eafda51b4c2d3cef7c5157bd3b8fd56f674b59fbac6335b9c` |
-| [Kit de RAM](UF-WIFI-RAM-9bdd34fa.zip) | 4.225.198 | `be2f5e8ffce2f6032b1a05ea56ea3af7584c0b44e994faa63742da779fdfc836` |
+| Imagem de RAM no kit da versão (`artifacts/UF-WIFI-RAM-9bdd34fa.zip`) | 4.130.087 | `1a442b7fdd76177dc46b53984fcb39f767a2bf1a56b295c9282996f0658ef1f1` |
+| `openwrt/UF-WIFI.dtb` no kit desta versão | 9.511 | `165a7f1f481afd0eafda51b4c2d3cef7c5157bd3b8fd56f674b59fbac6335b9c` |
+| Kit de RAM (`artifacts/UF-WIFI-RAM-9bdd34fa.zip`) | 4.225.198 | `be2f5e8ffce2f6032b1a05ea56ea3af7584c0b44e994faa63742da779fdfc836` |
 
 A recompilação reproduziu a imagem, a árvore e o manifesto byte a byte. Continua o aviso do compilador sobre a ausência de endereço no nome do nó `/soc`. Duas gerações do ZIP foram idênticas. A conferência dos 48 arquivos passou. O verificador recusou uma cópia da imagem com um bit alterado e um campo inesperado no JSON.
 
@@ -58,6 +58,6 @@ sh onu-id offline --recuperacao openwrt/gpon/exemplo-recuperacao.json --json
 
 ## Limites e retorno
 
-As [29 verificações físicas](../ROADMAP.md) continuam abertas. As etapas 16 a 18, 24 e 27 ganharam cobertura de software. A detecção de quadros antigos só abrange descritores já concluídos durante a verificação. O agendador físico precisa bloquear e esvaziar o fluxo antigo. O comportamento da placa, os prazos, o controle elétrico e a calibração do transceptor, a sincronização da via e o registro na OLT ainda dependem da bancada. O [guia](gpon/BANCADA.md) descreve os contadores e o procedimento de conferência.
+As [29 verificações físicas](../../ROADMAP.md) continuam abertas. As etapas 16 a 18, 24 e 27 ganharam cobertura de software. A detecção de quadros antigos só abrange descritores já concluídos durante a verificação. O agendador físico precisa bloquear e esvaziar o fluxo antigo. O comportamento da placa, os prazos, o controle elétrico e a calibração do transceptor, a sincronização da via e o registro na OLT ainda dependem da bancada. O [guia](../gpon/BANCADA.md) descreve os contadores e o procedimento de conferência.
 
 A versão instalada conhecida continua sendo `9c457380`. Mantenha a fibra desconectada. Após um futuro teste em RAM, confirme no reinício o retorno da versão instalada, do perfil e da LAN.

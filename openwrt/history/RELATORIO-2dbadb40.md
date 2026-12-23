@@ -12,9 +12,9 @@ A cada troca de serviço, o driver revoga a geração antiga. Se o DMA ainda det
 
 | Arquivo | Bytes | SHA-256 |
 | --- | ---: | --- |
-| Imagem de RAM no [kit histórico](UF-WIFI-RAM-2dbadb40.zip) | 4.128.695 | `1afe8e1e443e47a4704cb8d5522dd7005fb243a185558f986fc34c164ab0973a` |
-| [Árvore de dispositivos](UF-WIFI.dtb) | 9.511 | `165a7f1f481afd0eafda51b4c2d3cef7c5157bd3b8fd56f674b59fbac6335b9c` |
-| [Kit de RAM](UF-WIFI-RAM-2dbadb40.zip) | 4.222.636 | `6d42150d4b6db28a4c5435d075cd2d11eec79ccb45f4311b2784753fb15347b2` |
+| Imagem de RAM no kit histórico (`artifacts/UF-WIFI-RAM-2dbadb40.zip`) | 4.128.695 | `1afe8e1e443e47a4704cb8d5522dd7005fb243a185558f986fc34c164ab0973a` |
+| `openwrt/UF-WIFI.dtb` no kit desta versão | 9.511 | `165a7f1f481afd0eafda51b4c2d3cef7c5157bd3b8fd56f674b59fbac6335b9c` |
+| Kit de RAM (`artifacts/UF-WIFI-RAM-2dbadb40.zip`) | 4.222.636 | `6d42150d4b6db28a4c5435d075cd2d11eec79ccb45f4311b2784753fb15347b2` |
 
 A recompilação produziu a mesma imagem, a mesma árvore de dispositivos e o mesmo manifesto. Permanece o aviso do compilador sobre o nó `/soc`, que tem a propriedade `reg` ou `ranges` sem endereço no nome. Duas gerações do kit produziram ZIPs idênticos. A conferência dos 48 arquivos extraídos passou. O verificador recusou uma cópia da imagem com um bit alterado.
 
@@ -65,10 +65,10 @@ sha256sum -c SHA256SUMS
 sh onu-id offline --recuperacao openwrt/gpon/exemplo-recuperacao.json --json
 ```
 
-O [guia](gpon/BANCADA.md) descreve o exemplo fictício e as leituras de `uf-gpon data`. O formato v2 detectou uma pendência preservada indevidamente em cada cenário adulterado. A leitura do formato anterior v1 continua disponível sem essa verificação.
+O [guia](../gpon/BANCADA.md) descreve o exemplo fictício e as leituras de `uf-gpon data`. O formato v2 detectou uma pendência preservada indevidamente em cada cenário adulterado. A leitura do formato anterior v1 continua disponível sem essa verificação.
 
 ## Limites e retorno
 
-As [29 verificações de bancada](../ROADMAP.md) continuam abertas. Faltam a identificação e o controle elétrico do transceptor, a calibração, a via física, a integração do agendador de rajadas e das interrupções, a validação do GMAC e do switch e o registro na OLT autorizada. Os prazos físicos exigem medições. O controle de transmissão e os contadores virtuais não comprovam potência, recepção óptica nem negociação da criptografia. Mantenha a fibra desconectada.
+As [29 verificações de bancada](../../ROADMAP.md) continuam abertas. Faltam a identificação e o controle elétrico do transceptor, a calibração, a via física, a integração do agendador de rajadas e das interrupções, a validação do GMAC e do switch e o registro na OLT autorizada. Os prazos físicos exigem medições. O controle de transmissão e os contadores virtuais não comprovam potência, recepção óptica nem negociação da criptografia. Mantenha a fibra desconectada.
 
 A última versão instalada conhecida é `9c457380`. A placa não sofreu nenhuma alteração neste ensaio. Após um futuro teste em RAM, ainda será preciso verificar o retorno à versão instalada e conferir o perfil e a LAN.
