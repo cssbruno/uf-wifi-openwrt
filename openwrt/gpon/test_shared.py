@@ -27,6 +27,14 @@ def calibration_types(folder):
     (folder/'calibration_types.h').write_text(section(profile, '#define UF_EU_BLOCK', 'struct uf_eu_work {'))
 
 
+def board_code(folder, source=HERE):
+    """The joined owner without its kernel headers. Models stand in for RX2 and the controller."""
+    header = (source/'rtl9607c_board.h').read_text()
+    (folder/'board_code.h').write_text(
+        section(header, 'struct uf_board_config {', 'int uf_board_bind(')
+        + (source/'rtl9607c_board.c').read_text().split('#include "rtl9607c_board.h"', 1)[1])
+
+
 def rx_retire_body(folder, source=HERE):
     body = (source/'rtl9607c_rx2.c').read_text()
     (folder/'rx2_retire_body.h').write_text(
@@ -116,9 +124,11 @@ def prepare(folder):
     dsa = target.parents[2]/'net/dsa/rtl960x'
     if any((HERE/name).read_bytes() != (dsa/name).read_bytes()
            for name in ('rtl8290_status.c', 'rtl8290_status.h', 'rtl8290_calibration.h', 'test_calibration.c',
-                        'rtl8290_transceiver.h', 'test_transceiver.c', 'rtl9607c_supply_gpio.h')):
+                        'rtl8290_transceiver.h', 'test_transceiver.c', 'rtl9607c_supply_gpio.h',
+                        'rtl9607c_board.c', 'rtl9607c_board.h')):
         raise ValueError('Rebuild the optical adapters before testing the shared code')
     calibration_types(folder)
+    board_code(folder, dsa)
     status = (dsa/'rtl8290_status.c').read_text()
     (folder/'status_route.h').write_text(
         section(status, '#ifdef CONFIG_MIPS', 'static int uf_status_check('))
@@ -281,7 +291,7 @@ def main():
             binary = folder/'check'
             for source in ('test_shared.c', 'test_core.c', 'test_release.c', 'test_profile.c',
                            'test_optical_route.c', 'test_status_route.c', 'test_supply.c', 'test_supply_gpio.c',
-                           'test_calibration.c', 'test_transceiver.c', 'test_guest_status.c',
+                           'test_calibration.c', 'test_transceiver.c', 'test_board.c', 'test_guest_status.c',
                            'test_lane.c', 'test_receiver.c',
                            'test_route.c', 'test_tcp_stats.c',
                            'test_rx_irq.c', 'test_gmac_owner.c', 'test_rx_ring.c', 'test_qmap.c', 'test_gem.c',

@@ -22,6 +22,14 @@ static struct {
 
 static struct uf_trx guest_trx;
 
+/* Production callbacks of the joined board, only while it is attached. */
+static struct {
+	unsigned int refused, attached, retained, halts, released;
+	int (*power)(struct uf_controller *, bool);
+	int (*powered)(struct uf_controller *, bool);
+	void (*halt)(struct uf_controller *);
+} board_lab;
+
 /* Guest-only boot clock allowances, unrelated to physical timing. */
 static const u64 guest_phase_end[] = { 4000, 8000, 15000, 22000, 40000 };
 
@@ -31,7 +39,7 @@ static int guest_power(struct uf_controller *c, bool on)
 
 	if (c != ctl || (on && !line.held) || ctl->io.running)
 		return -EPERM;
-	err = on ? uf_trx_start(&guest_trx, c->factory, c->io.start_deadline_ns) :
+	err = board_lab.power ? board_lab.power(c, on) : on ? uf_trx_start(&guest_trx, c->factory, c->io.start_deadline_ns) :
 		   uf_trx_stop(&guest_trx);
 	if (err)
 		return err;
@@ -80,7 +88,7 @@ static int guest_powered(struct uf_controller *c, bool on)
 	}
 	if (c != ctl || (on && lane.fault == 2))
 		return -EIO;
-	return uf_gpio_powered(&guest_gpio_supply, on);
+	return board_lab.powered ? board_lab.powered(c, on) : uf_gpio_powered(&guest_gpio_supply, on);
 }
 
 static int lane_read(void *ctx, unsigned int reg, unsigned int *value)

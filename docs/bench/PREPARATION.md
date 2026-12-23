@@ -194,6 +194,19 @@ The [admission adapter](../../openwrt/gpon/rtl9607c_rx_gate.h) compares the eigh
 - After the `Configure_Port-ID` confirmation, compare the base, the counts, the cursor, the format and the threshold before and after checking the descriptors. The session must be the same, with the cursor at the origin and NAPI disarmed. Confirm that the engine stayed stopped between the two reads. The first interrupt must still be masked when opening RX2. On an open failure, check the close request and the physical response. An inconclusive response blocks reopening.
 - Record separately the closing of admission and the end of the DMA transfers. On the guest, nine tests start with a flow already open. The difference between commanded closes and opens must correspond to these nine flows.
 
+### Data still missing to join the transceiver, DMA and controller
+
+The [board module](../../openwrt/gpon/rtl9607c_board.h) joins the three parts and sets the stop order. It inhibits TX first, then closes the DMA in both directions and then cuts the supply. The values below depend on the revision. The code assumes none of them.
+
+| Part | Value to obtain | How to confirm |
+| --- | --- | --- |
+| Supply and inhibition | Two commands and two independent feedback signals, with pin and polarity. Rise and fall times | Schematic and electrical measurement at the feedback points |
+| Calibration | Volatile windows, pages and offsets of the RTL8290. Reference profile of the unit, obtained from a source other than the flash being compared | Component document and power measurement with a calibrated instrument |
+| Lane | Reference clock, synchronization, PLOAM bit order and the `prepare_lane`, `qualify`, `hold` and `resume` routines | Independent readings with TX inhibited |
+| RX2 | Admission, event and idle bits, and the format of the second ring | Frame counts and engine readings with the LAN active |
+| Management and data TX | Exclusive SIDs, admission command and indication that the last access has ended | Engine readings during and after the drain |
+| Queues | T-CONT, selectors, idle values and OLT profile | [Authorized profile](../../openwrt/gpon/perfil-olt.json) and queue readings |
+
 ### Simultaneous interrupts and DMA stop
 
 The [optional IRQ adapter](../../openwrt/gpon/rtl9607c_rx_irq.h) is compiled separately. The [virtual GMAC](../../openwrt/gpon/vm/guest_rx_irq.h) uses different positions to enable the queue and acknowledge the event. The numbers used on the guest are fictitious. Before associating the adapter with the board, record the revision, the reserved queue, the owner of each bit and the source of the indications of admission and end of memory accesses.
