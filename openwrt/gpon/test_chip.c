@@ -16,6 +16,7 @@ enum { ALWAYS, NEEDS_30, ABSENT, STUCK, WRONG, FLIPS };
 struct model {
 	unsigned int route, dir, latch, pads, mode, config, cmd, adr, rd, lane, reset, force;
 	unsigned int ops, fail, ignore, drop, polls, transfers, driven_ms, id2;
+	unsigned char bank2[2], bank3, status;	/* 0x254, 0x25e, others, 0x383 */
 	int chip, violation, driven_low;
 };
 
@@ -76,10 +77,11 @@ static int rd(void *ctx, unsigned int reg, unsigned int *v)
 static void transfer(struct model *m)
 {
 	int up = (m->dir & m->latch & m->route & PIN) != 0;
+	unsigned int at = ((m->config >> 14 & 0x7f) << 8) | m->adr;
 
 	m->transfers++;
-	if ((m->config & UF_I2C_FIELDS) != UF_I2C_SETUP || !(m->mode & UF_I2C_MUX) ||
-	    (m->adr != 0x90 && m->adr != 0x91 && m->adr != 0x94))
+	if ((m->config & UF_I2C_FIELDS & ~(0x7fU << 14)) != (UF_I2C_SETUP & ~(0x7fU << 14)) ||
+	    !(m->mode & UF_I2C_MUX) || m->adr > 0xff)
 		m->violation = 1;
 	m->cmd &= ~(UF_I2C_GO | UF_I2C_FAIL);
 	if (m->chip == STUCK)
@@ -87,8 +89,17 @@ static void transfer(struct model *m)
 	else if (m->chip == ABSENT || (m->chip == NEEDS_30 && !up))
 		m->cmd |= UF_I2C_FAIL;
 	else
-		m->rd = 0xabcd00 | (m->chip == WRONG ? 0x11 : m->adr == 0x90 ? 0x82 :
-				    m->adr == 0x91 ? 0x90 : m->id2);
+		switch (at) {
+		case 0x5590: m->rd = m->chip == WRONG ? 0x11 : 0x82; break;
+		case 0x5591: m->rd = 0x90; break;
+		case 0x5594: m->rd = m->id2; break;
+		case 0x5583: m->rd = m->status; break;
+		case 0x545e: m->rd = m->bank2[1]; break;
+		case 0x5454: m->rd = m->bank2[0]; break;
+		case 0x5455: case 0x559b: case 0x55c2: case 0x5501: m->rd = m->bank3; break;
+		default: m->violation = 1;
+		}
+	m->rd |= 0xabcd00;
 	if (m->chip == FLIPS)
 		m->rd ^= m->transfers & 1;
 }
@@ -103,7 +114,7 @@ static int up(void *ctx, unsigned int reg, unsigned int mask, unsigned int value
 		word = &m->route;
 	else if (reg == UF_IO_MODE && mask == UF_I2C_MUX)
 		word = &m->mode;
-	else if (reg == UF_I2C_CONFIG && mask == UF_I2C_FIELDS)
+	else if (reg == UF_I2C_CONFIG && (mask == UF_I2C_FIELDS || mask == 0x7fU << 14))
 		word = &m->config;
 	else if (reg == UF_I2C_ADR && mask == ~0U)
 		word = &m->adr;
@@ -172,7 +183,23 @@ static int refused(struct model m, int expected)
 	CHECK(uf_chip_run(&m, &ops, &r) == expected && !r.touched && !r.driven && !m.transfers);
 	m.ops = old.ops;
 	CHECK(!memcmp(&m, &old, sizeof(m)));
-	CHECK(!strcmp(uf_chip_name(&r.phase[1]), "not-asked"));
+	CHECK(!strcmp(uf_chip_name(&r.phase[1]), "not-asked") && !strcmp(uf_chip_input(&r.status), "unknown"));
+	return 0;
+}
+
+static int input(unsigned int pin, unsigned int polarity, unsigned int control, const char *want)
+{
+	struct model m = board(NEEDS_30);
+	struct uf_chip_report r;
+
+	m.status = 0xc0 | pin << 3;
+	m.bank2[0] = control;
+	m.bank2[1] = polarity << 2;
+	m.bank3 = 0x90;
+	CHECK(!uf_chip_run(&m, &ops, &r) && restored(&m) && !m.violation && m.transfers == 22);
+	CHECK(r.status.done && !strcmp(uf_chip_input(&r.status), want));
+	CHECK(r.status.value[UF_CHIP_PINS] == m.status && r.status.value[UF_CHIP_CONTROL2] == control &&
+	      r.status.value[UF_CHIP_POLARITY] == m.bank2[1] && r.status.value[UF_CHIP_READY] == 0x90);
 	return 0;
 }
 
@@ -204,6 +231,10 @@ int main(void)
 	CHECK(!expect(WRONG, 0, "unexpected-id", "unexpected-id", "unexpected-id"));
 	CHECK(!expect(STUCK, 0, "bus-stuck", "bus-stuck", "bus-stuck"));
 	CHECK(!expect(FLIPS, 0, "unstable", "unstable", "unstable"));
+
+	CHECK(!input(1, 0, 1, "blocked") && !input(0, 0, 1, "allowed"));
+	CHECK(!input(1, 1, 1, "allowed") && !input(0, 1, 1, "blocked"));
+	CHECK(!input(1, 0, 3, "ignored") && !input(0, 0, 0x8c, "allowed"));
 
 	for (i = 0; i < 32; i++) {
 		if (!((LASER | PIN) >> i & 1))
@@ -244,6 +275,7 @@ int main(void)
 		m = board(NEEDS_30); m.drop = i;
 		uf_chip_run(&m, &ops, &r);
 		CHECK(!m.violation && restored(&m) && !r.restore_error);
+		CHECK(!r.error || strcmp(uf_chip_name(&r.phase[2]), "RTL8290"));
 		CHECK(!r.driven || !r.phase[1].done || r.error || m.driven_ms == UF_CHIP_UP_MS);
 		if (r.error) {
 			CHECK(r.error == -EPERM && !r.phase[2].done);

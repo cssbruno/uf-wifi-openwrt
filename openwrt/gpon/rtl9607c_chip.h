@@ -5,7 +5,9 @@
  * Read the chip ID with the pin undriven, driven high, and undriven again.
  * GPIO 2 (TXDIS) and GPIO 4 (TXPWR) must stay undriven inputs that read high.
  * They are checked around every step, and nothing here can drive them.
- * Only ID registers are read. No RTL8290 register is ever written.
+ * While the pin is high, also read how the chip sees its TX_DIS input. The
+ * registers are those of the factory _rtl8290_is_tx_disabled, plus TX_SD and
+ * the ready flag. No RTL8290 register is ever written.
  */
 #ifndef UF_RTL9607C_CHIP_H
 #define UF_RTL9607C_CHIP_H
@@ -36,6 +38,18 @@
 #define UF_I2C_FIELDS	((1U << 26) | (0x7fU << 14) | (0xfU << 10) | 0x3ffU)
 #define UF_I2C_SETUP	((1U << 26) | (UF_CHIP_ADDR << 14) | 624U)
 
+/* Address and register. Bank 2xx answers at 0x54 and bank 3xx at 0x55. */
+#define UF_CHIP_STATUS	7U
+enum uf_chip_status_reg {
+	UF_CHIP_PINS,		/* 0x383, bit 3: TX_DIS input level */
+	UF_CHIP_POLARITY,	/* 0x25e, bit 2: set when TX_DIS is active low */
+	UF_CHIP_CONTROL2,	/* 0x254: 1:0 TX_DIS_CTL, 2 TX_POW_CTL, 3 ENLD_L */
+	UF_CHIP_CONTROL3,	/* 0x255: software disable bits */
+	UF_CHIP_SOFT,		/* 0x39b, bit 1: read by the same factory check */
+	UF_CHIP_SIGNAL,		/* 0x3c2, bit 4: transmitter signal detected */
+	UF_CHIP_READY		/* 0x301, bit 7: ready */
+};
+
 enum uf_chip_phase { UF_CHIP_BEFORE, UF_CHIP_DRIVEN, UF_CHIP_AFTER, UF_CHIP_PHASES };
 
 struct uf_chip_ops {
@@ -55,11 +69,18 @@ struct uf_chip_id {
 	unsigned char id[UF_CHIP_IDS];
 };
 
+struct uf_chip_status {
+	int bus;
+	unsigned int done;
+	unsigned char value[UF_CHIP_STATUS];
+};
+
 struct uf_chip_report {
 	int error, restore_error;
 	unsigned int touched, driven;
 	unsigned int rest_high, rest_low;
 	struct uf_chip_id phase[UF_CHIP_PHASES];
+	struct uf_chip_status status;
 };
 
 struct uf_chip_saved {
@@ -106,8 +127,8 @@ static inline int uf_chip_bank(void *ctx, const struct uf_chip_ops *ops, int dat
 	return err ? err : word[0] == want ? 0 : -EIO;
 }
 
-static inline int uf_chip_byte(void *ctx, const struct uf_chip_ops *ops, unsigned int reg,
-			       struct uf_chip_id *r, unsigned char *value)
+static inline int uf_chip_byte(void *ctx, const struct uf_chip_ops *ops, unsigned int addr,
+			       unsigned int reg, int *bus, unsigned char *value)
 {
 	unsigned int cmd, word, i;
 	int err = uf_word(ctx, ops->pins.read, UF_I2C_CMD, &cmd);
@@ -115,10 +136,12 @@ static inline int uf_chip_byte(void *ctx, const struct uf_chip_ops *ops, unsigne
 	if (err)
 		return err;
 	if (cmd & UF_I2C_BUSY) {
-		r->bus = -EBUSY;
+		*bus = -EBUSY;
 		return 0;
 	}
-	err = uf_chip_field(ctx, ops, UF_I2C_ADR, ~0U, reg);
+	err = uf_chip_field(ctx, ops, UF_I2C_CONFIG, 0x7fU << 14, addr << 14);
+	if (!err)
+		err = uf_chip_field(ctx, ops, UF_I2C_ADR, ~0U, reg);
 	if (!err)
 		err = uf_chip_field(ctx, ops, UF_I2C_CMD, UF_I2C_GO | UF_I2C_WRITE, 0);
 	/* The start bit may clear before a read back. */
@@ -135,13 +158,14 @@ static inline int uf_chip_byte(void *ctx, const struct uf_chip_ops *ops, unsigne
 			break;
 	}
 	if (cmd & UF_I2C_BUSY)
-		r->bus = -ETIMEDOUT;
+		*bus = -ETIMEDOUT;
 	else if (cmd & UF_I2C_FAIL)
-		r->bus = -ENXIO;
-	if (r->bus)
+		*bus = -ENXIO;
+	if (*bus)
 		return 0;
 	err = uf_word(ctx, ops->pins.read, UF_I2C_RD, &word);
-	*value = word & 0xff;
+	if (!err)
+		*value = word & 0xff;
 	return err;
 }
 
@@ -155,12 +179,45 @@ static inline int uf_chip_ask(void *ctx, const struct uf_chip_ops *ops, struct u
 	for (i = 0; !err && !r->bus && i < UF_CHIP_PASSES * UF_CHIP_IDS; i++) {
 		err = uf_chip_guard(ctx, ops);
 		if (!err)
-			err = uf_chip_byte(ctx, ops, reg[i % UF_CHIP_IDS], r, &value);
+			err = uf_chip_byte(ctx, ops, UF_CHIP_ADDR, reg[i % UF_CHIP_IDS], &r->bus, &value);
 		if (err || r->bus)
 			break;
 		if (i < UF_CHIP_IDS)
 			r->id[i] = value;
 		else if (r->id[i % UF_CHIP_IDS] != value)
+			r->bus = -EAGAIN;
+	}
+	if (!err)
+		err = uf_chip_guard(ctx, ops);
+	r->done = !err;
+	return err;
+}
+
+static inline int uf_chip_known(const struct uf_chip_id *p)
+{
+	return p->done && !p->bus && p->id[0] == 0x82 && p->id[1] == 0x90 && (p->id[2] & 0xf) < 2;
+}
+
+static inline int uf_chip_look(void *ctx, const struct uf_chip_ops *ops, struct uf_chip_status *r)
+{
+	static const unsigned char at[UF_CHIP_STATUS][2] = {
+		{ 0x55, 0x83 }, { 0x54, 0x5e }, { 0x54, 0x54 }, { 0x54, 0x55 },
+		{ 0x55, 0x9b }, { 0x55, 0xc2 }, { 0x55, 0x01 },
+	};
+	unsigned char value = 0;
+	unsigned int i, n;
+	int err = 0;
+
+	for (i = 0; !err && !r->bus && i < UF_CHIP_PASSES * UF_CHIP_STATUS; i++) {
+		n = i % UF_CHIP_STATUS;
+		err = uf_chip_guard(ctx, ops);
+		if (!err)
+			err = uf_chip_byte(ctx, ops, at[n][0], at[n][1], &r->bus, &value);
+		if (err || r->bus)
+			break;
+		if (i < UF_CHIP_STATUS)
+			r->value[n] = value;
+		else if (r->value[n] != value)
 			r->bus = -EAGAIN;
 	}
 	if (!err)
@@ -212,6 +269,8 @@ static inline int uf_chip_steps(void *ctx, const struct uf_chip_ops *ops, struct
 	}
 	if (!err)
 		err = uf_chip_ask(ctx, ops, &r->phase[UF_CHIP_DRIVEN]);
+	if (!err && uf_chip_known(&r->phase[UF_CHIP_DRIVEN]))
+		err = uf_chip_look(ctx, ops, &r->status);
 	if (err)
 		return err;
 	err = uf_chip_bank(ctx, ops, 0, 0);
@@ -296,8 +355,19 @@ static inline const char *uf_chip_name(const struct uf_chip_id *p)
 		return "not-asked";
 	if (p->bus)
 		return p->bus == -ENXIO ? "no-answer" : p->bus == -EAGAIN ? "unstable" : "bus-stuck";
-	if (p->id[0] != 0x82 || p->id[1] != 0x90 || (p->id[2] & 0xf) > 1)
+	if (!uf_chip_known(p))
 		return "unexpected-id";
 	return p->id[2] & 0xf ? "RTL8290B" : "RTL8290";
+}
+
+/* What the TX_DIS input alone asks for. It says nothing about light. */
+static inline const char *uf_chip_input(const struct uf_chip_status *p)
+{
+	if (!p->done || p->bus)
+		return "unknown";
+	if ((p->value[UF_CHIP_CONTROL2] & 3) == 3)
+		return "ignored";
+	return !(p->value[UF_CHIP_PINS] & 8) != !(p->value[UF_CHIP_POLARITY] & 4) ?
+	       "blocked" : "allowed";
 }
 #endif

@@ -86,6 +86,7 @@ static int uf_chip_show(struct seq_file *seq, void *unused)
 	struct uf_chip *p = seq->private;
 	const struct uf_chip_report *r = &p->report;
 	static const char * const name[] = { "undriven", "driven_high", "released" };
+	const unsigned char *v;
 	unsigned int i;
 
 	if (!rtnl_trylock())
@@ -102,6 +103,13 @@ static int uf_chip_show(struct seq_file *seq, void *unused)
 			seq_printf(seq, "%s=%s bus=%d id=%02x%02x version=%02x\n", name[i],
 				   uf_chip_name(&r->phase[i]), r->phase[i].bus,
 				   r->phase[i].id[0], r->phase[i].id[1], r->phase[i].id[2]);
+		v = r->status.value;
+		seq_printf(seq, "tx_dis_input=%s status_done=%u status_bus=%d pin=%u tx_sd=%u ready=%u\n",
+			   uf_chip_input(&r->status), r->status.done, r->status.bus,
+			   (v[UF_CHIP_PINS] >> 3) & 1, (v[UF_CHIP_SIGNAL] >> 4) & 1,
+			   (v[UF_CHIP_READY] >> 7) & 1);
+		seq_printf(seq, "raw 383=%02x 25e=%02x 254=%02x 255=%02x 39b=%02x 3c2=%02x 301=%02x\n",
+			   v[0], v[1], v[2], v[3], v[4], v[5], v[6]);
 	}
 	rtnl_unlock();
 	return 0;
@@ -166,5 +174,5 @@ void rtl9607c_chip_debugfs(struct device *dev, struct rtl960x_dsa *sw)
 	    devm_add_action_or_reset(dev, uf_chip_remove,
 			debugfs_create_file("uf_chip", 0600, NULL, p, &uf_chip_fops)))
 		return;
-	dev_info(dev, "UF-WIFI GPIO30 chip test available, one attempt per boot\n");
+	dev_info(dev, "UF-WIFI GPIO30 chip status test available, one attempt per boot\n");
 }

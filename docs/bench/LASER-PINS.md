@@ -37,7 +37,7 @@ High on GPIO 2 is the level the factory kernel uses to stop transmission. This d
 
 ## GPIO 30 enables the RTL8290
 
-Run once on December 23, 2026 with image CRC32 `afa2ba22`, fiber disconnected and port capped.
+Run once on December 23, 2026 with image CRC32 `afa2ba22` (commit `4cd9eac`), fiber disconnected and port capped.
 
 | GPIO 30 | Chip on I2C0, address `0x55` | ID | Version |
 | --- | --- | --- | --- |
@@ -68,6 +68,30 @@ It never drives GPIO 2 or GPIO 4 and never writes an RTL8290 register. It checks
 | No answer | RTL8290 | RTL8290 | GPIO 30 enables it, and the supply or enable stays up for at least 200 ms |
 | RTL8290 | RTL8290 | RTL8290 | The chip runs without GPIO 30 being driven |
 | No answer | No answer | No answer | Unknown. GPIO 4 low may also be needed, or the bus differs |
+
+### TX_DIS as seen by the chip
+
+Run once on December 23, 2026 with image CRC32 `a3aabd9e`. This `--chip` image adds one read-only step while GPIO 30 is high. It reads the registers used by the factory check `_rtl8290_is_tx_disabled`, plus the transmitter signal and ready flags, twice each. Both passes matched.
+
+| Register | Value | Reading |
+| --- | --- | --- |
+| `0x383` | `d8` | TX_DIS input high. Bits 7:5 match the factory ready value |
+| `0x25e` | `00` | TX_DIS is active high |
+| `0x254` | `81` | The pin is obeyed. The laser driver enables, ENLD_L and TX_POW_CTL, are both 0 |
+| `0x255` | `30` | Not interpreted |
+| `0x39b` | `15` | Not interpreted |
+| `0x3c2` | `80` | No transmitter signal reported |
+| `0x301` | `ea` | Ready |
+
+**Result: `tx_dis_input=blocked`.** With no profile loaded, the chip has two reasons not to transmit: its TX_DIS input is high, and its laser driver enables are off. The transmitter signal flag may not work before the chip is configured, so it is weak evidence.
+
+| Report | Meaning |
+| --- | --- |
+| `tx_dis_input=blocked` | The chip's TX_DIS input asks for transmission to stop. This fits GPIO 2 reaching the chip, but an internal pull-up could read the same |
+| `tx_dis_input=allowed` | The input does not ask for a stop although GPIO 2 rests high. The track may be open or inverted, or the default polarity may differ |
+| `tx_dis_input=ignored` | The chip is set to ignore the pin |
+
+Only a later test that changes GPIO 2 can prove the connection. None of these values shows whether light leaves the port.
 
 ## What to measure
 
