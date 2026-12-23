@@ -482,6 +482,8 @@ def check_guard(output):
     print('Verified first fault, phase, trip counts and persistent restart block.')
 
 
+BOARD_BEGIN = b'Guest verified IRQ preflight shutdown and blocked restart after unconfirmed power off.'
+BOARD_RESULT = b'board=v1 refused=9 attached=3 halts=3 retained=7 released=1'
 IRQ_FORMAT = b'Guest evidence: gmac=v5 calmap=v1 opttrace=v1 omd=v1'
 CLEAN_FORMAT = IRQ_FORMAT + b' rxclean=v1'
 ALLOC_FORMAT = IRQ_FORMAT + b' rxclean=v2'
@@ -565,6 +567,7 @@ def run_guest(lab, *, gmac=None, scheduler=None, endpoints=None, omci=None, desc
                    'vm/fixture.c', 'vm/tables.h', 'vm/guest_dma.h', 'vm/guest_lane.h', 'vm/guest_data_feedback.h',
                    'vm/guest_mib.h', 'vm/guest_mib_values.h', 'vm/guest_descriptors.h',
                    'rtl8290_calibration.h', 'rtl8290_transceiver.h', 'vm/calibration_map.h',
+                   'rtl9607c_board.c', 'rtl9607c_board.h', 'vm/guest_board.h',
                    'vm/guest_calibration.h', 'vm/guest_signal.h',
                    'vm/guest_rx_irq.h', 'rtl9607c_rx_irq.h', 'rtl9607c_gmac_irq.h', 'rtl9607c_gmac_rx.h',
                    'vm/guest_rx_ring.h', 'rtl9607c_rx_ring.h',
@@ -590,7 +593,7 @@ def run_guest(lab, *, gmac=None, scheduler=None, endpoints=None, omci=None, desc
         for name, buf in nodes.items()))
     (module/'Makefile').write_text('obj-m += onu_lab.o\nonu_lab-y := fixture.o rtl9607c_controller.o '
                                   'rtl9607c_irq.o rtl9607c_rxtx.o rtl9607c_onu.o rtl9607c_tables.o '
-                                  'rtl9607c_rx2.o rtl8290_status.o rtl9607c_lane.o rtl9607c_receiver.o '
+                                  'rtl9607c_rx2.o rtl9607c_board.o rtl8290_status.o rtl9607c_lane.o rtl9607c_receiver.o '
                                   'reset_writer.o onu_activation.o\n'
                                   'CFLAGS_rtl8290_status.o += -DUF_STATUS_GUEST\n'
                                   'CFLAGS_rtl9607c_rxtx.o += -include $(src)/guest_workqueue.h\n')
@@ -687,6 +690,7 @@ def run_guest(lab, *, gmac=None, scheduler=None, endpoints=None, omci=None, desc
     check_irq_stop(output, CAPTURE_FORMAT)
     gmac_history.check_tx_feedback(output)
     gmac_history.check_feedback(output)
+    check_board(output)
     check_sid_gate(output)
     check_rx_clean(output, CAPTURE_FORMAT)
     check_gem_version(output, CAPTURE_FORMAT)
@@ -1128,9 +1132,17 @@ def check_queue_owner(output):
 
 def check_status_bus(output):
     """The virtual client must have completed its ownership checks before teardown."""
-    before = b'Guest verified IRQ preflight shutdown and blocked restart after unconfirmed power off.'
+    before = BOARD_BEGIN
+    if b'board=' in output:
+        check_board(output)
+        before = BOARD_RESULT
     check_summary(output, gmac_history.STATUS_BUS, before, gmac_history.STORAGE)
     print('Verified exclusive virtual status client, three releases and two blocked removals.')
+
+
+def check_board(output):
+    check_summary(output, BOARD_RESULT, BOARD_BEGIN, gmac_history.STATUS_BUS)
+    print('Verified three recoveries through the joined transceiver, RX2 and controller, and nine refused joins.')
 
 
 def check_sid_gate(output):

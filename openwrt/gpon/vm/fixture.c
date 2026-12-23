@@ -46,6 +46,7 @@ static unsigned int fault;
 static int stream_event(unsigned int event);
 static int auto_begin(u64 session);
 static int guest_status_finish(void);
+static int guest_board_finish(void);
 static int irq_faults(void);
 static struct irq_domain *irq_domain;
 enum guest_to1_fault {
@@ -1067,7 +1068,7 @@ static int publish(const char *value, const struct kernel_param *kp)
 		return -EINVAL;
 	if (next == 38) {
 		rtnl_lock();
-		err = guest_stop_faults();
+		err = guest_stop_faults() ?: guest_board_finish();
 		rtnl_unlock();
 		return err ?: guest_status_finish();
 	}
@@ -1769,14 +1770,23 @@ static int resume_line(struct uf_controller *c)
 	return 0;
 }
 
+static void halt_line(struct uf_controller *c);
+#include "guest_board.h"
+
 static void halt_line(struct uf_controller *c)
 {
 	int rc;
 
-	uf_trx_halt(&guest_trx);
+	if (board_lab.halt) {
+		board_lab.halt(c);
+		board_lab.halts++;
+		rc = guest_board.dma_error;
+	} else {
+		uf_trx_halt(&guest_trx);
+		rc = uf_rx2_halt(&guest_rx2, c);
+	}
 	if (guest_signal.next == SIG_HELD)
 		guest_signal_step(SIG_HELD, line.held);
-	rc = uf_rx2_halt(&guest_rx2, c);
 	if (opening.fault == LIVE_TX_CLOSING || opening.fault == LIVE_TX_DRAIN) {
 		if (rc != (opening.fault == LIVE_TX_CLOSING ? -ENXIO : -EBUSY) ||
 		    !guest_rx2.tx.closing || management.open || guest_gate.uncertain)
@@ -2658,7 +2668,7 @@ static int guest_data_attach(const struct uf_scheduler *ops)
 	memcpy(pairs, guest_pairs, sizeof(pairs));
 	profile.observe = NULL;
 	profile.data_feedback = &feedback;
-	rc = uf_rx2_attach_queues(&guest_rx2, &guest_status, ctl, &guest_management, &request, &profile);
+	rc = guest_board_attach(&request, &profile);
 	if (rc)
 		return rc;
 	memset(pairs, 0xff, sizeof(pairs));
@@ -2821,6 +2831,7 @@ static int auto_begin(u64 session)
 	int err;
 
 	ctl->detach(ctl);
+	guest_board_forget();
 	if (!line.irq) {
 		line.irq = irq_create_mapping(irq_domain, 0);
 		if (!line.irq)

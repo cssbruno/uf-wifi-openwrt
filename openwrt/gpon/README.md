@@ -1423,6 +1423,35 @@ Exit 0 reports the offset for these records only, 1 withholds it on a
 failed comparison, and 2 rejects invalid input. The tool never changes
 APC, writes to the device or certifies a physical calibration.
 
+### Joining the transceiver, DMA and controller
+
+The optional [board owner](rtl9607c_board.h) joins one bound transceiver, one
+RX2 reservation and one controller. It supplies the controller's `power`,
+`powered` and `halt` callbacks. It contains no register, pin, stream number or
+timing, and the RAM image does not link it.
+
+1. Bind the supply, the transceiver and the status client. Then acquire RX2.
+2. Fill `struct uf_board_config` with the measured timings, the PLOAM bit order
+   and the four lane hooks. Leave `calibration`, `irq`, `power`, `powered` and
+   `halt` empty. `uf_board_bind` refuses a part that belongs to another
+   controller, and timings shorter than the transceiver or supply limits.
+3. Call `uf_board_attach` with the OMCC service, the scheduler and the queue
+   profile. Leave `scheduler.optics` and `scheduler.management` empty.
+4. After controller detach call `uf_board_unbind`. Then release RX2, the status
+   client and the pins in that order.
+
+On every stop the owner inhibits TX, closes both management DMA directions and
+only then removes power. An unconfirmed DMA stop never delays the cutoff. It
+blocks the next attachment and the unbind. The next attachment observes the
+engine again and powers the module only after a confirmed stop. The controller
+still fences and releases DMA memory by its existing rules.
+
+The [PC and MIPS test](test_board.c) uses the real transceiver and supply code
+with a model of RX2 and the controller. In the [guest](vm/guest_board.h) the
+three scheduler recoveries run through this owner. After the final stop the
+console holds one `board=v1` record. Neither test provides evidence about the board. The
+physical integration still needs the values listed in [PREPARATION](../../docs/bench/PREPARATION.md).
+
 ### Why a zero TX reading is inconclusive
 
 The [optical module checker](check_europa.py) links the stock `_rtl8290_is_tx_disabled` helper to the same 276-byte function body in both 4.11.1 modules. It verifies the paired MIPS relocations, helper call and branches in the RTL8290 power getter. One branch stores zero in both output slots and returns success after a software disable decision. Another path calls a register setter. The DDMI transmit-power routine also calls a setter. Running these routines as passive measurements could change the hardware.

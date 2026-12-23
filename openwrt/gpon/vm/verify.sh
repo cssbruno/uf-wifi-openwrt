@@ -650,6 +650,7 @@ echo 'Guest checking the calibration banks after shutdown.'
 cat /sys/module/onu_lab/parameters/calibration_map
 echo 'Guest verified IRQ preflight shutdown and blocked restart after unconfirmed power off.'
 echo 38 > "$event"
+cat /sys/module/onu_lab/parameters/board
 cat /sys/module/onu_lab/parameters/status_bus
 cat /sys/module/onu_lab/parameters/rx_owner
 cat /sys/module/onu_lab/parameters/supply_gpio

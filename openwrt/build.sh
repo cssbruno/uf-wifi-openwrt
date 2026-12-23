@@ -184,6 +184,7 @@ cp "$here"/gpon/rtl9607c_rxtx.c "$dsa/"
 cp "$here"/gpon/{rtl9607c_supply_gpio.h,test_supply_gpio.c} "$dsa/"
 cp "$here"/gpon/{rtl9607c_rx_irq.h,rtl9607c_rx_ring.h,rtl9607c_rx_gate.h,rtl9607c_tx_feedback.h,rtl9607c_omcc_gate.h,rtl9607c_rx2.h,test_rx_ring.c} "$dsa/"
 cp "$here"/gpon/rtl9607c_rx2.c "$dsa/"
+cp "$here"/gpon/rtl9607c_board.{c,h} "$dsa/"
 # The optional board has a dedicated wired management subnet. Compile
 # its admission policy separately from the archived passive ONU.
 cp "$here/gpon/rtl9607c_management.h" "$dsa/"
@@ -227,7 +228,7 @@ fi
 make -j"${JOBS:-6}" "$dsa/reset_writer.o" "$dsa/test_supply_gpio.o" "${gmac%/*}/test_rx_irq.o" \
     "${owner_driver%.c}.o" "$dsa/test_rx_ring.o" "$dsa/rtl9607c_rx2.o" "$dsa/test_qmap.o" "$dsa/rtl8290_status.o" \
     "$dsa/rtl9607c_lane.o" "$dsa/rtl9607c_receiver.o" "$dsa/test_gem.o" "$dsa/test_calibration.o" \
-    "$dsa/test_onu_management.o" "$dsa/test_transceiver.o"
+    "$dsa/test_onu_management.o" "$dsa/test_transceiver.o" "$dsa/rtl9607c_board.o"
 # Only the optional, owner-supplied volatile callbacks may move calibration data.
 "${CROSS_COMPILE}nm" -u "$dsa/test_calibration.o" > "$ROOT/calibration-imports.txt"
 if grep -Eq 'i2c_|gpiod_|regmap_|ioremap|writel|mtd_|spi_' "$ROOT/calibration-imports.txt" ||
@@ -312,7 +313,7 @@ done
 board="$ROOT/board-check.o"
 "${CROSS_COMPILE}ld" -r -o "$board" "${owner_driver%.c}.o" \
     "$dsa"/{rtl8290_status,reset_writer,onu_activation,rtl960x_dsa,rtl960x_l2,rtl960x_vlan}.o \
-    "$dsa/test_onu_management.o" "$dsa"/rtl9607c_{controller,gpon,irq,lane,receiver,rx2,rxtx,tables}.o "${lab_object[@]}"
+    "$dsa/test_onu_management.o" "$dsa"/rtl9607c_{board,controller,gpon,irq,lane,receiver,rx2,rxtx,tables}.o "${lab_object[@]}"
 "${CROSS_COMPILE}nm" -u "$board" > "$ROOT/board-imports.txt"
 if grep -E ' (uf_|rtl960[7x]|rtl8290|onu_)' "$ROOT/board-imports.txt"; then
     echo 'Unresolved GPON or GMAC board dependency' >&2
@@ -320,9 +321,21 @@ if grep -E ' (uf_|rtl960[7x]|rtl8290|onu_)' "$ROOT/board-imports.txt"; then
 fi
 "${CROSS_COMPILE}nm" --defined-only "$board" > "$ROOT/board-symbols.txt"
 for entry in uf_management_skb rtl960x_gmac_stop uf_rx2_before_stop uf_rx2_unbind uf_rx2_attach_queues \
-             uf_status_attach uf_lane_prepare uf_receiver_qualify rtl9607c_controller_register; do
+             uf_status_attach uf_lane_prepare uf_receiver_qualify rtl9607c_controller_register \
+             uf_board_bind uf_board_attach uf_board_unbind; do
     grep -w "$entry" "$ROOT/board-symbols.txt"
 done
+# The join only calls the adapters. It must not reach a bus on its own or
+# enter the passive image.
+"${CROSS_COMPILE}nm" -u "$dsa/rtl9607c_board.o" > "$ROOT/board-owner-imports.txt"
+for entry in uf_rx2_attach_queues uf_rx2_bound uf_rx2_halt; do
+    grep -w "$entry" "$ROOT/board-owner-imports.txt"
+done
+if grep -Eq 'i2c_|regmap_|ioremap|writel|mtd_|spi_|clk_' "$ROOT/board-owner-imports.txt" ||
+   grep -Eq ' uf_board_' System.map; then
+    echo 'Unexpected board owner imports or linkage' >&2
+    exit 1
+fi
 echo 'GMAC, RX2, controller, switch and optional board adapters linked separately.'
 if [[ $profile == --candidate || $profile == --router ]]; then
     grep -Eq ' uf_management_skb($|\.)' System.map

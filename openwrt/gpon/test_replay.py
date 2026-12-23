@@ -1029,6 +1029,18 @@ class ReplayTests(unittest.TestCase):
         after = b'rxstorage=v1 bind=4 unbind=10\r\n'
         self.verify_summary(test_vm.check_status_bus, before, result, after)
 
+    def test_board_history(self):
+        before, result = test_vm.BOARD_BEGIN + b'\r\n', test_vm.BOARD_RESULT + b'\r\n'
+        after = b'statusbus=v1 refused=11 conflicts=2 released=3 bound=2 preflight=5 retained=2\r\n'
+        self.verify_summary(test_vm.check_board, before, result, after)
+        # The status record must follow the board when a console has both.
+        tail = b'rxstorage=v1 bind=4 unbind=10\r\n'
+        test_vm.check_status_bus(before + result + after + tail)
+        for output in (before + after + result + tail, result + before + after + tail,
+                       before + result.replace(b'halts=3', b'halts=2') + after + tail):
+            with self.assertRaises(RuntimeError):
+                test_vm.check_status_bus(output)
+
     def test_queue_map_history(self):
         good = (b'scheduler=v1 generation=7 installed=5 restored=4\n'
                 b'scheduler=v1 generation=11 installed=8 restored=8\n'
