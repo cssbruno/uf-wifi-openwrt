@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+// SPDX-License-Identifier: GPL-2.0-only
 // UF-WIFI rev 1.0, diagnostic initramfs only. No flash bus or active optical interface.
 /dts-v1/;
 #include "rtl960x.dtsi"

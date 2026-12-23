@@ -2,14 +2,9 @@
 
 This project is distributed under the **GNU General Public License, version 2 only** (`GPL-2.0-only`). The full text is in [LICENSE](../LICENSE).
 
-An SPDX identifier in a file takes precedence. Files without one, including scripts, documentation and test data, use `GPL-2.0-only`.
+Every file in this repository uses that license, including scripts, documentation and test data. The only exception is [LICENSE.mt7603](../openwrt/wifi/LICENSE.mt7603), MediaTek's own notice for the radio firmware used in the build.
 
-| Files | License |
-| --- | --- |
-| Everything not listed below | `GPL-2.0-only` |
-| [uf-wifi.dts](../openwrt/uf-wifi.dts) | `GPL-2.0-or-later OR MIT` |
-| [phy-status.c](../openwrt/wifi/phy-status.c) | `MIT`, see [LICENSES/MIT.txt](../LICENSES/MIT.txt) |
-| [LICENSE.mt7603](../openwrt/wifi/LICENSE.mt7603) | MediaTek's notice for the radio firmware used in the build |
+The board device tree includes OpenWrt's `rtl960x.dtsi`, which is offered under `GPL-2.0-or-later OR MIT`. This project uses it under the GPL.
 
 ## Third-party components
 

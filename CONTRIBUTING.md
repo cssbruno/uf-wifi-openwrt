@@ -31,7 +31,7 @@ python3 -B scripts/test_backlog.py
 
 After changing the image, also run `bash scripts/test.sh --full`. See [build and run](openwrt/README.md) for the emulated tests.
 
-Start new source files with an SPDX line, normally `SPDX-License-Identifier: GPL-2.0-only`. By contributing, you agree to license your work under the license that covers the file. See [licensing](docs/LICENSING.md).
+Start new source files with `SPDX-License-Identifier: GPL-2.0-only`. By contributing, you agree to license your work under GPL-2.0-only. See [licensing](docs/LICENSING.md).
 
 ## Change the documentation
 

@@ -81,4 +81,4 @@ On hardware, the board boots from RAM, Ethernet links at 1 Gb/s and a PC detects
 
 ## License
 
-[GPL-2.0-only](LICENSE), except where a file states otherwise. See [licensing](docs/LICENSING.md) for the exceptions and third-party components. This is an independent project, not affiliated with Ubiquiti, Realtek, MediaTek or OpenWrt.
+[GPL-2.0-only](LICENSE), except for MediaTek's radio firmware notice. See [licensing](docs/LICENSING.md) for third-party components. This is an independent project, not affiliated with Ubiquiti, Realtek, MediaTek or OpenWrt.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-2.0-only
 // Read-only Clause 22 diagnostics for the four integrated RTL9607C PHYs.
 #include <stdio.h>
 #include <sys/ioctl.h>
