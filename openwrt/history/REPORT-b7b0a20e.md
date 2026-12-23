@@ -1,6 +1,6 @@
 # UF-WIFI rev. A · Reset deadlines, controller reads and LAN recovery
 
-**RAM b7b0a20e · 22 December 2026** · [Backlog](../../BACKLOG.md) · [Roadmap](../../ROADMAP.md) · [Readiness matrices](../../PREPARO.md)
+**RAM b7b0a20e · 22 December 2026** · [Backlog](../../BACKLOG.md) · [Roadmap](../../ROADMAP.md) · [Readiness matrices](../../PREPARATION.md)
 
 This version stops the simulated initialization when the deadline of one of the five phases expires. The controller reader rejects incomplete responses and preserves the last valid sample. The kit also compares LAN measurements taken before and after each link drop.
 

@@ -14,7 +14,7 @@ The build checks the [source archive hashes](sources.sha256) before extraction. 
 
 The first build uses the host OpenSSL CLI and generates a unique local LuCI password in `private/UF-WIFI-LuCI.txt` (mode 0600, outside the release). Preserve this file for byte-for-byte rebuilds. Only the salted password hash enters the firmware. The router generates a fresh TLS key and certificate in RAM on each boot. The LuCI dispatcher, rpcd, HTTPS server and Bootstrap styles come from the pinned rootfs. Only the GPON menu and logout are exposed. The image omits the BPF syscall, BPF JIT and System V IPC to fit the 4 MiB bank.
 
-Use a direct management cable and [LuCI](https://192.168.58.1/). The bridge provides leases in 192.168.58.100–149 with neither a default gateway nor DNS. The HTTPS server binds to 192.168.58.1. The VLAN device stays separate. See [the setup guide](gpon/BANCADA.md).
+Use a direct management cable and [LuCI](https://192.168.58.1/). The bridge provides leases in 192.168.58.100–149 with neither a default gateway nor DNS. The HTTPS server binds to 192.168.58.1. The VLAN device stays separate. See [the setup guide](gpon/BENCH-GUIDE.md).
 
 From the repository root, run the following commands. No serial device or live network interface on the UF-WIFI is needed.
 
@@ -42,7 +42,7 @@ A regular build regenerates the checksum file. Use `git diff HEAD -- openwrt/SHA
 
 ### RAM candidate
 
-The candidate includes [DHCP/IPoE](#dhcpv4-on-the-gpon-interface), a corrected IPv4 certificate generator for LuCI and the `uf-recover` command. It keeps the radio and WAN disabled at boot and GPON passive. The [recorded image](RELATORIO-21d1b9a1.md), checksums and bench kit keep their original paths. Find earlier reports in the [history index](history/README.md).
+The candidate includes [DHCP/IPoE](#dhcpv4-on-the-gpon-interface), a corrected IPv4 certificate generator for LuCI and the `uf-recover` command. It keeps the radio and WAN disabled at boot and GPON passive. The [recorded image](REPORT-21d1b9a1.md), checksums and bench kit keep their original paths. Find earlier reports in the [history index](history/README.md).
 
 Run the following commands from the repository root. Install bzip2 for the Mbed TLS archive. The test needs Bubblewrap, iproute2 and a static big-endian MIPS emulator. The first command downloads missing archives, including Mbed TLS 3.6.7. Use `bash openwrt/build.sh --candidate` for a cached build.
 
@@ -186,7 +186,7 @@ python3 -B openwrt/gpon/test_vm.py --replay work/my-run/host.log work/my-run/con
     --verify-exports --gmac gmac.txt --scheduler scheduler.txt
 ```
 
-Use `python3 -B openwrt/gpon/signal_history.py signal.json --trafego traffic.json --serie-qemu qemu.zip` to match the 13 LOS events to the same run. Add `--console work/my-run/console.log` to verify the individual event records as well. The [offline comparison guide](../PREPARO.md) includes a separate pair of fictional optical time series.
+Use `python3 -B openwrt/gpon/signal_history.py signal.json --trafego traffic.json --serie-qemu qemu.zip` to match the 13 LOS events to the same run. Add `--console work/my-run/console.log` to verify the individual event records as well. The [offline comparison guide](../PREPARATION.md) includes a separate pair of fictional optical time series.
 
 The [OMCI matrix](gpon/omci_history.py) covers a fresh O5 after the last data service is retired. Its CSV contains metadata for 42 requests and their 42 identical retries. Use `python3 -B openwrt/gpon/omci_history.py omci.csv
 python3 -B openwrt/gpon/gem_history.py gem.json --trafego traffic.json --serie-qemu qemu.zip
@@ -198,13 +198,13 @@ Without `--capture`, the host record and console live in the temporary test dire
 
 The [endpoint export](gpon/endpoint_history.py) includes 44 Linux interface readings, the RAM CRC and a digest of the traffic JSON. Version 2 adds 14 route checks paired with the DNS records, four withdrawals and five pairs of rejected management routes. Version 3 also ties four shared RX checkpoints to the same run’s recovery archive. Version 4 adds 12 LAN application observations with monotonic times outside the PON traffic windows. Version 5 adds TCP counters for each of the 11 rounds. Version 6 also requires a management filter summary and a verified HTTPS response after every LAN exchange. Each run includes the counters for both base devices, `pon0` and `ufwan0`, before and after the IP exchange. The guest reads each pair twice around the DMA snapshot and keeps the same binding. It allows up to ten attempts to get stable counters at each boundary. A new error or drop, a counter regression or a disagreement with DMA invalidates the run. Prior drops outside the window are preserved. These counts include protocol traffic and cannot be substituted for application goodput. Older JSON and ZIP exports remain readable by the offline checker. Replaying a console through the current guest tests requires the route and shared RX observations as well. The offline reader still distinguishes v1 without route results and v2 without the late RX checkpoints.
 
-The standalone [uf-route](gpon/uf-route.c) is built in `work/uf-wifi-build/` for MIPS. It stays outside the RAM image. The [reader](gpon/uf_ipv4_route.h) asks Linux to resolve the data peer and resolver using destination-only IPv4 lookups in both orders. It requires the expected interface, preferred source and next hop on the main routing table. An absent path requires a matching kernel reply with `ENETUNREACH` on every lookup. The program sends no application data, makes no name resolution request and installs no routes. The fixture supplies the DNS exchanges independently. See [preparation](../PREPARO.md) for the supported network profile and interpretation.
+The standalone [uf-route](gpon/uf-route.c) is built in `work/uf-wifi-build/` for MIPS. It stays outside the RAM image. The [reader](gpon/uf_ipv4_route.h) asks Linux to resolve the data peer and resolver using destination-only IPv4 lookups in both orders. It requires the expected interface, preferred source and next hop on the main routing table. An absent path requires a matching kernel reply with `ENETUNREACH` on every lookup. The program sends no application data, makes no name resolution request and installs no routes. The fixture supplies the DNS exchanges independently. See [preparation](../PREPARATION.md) for the supported network profile and interpretation.
 
 The [scheduler export](gpon/scheduler_history.py) records the active generation, successful installations and restored reservations at four points. The final counters include upstream commands that reached the device before an error. Replaying a console requires each checkpoint between the matching service events and the shutdown summary between the GPIO and GMAC counters. The guest checks the kernel warning flag after module removal. For Linux 7.3 and newer, the [guest compatibility header](gpon/vm/guest_workqueue.h) selects the per-CPU queue for the watchdog in the guest transport object. The pinned MIPS kernel is built without this header. Files produced by earlier runs remain separate.
 
 The [GMAC export](gpon/gmac_history.py) uses v5 for new runs. The first line after the CRC header records two successful GMAC IRQ registrations, one rejected foreign action and eleven rejected operations with the stale binding. The eight remaining rows preserve the v4 layout, including RX2 operations, I²C, storage, ownership, admission, IRQ, fence and ring counts. The host verifies the separate `omcctx` and `rxclean` records before publishing files. The `rxclean=v2` console record covers initial allocation failures, storage changes between claims, reuse and calls into the data scheduler with an obsolete IRQ registration. The original `rxclean=v1` captures remain replayable with their own headers. New private capture headers list the required evidence so a missing block cannot silently produce a legacy export during replay. The backlog checker also reads the earlier v1 through v4 artifacts. No DMA addresses, frame contents or identity values are exported.
 
-The [traffic fixture](gpon/vm/guest_path.h) queues both directions before draining either peer and checks each byte against a run and direction marker. The JSON and ZIP files omit the full console. The traffic JSON stores the SHA-256 of the paired archive. The queue JSON includes the virtual request and six independent device readings for the first captured service. Scheduling under emulation and setup delays affect every timing. See the [measurement guide](gpon/BANCADA.md#traffic-and-recovery-on-qemu) for units and limits.
+The [traffic fixture](gpon/vm/guest_path.h) queues both directions before draining either peer and checks each byte against a run and direction marker. The JSON and ZIP files omit the full console. The traffic JSON stores the SHA-256 of the paired archive. The queue JSON includes the virtual request and six independent device readings for the first captured service. Scheduling under emulation and setup delays affect every timing. See the [measurement guide](gpon/BENCH-GUIDE.md#traffic-and-recovery-on-qemu) for units and limits.
 
 The [driver test](gpon/test_vm.py) compiles the native ONU code with a synthetic switch into a temporary x86-64 guest module. It boots a diskless QEMU guest without a NIC, runs the image's MIPS BusyBox and console editor, and checks the kernel interface through sysfs and `ip link`. Only the guest loads the module. The test checks the controls and teardown without emulating the physical RTL9607C.
 
@@ -300,7 +300,7 @@ For an interactive terminal on Linux, install pySerial and run `python3 scripts/
 python3 -B openwrt/gpon/guarded.py boot-ram
 ```
 
-The [loader](boot.py) checks the U-Boot version, memory map and autostart setting. It transfers the image with YMODEM, checks the header and RAM CRC, and boots from RAM. A normal restart without interrupting U-Boot returns to the installed firmware. This bench unit uses bank 0 and has no second bootable image. See the [recovery notes](RECUPERACAO.md). Do not use this file with sysupgrade or the vendor updater.
+The [loader](boot.py) checks the U-Boot version, memory map and autostart setting. It transfers the image with YMODEM, checks the header and RAM CRC, and boots from RAM. A normal restart without interrupting U-Boot returns to the installed firmware. This bench unit uses bank 0 and has no second bootable image. See the [recovery notes](RECOVERY.md). Do not use this file with sysupgrade or the vendor updater.
 
 ## 4. Inspect the running board
 
@@ -344,7 +344,7 @@ uf-gpon identity status
 uf-gpon identity test
 ```
 
-The prompts take the assigned ONU serial first and the `pon0` MAC second. Add `serial` or `mac` after `set` to change just one. Use `uf-gpon identity restore` to return to the boot defaults. Console edits are staged in RAM. On this installed bench unit, save from the PC with `python3 -B openwrt/gpon/native_id.py salvar` or use the [persistent editor](gpon/BANCADA.md). The test simulates serial assignment and ranging while the link stays down.
+The prompts take the assigned ONU serial first and the `pon0` MAC second. Add `serial` or `mac` after `set` to change just one. Use `uf-gpon identity restore` to return to the boot defaults. Console edits are staged in RAM. On this installed bench unit, save from the PC with `python3 -B openwrt/gpon/native_id.py salvar` or use the [persistent editor](gpon/BENCH-GUIDE.md). The test simulates serial assignment and ranging while the link stays down.
 
 To use the [PC editor](gpon/README.md#edit-from-the-bench-pc) instead, close the terminal on the serial port and run `python3 -B openwrt/gpon/native_id.py set` on the host. The PC verifies the RAM image, board and driver before asking for the two values.
 

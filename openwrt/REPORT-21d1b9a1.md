@@ -1,6 +1,6 @@
 # UF-WIFI rev. A · Management reception and queue scheduling
 
-**RAM 21d1b9a1 · 22 and 23 December 2026** · [Backlog](../BACKLOG.md) · [Roadmap](../ROADMAP.md) · [Preparation](../PREPARO.md)
+**RAM 21d1b9a1 · 22 and 23 December 2026** · [Backlog](../BACKLOG.md) · [Roadmap](../ROADMAP.md) · [Preparation](../PREPARATION.md)
 
 The [controller](gpon/rtl9607c_controller.c) now interrupts the preparation of the OMCI receive ring when it detects a pending interrupt, a change in the shared rings or an early DMA completion. If the error occurs after the descriptors are armed, the controller retains the memory until it confirms a new stop.
 
@@ -486,7 +486,7 @@ In the second execution with TX feedback by SID, the [capture program](gpon/test
 
 The test altered in memory one open-admission count, preserving the width of the number and the limits accepted by the GMAC verifier. The copy passed the guest consistency tests. The new check against the original header detected the difference. The procedure depends on preserving that header and does not authenticate the origin of the files.
 
-In the first execution, the [check mode](../PREPARO.md) accepted the nine original outputs and rejected nine copies with one byte changed, one per file. The examined files remained intact. The command line also rejected seven invalid uses, including a missing destination, a symbolic link and a repeated path. The [virtual OLT capture reader](gpon/olt_profile.py) accepted seven original header and console pairs and rejected the 42 swapped combinations. The previous formats keep their original checks.
+In the first execution, the [check mode](../PREPARATION.md) accepted the nine original outputs and rejected nine copies with one byte changed, one per file. The examined files remained intact. The command line also rejected seven invalid uses, including a missing destination, a symbolic link and a repeated path. The [virtual OLT capture reader](gpon/olt_profile.py) accepted seven original header and console pairs and rejected the 42 swapped combinations. The previous formats keep their original checks.
 
 ### GPON-17 · Memory before the first RX2 reservation
 
@@ -542,7 +542,7 @@ The protection examples contain no board GPIO limits. In the [local tests](test_
 
 The [timing matrix](test_offline.py) checked 396 combinations of limits with these same records. Twenty simultaneously met the controller constraints, the fictitious documented limits and the adjusted measurements. The other 376 showed mismatches.
 
-In the I²C error, 19 µs elapsed between the failure and the entry into the simulated stop. Measuring only the controller time would omit this stretch. The previous formats remain readable and contain a single cutoff confirmation. The [guide](gpon/BANCADA.md) describes the units and the independent records.
+In the I²C error, 19 µs elapsed between the failure and the entry into the simulated stop. Measuring only the controller time would omit this stretch. The previous formats remain readable and contain a single cutoff confirmation. The [guide](gpon/BENCH-GUIDE.md) describes the units and the independent records.
 
 ## GPON-10 · Reservation of the status client on I²C0
 
@@ -695,7 +695,7 @@ Each direction delivered 1,802,240 payload bytes. The field for segments with da
 
 The [per-round table](TCP-MEDICOES-21d1b9a1.csv) reproduces the 44 measurements of the [endpoint record](TCP-PONTAS-21d1b9a1.txt) in v5 format, cross-referenced with the [traffic](TCP-TRAFEGO-21d1b9a1.json) and the [four recoveries](TCP-RETOMADAS-21d1b9a1.zip) from the same run. The TCP measurements of that round were reconstructed from the original console. Previous versions of the endpoint records remain readable and do not provide these counts.
 
-A second run generated the v5 format directly. The payload remained at 1,802,240 bytes per direction, with no retransmissions. The totals of segments without data changed to 559 upstream and 395 downstream. The ten exported files matched the reproduction of this second run byte for byte. Each test has its own row in the [history](TENTATIVAS-21d1b9a1.csv).
+A second run generated the v5 format directly. The payload remained at 1,802,240 bytes per direction, with no retransmissions. The totals of segments without data changed to 559 upstream and 395 downstream. The ten exported files matched the reproduction of this second run byte for byte. Each test has its own row in the [history](ATTEMPTS-21d1b9a1.csv).
 
 The [in-memory test](gpon/test_tcp_stats.c) rejected 48 inconsistent combinations and four invalid inputs on the PC and on emulated MIPS. The [reproduction test](gpon/test_replay.py) individually altered the nine counters of each of the 44 measurements and confirmed rejection of the 396 changes. It also injected a consistent retransmission into each measurement and confirmed the rate calculation with the payload bytes.
 
@@ -722,7 +722,7 @@ The first build found two headers called `route_check.h`. The IPv4 reader was re
 
 In three runs, the guest checked the path before and after the 14 DNS queries of each run, including the renewal. During the four failures, it confirmed the absence of routes to both destinations. The [test](gpon/vm/verify.sh) installed and removed one temporary route at a time through management, first for the peer and then for the DNS. It repeated the sequence before the first grant and in each interruption. In the last two runs the native version of the tool explicitly distinguished these ten mismatches from a read failure. It also accepted the two valid DNS paths and rejected five mismatched configurations.
 
-The test covers IPv4 in the main table of the virtual Linux. Still to be verified are the contracted profile, route selection on the board and the exposure of management and LuCI from the service network. The [preparation guide](../PREPARO.md) describes the inputs and exit codes.
+The test covers IPv4 in the main table of the virtual Linux. Still to be verified are the contracted profile, route selection on the board and the exposure of management and LuCI from the service network. The [preparation guide](../PREPARATION.md) describes the inputs and exit codes.
 
 ## GPON-27 · Shared reception across the four interruptions
 
@@ -836,7 +836,7 @@ The [11 tests](test_wifi_record.py) checked the scope decision, the binding to t
 
 ## GPON-29 · Recorded attempts
 
-The [history of this round](TENTATIVAS-21d1b9a1.csv) contains 283 records for the 29 items. The [matrix by item, version and environment](MATRIZ-21d1b9a1.csv) keeps the failures alongside the successful repetitions. The 238 passes are limited to the simulated conditions. The five inconclusive checks on the PC need identification of the transceiver, confirmation of the OLT profile, assembly of the bench and definition of the scope of the additional authentication and of the radio.
+The [history of this round](ATTEMPTS-21d1b9a1.csv) contains 283 records for the 29 items. The [matrix by item, version and environment](MATRIX-21d1b9a1.csv) keeps the failures alongside the successful repetitions. The 238 passes are limited to the simulated conditions. The five inconclusive checks on the PC need identification of the transceiver, confirmation of the OLT profile, assembly of the bench and definition of the scope of the additional authentication and of the radio.
 
 | Test environment | Passed | Failed | Inconclusive | Not applicable |
 | --- | ---: | ---: | ---: | ---: |
@@ -848,7 +848,7 @@ In the first QEMU run, the read of `onu_binding` returned `EBUSY` during the add
 
 The [guest reader](gpon/vm/guest_status.h) now repeats only the first read of predetermined state attributes when it receives `EBUSY` with no data. It allows up to ten attempts at 10 ms intervals. The [in-memory test](gpon/test_guest_status.c) confirmed the limit and the rejection of lines that are incomplete, empty, multiple or contain null bytes. An error opening or closing the file also ends the query. The content and generation comparisons remain mandatory. No write or diagnostic operation is repeated.
 
-The [template of the 29 items](../TENTATIVAS.csv) contains the acceptance criteria and the expected data. The result fields are empty. The [checker](../scripts/check_backlog.py) keeps the totals separate by environment and result. An attempt passed in simulation does not close a physical requirement.
+The [template of the 29 items](../ATTEMPTS.csv) contains the acceptance criteria and the expected data. The result fields are empty. The [checker](../scripts/check_backlog.py) keeps the totals separate by environment and result. An attempt passed in simulation does not close a physical requirement.
 
 ### Preservation of the QEMU records
 
@@ -1008,7 +1008,7 @@ The [matrix checker](gpon/omci_history.py) verifies the sequence, the masks, the
 python3 -B openwrt/gpon/omci_history.py openwrt/OMCI-21d1b9a1.csv
 ```
 
-The bench still needs to confirm the physical queues, the times, the classes and the attributes required by the authorized OLT. The roadmap is in [PREPARO.md](../PREPARO.md).
+The bench still needs to confirm the physical queues, the times, the classes and the attributes required by the authorized OLT. The roadmap is in [PREPARATION.md](../PREPARATION.md).
 
 ## GPON-16 · Inventory descriptors on the virtual GMAC
 
@@ -1049,7 +1049,7 @@ Two QEMU runs completed the loss and return sequence. The [signal record](SINAL-
 
 The [virtual clock check](gpon/signal_history.py) placed the route withdrawal between the stop and the restart request. Generation 12 entered service before the network became ready. The network interval includes preparing the failure, waiting for the script and reconfiguring IPv4. The other intervals measure internal guest events. None of them defines a hardware limit.
 
-The [ONU example](gpon/exemplo-serie-onu.json) and the [meter example](gpon/exemplo-serie-medidor.json) use fictitious powers, measurement clocks, optical return instant and tolerances. The [comparator](gpon/optical_series.py) considers the uncertainty at each end of the window and adds the power uncertainty to the absolute deviation of each pair. The commands are in the [preparation guide](../PREPARO.md).
+The [ONU example](gpon/exemplo-serie-onu.json) and the [meter example](gpon/exemplo-serie-medidor.json) use fictitious powers, measurement clocks, optical return instant and tolerances. The [comparator](gpon/optical_series.py) considers the uncertainty at each end of the window and adds the power uncertainty to the absolute deviation of each pair. The commands are in the [preparation guide](../PREPARATION.md).
 
 | Simulated pair | Phase | Maximum RX error in dB | Maximum TX error in dB |
 | ---: | --- | ---: | ---: |
@@ -1172,8 +1172,8 @@ python3 -B openwrt/offline.py --matriz-lan openwrt/gpon/exemplo-lan.json --json
 python3 -B openwrt/gpon/test_replay.py
 python3 -B scripts/test_backlog.py
 python3 -B scripts/check_backlog.py --item GPON-17
-python3 -B scripts/check_backlog.py --tentativas openwrt/TENTATIVAS-21d1b9a1.csv
-python3 -B scripts/check_backlog.py --matriz-tentativas openwrt/TENTATIVAS-21d1b9a1.csv | cmp openwrt/MATRIZ-21d1b9a1.csv -
+python3 -B scripts/check_backlog.py --tentativas openwrt/ATTEMPTS-21d1b9a1.csv
+python3 -B scripts/check_backlog.py --matriz-tentativas openwrt/ATTEMPTS-21d1b9a1.csv | cmp openwrt/MATRIX-21d1b9a1.csv -
 python3 -B scripts/check_backlog.py --artefatos
 ```
 
@@ -1189,7 +1189,7 @@ python3 -B scripts/check_backlog.py --artefatos
 | [gpon/vm/queue-profile.json](gpon/vm/queue-profile.json) | 1335 | `5402a1205607fd65afe586f632481ab402e202596b649f76499df3d8ca192213` |
 | [UF-WIFI-RAM.uImage](UF-WIFI-RAM.uImage) | 4138919 | `28ea87f42199d4668e3a650b7533e9871c4b0e79411824c39ee9be16631b59e8` |
 | [UF-WIFI.dtb](UF-WIFI.dtb) | 9511 | `165a7f1f481afd0eafda51b4c2d3cef7c5157bd3b8fd56f674b59fbac6335b9c` |
-| [UF-WIFI-RAM-21d1b9a1.zip](UF-WIFI-RAM-21d1b9a1.zip) | 4293038 | `1a90df30a1a50bea51883f5e9eebb76728119e7567823b85b69b8ae301b2558a` |
+| [UF-WIFI-RAM-21d1b9a1.zip](UF-WIFI-RAM-21d1b9a1.zip) | 4293031 | `5480c068d05f4b6a98482a1166a30a5c8aa11ff448a38f6d4c1bbfe5e8a68287` |
 | [QEMU-21d1b9a1.zip](QEMU-21d1b9a1.zip) | 10966 | `492d1122aab3d518a71c1fc9289fb412b9b6be8aae6bcfc2d8e6e5df59db8337` |
 | [gpon/exemplo-trafego.json](gpon/exemplo-trafego.json) | 19600 | `ca0b256a1adb907b9038b8e5f09d6f0a3db182f2743b5cf8638f9996c2897e6a` |
 | [gpon/exemplo-protecao.json](gpon/exemplo-protecao.json) | 8649 | `62e4e8fcf2fe06945d2c1beeba1c817f27d36ca624cdd7b38e3993703149a8f9` |

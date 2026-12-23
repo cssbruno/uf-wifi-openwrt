@@ -6,7 +6,7 @@ This experimental port targets the **UFiber WiFi rev. 1.0 with a Realtek RTL9607
 
 [Build and run](openwrt/README.md) · [Roteiro e checklist](ROADMAP.md) · [Bench results](openwrt/BENCH.md) · [GPON driver](openwrt/gpon/README.md) · [Device tree](openwrt/uf-wifi.dts)
 
-[Backlog of the 29 open GPON items](BACKLOG.md) · [CSV for tracking](BACKLOG.csv) · [Attempt template](TENTATIVAS.csv)
+[Backlog of the 29 open GPON items](BACKLOG.md) · [CSV for tracking](BACKLOG.csv) · [Attempt template](ATTEMPTS.csv)
 
 ## Find a build or test
 
@@ -16,20 +16,20 @@ This experimental port targets the **UFiber WiFi rev. 1.0 with a Realtek RTL9607
 | Try the IPv4 certificate fix and Wi-Fi recovery | [Separate RAM candidate](openwrt/README.md#ram-candidate) |
 | Test DHCP/IPoE on the GPON WAN | [Isolated provider and virtual ONU tests](openwrt/README.md#dhcpv4-on-the-gpon-interface) |
 | Test IPv4 sharing from the ONU to LAN and AP clients | [Separate RAM router](openwrt/README.md#ram-router) |
-| Check the recorded RAM build `21d1b9a1` | [Validation report](openwrt/RELATORIO-21d1b9a1.md) and [attempt matrix](openwrt/MATRIZ-21d1b9a1.csv) |
+| Check the recorded RAM build `21d1b9a1` | [Validation report](openwrt/REPORT-21d1b9a1.md) and [attempt matrix](openwrt/MATRIX-21d1b9a1.csv) |
 | Look up an older image by CRC32 | [Build history](openwrt/history/README.md) |
-| Check what ran on the device | [Hardware observations](openwrt/BENCH.md#hardware-observations) and [bench preparation](PREPARO.md) |
+| Check what ran on the device | [Hardware observations](openwrt/BENCH.md#hardware-observations) and [bench preparation](PREPARATION.md) |
 
 ## LuCI on the device
 
-Connect a single computer directly to the LAN using DHCP. Open [LuCI](https://192.168.58.1/) with the local account in `private/UF-WIFI-LuCI.txt`. The [bench guide](openwrt/gpon/BANCADA.md) covers session edits, USB persistence and the temporary SLID field. The test network serves DHCP without a default route or DNS. Keep it isolated from existing DHCP servers.
+Connect a single computer directly to the LAN using DHCP. Open [LuCI](https://192.168.58.1/) with the local account in `private/UF-WIFI-LuCI.txt`. The [bench guide](openwrt/gpon/BENCH-GUIDE.md) covers session edits, USB persistence and the temporary SLID field. The test network serves DHCP without a default route or DNS. Keep it isolated from existing DHCP servers.
 
 ## Current status
 
 | Image | Evidence |
 | --- | --- |
 | Installed `9c457380` | Bank 0 on the bench unit. See [hardware observations](openwrt/BENCH.md#hardware-observations). |
-| Recorded RAM build `21d1b9a1` | [Reproducible local build](openwrt/BENCH.md#current-build) with [virtual GPON tests](openwrt/RELATORIO-21d1b9a1.md). |
+| Recorded RAM build `21d1b9a1` | [Reproducible local build](openwrt/BENCH.md#current-build) with [virtual GPON tests](openwrt/REPORT-21d1b9a1.md). |
 | RAM candidate `ef7f7114` | [Wait for O5, start DHCP and check DNS routes](openwrt/BENCH.md#ram-candidate). Tested locally under MIPS emulation. |
 | RAM router `bf5ef86f` | [LAN and AP client tests](openwrt/BENCH.md#ram-router). This 4,548,423-byte image exceeds the 4 MiB bank size. Keep it in the emulator. |
 
@@ -56,7 +56,7 @@ The [latest UF-WIFI bench test](openwrt/BENCH.md#factory-profile-tests) booted `
 
 Run `python3 -B openwrt/offline.py` in this repository or `sh onu-id offline` inside the extracted kit. The [local checker](openwrt/offline.py) verifies the image without USB access. Use `--comparar openwrt/gpon/exemplo-servico.json` to compare two synthetic service records. The option `--olt openwrt/gpon/exemplo-olt.json --onu openwrt/gpon/exemplo-onu.txt` compares an OLT example with a single `uf-gpon binding` line from the guest. The comparison reports unknown encryption separately and returns a nonzero status until both readings are complete. Use `--recuperacao openwrt/gpon/exemplo-recuperacao.json` to check three snapshots spanning an outage and a new activation. The [roadmap](ROADMAP.md) maps the offline tests to all 29 open bench items.
 
-The [RAM validation report](openwrt/RELATORIO-21d1b9a1.md) covers three checks during management RX preparation, five lane and reset phase deadlines, three updates with no confirmed change, 192 startup GMAC read faults, optical shutdown before the NAPI drain, TX completion checks on PON data and OMCI, reconciliation of the controller and GMAC reply queues, independent management RX gate, mask and idle feedback, RX storage identity and two layout reads per check, pre-power I²C checks, calibration transfer lengths, scheduler route selection, six queue readbacks with separate gate and idle states, 121 queue faults and 39 faults before data publication, shared GMAC ring checks, 60 virtual GEM readback faults, IPv4 isolation across grants, 20 bridge paths and four recoveries. The RAM image includes the read-only `uf-gpon gmac` diagnostic. These checks use local inputs only.
+The [RAM validation report](openwrt/REPORT-21d1b9a1.md) covers three checks during management RX preparation, five lane and reset phase deadlines, three updates with no confirmed change, 192 startup GMAC read faults, optical shutdown before the NAPI drain, TX completion checks on PON data and OMCI, reconciliation of the controller and GMAC reply queues, independent management RX gate, mask and idle feedback, RX storage identity and two layout reads per check, pre-power I²C checks, calibration transfer lengths, scheduler route selection, six queue readbacks with separate gate and idle states, 121 queue faults and 39 faults before data publication, shared GMAC ring checks, 60 virtual GEM readback faults, IPv4 isolation across grants, 20 bridge paths and four recoveries. The RAM image includes the read-only `uf-gpon gmac` diagnostic. These checks use local inputs only.
 
 ```sh
 python3 -B openwrt/offline.py --amostras openwrt/gpon/exemplo-amostras.json
@@ -83,7 +83,7 @@ The board has no verified management interrupt register binding. Only the virtua
 
 ### VLANs and IP service
 
-LuCI and `uf-gpon wan` show authorization, link state, IPv4 count and the block on reopening VLAN 600 with leftover addresses after a change of service. The [guest DHCP test](openwrt/gpon/vm/guest_dhcp.h) exercises the image's MIPS client across eight grants and a [timed renewal](openwrt/gpon/vm/guest_lease_timer.h) within a single grant. The WAN stays disabled on boot. The [offline checker](openwrt/gpon/BANCADA.md#wan-on-vlan-600) can correlate a local WAN capture with the active grant and the OLT record.
+LuCI and `uf-gpon wan` show authorization, link state, IPv4 count and the block on reopening VLAN 600 with leftover addresses after a change of service. The [guest DHCP test](openwrt/gpon/vm/guest_dhcp.h) exercises the image's MIPS client across eight grants and a [timed renewal](openwrt/gpon/vm/guest_lease_timer.h) within a single grant. The WAN stays disabled on boot. The [offline checker](openwrt/gpon/BENCH-GUIDE.md#wan-on-vlan-600) can correlate a local WAN capture with the active grant and the OLT record.
 
 The [DSA integration](openwrt/gpon/vlan.patch) tracks the active Ethernet grant while the switch updates LAN membership. The controller checks the grant before publishing the data stream and removes only entries it can verify on withdrawal. The guest models the switch table and tests recovery after an unexpected PON membership on a bridge-reserved VLAN.
 
@@ -101,7 +101,7 @@ Under **Rede / GPON → VLANs da WAN**, add up to eight extra customer IDs in 1�
 
 The [passive VLAN detector](openwrt/gpon/README.md#gpon-wan-vlan-and-passive-detection) reports received service tags separately from the configured WAN VLAN 600. The [registration request handler](openwrt/gpon/README.md#registration-request-handling) has a simulated credential source and scheduler only in the test guest. The real board remains offline.
 
-The [OLT selector](openwrt/gpon/README.md#olt-mode) starts in **Auto**. The [common profile](openwrt/gpon/README.md#common-baseline-profile) handles OMCI discovery, snapshots, reset and one bridged service. The virtual scheduler also enables [extended messages and bounded recovery](openwrt/gpon/README.md#extended-messages-and-recovery). Use **Somente bancada** to block GPON session entry while retaining offline tests. Use the [USB save command](openwrt/gpon/BANCADA.md) to persist the mode on this bench device. No OLT brand has been verified on fiber.
+The [OLT selector](openwrt/gpon/README.md#olt-mode) starts in **Auto**. The [common profile](openwrt/gpon/README.md#common-baseline-profile) handles OMCI discovery, snapshots, reset and one bridged service. The virtual scheduler also enables [extended messages and bounded recovery](openwrt/gpon/README.md#extended-messages-and-recovery). Use **Somente bancada** to block GPON session entry while retaining offline tests. Use the [USB save command](openwrt/gpon/BENCH-GUIDE.md) to persist the mode on this bench device. No OLT brand has been verified on fiber.
 
 For [RX/TX loopback](openwrt/gpon/README.md#test-rx-and-tx), run `python3 -B openwrt/gpon/native_id.py rx-tx` on the PC with the matching RAM image running and fiber disconnected. This checks three frames inside the driver. It does not measure optical power or test delivery through an OLT.
 

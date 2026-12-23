@@ -1,6 +1,6 @@
 # UF-WIFI rev. A · Check of the queues before releasing traffic
 
-**RAM 630fff48 · 22 December 2026** · [Backlog](../../BACKLOG.md) · [Roadmap](../../ROADMAP.md) · [Readiness matrices](../../PREPARO.md)
+**RAM 630fff48 · 22 December 2026** · [Backlog](../../BACKLOG.md) · [Roadmap](../../ROADMAP.md) · [Readiness matrices](../../PREPARATION.md)
 
 The [ONU driver](../gpon/rtl9607c_onu.c) now checks the data path once more with both directions closed. In QEMU, none of the 39 failures introduced during this check reached the publication call. The kit includes the offer of one generation and six readings of the virtual scheduler.
 

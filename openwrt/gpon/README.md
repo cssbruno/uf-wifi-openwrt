@@ -58,7 +58,7 @@ The [LuCI controller](../luci/ufgpon.uc) accepts up to eight optional VLAN IDs i
 
 The worker records the interface index of each device it creates in RAM. On removal it compares the index, the parent, the VLAN table entry and the interface flags. An interface that has been replaced under the old name with a different index is left alone. Index checks and the final `ip link del` command are separate operations. Avoid concurrent edits to managed interfaces.
 
-Under RTNL the driver records IPv4 left on each direct 802.1Q upper of a retiring grant, including a closed interface and VID 0 for native service. A later grant cannot reopen a marked upper. The last address deletion or registration of an empty replacement clears the corresponding mark. Residual IPv4 on the parent blocks a new native grant before queue reservation. Tagged service can continue on clean VLANs. The driver does not delete addresses or keep a copy of their values. An administrative down/up within the same grant leaves static configuration usable. See `stale` in the [WAN reading](BANCADA.md#wan-on-vlan-600). The WAN diagnostic reports only VID 600. The residual address check covers IPv4.
+Under RTNL the driver records IPv4 left on each direct 802.1Q upper of a retiring grant, including a closed interface and VID 0 for native service. A later grant cannot reopen a marked upper. The last address deletion or registration of an empty replacement clears the corresponding mark. Residual IPv4 on the parent blocks a new native grant before queue reservation. Tagged service can continue on clean VLANs. The driver does not delete addresses or keep a copy of their values. An administrative down/up within the same grant leaves static configuration usable. See `stale` in the [WAN reading](BENCH-GUIDE.md#wan-on-vlan-600). The WAN diagnostic reports only VID 600. The residual address check covers IPv4.
 
 The network profile assigns `gpon_wan` to `pon0.600` with no layer 3 protocol or automatic activation. The boot script creates the 802.1Q device without opening the lower link. It never joins the LAN bridge. The [driver](rtl9607c_onu.c) counts tags in the receive path after checking the data stream, service lifetime, switch framing and VLAN grant. Loopback and transmitted packets do not enter the detector. It keeps up to eight distinct VIDs and saturating counters for one binding. Allowed untagged or priority-only frames count separately. Additional permitted VIDs count as `other`. Rejected frames never reach the detector. Detaching the service hides old observations and each new binding starts empty.
 
@@ -332,7 +332,7 @@ elapsed time, switch ownership and CAM entries at every sample. Its
 The board still needs its own qualified profile and five device methods.
 
 [queue_profile.py](queue_profile.py) compares a local profile, a v3 queue
-cycle and a service binding. Run the [offline example](../../PREPARO.md)
+cycle and a service binding. Run the [offline example](../../PREPARATION.md)
 before reviewing the board-specific values. The [synthetic table](vm/queue-profile.json)
 repeats each route with its active and parked selectors. The
 [shared tests](test_shared.py) compile the guest declarations for PC and
@@ -342,7 +342,7 @@ these records programs the device.
 
 [olt_profile.py](olt_profile.py) checks a [sanitized plan](perfil-olt.json)
 against the OMCI sequence, the scheduler and optional OLT, ONU and WAN
-observations. Follow the [offline steps](../../PREPARO.md) to compare
+observations. Follow the [offline steps](../../PREPARATION.md) to compare
 the [fictional service](exemplo-perfil-olt.json) with its first DHCPv4
 grant. The checker reports partial MIB uploads and rejects a different
 route even if both endpoints agree. It computes thresholds from the
@@ -990,9 +990,9 @@ The reader checks the gated or live queues on both sides of two observations. Be
 
 The RX2 owner can call `uf_rx2_measure_gem` under RTNL for a fresh measurement while a reservation is published. The result carries the observed engine state and four CLOCK_BOOTTIME timestamps in ns. A failure leaves the caller's buffer unchanged. A known state that disagrees with policy remains visible to the caller for comparison. The operation grants no access. The passive image has no board-specific engine reader. Reading `onu_binding` makes no hardware request.
 
-The optional `--gem FILE` argument to `test_vm.py` exports the three timed readbacks after supply, isolation and supervision failures. The [checker](gem_history.py) matches each measurement to the recovered grant and to the interval from route withdrawal to the next IP readiness report. These comparisons use a guest that never suspends. Older captures can still be replayed without this export. See the [service series example](exemplo-serie-servico.json) and [comparison guide](../../PREPARO.md) for a separate test of aligned OLT and ONU records.
+The optional `--gem FILE` argument to `test_vm.py` exports the three timed readbacks after supply, isolation and supervision failures. The [checker](gem_history.py) matches each measurement to the recovered grant and to the interval from route withdrawal to the next IP readiness report. These comparisons use a guest that never suspends. Older captures can still be replayed without this export. See the [service series example](exemplo-serie-servico.json) and [comparison guide](../../PREPARATION.md) for a separate test of aligned OLT and ONU records.
 
-The [guest](vm/fixture.c) injects 15 distinct readback faults in each of four phases and rejects the retired generations. It separately checks an absent reader, an active indication and a change in the simulated engine during service. The [virtual status source](vm/tables.h) additionally exercises 24 failed queue reads, eight direct read errors or changes and six invalid timestamps on a live path. The host requires the resulting `gemstatus=v1` line at the corresponding checkpoint before exporting data. Its five-second allowance is specific to emulation. These checks do not exercise a physical encryption engine. The [profile comparison](../omci_profile.py) checks request structure against ten classes and a declared inventory. See the [bench guide](BANCADA.md#omci-profile-before-the-bench) for its scope.
+The [guest](vm/fixture.c) injects 15 distinct readback faults in each of four phases and rejects the retired generations. It separately checks an absent reader, an active indication and a change in the simulated engine during service. The [virtual status source](vm/tables.h) additionally exercises 24 failed queue reads, eight direct read errors or changes and six invalid timestamps on a live path. The host requires the resulting `gemstatus=v1` line at the corresponding checkpoint before exporting data. Its five-second allowance is specific to emulation. These checks do not exercise a physical encryption engine. The [profile comparison](../omci_profile.py) checks request structure against ten classes and a declared inventory. See the [bench guide](BENCH-GUIDE.md#omci-profile-before-the-bench) for its scope.
 
 LuCI reads `/sys/class/net/pon0/onu_service` for the phase, management state, MIB counter, queue occupancy and data binding. Inconsistent snapshots show no reading. These tests do not establish optical power, authentication, traffic encryption, a complete service model for a particular operator or interoperability with a physical OLT.
 

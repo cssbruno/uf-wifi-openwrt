@@ -1,6 +1,6 @@
 # UF-WIFI rev. A · Settling and cutoff of optical power
 
-**RAM a45748e5 · 22 December 2026** · [Backlog](../../BACKLOG.md) · [Roadmap](../../ROADMAP.md) · [Readiness](../../PREPARO.md)
+**RAM a45748e5 · 22 December 2026** · [Backlog](../../BACKLOG.md) · [Roadmap](../../ROADMAP.md) · [Readiness](../../PREPARATION.md)
 
 The [controller](../gpon/rtl9607c_controller.c) now requires two additional limits from the board implementation. The first defines how long to wait after confirming power. The second limits the stop up to the last reading that confirms the cutoff. The code rejects automatic preparation when either time is missing or when settling takes up the whole startup deadline.
 
@@ -34,11 +34,11 @@ The [v3 example](../gpon/exemplo-protecao.json) contains seven attempts and 73 *
 
 The [timing matrix](../test_offline.py) checked 396 combinations of limits with these same records. Twenty simultaneously met the controller constraints, the fictitious documented limits and the adjusted measurements. The other 376 showed mismatches.
 
-In the I²C error, 19 µs elapsed between the failure and the entry into the simulated stop. Measuring only the controller time would omit this stretch. The previous formats remain readable and contain a single confirmation of the cutoff. The [guide](../gpon/BANCADA.md) describes the units and the independent records.
+In the I²C error, 19 µs elapsed between the failure and the entry into the simulated stop. Measuring only the controller time would omit this stretch. The previous formats remain readable and contain a single confirmation of the cutoff. The [guide](../gpon/BENCH-GUIDE.md) describes the units and the independent records.
 
 ## GPON-29 · Recorded attempts
 
-The [history of this round](TENTATIVAS-a45748e5.csv) contains 38 records for the 29 items. The result of each row is valid for the environment and the limit indicated. The 30 passes correspond to local checks. The next action column records the work that is still pending.
+The [history of this round](ATTEMPTS-a45748e5.csv) contains 38 records for the 29 items. The result of each row is valid for the environment and the limit indicated. The 30 passes correspond to local checks. The next action column records the work that is still pending.
 
 | Test environment | Passed | Failed | Inconclusive | Not applicable |
 | --- | ---: | ---: | ---: | ---: |
@@ -52,7 +52,7 @@ The previous test assumed that waiting for the kernel worker guaranteed the comp
 
 In the fourth run, the guest completed the tests and logged `UF_ONU_VM_OK` and the shutdown. The outer process ended with code 143 before exporting the files. The `--replay` option of the [QEMU verifier](../gpon/test_vm.py) checked the header, the image identity, the original path of the log and the guest termination. The full checks reproduced the traffic and queue files and the ZIP of the four recoveries byte for byte. Nine inconsistent cases were rejected before export. The partial captures were left out of the comparisons.
 
-The [template of the 29 items](../../TENTATIVAS.csv) contains the acceptance criteria and the expected data. The result fields are empty. The [verifier](../../scripts/check_backlog.py) keeps the totals separate by environment and result. An attempt passed in simulation does not close a physical requirement.
+The [template of the 29 items](../../ATTEMPTS.csv) contains the acceptance criteria and the expected data. The result fields are empty. The [verifier](../../scripts/check_backlog.py) keeps the totals separate by environment and result. An attempt passed in simulation does not close a physical requirement.
 
 ## GPON-18 and GPON-24 · Reservation record
 
@@ -168,7 +168,7 @@ python3 -B openwrt/offline.py --protecao openwrt/gpon/exemplo-protecao.json --js
 python3 -B openwrt/offline.py --matriz-lan openwrt/gpon/exemplo-lan.json --json
 python3 -B openwrt/gpon/test_replay.py
 python3 -B scripts/test_backlog.py
-python3 -B scripts/check_backlog.py --tentativas openwrt/history/TENTATIVAS-a45748e5.csv
+python3 -B scripts/check_backlog.py --tentativas openwrt/history/ATTEMPTS-a45748e5.csv
 python3 -B scripts/check_backlog.py --artefatos
 ```
 

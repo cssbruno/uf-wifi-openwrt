@@ -1,6 +1,6 @@
 # UF-WIFI rev. A · Confirmation of the management queue state
 
-**RAM 6a1be235 · 22 December 2026** · [Backlog](../../BACKLOG.md) · [Roadmap](../../ROADMAP.md) · [Readiness matrices](../../PREPARO.md)
+**RAM 6a1be235 · 22 December 2026** · [Backlog](../../BACKLOG.md) · [Roadmap](../../ROADMAP.md) · [Readiness matrices](../../PREPARATION.md)
 
 The driver now requires an independent reading of the reception opening, the interrupt mask and the DMA activity. A stop confirmation without this reading keeps the descriptors and buffers reserved. The change applies to the ONU's management channel.
 

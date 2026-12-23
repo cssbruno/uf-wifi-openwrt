@@ -32,7 +32,7 @@ To check the local example, enter the folder extracted from the RAM kit (`artifa
 sh onu-id offline --olt openwrt/gpon/exemplo-olt.json --onu openwrt/gpon/exemplo-onu.txt --wan openwrt/gpon/exemplo-wan.txt --json
 ```
 
-The [bench guide](../gpon/BANCADA.md#wan-on-vlan-600) explains the readings and the exit codes. The test with the extracted copy checked seven service captures and 14 WAN readings, including the three residual addresses. Swapping files between generations produced a mismatch. Extra fields and a corrupted copy of the image were rejected. The three recovery sequences kept encryption unconfirmed. The v1, v2 and v3 comparisons were verified.
+The [bench guide](../gpon/BENCH-GUIDE.md#wan-on-vlan-600) explains the readings and the exit codes. The test with the extracted copy checked seven service captures and 14 WAN readings, including the three residual addresses. Swapping files between generations produced a mismatch. Extra fields and a corrupted copy of the image were rejected. The three recovery sequences kept encryption unconfirmed. The v1, v2 and v3 comparisons were verified.
 
 ## Checks
 

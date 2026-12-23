@@ -1,6 +1,6 @@
 # UF-WIFI rev. A · Transceiver protection and profile application
 
-**RAM e1e151e9 · 22 December 2026** · [Backlog](../../BACKLOG.md) · [Roadmap](../../ROADMAP.md) · [Readiness matrices](../../PREPARO.md)
+**RAM e1e151e9 · 22 December 2026** · [Backlog](../../BACKLOG.md) · [Roadmap](../../ROADMAP.md) · [Readiness matrices](../../PREPARATION.md)
 
 The controller checks the I²C client before requesting power, reserves the segment while reading the indicators and requires the byte count of each step of the profile application. The tests used the PC, emulated MIPS and an x86 kernel in a virtual machine without an external network. **The two I²C masters remain disabled in the DTB. Keep the fiber disconnected.**
 

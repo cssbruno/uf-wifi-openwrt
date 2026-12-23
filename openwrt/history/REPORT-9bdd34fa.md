@@ -58,6 +58,6 @@ sh onu-id offline --recuperacao openwrt/gpon/exemplo-recuperacao.json --json
 
 ## Limits and return
 
-The [29 physical checks](../../ROADMAP.md) remain open. Stages 16 to 18, 24 and 27 gained software coverage. Detection of old frames only covers descriptors already completed during the check. The physical scheduler needs to block and empty the old flow. Board behavior, deadlines, electrical control and calibration of the transceiver, optical path synchronization and OLT registration still depend on the bench. The [guide](../gpon/BANCADA.md) describes the counters and the check procedure.
+The [29 physical checks](../../ROADMAP.md) remain open. Stages 16 to 18, 24 and 27 gained software coverage. Detection of old frames only covers descriptors already completed during the check. The physical scheduler needs to block and empty the old flow. Board behavior, deadlines, electrical control and calibration of the transceiver, optical path synchronization and OLT registration still depend on the bench. The [guide](../gpon/BENCH-GUIDE.md) describes the counters and the check procedure.
 
 The known installed version is still `9c457380`. Keep the fiber disconnected. After a future test in RAM, confirm on restart the return of the installed version, the profile and the LAN.

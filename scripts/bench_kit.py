@@ -54,7 +54,7 @@ def kit_files():
     name = f'UF-WIFI-RAM-{crc:08x}'
     files['onu-id'] = LAUNCHER
     files['console.py'] = (ROOT/'scripts/console.py').read_bytes()
-    files['LEIA-ME.md'] = (ROOT/'openwrt/gpon/BANCADA.md').read_bytes()
+    files['README.md'] = (ROOT/'openwrt/gpon/BENCH-GUIDE.md').read_bytes()
     files['ROADMAP.md'] = (ROOT/'ROADMAP.md').read_bytes()
     files['SHA256SUMS'] = ''.join(
         f'{hashlib.sha256(data).hexdigest()}  {path}\n' for path, data in sorted(files.items())

@@ -54,7 +54,7 @@ sha256sum -c SHA256SUMS
 sh onu-id offline --recuperacao openwrt/gpon/exemplo-recuperacao.json --json
 ```
 
-The example uses fictitious data. The [guide](../gpon/BANCADA.md) explains the format. The three comparisons with the QEMU reads flagged unconfirmed encryption at both ends of the interval. None of them proves negotiation with an OLT.
+The example uses fictitious data. The [guide](../gpon/BENCH-GUIDE.md) explains the format. The three comparisons with the QEMU reads flagged unconfirmed encryption at both ends of the interval. None of them proves negotiation with an OLT.
 
 ## Limits and return
 

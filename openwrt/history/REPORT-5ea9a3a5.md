@@ -105,6 +105,6 @@ python3 -B openwrt/offline.py --perfil-omci openwrt/gpon/exemplo-perfil-omci.jso
 python3 -B openwrt/offline.py --medicoes openwrt/gpon/exemplo-medicoes.json --json
 ```
 
-The [testing documentation](../README.md) describes the build, MIPS and QEMU dependencies. To generate another series, use `python3 -B openwrt/gpon/test_vm.py --recoveries nova-serie.zip` with a name still unused. The [bench guide](../gpon/BANCADA.md) explains the fields and the limits of the comparisons.
+The [testing documentation](../README.md) describes the build, MIPS and QEMU dependencies. To generate another series, use `python3 -B openwrt/gpon/test_vm.py --recoveries nova-serie.zip` with a name still unused. The [bench guide](../gpon/BENCH-GUIDE.md) explains the fields and the limits of the comparisons.
 
 The [model guide](https://dl.ui.com/qsg/UF-WIFI/UF-WIFI_EN.html) and the [UFiber family datasheet](https://dl.ui.com/ds/uf_gpon.pdf#page=13) specify the interfaces and power ranges. These documents do not confirm the part revision or the electrical polarity of TXDIS and TXPWR on the bench unit. Physical integration remains conditional on transceiver identification, power control and TX blocking, confirmation of the optical path and the MAC, integration of the GMAC queues and interrupts and validation with an authorized OLT. The local tests do not change the status of the 29 bench checks.

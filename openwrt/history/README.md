@@ -1,6 +1,6 @@
 # Earlier UF-WIFI RAM builds
 
-[Current bench results](../BENCH.md) · [Current validation report](../RELATORIO-21d1b9a1.md) · [Earlier attempt log](TENTATIVAS-a45748e5.csv)
+[Current bench results](../BENCH.md) · [Current validation report](../REPORT-21d1b9a1.md) · [Earlier attempt log](ATTEMPTS-a45748e5.csv)
 
 Use the CRC32 from a run to find its report. The reports are in Portuguese. The English summaries below include earlier runs without a standalone report. Each result applies to the named build and test environment.
 
@@ -10,85 +10,85 @@ The local `artifacts/` directory holds older RAM kits and QEMU recovery archives
 
 | RAM CRC32 | Main check |
 | --- | --- |
-| [a45748e5](RELATORIO-a45748e5.md) | Settling and cutoff of the optical power |
-| [24c774b8](RELATORIO-24c774b8.md) | Queue draining and service confirmation |
-| [5f7b69aa](RELATORIO-5f7b69aa.md) | OMCI reception memory and configuration |
-| [630fff48](RELATORIO-630fff48.md) | Queue check before releasing traffic |
-| [b7b0a20e](RELATORIO-b7b0a20e.md) | Reset deadlines, controller reads and LAN recovery |
-| [3b14c203](RELATORIO-3b14c203.md) | DMA startup and optical shutdown |
-| [24b6e91e](RELATORIO-24b6e91e.md) | Return of TX descriptors and OMCI responses |
-| [6a1be235](RELATORIO-6a1be235.md) | Management queue state confirmation |
-| [e1e151e9](RELATORIO-e1e151e9.md) | Transceiver protection and profile application |
-| [bd2e7550](RELATORIO-bd2e7550.md) | Data queues, traffic and recovery |
-| [0ab3345a](RELATORIO-0ab3345a.md) | GMAC rings and service recovery |
-| [5ea9a3a5](RELATORIO-5ea9a3a5.md) | Service check and recovery |
-| [b936d0e2](RELATORIO-b936d0e2.md) | Opening of the GPON management channel |
-| [d07e6f0b](RELATORIO-d07e6f0b.md) | Check after reset and loss of supervision |
-| [74855386](RELATORIO-74855386.md) | Service change and DHCP renewal |
-| [b36d6d9e](RELATORIO-b36d6d9e.md) | Offline WAN test on image b36d6d9e |
-| [9bdd34fa](RELATORIO-9bdd34fa.md) | Offline test of image 9bdd34fa |
-| [2dbadb40](RELATORIO-2dbadb40.md) | Offline test of image 2dbadb40 |
-| [c79d0149](RELATORIO-c79d0149.md) | Offline test of image c79d0149 |
+| [a45748e5](REPORT-a45748e5.md) | Settling and cutoff of the optical power |
+| [24c774b8](REPORT-24c774b8.md) | Queue draining and service confirmation |
+| [5f7b69aa](REPORT-5f7b69aa.md) | OMCI reception memory and configuration |
+| [630fff48](REPORT-630fff48.md) | Queue check before releasing traffic |
+| [b7b0a20e](REPORT-b7b0a20e.md) | Reset deadlines, controller reads and LAN recovery |
+| [3b14c203](REPORT-3b14c203.md) | DMA startup and optical shutdown |
+| [24b6e91e](REPORT-24b6e91e.md) | Return of TX descriptors and OMCI responses |
+| [6a1be235](REPORT-6a1be235.md) | Management queue state confirmation |
+| [e1e151e9](REPORT-e1e151e9.md) | Transceiver protection and profile application |
+| [bd2e7550](REPORT-bd2e7550.md) | Data queues, traffic and recovery |
+| [0ab3345a](REPORT-0ab3345a.md) | GMAC rings and service recovery |
+| [5ea9a3a5](REPORT-5ea9a3a5.md) | Service check and recovery |
+| [b936d0e2](REPORT-b936d0e2.md) | Opening of the GPON management channel |
+| [d07e6f0b](REPORT-d07e6f0b.md) | Check after reset and loss of supervision |
+| [74855386](REPORT-74855386.md) | Service change and DHCP renewal |
+| [b36d6d9e](REPORT-b36d6d9e.md) | Offline WAN test on image b36d6d9e |
+| [9bdd34fa](REPORT-9bdd34fa.md) | Offline test of image 9bdd34fa |
+| [2dbadb40](REPORT-2dbadb40.md) | Offline test of image 2dbadb40 |
+| [c79d0149](REPORT-c79d0149.md) | Offline test of image c79d0149 |
 
 ## Earlier results
 
 ### Supply timing and cutoff on a45748e5
 
-The [earlier report](RELATORIO-a45748e5.md) covers the minimum settling interval, the deadline for two power-off readings and the simulated protection traces. The [driver tests](../gpon/test_supply.c) exercise 56 cases each on the host and emulated MIPS. The four recoveries (`artifacts/QEMU-a45748e5.zip`) belong to the earlier run. Hardware timing and optical feedback still require measurements on the identified board revision.
+The [earlier report](REPORT-a45748e5.md) covers the minimum settling interval, the deadline for two power-off readings and the simulated protection traces. The [driver tests](../gpon/test_supply.c) exercise 56 cases each on the host and emulated MIPS. The four recoveries (`artifacts/QEMU-a45748e5.zip`) belong to the earlier run. Hardware timing and optical feedback still require measurements on the identified board revision.
 
 ### Data queue shutdown and grant checks on 24c774b8
 
-The [earlier report](RELATORIO-24c774b8.md) compares six queue readings with the traffic records and four recoveries (`artifacts/QEMU-24c774b8.zip`) from the same run. While gated, the driver now requires independent idle indications in both directions. Before publication it checks the active assignment and GEM observation again after the CAM and GMAC checks. Queue admission and completion on the physical scheduler still need board measurements.
+The [earlier report](REPORT-24c774b8.md) compares six queue readings with the traffic records and four recoveries (`artifacts/QEMU-24c774b8.zip`) from the same run. While gated, the driver now requires independent idle indications in both directions. Before publication it checks the active assignment and GEM observation again after the CAM and GMAC checks. Queue admission and completion on the physical scheduler still need board measurements.
 
 ### OMCC receive ring checks on 5f7b69aa
 
-The [earlier report](RELATORIO-5f7b69aa.md) links queue and traffic observations to its recovery series (`artifacts/QEMU-5f7b69aa.zip`). The driver binds both receive allocations at attachment. It checks the binding across the shutdown fence and takes two independent layout readings before processing each management request and before submitting the reply. Four changes during Set processing in the guest stopped the channel before a reply was posted. The host comparison used synthetic descriptor words. Physical GMAC writeback, IRQ delivery and the scheduler remain unverified.
+The [earlier report](REPORT-5f7b69aa.md) links queue and traffic observations to its recovery series (`artifacts/QEMU-5f7b69aa.zip`). The driver binds both receive allocations at attachment. It checks the binding across the shutdown fence and takes two independent layout readings before processing each management request and before submitting the reply. Four changes during Set processing in the guest stopped the channel before a reply was posted. The host comparison used synthetic descriptor words. Physical GMAC writeback, IRQ delivery and the scheduler remain unverified.
 
 ### Data queue reservation and switch checks on 630fff48
 
-The [earlier report](RELATORIO-630fff48.md) covers six virtual queue observations and traffic measurements for its recovery series (`artifacts/QEMU-630fff48.zip`). Before opening either direction, the driver checks the allocation and GEM tables again, verifies the VLAN policy and checks both GMAC rings. The guest refused 39 faults in this interval without calling the scheduler's publish operation. A physical scheduler and measurements on the board are still required.
+The [earlier report](REPORT-630fff48.md) covers six virtual queue observations and traffic measurements for its recovery series (`artifacts/QEMU-630fff48.zip`). Before opening either direction, the driver checks the allocation and GEM tables again, verifies the VLAN policy and checks both GMAC rings. The guest refused 39 faults in this interval without calling the scheduler's publish operation. A physical scheduler and measurements on the board are still required.
 
 ### Lane and MAC reset checks on b7b0a20e
 
-The [earlier report](RELATORIO-b7b0a20e.md) covers five phase cutoffs and checks of actual register changes in the memory-backed reset test. The simulated controller rechecks the assertion, lane mode, clock and transmitter settings before release. The shared reader rejected 150 incomplete or unexpected read responses on each architecture. The earlier recovery series (`artifacts/QEMU-b7b0a20e.zip`) belongs to that build. The MIPS kernel still excludes the physical reset writer.
+The [earlier report](REPORT-b7b0a20e.md) covers five phase cutoffs and checks of actual register changes in the memory-backed reset test. The simulated controller rechecks the assertion, lane mode, clock and transmitter settings before release. The shared reader rejected 150 incomplete or unexpected read responses on each architecture. The earlier recovery series (`artifacts/QEMU-b7b0a20e.zip`) belongs to that build. The MIPS kernel still excludes the physical reset writer.
 
 ### Startup DMA validation and optical shutdown on 3b14c203
 
-The [earlier report](RELATORIO-3b14c203.md) covers 192 rejected GMAC read faults before O2. At all four simulated outages the controller requested optical shutdown while the poller was still attached, after closing queue admission and masking the management interrupt. The earlier recovery series (`artifacts/QEMU-3b14c203.zip`) belongs to that build. The board still needs an independent interlock and instrumented timing checks.
+The [earlier report](REPORT-3b14c203.md) covers 192 rejected GMAC read faults before O2. At all four simulated outages the controller requested optical shutdown while the poller was still attached, after closing queue admission and masking the management interrupt. The earlier recovery series (`artifacts/QEMU-3b14c203.zip`) belongs to that build. The board still needs an independent interlock and instrumented timing checks.
 
 ### PON TX descriptor validation on 24b6e91e
 
-The [earlier report](RELATORIO-24b6e91e.md) covers CPU-side checks of the pending OMCI replies and the shared transmit ring. The [MIPS and host tests](../gpon/test_omcc_tx.c) compare 36,720 valid layouts and 1,893,120 inconsistent cases per architecture. The [guest](../gpon/vm/guest_dma.h) exercises return of ownership and single-bit changes separately for PON data and management. The earlier recovery series (`artifacts/QEMU-24b6e91e.zip`) belongs to that build. The physical writeback behavior remains unverified.
+The [earlier report](REPORT-24b6e91e.md) covers CPU-side checks of the pending OMCI replies and the shared transmit ring. The [MIPS and host tests](../gpon/test_omcc_tx.c) compare 36,720 valid layouts and 1,893,120 inconsistent cases per architecture. The [guest](../gpon/vm/guest_dma.h) exercises return of ownership and single-bit changes separately for PON data and management. The earlier recovery series (`artifacts/QEMU-24b6e91e.zip`) belongs to that build. The physical writeback behavior remains unverified.
 
 ### Management RX feedback on 6a1be235
 
-The [earlier report](RELATORIO-6a1be235.md) covers independent admission, mask and idle readback for the dedicated management queue. The controller checks both sides of the ACK, initial gate opening, polling, live service and retirement. A positive stop callback alone cannot release the buffers. The host and emulated MIPS tests each checked 384 state combinations and 33 protected retirement cases. The earlier series (`artifacts/QEMU-6a1be235.zip`) belongs to that build. Board register integration remains open.
+The [earlier report](REPORT-6a1be235.md) covers independent admission, mask and idle readback for the dedicated management queue. The controller checks both sides of the ACK, initial gate opening, polling, live service and retirement. A positive stop callback alone cannot release the buffers. The host and emulated MIPS tests each checked 384 state combinations and 33 protected retirement cases. The earlier series (`artifacts/QEMU-6a1be235.zip`) belongs to that build. Board register integration remains open.
 
 ### Optical client lifetime on e1e151e9
 
-The [validation report](RELATORIO-e1e151e9.md) covers the driver's pre-power checks, exclusive SMBus status passes and exact lengths for four logical calibration inputs. The virtual adapter exercised 39 rejection cases. The host and emulated MIPS tests each rejected 644 incorrect lengths. The two physical masters remain disabled. The [synthetic trace](../gpon/exemplo-protecao.json) illustrates the offline protection checker with invented times. The [earlier report](RELATORIO-e1e151e9.md) records the traffic measurements for the earlier guest recoveries (`artifacts/QEMU-e1e151e9.zip`).
+The [validation report](REPORT-e1e151e9.md) covers the driver's pre-power checks, exclusive SMBus status passes and exact lengths for four logical calibration inputs. The virtual adapter exercised 39 rejection cases. The host and emulated MIPS tests each rejected 644 incorrect lengths. The two physical masters remain disabled. The [synthetic trace](../gpon/exemplo-protecao.json) illustrates the offline protection checker with invented times. The [earlier report](REPORT-e1e151e9.md) records the traffic measurements for the earlier guest recoveries (`artifacts/QEMU-e1e151e9.zip`).
 
 ### Bidirectional traffic on bd2e7550
 
-The [11 measured runs for that build](RELATORIO-bd2e7550.md#traffic-measurements-in-the-guest) and four withdrawals (`artifacts/QEMU-bd2e7550.zip`) share one guest lifetime. Both stacks transferred the full 131,072-byte TCP payload in each direction during the simultaneous test. Each run also covered 32 paired UDP datagrams per side, 32 echoes, the IPv4 MTU boundary and a fresh routed DNS query. The DHCP timer test added three DNS exchanges. The [offline checker](../offline.py) correlates session, interface, withdrawal and DMA counters. The [bridge test](../test_bridge.py) measured separate link recovery for all four virtual LANs and one Ethernet peer representing the AP. Neither test involved an optical signal or radio.
+The [11 measured runs for that build](REPORT-bd2e7550.md#traffic-measurements-in-the-guest) and four withdrawals (`artifacts/QEMU-bd2e7550.zip`) share one guest lifetime. Both stacks transferred the full 131,072-byte TCP payload in each direction during the simultaneous test. Each run also covered 32 paired UDP datagrams per side, 32 echoes, the IPv4 MTU boundary and a fresh routed DNS query. The DHCP timer test added three DNS exchanges. The [offline checker](../offline.py) correlates session, interface, withdrawal and DMA counters. The [bridge test](../test_bridge.py) measured separate link recovery for all four virtual LANs and one Ethernet peer representing the AP. Neither test involved an optical signal or radio.
 
 ### Queue selection and release on bd2e7550
 
-The [report for that build](RELATORIO-bd2e7550.md) covers the authorized routes and independent queue checks. A new offer must match one entire route. Before touching the CAM, the controller verifies the reserved map, slot, decoder and both gates. The data owner must confirm the gate states again before and after publication, on refresh and after quiescence. The virtual scheduler supplies all three example routes. No physical queue layout or gate mapping is assumed for the board.
+The [report for that build](REPORT-bd2e7550.md) covers the authorized routes and independent queue checks. A new offer must match one entire route. Before touching the CAM, the controller verifies the reserved map, slot, decoder and both gates. The data owner must confirm the gate states again before and after publication, on refresh and after quiescence. The virtual scheduler supplies all three example routes. No physical queue layout or gate mapping is assumed for the board.
 
 ### Shared GMAC readback on 0ab3345a
 
-The [Portuguese report](RELATORIO-0ab3345a.md) records the host and guest results for that build. The pinned GMAC now exposes a read-only `uf-gpon gmac` diagnostic. The local Ethernet test requires two successful checks around the three pings. The host and emulated MIPS runs changed all 256 bits individually in a simulated register bank. Both rejected the 97 changes covered by the masks. The diskless guest exercised failures at attachment, during the management grant and with the channel active. Physical GMAC readback, separate queue ownership and optical registration remain unverified.
+The [Portuguese report](REPORT-0ab3345a.md) records the host and guest results for that build. The pinned GMAC now exposes a read-only `uf-gpon gmac` diagnostic. The local Ethernet test requires two successful checks around the three pings. The host and emulated MIPS runs changed all 256 bits individually in a simulated register bank. Both rejected the 97 changes covered by the masks. The diskless guest exercised failures at attachment, during the management grant and with the channel active. Physical GMAC readback, separate queue ownership and optical registration remain unverified.
 
 ### GEM readback and IPv4 isolation on 5ea9a3a5
 
-The [Portuguese report](RELATORIO-5ea9a3a5.md) records a byte-identical rebuild and two identical 54-file kits. The compiler still reports the inherited `/soc` unit address warning. The host checked all 23 register regions and the bus translation. All 215 full, 193 overlapping quick and 38 emulated MIPS tests passed. A separate private bridge test delivered 480 ordered frames across 20 paths after port recovery.
+The [Portuguese report](REPORT-5ea9a3a5.md) records a byte-identical rebuild and two identical 54-file kits. The compiler still reports the inherited `/soc` unit address warning. The host checked all 23 register regions and the bus translation. All 215 full, 193 overlapping quick and 38 emulated MIPS tests passed. A separate private bridge test delivered 480 ordered frames across 20 paths after port recovery.
 
 The guest rejected 45 faulty GEM observations and a later change during service. All four recovery records have matching synthetic clear indications and pass both individual and series checks. The Linux guest verified residual IPv4 handling on the parent and VIDs 0, 202, 303, 600 and 4083. All 352 UDP echoes returned. Physical GEM readback, transceiver control, GMAC queue ownership, OLT registration and radio remain unverified. The following sections describe earlier builds.
 
 ### Management channel opening on b936d0e2
 
-The [Portuguese report](RELATORIO-b936d0e2.md) covers validation before and after the MAC queues a Configure_Port-ID acknowledgement. The controller checks the gated management ring, GMAC TX binding, pending source, mapping and switch isolation. A failed check prevents the stream from opening. The watchdog also detects changes to the active management TX reservation.
+The [Portuguese report](REPORT-b936d0e2.md) covers validation before and after the MAC queues a Configure_Port-ID acknowledgement. The controller checks the gated management ring, GMAC TX binding, pending source, mapping and switch isolation. A failed check prevents the stream from opening. The watchdog also detects changes to the active management TX reservation.
 
 The image, device tree and manifest matched on rebuild. The existing `/soc` unit-address warning remains. The host suites passed 200 full and 178 overlapping quick tests. All 38 MIPS tests and the separate isolated bridge test passed. Two builds of the 50-entry kit (`artifacts/UF-WIFI-RAM-b936d0e2.zip`) produced SHA-256 `54f660a7d350d1788350ab80452af9c53c5c54d71ae24d24e7c4c38e0b579317`.
 
@@ -96,7 +96,7 @@ The diskless guest verified the 18 paired failure cases, expiry after word three
 
 ### Post-reset checks and session supervision on d07e6f0b
 
-The [Portuguese report](RELATORIO-d07e6f0b.md) describes the extra optical readback, the 4,096-row VLAN scan after lane reset and the supervision deadline for an active session. The board owner must supply both time limits. The guest uses a simulated IRQ, synthetic feedback and an emulated switch. The image still lacks a physical optical controller and a verified GPON DMA binding on this board.
+The [Portuguese report](REPORT-d07e6f0b.md) describes the extra optical readback, the 4,096-row VLAN scan after lane reset and the supervision deadline for an active session. The board owner must supply both time limits. The guest uses a simulated IRQ, synthetic feedback and an emulated switch. The image still lacks a physical optical controller and a verified GPON DMA binding on this board.
 
 The RAM image, device tree and manifest matched byte for byte on rebuild. The existing `/soc` unit-address warning remains. The host suites passed 200 full and 178 overlapping quick tests. All 38 MIPS tests and the separate isolated bridge test passed. Two builds of the 50-entry kit (`artifacts/UF-WIFI-RAM-d07e6f0b.zip`) produced SHA-256 `956fa1bfa6ab52afe9327cd7158caae02c2e0d7f6cbbf6dabd6c56faa51a1aa4`.
 
@@ -104,19 +104,19 @@ The guest rejected 24 post-reset faults and exercised two supervision timeouts i
 
 ### DHCP lifetime and residual IPv4 on 74855386
 
-The [Portuguese report](RELATORIO-74855386.md) covers the MIPS client during timed renewal, loss of DHCP replies and recovery under the same virtual GPON grant. The driver blocks opening the boot VLAN when IPv4 addresses survive withdrawal of a grant. The guest exercises partial cleanup and static configuration. The `wan=v2` record includes the block state. The offline tool also accepts older v1 captures.
+The [Portuguese report](REPORT-74855386.md) covers the MIPS client during timed renewal, loss of DHCP replies and recovery under the same virtual GPON grant. The driver blocks opening the boot VLAN when IPv4 addresses survive withdrawal of a grant. The guest exercises partial cleanup and static configuration. The `wan=v2` record includes the block state. The offline tool also accepts older v1 captures.
 
 Two builds of the RAM image, device tree and manifest matched byte for byte. The existing `/soc` warning remains. The host suites passed 197 full and 175 overlapping quick tests. All 38 MIPS tests and the separate LAN bridge test passed. Two builds of the RAM kit (`artifacts/UF-WIFI-RAM-74855386.zip`) matched at SHA-256 `78fad832859d1787157ce8de48510d3fb8d4e3e975eeb5c671d117a4c58bdb0a`.
 
 ### VLAN 600 and IPv4 for b36d6d9e
 
-The [Portuguese report](RELATORIO-b36d6d9e.md) covers the MIPS DHCP client in a diskless guest. The guest uses two isolated Linux network namespaces and a simulated PON. LuCI and `uf-gpon wan` display the permission, link state and IPv4 count for the boot VLAN. The board still starts with automatic WAN configuration disabled. No provider access method is assumed.
+The [Portuguese report](REPORT-b36d6d9e.md) covers the MIPS DHCP client in a diskless guest. The guest uses two isolated Linux network namespaces and a simulated PON. LuCI and `uf-gpon wan` display the permission, link state and IPv4 count for the boot VLAN. The board still starts with automatic WAN configuration disabled. No provider access method is assumed.
 
 The RAM image, device tree and manifest matched on rebuild. The existing `/soc` unit-address warning remains. The host passed 195 full and 173 overlapping quick tests. All 38 MIPS tests and the separate LAN bridge test passed. Two builds of the RAM kit (`artifacts/UF-WIFI-RAM-b36d6d9e.zip`) matched at SHA-256 `d531e118d2f31c5896ba33a92fb2bd007d7242202f9545f97890acb693a93387`.
 
 ### Shared Ethernet RX and service changes for 9bdd34fa
 
-The [Portuguese report](RELATORIO-9bdd34fa.md) records the artifacts and guest measurements. The RAM image, device tree and manifest matched on rebuild. The existing `/soc` unit-address warning remains. The host suites passed 192 full and 170 overlapping quick tests, plus 38 MIPS tests and the separate isolated bridge run. The C suites passed Clang AddressSanitizer and UndefinedBehaviorSanitizer.
+The [Portuguese report](REPORT-9bdd34fa.md) records the artifacts and guest measurements. The RAM image, device tree and manifest matched on rebuild. The existing `/soc` unit-address warning remains. The host suites passed 192 full and 170 overlapping quick tests, plus 38 MIPS tests and the separate isolated bridge run. The C suites passed Clang AddressSanitizer and UndefinedBehaviorSanitizer.
 
 The GMAC marks completed in-band slots when binding a generation. Only validated PON frames enter the synchronous receive path for `pon0`. Copper traffic keeps its DSA and GRO path. The 1,024-slot MIPS ring and the 64-slot synthetic ring share the admission and rearm code. The guest uses a NAPI budget of 16. It checks SID and VLAN reuse, an unfinished slot, a copper frame, two damaged descriptors, stale drops and reuse after wrap. The real scheduler still has to inhibit and drain old hardware traffic before publication.
 
@@ -124,7 +124,7 @@ Two builds of `UF-WIFI-RAM-9bdd34fa.zip` matched at SHA-256 `be2f5e8ffce2f6032b1
 
 ### Shared TX ring and service changes for 2dbadb40
 
-The [Portuguese report](RELATORIO-2dbadb40.md) records the artifacts, measurements and remaining checks. The MIPS RAM image, DTB and manifest matched on rebuild. The existing device tree warning on `/soc` remains. The full suite passed 190 tests and the overlapping quick suite passed 168. The 38 MIPS tests and separate private bridge test passed. The core, channel, activation and storage tests also passed Clang AddressSanitizer and UndefinedBehaviorSanitizer.
+The [Portuguese report](REPORT-2dbadb40.md) records the artifacts, measurements and remaining checks. The MIPS RAM image, DTB and manifest matched on rebuild. The existing device tree warning on `/soc` remains. The full suite passed 190 tests and the overlapping quick suite passed 168. The 38 MIPS tests and separate private bridge test passed. The core, channel, activation and storage tests also passed Clang AddressSanitizer and UndefinedBehaviorSanitizer.
 
 The UF-WIFI GMAC rejects ordinary Ethernet submissions targeting port 5. PON data uses a separate producer on the shared TX ring. The guest used the same DMA helpers with a simulated device and manually returned ownership. It filled seven Ethernet slots without starving OMCI. Replacing a grant on SID 87 and VLAN 600 exhausted the retry budget while an old slot remained busy. A fresh offer succeeded after reclaim. A failed command, altered completion address and two deadline violations each retired a generation. Neither of the timeout tests reclaimed an owned buffer.
 
@@ -134,7 +134,7 @@ Two builds of `UF-WIFI-RAM-2dbadb40.zip` matched at SHA-256 `6d42150d4b6db28a4c5
 
 ### Switch VLAN ownership and recovery for c79d0149
 
-The [Portuguese test report](RELATORIO-c79d0149.md) lists the artifacts, measurements and remaining physical checks. The RAM image, DTB and checksums matched on a local rebuild. The existing `/soc` unit-address warning remains. The full suite passed 187 tests and the overlapping quick suite passed 165. The 38 MIPS tests and the separate isolated bridge run passed. The bridge test used four virtual copper links, DHCP, an AP peer and PON separation.
+The [Portuguese test report](REPORT-c79d0149.md) lists the artifacts, measurements and remaining physical checks. The RAM image, DTB and checksums matched on a local rebuild. The existing `/soc` unit-address warning remains. The full suite passed 187 tests and the overlapping quick suite passed 165. The 38 MIPS tests and the separate isolated bridge run passed. The bridge test used four virtual copper links, DHCP, an AP peer and PON separation.
 
 The MIPS build links the VLAN callbacks to the RTL960x DSA driver. The guest tests the same transaction with a synthetic table. The initial pass inspected 4,096 rows, rejected five invalid port settings and refused a foreign membership in row 4095. The guest injected failures at all 20 table accesses in a four-row install. It tested a lost completion, a dropped write, dynamic LAN resync, a reassigned row and rejection of stale grants. The active grant was checked before and after publication, on renewal and in the watchdog. A periodic scan found PON membership on bridge VID 4084. Shutdown removed only the service entries. The foreign bit survived until the simulated owner removed it.
 

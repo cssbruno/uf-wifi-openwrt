@@ -65,7 +65,7 @@ sha256sum -c SHA256SUMS
 sh onu-id offline --recuperacao openwrt/gpon/exemplo-recuperacao.json --json
 ```
 
-The [guide](../gpon/BANCADA.md) describes the fictitious example and the `uf-gpon data` readings. The v2 format detected an improperly preserved pending item in each tampered scenario. Reading the previous v1 format remains available without this check.
+The [guide](../gpon/BENCH-GUIDE.md) describes the fictitious example and the `uf-gpon data` readings. The v2 format detected an improperly preserved pending item in each tampered scenario. Reading the previous v1 format remains available without this check.
 
 ## Limits and return
 

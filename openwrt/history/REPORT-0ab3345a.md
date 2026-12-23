@@ -1,6 +1,6 @@
 # UF-WIFI rev. A · GMAC rings and service recovery
 
-**RAM 0ab3345a · 22 December 2026** · [Backlog](../../BACKLOG.md) · [Roadmap](../../ROADMAP.md) · [Bench guide](../gpon/BANCADA.md)
+**RAM 0ab3345a · 22 December 2026** · [Backlog](../../BACKLOG.md) · [Roadmap](../../ROADMAP.md) · [Bench guide](../gpon/BENCH-GUIDE.md)
 
 **The physical GPON connection remains unproven.** This round used local files, an isolated virtual network and emulation. There was no access to the board's UART, the flash, the transceiver or a real OLT. The last known installed version is `9c457380`. The image previously tested in RAM on the board was `fc70664e`. Keep the fiber disconnected.
 
@@ -53,7 +53,7 @@ The SHA-256 of the kernel notes of this image is `00c6320ea6c0b4a7e0619ed301daaf
 
 ## Coverage by item
 
-Each row describes a partial software check or the analysis of the local implementation. **The 29 bench criteria remain open.** See the [preparation matrices](../../PREPARO.md) for the integration hypotheses and the fields still without measurement.
+Each row describes a partial software check or the analysis of the local implementation. **The 29 bench criteria remain open.** See the [preparation matrices](../../PREPARATION.md) for the integration hypotheses and the fields still without measurement.
 
 | Item | Evidence from this round |
 | --- | --- |

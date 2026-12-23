@@ -1,6 +1,6 @@
 # UF-WIFI rev. A · Data queues, traffic and recovery
 
-**RAM bd2e7550 · 22 December 2026** · [Backlog](../../BACKLOG.md) · [Roadmap](../../ROADMAP.md) · [Readiness matrices](../../PREPARO.md)
+**RAM bd2e7550 · 22 December 2026** · [Backlog](../../BACKLOG.md) · [Roadmap](../../ROADMAP.md) · [Readiness matrices](../../PREPARATION.md)
 
 The new MIPS image requires a correspondence between the OMCI provisioning, the scheduler flows and the VLAN list. It checks the state of the queues at the opening, use and withdrawal of each generation. **The controller does not yet have a physical scheduler associated on the board.** The test routes are exclusive to the virtual machine. Keep the fiber disconnected.
 
@@ -126,7 +126,7 @@ The two expanded runs ended with `UF_ONU_VM_OK`. The [checker](../offline.py) ac
 | `artifacts/QEMU-bd2e7550.zip` | 10966 | `7cccd91408be8ddd085036200f5e97b3db84c03ad25e120e3ea612f048619071` |
 | [gpon/exemplo-trafego.json](../gpon/exemplo-trafego.json) | 19598 | `7fa896be7d5b567844dbf07589c4d957ce53cbb4c9325b793caa092f7b6b5699` |
 
-The SHA-256 of the kernel notes is `fe05b9c7fef19250a6faf931917e3c3237c8c0b52ee1f44f550f3543645e235e`. To check the version in the project tree, use `python3 -B scripts/check_backlog.py --artefatos`. The [guide](../gpon/BANCADA.md) describes the comparison in the extracted kit.
+The SHA-256 of the kernel notes is `fe05b9c7fef19250a6faf931917e3c3237c8c0b52ee1f44f550f3543645e235e`. To check the version in the project tree, use `python3 -B scripts/check_backlog.py --artefatos`. The [guide](../gpon/BENCH-GUIDE.md) describes the comparison in the extracted kit.
 
 ## Coverage by item
 

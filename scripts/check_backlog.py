@@ -300,9 +300,9 @@ def validate(rows, roadmap, backlog):
             continue
         require(result and ref and when and date.fromisoformat(when).isoformat() == when,
                 key, 'Registro de tentativa incompleto')
-        if ref.startswith('openwrt/RELATORIO-') or ref.endswith('#coverage-by-item'):
+        if ref.startswith('openwrt/REPORT-') or ref.endswith('#coverage-by-item'):
             name, _, section = ref.partition('#')
-            require(re.fullmatch(r'openwrt/RELATORIO-[a-f0-9]{8}\.md', name)
+            require(re.fullmatch(r'openwrt/REPORT-[a-f0-9]{8}\.md', name)
                     and section == 'coverage-by-item', key, 'Relatório inválido')
             if name not in reports:
                 reports[name] = (ROOT/name).read_text(encoding='utf-8').splitlines()
@@ -389,13 +389,13 @@ def verify_history(lines, rows, src, crc, *, backlog=None):
     totals, missing = check_attempts(rows, src, image=crc, groups=groups, latest=latest)
     require(not missing, 'Histórico', 'Há itens sem tentativa na rodada de software')
     count = sum(sum(outcomes.values()) for outcomes in totals.values())
-    label = f'[history of this round](TENTATIVAS-{crc}.csv) contains {count} records for the {len(rows)} items.'
+    label = f'[history of this round](ATTEMPTS-{crc}.csv) contains {count} records for the {len(rows)} items.'
     require(sum(label in line for line in lines) == 1, 'Histórico', 'Quantidade ou vínculo divergente')
     for task in rows:
         require(latest[task['ID']] == task['Data da última tentativa'],
                 task['ID'], 'A data no backlog diverge da tentativa mais recente')
     if backlog is not None:
-        label = (f'[RAM history for {crc}](openwrt/TENTATIVAS-{crc}.csv) '
+        label = (f'[RAM history for {crc}](openwrt/ATTEMPTS-{crc}.csv) '
                  f'records {count} checks of the {len(rows)} items ')
         require(backlog.count(label) == 1, 'Histórico', 'Versão ou total de tentativas divergente no backlog')
         verify_inconclusive(backlog, rows, groups)
@@ -862,15 +862,15 @@ def check_artifacts(backlog, rows):
     finally:
         sys.path.pop(0)
     crc = image['crc32']
-    report = f'RELATORIO-{crc}.md'
+    report = f'REPORT-{crc}.md'
     require(f'(openwrt/{report})' in backlog, report, 'A RAM atual não consta no backlog')
     lines = (base/report).read_text(encoding='utf-8').splitlines()
     verify_kernel_notes(lines, image['kernel_notes_sha256'])
-    with (base/f'TENTATIVAS-{crc}.csv').open(encoding='utf-8', newline='') as src:
+    with (base/f'ATTEMPTS-{crc}.csv').open(encoding='utf-8', newline='') as src:
         groups = verify_history(lines, rows, src, crc, backlog=backlog)
     matrix = StringIO()
     write_matrix(rows, groups, matrix)
-    require((base/f'MATRIZ-{crc}.csv').read_bytes() == matrix.getvalue().encode('utf-8'),
+    require((base/f'MATRIX-{crc}.csv').read_bytes() == matrix.getvalue().encode('utf-8'),
             'Histórico', 'Matriz por item, ambiente ou versão divergente')
     name, files = kit_files()
     require(name == f'UF-WIFI-RAM-{crc}', name, 'A imagem mudou durante a conferência')

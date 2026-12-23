@@ -4,7 +4,7 @@ This bench UF-WIFI boots OpenWrt with LuCI from bank 0. Only one firmware image 
 
 ## Current build
 
-Run `python3 -B scripts/bench_kit.py` from the repository root to assemble the RAM image and USB tools. It verifies the extracted files and runs the image checker without a device. The [Portuguese bench guide](gpon/BANCADA.md) is included in the archive.
+Run `python3 -B scripts/bench_kit.py` from the repository root to assemble the RAM image and USB tools. It verifies the extracted files and runs the image checker without a device. The [Portuguese bench guide](gpon/BENCH-GUIDE.md) is included in the archive.
 
 | Check | Result |
 | --- | --- |
@@ -20,7 +20,7 @@ The build checks the compiled monitor for the `regmap_read` dependency and rejec
 
 ### OMCC RX preparation on 21d1b9a1
 
-The [current report](RELATORIO-21d1b9a1.md) covers the shared GMAC layout and the dedicated source before descriptor initialization, before publishing the base address and after readback. The [ring tests](gpon/test_omcc_ring.c) cover 50 refusals each on the PC and MIPS. The [queue readings](gpon/exemplo-filas.json), [traffic records](gpon/exemplo-trafego.json) and [four recoveries](QEMU-21d1b9a1.zip) are from the virtual controller. The physical ring selector, completion source and idle indication still require board integration.
+The [current report](REPORT-21d1b9a1.md) covers the shared GMAC layout and the dedicated source before descriptor initialization, before publishing the base address and after readback. The [ring tests](gpon/test_omcc_ring.c) cover 50 refusals each on the PC and MIPS. The [queue readings](gpon/exemplo-filas.json), [traffic records](gpon/exemplo-trafego.json) and [four recoveries](QEMU-21d1b9a1.zip) are from the virtual controller. The physical ring selector, completion source and idle indication still require board integration.
 
 ## RAM router
 
@@ -172,7 +172,7 @@ On the final boot, three digital samples showed lane 0 off (`0x1f`), both MAC re
 
 The single-image build includes the official LuCI dispatcher, Bootstrap styles, rpcd login and server-rendered GPON templates. Tests used a direct LAN3 connection. The host checked the TLS certificate digest over the USB console, then tested the HTTPS session, CSRF guard, RAM-only test SLID and logout. The profile is separate from the web credentials.
 
-The LuCI form created VLANs 101 and 202 alongside 600. The host compared each response with the actual VLAN table over UART, removed 101 and then 202, checked rejection of 4095 and restored automatic mode. With synthetic driver counters on the disconnected device, the worker created manual VLANs 101 and 202, learned 303 and 4094, and returned to the fixed VLAN 600. No Ethernet tag was received from an OLT. The [recovery notes](RECUPERACAO.md) describe the single-image layout and the two private backups.
+The LuCI form created VLANs 101 and 202 alongside 600. The host compared each response with the actual VLAN table over UART, removed 101 and then 202, checked rejection of 4095 and restored automatic mode. With synthetic driver counters on the disconnected device, the worker created manual VLANs 101 and 202, learned 303 and 4094, and returned to the fixed VLAN 600. No Ethernet tag was received from an OLT. The [recovery notes](RECOVERY.md) describe the single-image layout and the two private backups.
 
 ### VLAN on the UF-WIFI (9d037919)
 
@@ -198,7 +198,7 @@ The board CPU also ran the [protocol tests](gpon/test_channel.c) from a temporar
 
 An earlier long SPI read stalled before installation. After a power cycle, reads of at most 256 KiB and independent mapped checks verified both stock firmware banks. The mutable configuration already differed from the older backup and was compared against two fresh readings.
 
-Only the inactive 4 MiB kernel partition received the new image. All 16 blocks passed SPI readback, the complete partition matched the staged bytes and the loader verified the image. A trial via the factory bank 1 command reached the Linux console and passed the driver checks before the selection was saved. The original kernel and root filesystem, factory data, bootloader and current configuration retained their checksums. The first reset returned briefly to the loader prompt and its capture ended early. Two further uninterrupted restarts both loaded `95030000` and reached the matching Linux console with Auto, empty profile storage and three local frames each way. No post-installation power removal was observed. See [recovery](RECUPERACAO.md).
+Only the inactive 4 MiB kernel partition received the new image. All 16 blocks passed SPI readback, the complete partition matched the staged bytes and the loader verified the image. A trial via the factory bank 1 command reached the Linux console and passed the driver checks before the selection was saved. The original kernel and root filesystem, factory data, bootloader and current configuration retained their checksums. The first reset returned briefly to the loader prompt and its capture ended early. Two further uninterrupted restarts both loaded `95030000` and reached the matching Linux console with Auto, empty profile storage and three local frames each way. No post-installation power removal was observed. See [recovery](RECOVERY.md).
 
 ### Persistent profile test (e1dbd81f)
 
