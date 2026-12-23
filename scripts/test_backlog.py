@@ -61,7 +61,7 @@ class Evidence(unittest.TestCase):
                               (b'"retorno_ms": 12000', b'"retorno_ms": 12001')]:
             with self.subTest(before=before), self.assertRaises(ValueError):
                 verify_wifi_record(report, raw.replace(before, after, 1), crc)
-        start = next(i for i, row in enumerate(report) if row.startswith('| Wi-Fi fictício |'))
+        start = next(i for i, row in enumerate(report) if row.startswith('| Fictitious Wi-Fi |'))
         for i in range(start, start+8):
             with self.subTest(i=i), self.assertRaises(ValueError):
                 verify_wifi_record(report[:i]+report[i+1:], raw, crc)
@@ -75,7 +75,7 @@ class Evidence(unittest.TestCase):
         verify_wiring_template(report, crc, template, tree)
         with self.assertRaises(ValueError):
             verify_wiring_template(report, crc, template.replace(b'null', b'"inventado"', 1), tree)
-        start = next(i for i, row in enumerate(report) if row.startswith('| Pino reservado |'))
+        start = next(i for i, row in enumerate(report) if row.startswith('| Reserved pin |'))
         for i in range(start, start+9):
             with self.assertRaises(ValueError):
                 verify_wiring_template(report[:i]+report[i+1:], crc, template, tree)
@@ -100,7 +100,7 @@ class Evidence(unittest.TestCase):
             files[path] = (ROOT/path).read_bytes()
         series = (base/f'QEMU-{crc}.zip').read_bytes()
         verify_olt_record(report, crc, *docs, files, series)
-        start = next(i for i, row in enumerate(report) if row.startswith('| Perfil simulado da OLT |'))
+        start = next(i for i, row in enumerate(report) if row.startswith('| Simulated OLT profile |'))
         for i in range(start, start+18):
             with self.assertRaises(ValueError):
                 verify_olt_record(report[:i]+report[i+1:], crc, *docs, files, series)
@@ -116,7 +116,7 @@ class Evidence(unittest.TestCase):
                  'gpon/exemplo-serie-servico.json']
         raw = [(base/path).read_bytes() for path in files]
         verify_gem_record(report, crc, *raw)
-        start = next(i for i, line in enumerate(report) if line.startswith('| Retomada do GEM |'))
+        start = next(i for i, line in enumerate(report) if line.startswith('| GEM resumption |'))
         for i in range(start, start+5):
             with self.assertRaises(ValueError):
                 verify_gem_record(report[:i]+report[i+1:], crc, *raw)
@@ -139,7 +139,7 @@ class Evidence(unittest.TestCase):
                  (('PONTAS', 'txt'), ('TRAFEGO', 'json'), ('RETOMADAS', 'zip'))]
         raw = [(base/('HTTPS-'+name)).read_bytes() for name in files]
         verify_management_record(report, crc, *raw)
-        start = next(i for i, line in enumerate(report) if line.startswith('| Falha do serviço |'))
+        start = next(i for i, line in enumerate(report) if line.startswith('| Service failure |'))
         for i in range(start, start+6):
             with self.assertRaises(ValueError):
                 verify_management_record(report[:i]+report[i+1:], crc, *raw)
@@ -159,7 +159,7 @@ class Evidence(unittest.TestCase):
         raw = [(base/f'TCP-{label}-{crc}.{ext}').read_bytes() for label, ext in
                (('PONTAS', 'txt'), ('TRAFEGO', 'json'), ('RETOMADAS', 'zip'), ('MEDICOES', 'csv'))]
         verify_tcp_record(report, crc, *raw)
-        start = next(i for i, line in enumerate(report) if line.startswith('| Modalidade TCP |'))
+        start = next(i for i, line in enumerate(report) if line.startswith('| TCP mode |'))
         for i in range(start, start+6):
             with self.assertRaises(ValueError):
                 verify_tcp_record(report[:i]+report[i+1:], crc, *raw)
@@ -182,7 +182,7 @@ class Evidence(unittest.TestCase):
                  'gpon/instrumento.json', 'gpon/exemplo-instrumento.json']
         raw = [(base/path).read_bytes() for path in files]
         verify_signal_record(report, crc, *raw)
-        for header, length in [('| Intervalo do QEMU |', 9), ('| Par simulado |', 6), ('| Medidor fictício |', 4)]:
+        for header, length in [('| QEMU interval |', 9), ('| Simulated pair |', 6), ('| Fictitious meter |', 4)]:
             start = next(i for i, row in enumerate(report) if row.startswith(header))
             for i in range(start, start+length):
                 changed = report.copy()
@@ -199,7 +199,7 @@ class Evidence(unittest.TestCase):
     def test_guest_descriptors(self):
         raw = (ROOT/'openwrt/DESCRITORES-21d1b9a1.json').read_bytes()
         report = (ROOT/'openwrt/RELATORIO-21d1b9a1.md').read_text(encoding='utf-8').splitlines()
-        start = next(i for i, line in enumerate(report) if line.startswith('| Anel OMCI |'))
+        start = next(i for i, line in enumerate(report) if line.startswith('| OMCI ring |'))
         table = report[start:start+6]
         verify_descriptor_record(table, raw, '21d1b9a1', 180)
         for i, line in enumerate(table):
@@ -218,7 +218,7 @@ class Evidence(unittest.TestCase):
     def test_omci_history(self):
         raw = (ROOT/'openwrt/OMCI-21d1b9a1.csv').read_bytes()
         report = (ROOT/'openwrt/RELATORIO-21d1b9a1.md').read_text(encoding='utf-8').splitlines()
-        start = next(i for i, line in enumerate(report) if line.startswith('| Pedidos OMCI |'))
+        start = next(i for i, line in enumerate(report) if line.startswith('| OMCI requests |'))
         table = report[start:start+9]
         verify_omci_record(table, raw, '21d1b9a1')
         for i, line in enumerate(table):
@@ -249,7 +249,7 @@ class Evidence(unittest.TestCase):
         history = ROOT / name.replace('RELATORIO-', 'TENTATIVAS-').replace('.md', '.csv')
         with history.open(encoding='utf-8', newline='') as f:
             unresolved = {row['ID'] for row in csv.DictReader(f) if row['Resultado'] == 'inconclusivo'}
-        overview = self.md.split('## Índice das pendências')[0]
+        overview = self.md.split('## Index of open items')[0]
         indexed = [line.split(' | ') for line in overview.splitlines() if line.startswith('| [GPON-')]
         self.assertEqual(len(indexed), len(unresolved))
         for key, fields in zip(sorted(unresolved), indexed, strict=True):
@@ -284,7 +284,7 @@ class Evidence(unittest.TestCase):
             self.assertNotIn(key, levels)
             self.assertEqual(title, row['Título'])
             self.assertTrue(priority.startswith(row['Prioridade sugerida']))
-            self.assertEqual('condicional' in priority, key in ('GPON-22', 'GPON-28'))
+            self.assertEqual('conditional' in priority, key in ('GPON-22', 'GPON-28'))
             self.assertEqual(sources, ', '.join(f'[{k[-2:]}](#{k.lower()})' for k in deps) or '—')
             levels[key] = int(level)
         self.assertEqual([k for k in levels if levels[k] == 1], ['GPON-01', 'GPON-08', 'GPON-19'])
@@ -348,14 +348,14 @@ class Evidence(unittest.TestCase):
                 b'scheduler=v1 generation=12 installed=9 restored=9\n'
                 b'scheduler=v1 generation=254 installed=97 restored=250\n'
                 b'qmap=v1 refused=18 aborted=4 writes=1218 opened=101 closed=101 restored=254\n')
-        table = """| Geração ativa | Instalações acumuladas | Reservas devolvidas |
+        table = """| Active generation | Cumulative installations | Reservations returned |
 | ---: | ---: | ---: |
 | 7 | 5 | 4 |
 | 11 | 8 | 8 |
 | 12 | 9 | 9 |
 | 254 | 97 | 250 |
 
-| Escritas nos seletores e na admissão | Aberturas TX | Fechamentos TX | Devoluções |
+| Writes to the selectors and to admission | TX openings | TX closings | Returns |
 | ---: | ---: | ---: | ---: |
 | 1218 | 101 | 101 | 254 |""".splitlines()
         verify_scheduler_record(table, data, '1234abcd')
@@ -381,7 +381,7 @@ class Evidence(unittest.TestCase):
                     data[:data.index(b'omcctx=')], data + data.splitlines(keepends=True)[-1]):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 verify_scheduler_record(report, bad, crc, sid_gate=True)
-        start = report.index('| Controle do SID de gerenciamento | Total |')
+        start = report.index('| Management SID control | Total |')
         for i in range(start, start + 15):
             with self.subTest(i=i), self.assertRaises(ValueError):
                 verify_scheduler_record(report[:i] + report[i+1:], data, crc, sid_gate=True)
@@ -400,7 +400,7 @@ class Evidence(unittest.TestCase):
                     raw[:raw.index(b'datafeedback=')], raw + raw.splitlines(keepends=True)[-1]):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 verify_scheduler_record(report, bad, crc, data=True)
-        start = report.index('| Retorno do motor de dados | Total |')
+        start = report.index('| Data engine feedback | Total |')
         for i in range(start, report.index('', start)):
             with self.subTest(i=i), self.assertRaises(ValueError):
                 verify_scheduler_record(report[:i] + report[i+1:], raw, crc, data=True)
@@ -419,7 +419,7 @@ class Evidence(unittest.TestCase):
                     raw[:-len(marker)], raw+marker, *corrupt):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 verify_scheduler_record(report, bad, crc, drain=True)
-        start = report.index('| Parada das filas de dados | Total |')
+        start = report.index('| Data queue stop | Total |')
         for i in range(start, report.index('', start)):
             with self.subTest(i=i), self.assertRaises(ValueError):
                 verify_scheduler_record(report[:i] + report[i+1:], raw, crc, drain=True)
@@ -436,7 +436,7 @@ class Evidence(unittest.TestCase):
                     data.replace(b'rxfeedback=', b'bad='), data + data.splitlines(keepends=True)[1]):
             with self.subTest(raw=raw), self.assertRaises(ValueError):
                 verify_gmac_record(report, raw, crc, feedback=True)
-        start = report.index('| GMAC com leitura independente do RX2 | Total |')
+        start = report.index('| GMAC with independent reading of RX2 | Total |')
         for i in range(start, report.index('', start)):
             with self.subTest(i=i), self.assertRaises(ValueError):
                 verify_gmac_record(report[:i] + report[i+1:], data, crc, feedback=True)
@@ -455,7 +455,7 @@ class Evidence(unittest.TestCase):
                     data.replace(rows[2], b''), data + rows[1]):
             with self.subTest(raw=raw), self.assertRaises(ValueError):
                 verify_gmac_record(report, raw, crc, tx=True)
-        start = report.index('| GMAC com retorno de TX por SID | Total |')
+        start = report.index('| GMAC with TX feedback by SID | Total |')
         for i in range(start, report.index('', start)):
             with self.subTest(i=i), self.assertRaises(ValueError):
                 verify_gmac_record(report[:i] + report[i+1:], data, crc, tx=True)
@@ -475,7 +475,7 @@ class Evidence(unittest.TestCase):
                     data.replace(b'samples=', b'samples=1', 1), head, marker + head, data + marker, *corrupt):
             with self.subTest(raw=raw), self.assertRaises(ValueError):
                 verify_gmac_record(report, raw, crc, stop=True)
-        start = report.index('| GMAC com liberação do RX2 antes da remoção da IRQ | Total |')
+        start = report.index('| GMAC with RX2 release before IRQ removal | Total |')
         for i in range(start, report.index('', start)):
             with self.subTest(i=i), self.assertRaises(ValueError):
                 verify_gmac_record(report[:i] + report[i+1:], data, crc, stop=True)
@@ -485,31 +485,31 @@ class Evidence(unittest.TestCase):
                     b'rxirq=v1 refused=2 enabled=73 disabled=73 samples=821 ack=50 shared=9 lan=37\n'
                     b'rxfence=v1 retained=6 confirmed=562\n'
                     b'rxring=v2 probes=26 retained=26 cursor=2 writes=204 bases=159 samples=3775\n')
-        table = """| Contador do GMAC virtual | Total |
+        table = """| Virtual GMAC counter | Total |
 | --- | ---: |
-| Habilitações de IRQ | 73 |
-| Bloqueios de IRQ | 73 |
-| Leituras de ISR1 | 821 |
-| Confirmações seletivas | 50 |
-| Confirmações com LAN pendente | 9 |
-| Eventos atendidos pela LAN | 37 |
-| Paradas confirmadas | 562 |
-| Escritas no segundo anel | 204 |
-| Escritas da base | 159 |
-| Leituras completas da configuração | 3775 |""".splitlines()
+| IRQ enables | 73 |
+| IRQ blocks | 73 |
+| ISR1 reads | 821 |
+| Selective acknowledgments | 50 |
+| Acknowledgments with LAN pending | 9 |
+| Events serviced by the LAN | 37 |
+| Confirmed stops | 562 |
+| Writes to the second ring | 204 |
+| Base writes | 159 |
+| Complete configuration reads | 3775 |""".splitlines()
         verify_gmac_record(table, evidence, '1234abcd')
         gate = evidence.replace(b'gmac=v1', b'gmac=v2').replace(
             b'rxirq=', b'rxgate=v1 refused=5 stopped=6 opens=12 injected=9 closes=21\nrxirq=')
-        combined = (['| Contador com admissão do segundo anel | Total |'] + table[1:] +
-                    ['| Aberturas pelo adaptador | 12 |', '| Fluxos já abertos no teste | 9 |',
-                     '| Fechamentos pelo adaptador | 21 |'])
+        combined = (['| Counter with second-ring admission | Total |'] + table[1:] +
+                    ['| Openings by the adapter | 12 |', '| Flows already open in the test | 9 |',
+                     '| Closings by the adapter | 21 |'])
         verify_gmac_record(combined, gate, '1234abcd', gate=True)
         owner = gate.replace(b'gmac=v2', b'gmac=v3').replace(
             b'rxgate=', b'rxowner=v1 refused=20 retained=14 preopen=5 conflicts=2 rebound=1\nrxgate=')
-        bound = (['| Contador com vínculo do GMAC | Total |'] + combined[1:] +
-                 ['| Vínculos recusados | 20 |', '| Retenções por divergência do vínculo | 14 |',
-                  '| Aberturas recusadas antes do comando | 5 |', '| Conflitos entre controladores | 2 |',
-                  '| Novos vínculos após liberação | 1 |'])
+        bound = (['| Counter with GMAC binding | Total |'] + combined[1:] +
+                 ['| Rejected bindings | 20 |', '| Retentions due to binding mismatch | 14 |',
+                  '| Openings rejected before the command | 5 |', '| Conflicts between controllers | 2 |',
+                  '| New bindings after release | 1 |'])
         verify_gmac_record(bound, owner, '1234abcd', owner=True)
         for field in (b'refused=20', b'retained=14', b'preopen=5', b'conflicts=2', b'rebound=1'):
             with self.subTest(field=field), self.assertRaises(ValueError):
@@ -556,7 +556,7 @@ class Evidence(unittest.TestCase):
         for bad in cases:
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 verify_gmac_record(lines, bad, crc, integrated=True)
-        start = lines.index('| Contador com associação do RX2 ao cliente de estado | Total |') + 2
+        start = lines.index('| Counter with binding of RX2 to the status client | Total |') + 2
         for i in range(start, start+34):
             with self.subTest(row=lines[i]), self.assertRaises(ValueError):
                 verify_gmac_record(lines[:i]+lines[i+1:], raw, crc, integrated=True)
@@ -567,7 +567,7 @@ class Evidence(unittest.TestCase):
         raw = (base/f'GMAC-IRQ-{crc}.txt').read_bytes()
         lines = (base/f'RELATORIO-{crc}.md').read_text(encoding='utf-8').splitlines()
         verify_gmac_record(lines, raw, crc, registration=True)
-        start = lines.index('| GMAC após reabertura da IRQ | Total |')
+        start = lines.index('| GMAC after IRQ reopening | Total |')
         for n in range(start, start+41):
             with self.assertRaises(ValueError):
                 verify_gmac_record(lines[:n]+lines[n+1:], raw, crc, registration=True)
@@ -632,9 +632,9 @@ class Evidence(unittest.TestCase):
         self.assertFalse(sum(totals['bancada óptica isolada'].values()))
 
     def test_published_history_matches_image_environments_and_counts(self):
-        lines = """O [histórico desta rodada](TENTATIVAS-1234abcd.csv) contém 2 registros para os 2 itens.
+        lines = """The [history of this round](TENTATIVAS-1234abcd.csv) contains 2 records for the 2 items.
 
-| Ambiente de teste | Aprovado | Falhou | Inconclusivo | Não aplicável |
+| Test environment | Passed | Failed | Inconclusive | Not applicable |
 | --- | ---: | ---: | ---: | ---: |
 | PC | 1 | 0 | 0 | 0 |
 | QEMU | 0 | 1 | 0 | 0 |"""
@@ -649,14 +649,14 @@ class Evidence(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify_history(lines.splitlines(), self.rows[:2], self.attempts(first), '1234abcd')
         with self.assertRaises(ValueError):
-            verify_history(lines.replace('2 registros', '3 registros').splitlines(),
+            verify_history(lines.replace('2 records', '3 records').splitlines(),
                            self.rows[:2], self.attempts(first, second), '1234abcd')
 
     def test_history_tracks_latest_attempt_even_when_out_of_order(self):
-        lines = ['O [histórico desta rodada](TENTATIVAS-1234abcd.csv) contém 3 registros para os 2 itens.',
-                 '| Ambiente de teste | Aprovado | Falhou | Inconclusivo | Não aplicável |',
+        lines = ['The [history of this round](TENTATIVAS-1234abcd.csv) contains 3 records for the 2 items.',
+                 '| Test environment | Passed | Failed | Inconclusive | Not applicable |',
                  '| --- | ---: | ---: | ---: | ---: |', '| PC | 3 | 0 | 0 | 0 |']
-        link = '[histórico da RAM 1234abcd](openwrt/TENTATIVAS-1234abcd.csv) registra 3 verificações dos 2 itens em PC'
+        link = '[RAM history for 1234abcd](openwrt/TENTATIVAS-1234abcd.csv) records 3 checks of the 2 items on PC'
 
         def check(day, backlog):
             records = self.attempts((1, {'Data': day}), (1, {'Tentativa': '2', 'Data': '2026-12-18'}), (2, {}))
@@ -666,7 +666,7 @@ class Evidence(unittest.TestCase):
         for day in ('2026-12-20', '2026-12-23'):
             with self.assertRaisesRegex(ValueError, 'data no backlog'):
                 check(day, link)
-        for stale in (link + link, link.replace('1234abcd', '87654321'), link.replace('registra 3', 'registra 1')):
+        for stale in (link + link, link.replace('1234abcd', '87654321'), link.replace('records 3', 'records 1')):
             with self.assertRaisesRegex(ValueError, 'total de tentativas'):
                 check('2026-12-22', stale)
 
@@ -783,7 +783,7 @@ class Evidence(unittest.TestCase):
     def test_kernel_identity_belongs_to_the_report(self):
         digest = sha256(b'current notes').hexdigest()
         stale = sha256(b'old notes').hexdigest()
-        line = f'As notas do kernel têm SHA-256 `{digest}`. O kit contém exemplos.'
+        line = f'The kernel notes have SHA-256 `{digest}`. O kit contém exemplos.'
         verify_kernel_notes([line], digest)
         for lines in ([], [line, line], [line.replace(digest, stale), f'Outro artefato `{digest}`'],
                       [line.replace(digest, stale), line]):
@@ -803,7 +803,7 @@ class Evidence(unittest.TestCase):
         traces = dict(ensaios={'erro_i2c': dict(eventos=9, parada_controlador_max_us=35,
                       retorno_energia_us=dict(presente_max=29, ausente_max=19),
                       intervalos_us=dict(estabilizacao_min=71, partida_max=129, desligamento_max=54))})
-        report = """| Ensaio fictício | Eventos | Estabilização mínima em µs | Partida máxima em µs | Desligamento total máximo em µs | Parada do controlador máxima em µs | Tempo máximo até presença (µs) | Tempo máximo até ausência (µs) |
+        report = """| Fictitious test | Events | Minimum settling in µs | Maximum startup in µs | Maximum total shutdown in µs | Maximum controller stop in µs | Maximum time to presence (µs) | Maximum time to absence (µs) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `erro_i2c` | 9 | 71 | 129 | 54 | 35 | 29 | 19 |"""
         verify_protection_table(report.splitlines(), traces)
@@ -824,31 +824,31 @@ class Evidence(unittest.TestCase):
         trial = dict(motivo='sinal', gerenciamento=dict(ate_falha=dict(rx=1, tx=0), retomada=dict(rx=2, tx=2)))
         trace = dict(leituras=[dict(fase='publicacao', ns=41516, rx_ativo=True, rx_ocioso=False, tx_ocioso=True),
                                dict(fase='parada', ns=45152, rx_ativo=False, rx_ocioso=True, tx_ocioso=True)])
-        text = """| Etapa | Admissão RX e TX | Motor RX | Motor TX | Instante no relógio monotônico do convidado em ns |
+        text = """| Stage | RX and TX admission | RX engine | TX engine | Instant on the guest monotonic clock in ns |
 | --- | --- | --- | --- | ---: |
-| Publicação | Aberta | Ocupado | Ocioso | 41516 |
-| Parada | Fechada | Ocioso | Ocioso | 45152 |
+| Publication | Open | Busy | Idle | 41516 |
+| Stop | Closed | Idle | Idle | 45152 |
 
-| Falha | Pedidos até a falha | Respostas concluídas até a falha | Pedidos na retomada | Respostas na retomada |
+| Failure | Requests up to the failure | Responses completed up to the failure | Requests in the resumption | Responses in the resumption |
 | --- | ---: | ---: | ---: | ---: |
-| Sinal | 1 | 0 | 2 | 2 |
+| Signal | 1 | 0 | 2 | 2 |
 
-| Falha simulada | Rodadas | Sessão | Geração | Fechamento em ms | Retomada em s |
+| Simulated failure | Rounds | Session | Generation | Closing in ms | Resumption in s |
 | --- | --- | --- | --- | ---: | ---: |
-| Sinal | 1 → 2 | 10 → 11 | 2 → 3 | 1,052 | 2,134 |
+| Signal | 1 → 2 | 10 → 11 | 2 → 3 | 1.052 | 2.134 |
 
-| Rodada | Interface | Sessão / geração | DNS | Eco p50 em ms | Eco p95 em ms | UDP simultâneo por sentido em Mbit/s | TCP simultâneo por sentido em Mbit/s |
+| Round | Interface | Session / generation | DNS | Echo p50 in ms | Echo p95 in ms | Simultaneous UDP per direction in Mbit/s | Simultaneous TCP per direction in Mbit/s |
 | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | `pon0.600` | 10 / 2 | 2 | 0,050 | 0,122 | 1,235 | 12,121 |
-| 2 | `pon0.600` | 11 / 3 | 2 | 0,050 | 0,122 | 1,235 | 12,121 |"""
+| 1 | `pon0.600` | 10 / 2 | 2 | 0.050 | 0.122 | 1.235 | 12.121 |
+| 2 | `pon0.600` | 11 / 3 | 2 | 0.050 | 0.122 | 1.235 | 12.121 |"""
         lines = text.splitlines()
         verify_qemu_tables(lines, summary, [trial], trace)
-        for old, new in [('41516', '45152'), ('Aberta', 'Fechada'), ('em ns', 'em ms'),
-                         ('Ocupado | Ocioso', 'Ocioso | Ocupado'), ('Ocioso | 45152', 'Ocupado | 45152'),
-                         ('1,052', '1,053'), ('2,134', '2,135'), ('10 / 2', '10 / 3'),
+        for old, new in [('41516', '45152'), ('Open', 'Closed'), ('in ns', 'in ms'),
+                         ('Busy | Idle', 'Idle | Busy'), ('Idle | 45152', 'Busy | 45152'),
+                         ('1.052', '1.053'), ('2.134', '2.135'), ('10 / 2', '10 / 3'),
                          ('11 / 3 | 2', '11 / 3 | 3'), ('10 → 11', '11 → 10'),
-                         ('Retomada em s', 'Retomada em ms'), ('0,050', '0,500'),
-                         ('1,235', '12,121'), ('1 | 0 | 2 | 2', '1 | 1 | 2 | 2')]:
+                         ('Resumption in s', 'Resumption in ms'), ('0.050', '0.500'),
+                         ('1.235', '12.121'), ('1 | 0 | 2 | 2', '1 | 1 | 2 | 2')]:
             with self.subTest(old=old), self.assertRaises(ValueError):
                 verify_qemu_tables(text.replace(old, new, 1).splitlines(), summary, [trial], trace)
         for bad in [lines[:-1], lines + lines, lines + lines[-1:], lines[:-2] + lines[-2:][::-1]]:

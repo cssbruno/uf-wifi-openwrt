@@ -1,298 +1,298 @@
-# UF-WIFI · Preparação dos ensaios GPON
+# UF-WIFI · Preparation of the GPON tests
 
-[29 critérios de aceite](BACKLOG.md) · [Conferência da RAM](openwrt/RELATORIO-21d1b9a1.md) · [Guia de arquivos locais](openwrt/gpon/BANCADA.md)
+[29 acceptance criteria](BACKLOG.md) · [RAM check](openwrt/RELATORIO-21d1b9a1.md) · [Local files guide](openwrt/gpon/BANCADA.md)
 
-Esta folha separa o que o software compara do que a bancada precisa medir. As tabelas descrevem o modelo atual do repositório. **Nesta revisão, mantenha a fibra desconectada.** Os valores virtuais não definem pinagem, polaridade, potência ou prazos da placa. Para um valor sem evidência, registre “desconhecido”. Não use zero para substituir uma medição ausente.
+This sheet separates what the software compares from what the bench needs to measure. The tables describe the current model in the repository. **In this revision, keep the fiber disconnected.** The virtual values do not define the board's pinout, polarity, power or deadlines. For a value without evidence, record “unknown”. Do not use zero to stand in for a missing measurement.
 
-## GPON-01 a 07 · Referência, console e LAN
+## GPON-01 to 07 · Reference, console and LAN
 
-| Item | O que registrar em cada tentativa | Como reconhecer uma divergência |
+| Item | What to record in each attempt | How to recognize a mismatch |
 | --- | --- | --- |
-| 01 | Ferramentas `sb` e `fuser`, identificação do adaptador sem número de série, permissões de leitura e escrita, resultado da consulta de ocupação | Sem permissão, a consulta de ocupação não confirma disponibilidade. O terminal exige que o CP2102 corresponda ao seletor informado e que o destino permaneça igual depois da consulta. Distinguir porta ocupada, ferramenta ausente e resultado inconclusivo. O [teste local](openwrt/gpon/test_native_id.py) substitui a porta e as consultas por simulações. |
-| 02 | [Linhas separadas para U-Boot e Linux](openwrt/gpon/BANCADA.md#console-com-filtro-de-caracteres), taxa, formato, controle de fluxo, prompt reconhecido, presença de `[erro RX]` e instante da primeira falha | A configuração de referência do [terminal](scripts/console.py) é 115200 8N1. Um erro de recepção invalida o trecho afetado. Preservar somente a descrição da fase. |
-| 03 | CRC32, SHA-256 e tamanho do arquivo, manifesto, notas do kernel e resultado da transferência | Conferir o [relatório atual](openwrt/RELATORIO-21d1b9a1.md). Um teste entre processos não confirma o boot. |
-| 04 | Modelo e revisão, kernel, DTB, GPIO reservados, I²C desativado, rádio, ausência de MTD, estado da bridge e da porta 5 | A [verificação do DTB](openwrt/verify.py) confere o arquivo. Use `--arvore` com uma [cópia local](openwrt/gpon/BANCADA.md#comparação-local-da-árvore-de-dispositivos) e registre divergências, contagem de nós e acréscimos em `/chosen`. Falta comparar a árvore da placa na inicialização observada. |
-| 05 | Três linhas de leitura e quatro campos independentes do painel | O [exemplo de amostras](openwrt/gpon/exemplo-amostras.json) separa o kernel, a inicialização, o perfil, o modo, o reset e os seletores. Painel ausente deixa a comparação pendente. |
-| 06 | Uma linha por conector, porta aprendida, velocidade e duplex, contadores de ambos os lados, resultado do GMAC antes e depois, respostas, vazão e recuperação | Manter o mesmo equipamento, cabo, protocolo, tamanho e duração. Conferir as quatro referências por sentido com `--matriz-lan`. O [exemplo de LAN](openwrt/gpon/exemplo-lan.json) usa mapeamento e metas fictícios. Os três pings locais não medem vazão. |
-| 07 | Versão, modo, integridade, VLANs, painel, porta e respostas antes, em RAM e após o retorno | O [exemplo de retorno](openwrt/gpon/exemplo-retorno.json) exige retorno automático declarado, sem nova carga. Preservar o estado inicial e interromper se houver diferença. |
+| 01 | `sb` and `fuser` tools, identification of the adapter without a serial number, read and write permissions, result of the busy query | Without permission, the busy query does not confirm availability. The terminal requires the CP2102 to match the selector given and the destination to remain the same after the query. Distinguish busy port, missing tool and inconclusive result. The [local test](openwrt/gpon/test_native_id.py) replaces the port and the queries with simulations. |
+| 02 | [Separate lines for U-Boot and Linux](openwrt/gpon/BANCADA.md#console-with-character-filter), rate, format, flow control, recognized prompt, presence of `[erro RX]` (RX error) and time of the first failure | The reference configuration of the [terminal](scripts/console.py) is 115200 8N1. A receive error invalidates the affected section. Preserve only the description of the phase. |
+| 03 | CRC32, SHA-256 and size of the file, manifest, kernel notes and transfer result | Check the [current report](openwrt/RELATORIO-21d1b9a1.md). A test between processes does not confirm the boot. |
+| 04 | Model and revision, kernel, DTB, reserved GPIOs, I²C disabled, radio, absence of MTD, state of the bridge and of port 5 | The [DTB verification](openwrt/verify.py) checks the file. Use `--arvore` with a [local copy](openwrt/gpon/BANCADA.md#local-device-tree-comparison) and record mismatches, node count and additions to `/chosen`. The board's tree at the observed boot still needs to be compared. |
+| 05 | Three read lines and four independent panel fields | The [sample example](openwrt/gpon/exemplo-amostras.json) separates the kernel, the boot, the profile, the mode, the reset and the selectors. A missing panel leaves the comparison pending. |
+| 06 | One row per connector, learned port, speed and duplex, counters on both sides, GMAC result before and after, responses, throughput and recovery | Keep the same equipment, cable, protocol, size and duration. Check the four per-direction references with `--matriz-lan`. The [LAN example](openwrt/gpon/exemplo-lan.json) uses fictitious mapping and targets. The three local pings do not measure throughput. |
+| 07 | Version, mode, integrity, VLANs, panel, port and responses before, in RAM and after the return | The [return example](openwrt/gpon/exemplo-retorno.json) requires a declared automatic return, without a new load. Preserve the initial state and stop if there is a difference. |
 
-## GPON-08 a 12 · Transceptor e perfil
+## GPON-08 to 12 · Transceiver and profile
 
-| Sinal ou componente | Origem da informação | O que ainda falta comprovar nesta unidade |
+| Signal or component | Source of the information | What still needs to be proven on this unit |
 | --- | --- | --- |
-| Europa e RTL8290 | [Perfil reconhecido pelo driver](openwrt/gpon/rtl8290_profile.h) | Marcação e revisão montadas, documento da peça e tradução de cada bloco para essa revisão |
-| TXDIS 2 e TXPWR 4 | [Parâmetros do script arquivado](openwrt/gpon/check_init.py) | Ligação, polaridade, nível no reset, independência entre inibição de TX e alimentação, retorno de estado e condição na falha |
-| Interrupção 8 | Mesmo script. Existe conflito possível com a rota de I²C1 | Linha efetiva, multiplexação, polaridade, origem e reconhecimento do evento |
-| I²C0 e cliente 0x55 | Hipótese exigida pelo leitor MIPS. Os dois mestres ficam desativados na árvore desta imagem | Esquema da revisão, rota e endereço reais, exclusividade e acesso não destrutivo aos indicadores |
+| Europa and RTL8290 | [Profile recognized by the driver](openwrt/gpon/rtl8290_profile.h) | Mounted marking and revision, part document and translation of each block for that revision |
+| TXDIS 2 and TXPWR 4 | [Parameters of the archived script](openwrt/gpon/check_init.py) | Wiring, polarity, level at reset, independence between TX inhibition and power, status feedback and condition on failure |
+| Interrupt 8 | Same script. There is a possible conflict with the I²C1 route | Actual line, multiplexing, polarity, source and acknowledgment of the event |
+| I²C0 and client 0x55 | Assumption required by the MIPS reader. Both masters are disabled in this image's tree | Schematic of the revision, actual route and address, exclusivity and non-destructive access to the indicators |
 
-### GPON-08 · Conferir o mapa da revisão
+### GPON-08 · Check the revision map
 
-Faça a comparação no PC com o [modelo em branco](openwrt/gpon/mapa-transceptor.json). O [verificador do mapa](openwrt/gpon/wiring.py) lê a cópia local da imagem e do DTB. Ele não abre a placa nem configura pinos. Com o modelo em branco, o código de saída esperado é 1.
+Make the comparison on the PC with the [blank template](openwrt/gpon/mapa-transceptor.json). The [map checker](openwrt/gpon/wiring.py) reads the local copy of the image and of the DTB. It does not open the board or configure pins. With the blank template, the expected exit code is 1.
 
 ```sh
 python3 -B openwrt/gpon/wiring.py openwrt/gpon/mapa-transceptor.json
 ```
 
-Se a árvore local da compilação estiver disponível, acrescente `--pinctrl` com o caminho para `drivers/pinctrl/realtek/pinctrl-rtl9607c.c`. A ferramenta confere a versão pelo SHA-256, seis listas de pinos e a presença dos grupos no driver. Sem essa opção, mostra as referências de software e indica `pinctrl_conferido=false`.
+If the local build tree is available, add `--pinctrl` with the path to `drivers/pinctrl/realtek/pinctrl-rtl9607c.c`. The tool checks the version by SHA-256, six pin lists and the presence of the groups in the driver. Without this option, it shows the software references and indicates `pinctrl_conferido=false`.
 
-Em uma cópia privada do modelo, mantenha separados o esquema em `documentado` e o levantamento independente em `medido`. Use referências distintas para os dois registros e rótulos locais sem dados de assinantes. Deixe `null` onde faltar evidência. Não copie os pinos de software para preencher o levantamento.
+In a private copy of the template, keep the schematic in `documentado` and the independent survey in `medido` separate. Use distinct references for the two records and local labels without subscriber data. Leave `null` where evidence is missing. Do not copy the software pins to fill in the survey.
 
-- Registre a revisão da placa, a marcação e a revisão da peça. Para cada sinal, identifique os pontos elétricos de origem e destino, o pino, a exclusividade e o nível no reset. Os níveis aceitos são `alto`, `baixo` e, apenas no reset, `alta_impedancia`.
-- Para os comandos, a interrupção e os dois retornos, registre o nível ativo. Para os retornos, registre também a independência da leitura. Usar o mesmo ponto do comando como confirmação gera conflito.
-- Para I²C, registre porta, endereço de sete bits em decimal, frequências em Hz e a confirmação de leituras sem efeito colateral. A ferramenta compara os dados com o [leitor opcional](openwrt/gpon/rtl8290_status.h) e verifica a divisão exata do relógio. A lista do grupo I²C0 não basta para atribuir SCL e SDA individualmente.
-- O resultado distingue ausências, conflitos de cada fonte com o software e divergências entre as fontes. Código 2 indica arquivo inválido ou versão incompatível. Código 0 indica apenas coerência entre os dados fornecidos e as referências verificadas. A imagem continua passiva.
+- Record the board revision, the part marking and revision. For each signal, identify the source and destination electrical points, the pin, the exclusivity and the level at reset. The accepted levels are `alto`, `baixo` and, only at reset, `alta_impedancia`.
+- For the commands, the interrupt and the two feedbacks, record the active level. For the feedbacks, also record the independence of the read. Using the same point as the command for confirmation produces a conflict.
+- For I²C, record the port, the seven-bit address in decimal, the frequencies in Hz and the confirmation of reads without side effects. The tool compares the data with the [optional reader](openwrt/gpon/rtl8290_status.h) and verifies the exact clock division. The I²C0 group list is not enough to assign SCL and SDA individually.
+- The result distinguishes absences, conflicts of each source with the software and mismatches between the sources. Code 2 indicates an invalid file or incompatible version. Code 0 indicates only consistency between the data supplied and the references verified. The image remains passive.
 
-### GPON-10 · Cliente de estado do transceptor
+### GPON-10 · Transceiver status client
 
-O [adaptador opcional](openwrt/gpon/rtl8290_status.c) recebe o canal da árvore de dispositivos. A numeração de adaptadores do Linux pode variar. A reserva exige que o canal pertença ao mestre do próprio switch e que o endereço `0x55` esteja livre. O código não varre o barramento. Os dois mestres continuam desligados na imagem de RAM.
+The [optional adapter](openwrt/gpon/rtl8290_status.c) receives the channel from the device tree. Linux adapter numbering can vary. The reservation requires the channel to belong to the switch's own master and address `0x55` to be free. The code does not scan the bus. Both masters remain off in the RAM image.
 
-- **Antes de habilitar o mestre em uma versão futura** — Confronte pinos, alimentação, níveis elétricos, endereço e efeitos de cada leitura com o esquema e a revisão do transceptor. O driver de barramento selecionado no projeto habilita o relógio e altera um campo de temporização durante a inicialização. O mestre precisa concluir a inicialização antes da reserva.
-- **Rota e frequência** — O código verifica mestre `0xb4`, SCL0, SDA0, grupo `i2c0` e ausência de outro mestre ativo. Confira a frequência de referência e a do canal por medição. O teste rejeita divisão fracionária e valores que não cabem nos dez bits do divisor. As frequências do ensaio virtual são fictícias.
-- **Ciclo de vida** — Reserve o cliente antes de associá-lo ao controlador. Após o desligamento, confirme a retirada do controlador e só então desfaça o vínculo, libere o cliente e finalize o adaptador. Uma retirada do cliente não confirma o corte de alimentação.
-- **Ensaio local** — O [teste da rota](openwrt/gpon/test_status_route.c) confere propriedades e relógio. O [barramento virtual](openwrt/gpon/vm/guest_status_bus.h) confere conflitos e retenção das referências. A validação física ainda exige sinais do instrumento independente.
+- **Before enabling the master in a future version** — Compare pins, power, electrical levels, address and effects of each read with the schematic and the transceiver revision. The bus driver selected in the project enables the clock and changes a timing field during initialization. The master needs to complete initialization before the reservation.
+- **Route and frequency** — The code verifies master `0xb4`, SCL0, SDA0, group `i2c0` and the absence of another active master. Check the reference frequency and the channel frequency by measurement. The test rejects fractional division and values that do not fit in the divider's ten bits. The frequencies in the virtual test are fictitious.
+- **Lifecycle** — Reserve the client before associating it with the controller. After shutdown, confirm the withdrawal of the controller and only then undo the binding, release the client and finalize the adapter. Withdrawing the client does not confirm the power cut.
+- **Local test** — The [route test](openwrt/gpon/test_status_route.c) checks properties and clock. The [virtual bus](openwrt/gpon/vm/guest_status_bus.h) checks conflicts and retention of references. Physical validation still requires signals from the independent instrument.
 
-### Matriz de falhas do transceptor
+### Transceiver failure matrix
 
-Use `python3 -B openwrt/offline.py --protecao openwrt/gpon/exemplo-protecao.json --json` para conferir o [exemplo fictício](openwrt/gpon/exemplo-protecao.json) de 73 eventos. Compare os limites documentados com `settle_us`, `startup_timeout_ms` e `shutdown_timeout_us`. Os números do exemplo são fictícios. O [guia](openwrt/gpon/BANCADA.md#registros-do-bloqueio-de-tx-e-da-alimentação) descreve as sete tentativas e o cálculo com a incerteza de cada instante.
+Use `python3 -B openwrt/offline.py --protecao openwrt/gpon/exemplo-protecao.json --json` to check the [fictitious example](openwrt/gpon/exemplo-protecao.json) of 73 events. Compare the documented limits with `settle_us`, `startup_timeout_ms` and `shutdown_timeout_us`. The numbers in the example are fictitious. The [guide](openwrt/gpon/BANCADA.md#tx-block-and-power-records) describes the seven attempts and the calculation with the uncertainty of each instant.
 
-| Situação | Verificação do modelo | Evidência física pendente |
+| Status | Verification of the model | Pending physical evidence |
 | --- | --- | --- |
-| Partida | `inhibited` confirma o bloqueio antes e depois de conferir a ausência de alimentação. A espera mínima começa quando `powered` confirma a alimentação após o pedido de `power` | Estado de saída desde o primeiro instante, realimentação da alimentação e tempo até a estabilização |
-| Revisão ou perfil incompatível | `validate` deve recusar antes de `stage`. O nome do arquivo não seleciona uma revisão física | Correspondência da revisão e limites fornecidos para a peça |
-| Leitura parcial ou barramento indisponível | O controlador exige um cliente registrado e o barramento disponível antes de pedir energia. Cada aplicação deve confirmar 256, 256, 125 e 3 bytes lógicos, respectivamente. A leitura de estado visita 0x83, 0x01, 0x01 e 0x83. O código compara comprimentos e bytes de A0, A2, A4 e potência em ordem direta e inversa. Uma falha no preparo chama `abort_stage` | Ordem e semântica não destrutiva de cada leitura. Registrar apenas bloco, resultado e fase |
-| Reset | `prepare_lane` mantém o bloqueio. `qualify` exige confirmação independente. A segunda comparação do perfil ocorre sem novo preparo | Bloqueio durante toda a transição, referência e sincronismo medidos, integridade do perfil após o reset |
-| Prazo vencido ou perda de confirmação | A supervisão interrompe a sessão mesmo sem uma nova interrupção de hardware | Prazos da revisão, instante da perda, reação do circuito, estado da LAN e da via |
-| Perda de serviço com DMA ativo | O controlador fecha a admissão de quadros, impede o rearmamento da interrupção e pede o corte antes da espera pelo NAPI. A memória fica reservada até a confirmação de parada do motor | Correlacionar o instante da perda com a inibição, a resposta da alimentação, o último acesso do DMA e a continuidade da LAN |
-| Falha no desligamento | `halt` precisa funcionar sem o barramento. O controlador exige duas confirmações de corte e uma leitura de inibição entre elas. Se o tempo exceder o máximo, a próxima partida fica bloqueada | Estado independente da saída e da alimentação. Não reiniciar o ensaio em condição desconhecida |
+| Startup | `inhibited` confirms the block before and after checking the absence of power. The minimum wait starts when `powered` confirms power after the `power` request | Output state from the first instant, power feedback and time until settling |
+| Incompatible revision or profile | `validate` must reject before `stage`. The file name does not select a physical revision | Match of the revision and limits supplied for the part |
+| Partial read or bus unavailable | The controller requires a registered client and the bus available before requesting power. Each application must confirm 256, 256, 125 and 3 logical bytes, respectively. The status read visits 0x83, 0x01, 0x01 and 0x83. The code compares lengths and bytes of A0, A2, A4 and power in forward and reverse order. A failure in preparation calls `abort_stage` | Order and non-destructive semantics of each read. Record only block, result and phase |
+| Reset | `prepare_lane` keeps the block. `qualify` requires independent confirmation. The second profile comparison happens without new preparation | Block throughout the transition, reference and synchronization measured, profile integrity after reset |
+| Deadline expired or confirmation lost | Supervision stops the session even without a new hardware interrupt | Revision deadlines, instant of the loss, circuit reaction, state of the LAN and of the lane |
+| Loss of service with active DMA | The controller closes frame admission, prevents the interrupt from being rearmed and requests the cut before waiting for NAPI. The memory stays reserved until the engine stop is confirmed | Correlate the instant of the loss with the inhibition, the power response, the last DMA access and LAN continuity |
+| Shutdown failure | `halt` needs to work without the bus. The controller requires two cut confirmations and an inhibition read between them. If the time exceeds the maximum, the next startup is blocked | Independent state of the output and of the power. Do not restart the test in an unknown condition |
 
-O [controle GPIO](openwrt/gpon/rtl9607c_supply_gpio.h) recebe dois comandos e dois retornos separados. A [integração virtual](openwrt/gpon/vm/guest_gpio.h) usa sinais fictícios. A revisão da placa ainda precisa comprovar a disponibilidade, independência, direção e polaridade de cada linha. Uma saída comandada não serve como retorno físico. Se a revisão não oferecer essas entradas, falta outra fonte de confirmação independente.
+The [GPIO control](openwrt/gpon/rtl9607c_supply_gpio.h) receives two commands and two separate feedbacks. The [virtual integration](openwrt/gpon/vm/guest_gpio.h) uses fictitious signals. The board revision still needs to prove the availability, independence, direction and polarity of each line. A commanded output does not serve as physical feedback. If the revision does not offer these inputs, another source of independent confirmation is missing.
 
-A [interface da placa](openwrt/gpon/rtl9607c_controller.h) ainda requer a integração física. Os três prazos opcionais de GPIO podem ser conferidos em uma cópia do exemplo com o [procedimento de retorno](openwrt/gpon/BANCADA.md#prazos-de-retorno-da-alimentação). O teste de [medições](openwrt/measurements.py) usa potência RX e TX, referência, incerteza, atenuação e LOS em três momentos. Os limites do exemplo são fictícios. O método deve discriminar rajadas TX e registrar a referência e a calibração dos instrumentos.
+The [board interface](openwrt/gpon/rtl9607c_controller.h) still requires physical integration. The three optional GPIO deadlines can be checked in a copy of the example with the [return procedure](openwrt/gpon/BANCADA.md#power-feedback-deadlines). The [measurements](openwrt/measurements.py) test uses RX and TX power, reference, uncertainty, attenuation and LOS at three moments. The limits in the example are fictitious. The method must discriminate TX bursts and record the reference and calibration of the instruments.
 
-### GPON-11 · Conferir o mapa de calibração sem placa
+### GPON-11 · Check the calibration map without a board
 
-O [adaptador opcional](openwrt/gpon/rtl8290_calibration.h) serve para áreas voláteis que preservam os bytes. A [configuração do convidado](openwrt/gpon/vm/calibration_map.h) usa quatro áreas de RAM e oito trechos fictícios. Os números dessas áreas não indicam endereços I²C. O código exige confirmação independente da revisão, da alimentação e do bloqueio de TX. Uma revisão que exija conversão de unidades, cálculo de novos valores ou escrita persistente fica fora desse modelo.
+The [optional adapter](openwrt/gpon/rtl8290_calibration.h) is meant for volatile areas that preserve the bytes. The [guest configuration](openwrt/gpon/vm/calibration_map.h) uses four RAM areas and eight fictitious segments. The numbers of these areas do not indicate I²C addresses. The code requires independent confirmation of the revision, the power and the TX block. A revision that requires unit conversion, calculation of new values or persistent writes falls outside this model.
 
 ```sh
 (cd openwrt/gpon && python3 -B -m unittest test_monitor.TestImage.test_calibration)
 ```
 
-O teste cobre os 640 bytes do perfil e a transição entre páginas. Durante a última partida simulada, o resumo `calmap=v1` deve mostrar 52 escritas, 312 leituras e 730 verificações. As leituras incluem a conferência inicial e duas novas conferências, antes e depois do preparo da via. O resumo fica no console da máquina virtual e não inclui valores de calibração. A retirada do perfil deve limpar as cópias temporárias. A revisão da placa, a origem dos limites e a potência medida continuam pendentes.
+The test covers the profile's 640 bytes and the transition between pages. During the last simulated startup, the `calmap=v1` summary should show 52 writes, 312 reads and 730 verifications. The reads include the initial check and two new checks, before and after the lane preparation. The summary stays on the virtual machine's console and does not include calibration values. Removing the profile must clear the temporary copies. The board revision, the origin of the limits and the measured power are still pending.
 
-O [controle integrado](openwrt/gpon/rtl8290_transceiver.h) vincula a alimentação a uma única transação de calibração por partida. Antes de pedir energia, compara os quatro blocos com uma referência independente aprovada para a unidade e a revisão. Duas cópias iguais do arquivo de fábrica comprovam apenas a integridade. O [teste](openwrt/gpon/test_transceiver.c) troca um byte por vez, simula uma mudança simultânea na origem e no destino e perde a confirmação do descarte. Nessa última situação o controle ainda pede o corte da alimentação e bloqueia nova partida. A imagem passiva fica sem esse módulo.
+The [integrated control](openwrt/gpon/rtl8290_transceiver.h) binds power to a single calibration transaction per startup. Before requesting power, it compares the four blocks with an independent reference approved for the unit and revision. Two identical copies of the factory file prove only integrity. The [test](openwrt/gpon/test_transceiver.c) changes one byte at a time, simulates a simultaneous change in the source and the destination and loses the discard confirmation. In that last situation the control still requests the power cut and blocks a new startup. The passive image is left without this module.
 
-### GPON-12 · Conferir o desvio de RX com TX inibido
+### GPON-12 · Check the RX offset with TX inhibited
 
-O [cálculo local](openwrt/gpon/rx_calibration.py) trabalha com pares de leituras já registrados. Pode ser usado sem OLT ou dados de transmissão. O [exemplo fictício](openwrt/gpon/exemplo-ajuste-rx.json) demonstra o formato.
+The [local calculation](openwrt/gpon/rx_calibration.py) works with pairs of readings already recorded. It can be used without an OLT or transmission data. The [fictitious example](openwrt/gpon/exemplo-ajuste-rx.json) demonstrates the format.
 
 ```sh
 python3 -B openwrt/gpon/rx_calibration.py openwrt/gpon/exemplo-ajuste-rx.json
 ```
 
-Informe o ponto de comparação, a validade do certificado, os limites do medidor e a tolerância documentada. Use textos decimais em dBm para potência e em dB para incerteza e tolerância. Os tempos em nanossegundos devem estar alinhados ao mesmo relógio monotônico. Inclua a incerteza desse alinhamento em `incerteza_ns` e a da comparação em `incerteza_db`. Cada janela deve conter a leitura da ONU mesmo com a incerteza. A alimentação, a inibição de TX e a presença de sinal precisam estar confirmadas em cada par.
+Provide the comparison point, the certificate validity, the meter limits and the documented tolerance. Use decimal text in dBm for power and in dB for uncertainty and tolerance. The times in nanoseconds must be aligned to the same monotonic clock. Include the uncertainty of that alignment in `incerteza_ns` and that of the comparison in `incerteza_db`. Each window must contain the ONU reading even with the uncertainty. Power, TX inhibition and signal presence need to be confirmed in each pair.
 
-Use de 4 a 64 pares com pelo menos dois níveis distinguíveis em cada fase. Em `ajuste`, o programa calcula a diferença entre referência e ONU e amplia cada intervalo pela incerteza. O ponto médio dos extremos reduz ao mínimo o maior erro possível para uma correção constante. Em `validacao`, testa o mesmo valor em pontos posteriores dentro da faixa de leituras do ajuste. Se o erro máximo aumentar ou superar a tolerância em qualquer fase, o programa omite a correção.
+Use 4 to 64 pairs with at least two distinguishable levels in each phase. In `ajuste`, the program calculates the difference between reference and ONU and widens each interval by the uncertainty. The midpoint of the extremes minimizes the largest possible error for a constant correction. In `validacao`, it tests the same value on later points within the range of the adjustment readings. If the maximum error increases or exceeds the tolerance in either phase, the program omits the correction.
 
-No exemplo, o erro máximo de validação cai de 0,6 para 0,2 dB. O resultado vale apenas para a série simulada. O cálculo não altera o perfil, o APC nem a potência de transmissão. Ainda faltam medições da unidade e o ensaio de rajadas.
+In the example, the maximum validation error drops from 0.6 to 0.2 dB. The result applies only to the simulated series. The calculation does not change the profile, the APC or the transmit power. Measurements of the unit and the burst test are still missing.
 
-## GPON-13 a 15 · Reset e interrupções
+## GPON-13 to 15 · Reset and interrupts
 
-O [modelo do reset](openwrt/gpon/reset_flow.h) exige identificação, isolamento, bloqueio de TX e referência antes das transições. O responsável pela via deve especificar, na mesma base de tempo monotônica, os cinco limites absolutos para modo, sincronismo, comando de reset, liberação e conclusão. O prazo global também limita cada fase. Uma espera repetida não prorroga o prazo. O número máximo de consultas não serve como prazo em segundos. A cada fase, manter uma referência da LAN com enlace, erros, descartes e contadores de ida e volta. Uma alteração da LAN invalida a hipótese de isolamento.
+The [reset model](openwrt/gpon/reset_flow.h) requires identification, isolation, TX block and reference before the transitions. Whoever is responsible for the lane must specify, on the same monotonic time base, the five absolute limits for mode, synchronization, reset command, release and completion. The global deadline also limits each phase. A repeated wait does not extend the deadline. The maximum number of polls does not serve as a deadline in seconds. At each phase, keep a LAN reference with link, errors, drops and round-trip counters. A change in the LAN invalidates the isolation hypothesis.
 
-O [adaptador da via](openwrt/gpon/rtl9607c_lane.c) usa o relógio de inicialização do Linux, `CLOCK_BOOTTIME`, em nanossegundos. Cada leitura deve trazer uma marca de tempo obtida durante a própria coleta. O controlador confirma a alimentação e a inibição antes e depois de cada leitura válida e das operações da via. O menor prazo entre a fase, o reset e a partida limita a espera. A confirmação elétrica continua necessária, inclusive se o barramento parar de responder.
+The [lane adapter](openwrt/gpon/rtl9607c_lane.c) uses the Linux boot clock, `CLOCK_BOOTTIME`, in nanoseconds. Each read must carry a timestamp obtained during the collection itself. The controller confirms power and inhibition before and after each valid read and the lane operations. The shortest deadline among the phase, the reset and the startup limits the wait. Electrical confirmation is still necessary, even if the bus stops responding.
 
-O [ensaio em memória](openwrt/gpon/test_lane.c) percorre os 16 estados possíveis do MAC. O [convidado](openwrt/gpon/vm/guest_lane.h) interrompe a tentativa depois da mudança do seletor, do comando de reset, da liberação e da leitura final. Registre o último efeito de relógio e de reset em separado. Se faltar a confirmação de uma escrita, preserve a inibição e trate o estado como incerto. No caso de falha entre o comando e a liberação, o MAC pode continuar em reset. Ainda faltam as medições da LAN e o procedimento de recuperação específico da placa.
+The [in-memory test](openwrt/gpon/test_lane.c) goes through the 16 possible MAC states. The [guest](openwrt/gpon/vm/guest_lane.h) interrupts the attempt after the selector change, the reset command, the release and the final read. Record the last clock effect and the last reset effect separately. If the confirmation of a write is missing, preserve the inhibition and treat the state as uncertain. In case of failure between the command and the release, the MAC may stay in reset. The LAN measurements and the board-specific recovery procedure are still missing.
 
-A [partida](openwrt/gpon/rtl9607c_rxtx.c) verifica o DMA compartilhado imediatamente antes de preparar a via, depois de reler o perfil e após as verificações de VLAN e interrupção. O [ensaio virtual](openwrt/gpon/vm/fixture.c) altera ou omite cada leitura e simula dois tipos de erro de retorno. As duas passagens pelos oito registradores em cada etapa geram 192 casos. A falha deve impedir a nova sessão, preservar as tabelas e pedir o desligamento. Outros sete casos simulam um anel RX diferente, anel ou NAPI ocupado, reservas de dados e de gerenciamento e transmissões pendentes de cada tipo. Nenhum deles permite iniciar o reset ou liberar os recursos da sessão anterior. O teste da LAN física continua necessário.
+[Startup](openwrt/gpon/rtl9607c_rxtx.c) verifies the shared DMA immediately before preparing the lane, after rereading the profile and after the VLAN and interrupt checks. The [virtual test](openwrt/gpon/vm/fixture.c) alters or omits each read and simulates two types of return error. The two passes over the eight registers at each step generate 192 cases. The failure must prevent the new session, preserve the tables and request shutdown. Another seven cases simulate a different RX ring, a busy ring or NAPI, data and management reservations and pending transmissions of each type. None of them allows starting the reset or releasing the previous session's resources. The physical LAN test is still necessary.
 
-| Fase | O que comparar | Falha a distinguir |
+| Phase | What to compare | Failure to distinguish |
 | --- | --- | --- |
-| `WAIT_MODE` e `WAIT_LANE` | Modo e seleção de referência, sincronismo observado e link do cobre | Referência ausente, via parada ou evento de outra porta |
-| `WAIT_ASSERT` e `WAIT_RELEASE` | Confirmação da mudança em cada comando. Duas novas leituras do reset em torno da verificação do modo antes da liberação. Sincronismo independente mantido | Reset interrompido, confirmação antiga ou falha de leitura |
-| `WAIT_DONE` e `MAC_CONFIRMED` | Término do novo ciclo, estado MAC e nova comparação do perfil | Bit de término antigo, falha após o reset ou efeito no switch |
-| `hold`, `resume` e `halt` | Bloqueio durante ajustes e devolução do controle de temporização ao MAC somente após conferência | Perda do bloqueio ou da alimentação em qualquer fase. A parada independe do sucesso do barramento |
+| `WAIT_MODE` e `WAIT_LANE` | Reference mode and selection, observed synchronization and copper link | Missing reference, stopped lane or event from another port |
+| `WAIT_ASSERT` e `WAIT_RELEASE` | Confirmation of the change on each command. Two new reset reads around the mode verification before release. Independent synchronization maintained | Interrupted reset, stale confirmation or read failure |
+| `WAIT_DONE` e `MAC_CONFIRMED` | End of the new cycle, MAC state and new profile comparison | Old completion bit, failure after reset or effect on the switch |
+| `hold`, `resume` e `halt` | Block during adjustments and return of timing control to the MAC only after checking | Loss of the block or of power in any phase. The stop does not depend on the bus succeeding |
 
-| Fonte | Identificação no projeto | Amostras esperadas antes, durante e após o evento |
+| Source | Identification in the project | Samples expected before, during and after the event |
 | --- | --- | --- |
-| Módulo | Pino 8 sugerido pelo arquivo de fábrica | Estado da linha, causa e confirmação independentes. A rota real permanece desconhecida. |
-| Switch e GTC | Entrada 15 no controlador de interrupções da árvore compilada | Máscaras de cobre e GPON, pendências de cada origem, passagem do contador de superquadros, LOS, LOF, LOM, eventos tratados por IRQ ou supervisão. Um evento da LAN não pode ser consumido como evento óptico. |
-| GMAC0 | Entrada 36 na árvore compilada | Pendência de gerenciamento, máscara, confirmação, trabalho NAPI e devolução de descritores. Comparar também a entrega da LAN durante eventos simultâneos. |
+| Module | Pin 8 suggested by the factory file | Line state, cause and independent confirmation. The actual route remains unknown. |
+| Switch and GTC | Input 15 on the interrupt controller of the compiled tree | Copper and GPON masks, pending bits of each source, passage of the superframe counter, LOS, LOF, LOM, events handled by IRQ or supervision. A LAN event cannot be consumed as an optical event. |
+| GMAC0 | Input 36 in the compiled tree | Management pending bit, mask, acknowledgment, NAPI work and return of descriptors. Also compare LAN delivery during simultaneous events. |
 
-### GPON-15 · Como distinguir uma falha de recepção de um evento pendente
+### GPON-15 · How to distinguish a receive failure from a pending event
 
-O [perfil de recepção](openwrt/gpon/rtl9607c_receiver.h) precisa dos níveis óptico e de recuperação de relógio (CDR) com sinal normal, habilitações, polaridades, filtro, controles de rajada e duração máxima da coleta. Confronte esses campos com as indicações independentes de referência, sincronismo, sinal, alarme do módulo e inibição de TX. Registre a origem de cada valor por revisão. Nenhum valor do convidado serve como configuração da placa.
+The [receive profile](openwrt/gpon/rtl9607c_receiver.h) needs the optical and clock and data recovery (CDR) levels with normal signal, enables, polarities, filter, burst controls and maximum collection duration. Compare these fields with the independent indications of reference, synchronization, signal, module alarm and TX inhibition. Record the origin of each value per revision. No value from the guest serves as board configuration.
 
-| Caso | Leituras e eventos a comparar | Resultado exigido |
+| Case | Reads and events to compare | Required result |
 | --- | --- | --- |
-| Mudança entre as duas amostras | Configuração e nível bruto do sinal, estado de reset e parâmetros digitais da rajada | Interromper a tentativa. Preservar a causa e indicar qual leitura mudou. |
-| Falha da qualificação durante a supervisão | Evento GPON e mudança de enlace de cobre pendentes ao mesmo tempo | Antes do despacho, as duas pendências e o histórico de eventos permanecem disponíveis. |
-| LOS, LOF ou LOM transitório | Estado atual normal e histórico com um único alarme. Comparar a entrega da IRQ com a consulta periódica | O despacho lê os históricos de subida e descida uma vez cada. A proteção interrompe a sessão e preserva a pendência do cobre. |
-| Polaridade da interrupção alterada | Rota, linha Linux, máscaras e controle de polaridade antes e depois da amostra | Interromper o uso da rota. No ensaio periódico, preservar as duas pendências e não ler o histórico. |
+| Change between the two samples | Configuration and raw signal level, reset state and digital burst parameters | Interromper a tentativa. Preservar a causa e indicar qual leitura mudou. |
+| Qualification failure during supervision | GPON event and copper link change pending at the same time | Before dispatch, both pending bits and the event history remain available. |
+| Transient LOS, LOF or LOM | Normal current state and history with a single alarm. Compare IRQ delivery with periodic polling | Dispatch reads the upstream and downstream histories once each. The protection stops the session and preserves the copper pending bit. |
+| Interrupt polarity changed | Route, Linux line, masks and polarity control before and after the sample | Stop using the route. In the periodic test, preserve both pending bits and do not read the history. |
 
-O [teste em memória](openwrt/gpon/test_receiver.c) cobre a leitura nas duas ordens e o prazo da amostra. O [ensaio virtual](openwrt/gpon/vm/guest_activation.h) separa a qualificação da leitura dos eventos. Na IRQ efetivamente entregue o despachante reconhece a pendência GPON antes de qualificar a recepção. O teste de preservação de ambas as pendências usa a supervisão periódica antes desse reconhecimento.
+The [in-memory test](openwrt/gpon/test_receiver.c) covers the read in both orders and the sample deadline. The [virtual test](openwrt/gpon/vm/guest_activation.h) separates qualification from the event read. On the IRQ actually delivered, the dispatcher acknowledges the GPON pending bit before qualifying reception. The test of preservation of both pending bits uses periodic supervision before that acknowledgment.
 
-As entradas da árvore não são números fixos da IRQ Linux. Registrar a associação em execução. O [teste do switch](openwrt/gpon/rtl9607c_irq.c) com evento de cobre não demonstra a chegada de um evento GPON.
+The tree inputs are not fixed Linux IRQ numbers. Record the association at runtime. The [switch test](openwrt/gpon/rtl9607c_irq.c) with a copper event does not demonstrate the arrival of a GPON event.
 
-## GPON-16 a 18 · Descritores, filas e isolamento
+## GPON-16 to 18 · Descriptors, queues and isolation
 
-### Formato por sentido
+### Format per direction
 
-A tabela descreve o [modelo de dados](openwrt/gpon/rtl9607c_data.h), o [controle de DMA](openwrt/gpon/rtl9607c_dma.h) e os [exemplos do convidado](openwrt/gpon/vm/guest_dma.h). SID identifica um fluxo de sete bits. O número da porta GEM tem doze bits. Uma fila da API do fabricante não identifica por si só o anel Linux.
+The table describes the [data model](openwrt/gpon/rtl9607c_data.h), the [DMA control](openwrt/gpon/rtl9607c_dma.h) and the [guest examples](openwrt/gpon/vm/guest_dma.h). SID identifies a seven-bit flow. The GEM port number has twelve bits. A queue of the vendor's API does not by itself identify the Linux ring.
 
-| Fluxo | Campos que o código exige | Caso de teste e hipótese física pendente |
+| Flow | Fields the code requires | Test case and pending physical hypothesis |
 | --- | --- | --- |
-| OMCI RX, PON → CPU | Descritor RX de 16 bytes. OWN devolvido, endereço esperado, início e fim no mesmo descritor, sem erros de DMA. Motivo 229 em `opts2[28:21]`, porta 5 em `opts3[19:16]`, SID em `opts3[28:22]`. Sem etiqueta VLAN extraída. Sessão e GEM da fila devem conferir. | Anel virtual com oito posições, passo de 2.048 bytes e deslocamento de 2. Mensagem básica de 48 bytes ou estendida de 14 a 1.980 com capacidade declarada. O modelo rejeita motivo, tamanho ou endereço incorretos. Confirmar na placa alinhamento, porta, motivo, extração, FCS e posição do campo de integridade OMCI. |
-| OMCI TX, CPU → PON | Descritor de 20 bytes. `opts1` usa a base `0x38800000` mais comprimento e fim do anel. `opts2` seleciona a porta 5 e `opts3` combina `0x00b00000` e SID. O proprietário publica OWN por último. | A referência arquivada usa índice 4 e consulta pelo bit 0. Confirmar fila, função do bit 27, CRC e FCS, sem projetar o tratamento da Ethernet na mensagem. Verificar fila cheia, conclusão tardia e mudança de endereço. |
-| Ethernet RX, switch → CPU | Anel compartilhado com etiqueta ApolloPro em banda. Separar cobre da porta 5. O caminho de dados da PON confere SID, geração, serviço e VLAN antes da entrega. | O teste de configuração MIPS usa 1.024 descritores. O convidado usa um anel menor. Conferir tamanhos, remoção de FCS, posição da etiqueta e preservação do cobre quando há uma conclusão antiga. |
-| Ethernet TX, CPU → switch | Anel de transmissão compartilhado. O caminho de dados usa etiqueta ApolloPro de oito bytes, máscara da porta 5, SID e concessão ativa. O cobre não pode indicar destino PON. | O teste MIPS usa 2.048 descritores. O modelo reserva capacidade para respostas OMCI. Medir interferência entre filas, erros e prazo de devolução sob carga. |
+| OMCI RX, PON → CPU | 16-byte RX descriptor. OWN returned, expected address, start and end in the same descriptor, no DMA errors. Reason 229 in `opts2[28:21]`, port 5 in `opts3[19:16]`, SID in `opts3[28:22]`. No extracted VLAN tag. Session and GEM of the queue must match. | Virtual ring with eight slots, stride of 2,048 bytes and offset of 2. Baseline message of 48 bytes or extended of 14 to 1,980 with declared capacity. The model rejects an incorrect reason, size or address. Confirm on the board the alignment, port, reason, extraction, FCS and position of the OMCI integrity field. |
+| OMCI TX, CPU → PON | 20-byte descriptor. `opts1` uses the base `0x38800000` plus length and end of ring. `opts2` selects port 5 and `opts3` combines `0x00b00000` and SID. The owner publishes OWN last. | The archived reference uses index 4 and a query by bit 0. Confirm queue, function of bit 27, CRC and FCS, without projecting Ethernet handling onto the message. Verify full queue, late completion and address change. |
+| Ethernet RX, switch → CPU | Shared ring with in-band ApolloPro tag. Separate copper from port 5. The PON data path checks SID, generation, service and VLAN before delivery. | The MIPS configuration test uses 1,024 descriptors. The guest uses a smaller ring. Check sizes, FCS removal, tag position and copper preservation when there is an old completion. |
+| Ethernet TX, CPU → switch | Shared transmit ring. The data path uses an eight-byte ApolloPro tag, port 5 mask, SID and active grant. Copper cannot indicate a PON destination. | The MIPS test uses 2,048 descriptors. The model reserves capacity for OMCI responses. Measure interference between queues, errors and return deadline under load. |
 
-Para cada sentido, guardar contagens de enviados, aceitos, rejeitados, pendentes e devolvidos, com instante e motivo da primeira divergência. Descartar o conteúdo dos quadros. Os campos da tabela explicam o parser atual, sem atestar o formato entregue pelo hardware.
+For each direction, keep counts of sent, accepted, rejected, pending and returned, with the instant and reason of the first mismatch. Discard the frame contents. The table fields explain the current parser, without attesting to the format delivered by the hardware.
 
-Para conferir a [amostra simulada](openwrt/gpon/exemplo-descritores.json), execute `python3 -B openwrt/offline.py --descritores-omci openwrt/gpon/exemplo-descritores.json`. O [comparador](openwrt/omci_descriptors.py) verifica publicação e devolução, inclusive na última posição de cada anel. O [guia de campos](openwrt/gpon/BANCADA.md#descritores-de-gerenciamento-omci) explica como cruzar a amostra com a sessão e as filas sem incluir endereços ou mensagens. As declarações de mapeamento e integridade dependem de medição independente.
+To check the [simulated sample](openwrt/gpon/exemplo-descritores.json), run `python3 -B openwrt/offline.py --descritores-omci openwrt/gpon/exemplo-descritores.json`. The [comparator](openwrt/omci_descriptors.py) verifies publication and return, including at the last slot of each ring. The [field guide](openwrt/gpon/BANCADA.md#omci-management-descriptors) explains how to cross-reference the sample with the session and the queues without including addresses or messages. The mapping and integrity declarations depend on independent measurement.
 
-O [teste de transmissão](openwrt/gpon/test_omcc_tx.c) percorre anéis de 16 a 2.048 posições, com até oito respostas OMCI entre quadros de dados. Antes de processar um pedido, o controlador compara a sequência de respostas pendentes com o anel usando metadados da CPU. Na devolução, exige que apenas OWN tenha mudado no descritor TX da PON. Compare a escrita do hardware com essa hipótese para dados e gerenciamento em separado. Uma divergência exige caracterização dos campos que o GMAC pode alterar. A aplicação da regra à placa ainda depende dessas medições.
+The [transmission test](openwrt/gpon/test_omcc_tx.c) goes through rings of 16 to 2,048 slots, with up to eight OMCI responses among data frames. Before processing a request, the controller compares the sequence of pending responses with the ring using CPU metadata. On return, it requires that only OWN has changed in the PON TX descriptor. Compare the hardware's write with this hypothesis for data and management separately. A mismatch requires characterization of the fields the GMAC may alter. Applying the rule to the board still depends on these measurements.
 
-O [teste de retenção](openwrt/gpon/test_omcc_ring.c) usa as funções de publicação e retirada do controlador compilado. Para reproduzir o teste em memória, use `python3 -B openwrt/gpon/test_shared.py` com `UF_QEMU_MIPS` apontando para o emulador local após compilar a imagem. O teste simula a devolução de cada posição entre duas consultas e verifica a preservação dos bytes em falhas de parada. Ele cobre ainda 50 falhas na preparação do anel.
+The [retention test](openwrt/gpon/test_omcc_ring.c) uses the publication and withdrawal functions of the compiled controller. To reproduce the in-memory test, use `python3 -B openwrt/gpon/test_shared.py` with `UF_QEMU_MIPS` pointing to the local emulator after building the image. The test simulates the return of each slot between two polls and verifies the preservation of the bytes on stop failures. It also covers 50 failures in ring preparation.
 
-| Momento no preparo de RX | Evidência necessária em caso de falha |
+| Moment in RX preparation | Evidence needed in case of failure |
 | --- | --- |
-| Antes do primeiro descritor | O anel permanece sem dono, sem novas escritas nos descritores e sem publicação do endereço. |
-| Após preparar os descritores e antes de informar a base | A publicação permanece bloqueada. O anel continua reservado até a confirmação de parada. |
-| Depois da publicação e das duas leituras da configuração | O controlador impede a ativação da fila e do NAPI. Confirmar a parada antes de liberar qualquer memória. |
+| Before the first descriptor | The ring remains without an owner, with no new writes to the descriptors and without publication of the address. |
+| After preparing the descriptors and before reporting the base | Publication remains blocked. The ring stays reserved until the stop is confirmed. |
+| After publication and the two configuration reads | The controller prevents activation of the queue and of NAPI. Confirm the stop before releasing any memory. |
 
-Nas três etapas, registrar separadamente a situação dos anéis comuns, a interrupção de gerenciamento, a máscara, a admissão e a atividade. O leitor de interrupção deve preservar eventos pendentes. Uma interrupção simultânea da LAN precisa ser atendida somente pelo caminho da LAN.
+At the three stages, record separately the status of the common rings, the management interrupt, the mask, admission and activity. The interrupt reader must preserve pending events. A simultaneous LAN interrupt needs to be served only by the LAN path.
 
-### Publicação do segundo anel RX
+### Publication of the second RX ring
 
-O [adaptador de publicação](openwrt/gpon/rtl9607c_rx_ring.h) usa os quatro deslocamentos do segundo anel presentes no cabeçalho do GMAC. O código depende de uma revisão que tenha dois campos contíguos para a quantidade de descritores menos um. A codificação física desses campos continua em aberto. A validação em QEMU usa [máscaras fictícias](openwrt/gpon/vm/guest_rx_ring.h).
+The [publication adapter](openwrt/gpon/rtl9607c_rx_ring.h) uses the four offsets of the second ring present in the GMAC header. The code depends on a revision that has two contiguous fields for the number of descriptors minus one. The physical encoding of these fields remains open. Validation on QEMU uses [fictitious masks](openwrt/gpon/vm/guest_rx_ring.h).
 
-1. Identifique a revisão e a reserva exclusiva do segundo anel. Confira tamanho, limite da CPU, deslocamento atual do descritor, limiar e formato do buffer em fontes independentes do pedido de configuração.
-2. Confirme que a fila está fechada, o motor ocioso, a IRQ mascarada, o cursor zerado e o NAPI retirado. O teste rejeita uma interrupção pendente sem dar baixa nela.
-3. Confira a ordem das escritas e das leituras de retorno. O adaptador conserva os bits vizinhos ao alterar as duas contagens. Ele relê as duas antes de publicar a base e depois da publicação. O limiar é somente de leitura.
-4. Quando a fila estiver fechada, recuse um cursor que tenha avançado em qualquer das duas leituras seguintes. Em serviço, o cursor pode avançar. As contagens, a base e o formato precisam continuar iguais aos da alocação.
-5. Em caso de erro, considere que uma escrita pode ter chegado ao dispositivo. Conserve a memória até a confirmação de parada. No teste virtual, use `--gmac` com um novo arquivo de saída para preservar as contagens sem guardar endereços de DMA.
+1. Identify the revision and the exclusive reservation of the second ring. Check size, CPU limit, current descriptor offset, threshold and buffer format against sources independent of the configuration request.
+2. Confirm that the queue is closed, the engine idle, the IRQ masked, the cursor zeroed and NAPI removed. The test rejects a pending interrupt without clearing it.
+3. Check the order of the writes and of the readbacks. The adapter keeps the neighboring bits when changing the two counts. It rereads both before publishing the base and after publication. The threshold is read-only.
+4. When the queue is closed, reject a cursor that has advanced in either of the two following reads. In service, the cursor may advance. The counts, the base and the format need to remain the same as those of the allocation.
+5. In case of error, assume that a write may have reached the device. Keep the memory until the stop is confirmed. In the virtual test, use `--gmac` with a new output file to preserve the counts without storing DMA addresses.
 
-### GPON-17 · Retorno independente de RX2
+### GPON-17 · Independent RX2 feedback
 
-O [leitor do GMAC](openwrt/gpon/rtl9607c_rx_ring.h) aceita duas fontes alternativas. A placa pode fornecer as funções `engine` e `shape` ou o perfil de leitura `uf_rx_feedback` com ambas as funções e `ctx` vazios. A imagem passiva não seleciona um perfil. Os valores do [convidado](openwrt/gpon/vm/guest_rx_ring.h) são exclusivos da simulação.
+The [GMAC reader](openwrt/gpon/rtl9607c_rx_ring.h) accepts two alternative sources. The board may provide the `engine` and `shape` functions or the `uf_rx_feedback` read profile with both functions and `ctx` empty. The passive image does not select a profile. The [guest](openwrt/gpon/vm/guest_rx_ring.h) values are exclusive to the simulation.
 
-| Informação a confirmar na revisão | Condição para usar o leitor por registradores |
+| Information to confirm in the revision | Condition for using the register reader |
 | --- | --- |
-| Origem das duas leituras | Duas palavras distintas de 32 bits no mesmo GMAC, alinhadas, sem cache e sem efeito colateral. Cada uma precisa de um bit próprio que indique amostra válida em nível alto. |
-| Admissão e ociosidade | Dois bits independentes na mesma amostra de estado. Documentar a polaridade de cada um. O bit de comando de RX2 não comprova o fim dos acessos à memória. |
-| Formato aplicado | Campos contíguos e separados para o passo de cada buffer e o deslocamento inicial, em bytes. Comparar com a memória reservada pelo GMAC. |
-| Retirada da reserva | Conferir a fila fechada e o motor ocioso antes e depois de sincronizar a IRQ. Manter a memória e o vínculo se uma leitura falhar. |
+| Source of the two reads | Two distinct 32-bit words in the same GMAC, aligned, uncached and without side effects. Each needs its own bit that indicates a valid sample when high. |
+| Admission and idleness | Two independent bits in the same state sample. Document the polarity of each. The RX2 command bit does not prove the end of memory accesses. |
+| Applied format | Contiguous, separate fields for the stride of each buffer and the initial offset, in bytes. Compare with the memory reserved by the GMAC. |
+| Withdrawal of the reservation | Check that the queue is closed and the engine idle before and after synchronizing the IRQ. Keep the memory and the binding if a read fails. |
 
-O perfil `UF_RX_FEEDBACK_PACKED_BYTES` exige confirmação de todas essas condições. O adaptador usa a cópia verificada durante a reserva e devolve o ponteiro do anel original ao liberar o vínculo. Conserve o anel original, a fonte de interrupção e a estrutura de controle até a liberação. O resumo `rxfeedback` do QEMU separa leituras de estado, leituras de formato, amostras com admissão aberta e amostras com motor ocupado. Uma amostra pode apresentar os dois estados ao mesmo tempo.
+The `UF_RX_FEEDBACK_PACKED_BYTES` profile requires confirmation of all these conditions. The adapter uses the copy verified during the reservation and returns the pointer to the original ring when releasing the binding. Keep the original ring, the interrupt source and the control structure until release. The QEMU `rxfeedback` summary separates state reads, format reads, samples with admission open and samples with the engine busy. A sample may show both states at the same time.
 
-### Admissão do segundo anel e isolamento da LAN
+### Admission of the second ring and LAN isolation
 
-O [adaptador de admissão](openwrt/gpon/rtl9607c_rx_gate.h) compara as oito prioridades de recepção e confere se apenas as prioridades reservadas usam o seletor do segundo anel. O [modelo do convidado](openwrt/gpon/vm/guest_rx_gate.h) usa prioridades e um seletor fictícios. Antes de considerar a integração na placa, verifique os pontos abaixo.
+The [admission adapter](openwrt/gpon/rtl9607c_rx_gate.h) compares the eight receive priorities and checks that only the reserved priorities use the second ring's selector. The [guest model](openwrt/gpon/vm/guest_rx_gate.h) uses fictitious priorities and a fictitious selector. Before considering integration on the board, verify the points below.
 
-- Confronte a classificação do switch com a rota de cada prioridade. Confirme que a LAN e os demais serviços não podem receber a prioridade reservada para a gerência.
-- Confirme a polaridade de RX2, a preservação dos demais bits durante uma escrita mascarada e a indicação independente de admissão. O adaptador exige que o modo de múltiplos anéis esteja configurado. Ele apenas lê o mapa de prioridades.
-- Após a confirmação de `Configure_Port-ID`, compare a base, as contagens, o cursor, o formato e o limiar antes e depois de conferir os descritores. A sessão deve ser a mesma, com o cursor na origem e o NAPI desarmado. Confirme que o motor permaneceu parado entre as duas leituras. A primeira interrupção ainda deve estar mascarada ao abrir RX2. Em falha de abertura, confira o pedido de fechamento e a resposta física. Uma resposta inconclusiva bloqueia a reabertura.
-- Registre em separado o fechamento da admissão e o fim das transferências de DMA. No convidado, nove testes começam com um fluxo já aberto. A diferença entre fechamentos e aberturas comandadas deve corresponder a esses nove fluxos.
+- Compare the switch's classification with the route of each priority. Confirm that the LAN and the other services cannot receive the priority reserved for management.
+- Confirm the RX2 polarity, the preservation of the other bits during a masked write and the independent indication of admission. The adapter requires the multiple-ring mode to be configured. It only reads the priority map.
+- After the `Configure_Port-ID` confirmation, compare the base, the counts, the cursor, the format and the threshold before and after checking the descriptors. The session must be the same, with the cursor at the origin and NAPI disarmed. Confirm that the engine stayed stopped between the two reads. The first interrupt must still be masked when opening RX2. On an open failure, check the close request and the physical response. An inconclusive response blocks reopening.
+- Record separately the closing of admission and the end of the DMA transfers. On the guest, nine tests start with a flow already open. The difference between commanded closes and opens must correspond to these nine flows.
 
-### Interrupções simultâneas e parada do DMA
+### Simultaneous interrupts and DMA stop
 
-O [adaptador opcional de IRQ](openwrt/gpon/rtl9607c_rx_irq.h) é compilado à parte. O [GMAC virtual](openwrt/gpon/vm/guest_rx_irq.h) usa posições diferentes para habilitar a fila e confirmar o evento. Os números usados no convidado são fictícios. Antes de associar o adaptador à placa, registre a revisão, a fila reservada, o proprietário de cada bit e a origem das indicações de admissão e fim dos acessos à memória.
+The [optional IRQ adapter](openwrt/gpon/rtl9607c_rx_irq.h) is compiled separately. The [virtual GMAC](openwrt/gpon/vm/guest_rx_irq.h) uses different positions to enable the queue and acknowledge the event. The numbers used on the guest are fictitious. Before associating the adapter with the board, record the revision, the reserved queue, the owner of each bit and the source of the indications of admission and end of memory accesses.
 
-| Verificação | Condição para prosseguir | Motivo para manter a fila fechada |
+| Check | Condition to proceed | Reason to keep the queue closed |
 | --- | --- | --- |
-| Associação | Mapa de 32 bits sem cache, acesso sem espera, interrupção mascarada nas duas leituras e sem evento próprio pendente entre elas | Bit compartilhado, polaridade desconhecida ou leitura que limpa a causa |
-| Evento simultâneo | O gerenciamento confirma apenas seu bit depois de verificar a máscara. A LAN atende o próprio evento. | A confirmação interfere na LAN ou apaga um novo evento |
-| Parada | Com NAPI removido, máscara aplicada, admissão fechada e DMA ocioso antes e depois de `synchronize_irq` | Uma leitura falha, falta um campo ou a fila volta a ficar ativa. Conservar o vínculo, os descritores e os buffers. |
+| Association | Uncached 32-bit map, access without waiting, interrupt masked on both reads and no own event pending between them | Shared bit, unknown polarity or read that clears the cause |
+| Simultaneous event | Management acknowledges only its bit after checking the mask. The LAN serves its own event. | The acknowledgment interferes with the LAN or erases a new event |
+| Stop | With NAPI removed, mask applied, admission closed and DMA idle before and after `synchronize_irq` | A read fails, a field is missing or the queue becomes active again. Keep the binding, the descriptors and the buffers. |
 
-O [teste em C](openwrt/gpon/test_rx_irq.c) percorre as cinco posições de habilitação e as 32 posições de evento com 32 combinações dos demais bits. No QEMU, confira as linhas `rxirq` e `rxfence` no encerramento. A primeira registra as transições de máscara e as confirmações simultâneas. A segunda exige seis retenções de memória após falhas na segunda leitura. Essas verificações deixam em aberto a correspondência dos bits e o instante físico em que o DMA termina.
+The [C test](openwrt/gpon/test_rx_irq.c) goes through the five enable positions and the 32 event positions with 32 combinations of the other bits. On QEMU, check the `rxirq` and `rxfence` lines at shutdown. The first records the mask transitions and the simultaneous acknowledgments. The second requires six memory retentions after failures on the second read. These checks leave open the bit mapping and the physical instant at which the DMA ends.
 
-### Vínculo do segundo anel ao GMAC
+### Binding of the second ring to the GMAC
 
-O [adaptador RX2](openwrt/gpon/rtl9607c_rx2.c) foi compilado à parte. O [ensaio virtual](openwrt/gpon/vm/guest_rx2.h) usa um dispositivo de plataforma fictício com uma interrupção do Linux. Os valores do convidado não identificam a rota da placa.
+The [RX2 adapter](openwrt/gpon/rtl9607c_rx2.c) was compiled separately. The [virtual test](openwrt/gpon/vm/guest_rx2.h) uses a fictitious platform device with a Linux interrupt. The guest values do not identify the board's route.
 
-1. Documente a reserva do classificador, das prioridades, da fila e da causa de interrupção. Identifique o dispositivo que mantém a memória DMA e quais sinais comprovam o formato aplicado, a admissão e o fim das transferências.
-2. Na integração do driver, com RTNL adquirido e a interface ativa, prepare a memória antes de associar o controlador. O adaptador consulta o recurso de IRQ de índice zero e o mapa de 32 bits no dispositivo do GMAC. Confirme que essa IRQ pertence ao driver e permanece registrada durante toda a reserva.
-3. Associe o [cliente de estado](openwrt/gpon/rtl8290_status.c) e o RX2 ao mesmo controlador. A estrutura `uf_rx2_service` recebe o SID, a posição do T-CONT, o motivo de recepção, os prazos e a função de controle das duas direções. Os valores do convidado servem apenas para simulação.
-4. Para cada associação, deixe `management` vazio. Use `uf_rx2_attach_queues` para o agendador integrado ou `uf_rx2_attach` para o externo. A função prepara as sete operações do RX2 e verifica os anéis compartilhados, a memória, a admissão, a máscara e os eventos pendentes antes de chamar `uf_status_attach`. O agendador do chamador permanece inalterado.
-5. Confira a abertura durante a configuração do OMCC em O5, com a revisão e a geração atuais e os dados ainda suspensos. O adaptador abre RX com a interrupção mascarada e confere a reserva antes e depois de habilitar TX. O controle de TX precisa atuar apenas sobre o canal de gerenciamento. A LAN pode ter descritores na mesma fila física.
-6. Remova o controlador antes de desfazer o vínculo e antes de parar o GMAC. Se a IRQ desaparecer, o motor continuar ativo ou um evento ficar pendente, conserve a memória e a reserva. Só aceite outro controlador depois de confirmar a liberação.
+1. Document the reservation of the classifier, the priorities, the queue and the interrupt cause. Identify the device that holds the DMA memory and which signals prove the applied format, the admission and the end of the transfers.
+2. In the driver integration, with RTNL acquired and the interface active, prepare the memory before associating the controller. The adapter queries the IRQ resource at index zero and the 32-bit map on the GMAC device. Confirm that this IRQ belongs to the driver and remains registered throughout the reservation.
+3. Associate the [status client](openwrt/gpon/rtl8290_status.c) and RX2 with the same controller. The `uf_rx2_service` structure receives the SID, the T-CONT position, the receive reason, the deadlines and the control function for the two directions. The guest values serve only for simulation.
+4. For each association, leave `management` empty. Use `uf_rx2_attach_queues` for the integrated scheduler or `uf_rx2_attach` for the external one. The function prepares the seven RX2 operations and verifies the shared rings, the memory, the admission, the mask and the pending events before calling `uf_status_attach`. The caller's scheduler remains unchanged.
+5. Check the opening during OMCC configuration in O5, with the current revision and generation and data still suspended. The adapter opens RX with the interrupt masked and checks the reservation before and after enabling TX. The TX control must act only on the management channel. The LAN may have descriptors in the same physical queue.
+6. Remove the controller before undoing the binding and before stopping the GMAC. If the IRQ disappears, the engine stays active or an event remains pending, keep the memory and the reservation. Accept another controller only after confirming the release.
 
-### GPON-17 e GPON-18 · Admissão de TX no canal de gerenciamento
+### GPON-17 and GPON-18 · TX admission on the management channel
 
-O [controle do SID](openwrt/gpon/rtl9607c_qmap.h) é opcional e fica fora da imagem passiva. Antes de usá-lo, a documentação da revisão e uma medição independente precisam confirmar a função de `PON_SIDVALID`, o efeito da escrita mascarada nos outros fluxos, o seletor, o vínculo da fila ao T-CONT e os sinais de admissão e de fim do DMA. Os números do convidado são fictícios.
+The [SID control](openwrt/gpon/rtl9607c_qmap.h) is optional and stays out of the passive image. Before using it, the revision documentation and an independent measurement need to confirm the function of `PON_SIDVALID`, the effect of the masked write on the other flows, the selector, the binding of the queue to the T-CONT and the signals for admission and end of DMA. The guest numbers are fictitious.
 
-1. Escolha uma única fonte de comando em `uf_rx2_service`. Use `tx.set` da placa ou forneça `upstream` com a política `UF_OMCC_SID_EXCLUSIVE`, o mesmo mapa do controlador, SID, posição do T-CONT e fila local. Escolha também uma única fonte de leitura independente de admissão e ociosidade, a função `tx.sense` ou o [perfil de TX por SID](openwrt/gpon/rtl9607c_tx_feedback.h) em `tx_feedback`.
-2. Reserve a rota até a liberação do RX2. Confira as oito posições do grupo, os bits dos vizinhos e o seletor da fila antes e depois da abertura. O agendador integrado rejeita uma rota de dados que ocupe a mesma fila física. Um agendador externo precisa garantir essa exclusão.
-3. Em caso de retirada da concessão, confira se o fechamento atingiu o SID reservado originalmente. Conserve a reserva enquanto a admissão ou o fim dos acessos à memória estiverem incertos. A releitura do registrador sozinha não autoriza a devolução dos buffers.
-4. No QEMU, compare `sidgate` com `omcctx`. Uma abertura sem efeito no motor foi provocada de propósito. Nos dados, a soma dos comandos com o SID de gerenciamento ligado e desligado deve corresponder às aberturas e aos fechamentos efetivos mais o comando descartado pelo simulador.
+1. Choose a single command source in `uf_rx2_service`. Use the board's `tx.set` or provide `upstream` with the `UF_OMCC_SID_EXCLUSIVE` policy, the same map as the controller, SID, T-CONT position and local queue. Also choose a single source of independent reading of admission and idleness, the `tx.sense` function or the [per-SID TX profile](openwrt/gpon/rtl9607c_tx_feedback.h) in `tx_feedback`.
+2. Reserve the route until RX2 is released. Check the eight positions of the group, the neighbors' bits and the queue selector before and after opening. The integrated scheduler rejects a data route that occupies the same physical queue. An external scheduler needs to guarantee this exclusion.
+3. In case of grant withdrawal, check that the close reached the originally reserved SID. Keep the reservation while the admission or the end of memory accesses is uncertain. Rereading the register alone does not authorize returning the buffers.
+4. On QEMU, compare `sidgate` with `omcctx`. An open with no effect on the engine was caused on purpose. For data, the sum of the commands with the management SID on and off must correspond to the effective opens and closes plus the command discarded by the simulator.
 
-Use `UF_TX_FEEDBACK_TAGGED` apenas se a revisão fornecer uma palavra de 32 bits sem cache e sem efeitos de leitura no mesmo mapa do GMAC. Ela deve ter um bit de validade ativo em nível alto, campos separados de admissão e de ociosidade e sete bits consecutivos para o SID. O SID precisa continuar legível após o fechamento. Indique em `inverted` apenas os sinais de admissão e ociosidade ativos em nível baixo. Exclua os registradores de controle e os dois endereços de retorno do RX2. O endereço usado no QEMU pertence ao simulador.
+Use `UF_TX_FEEDBACK_TAGGED` only if the revision provides a 32-bit word, uncached and without read effects, in the same GMAC map. It must have an active-high validity bit, separate admission and idleness fields and seven consecutive bits for the SID. The SID needs to remain readable after closing. List in `inverted` only the active-low admission and idleness signals. Exclude the control registers and the two RX2 feedback addresses. The address used on QEMU belongs to the simulator.
 
-Na preparação, confirme que o SID coincide com o da reserva, a admissão está fechada e o motor está ocioso. Na liberação, confira a leitura antes e depois da sincronização da IRQ. Se o SID mudar, a leitura falhar ou faltar validade, mantenha a memória reservada. O [registro GMAC v7](openwrt/GMAC-TX-21d1b9a1.txt) permite comparar as amostras de `txfeedback` com os ciclos confirmados em `omcctx`. Para reproduzir o ensaio, mantenha juntos o cabeçalho e o console de uma mesma execução.
+During preparation, confirm that the SID matches that of the reservation, the admission is closed and the engine is idle. On release, check the read before and after the IRQ synchronization. If the SID changes, the read fails or validity is missing, keep the memory reserved. The [GMAC v7 record](openwrt/GMAC-TX-21d1b9a1.txt) allows comparing the `txfeedback` samples with the cycles confirmed in `omcctx`. To reproduce the test, keep together the header and the console of the same run.
 
-### GPON-17 · Reabertura da IRQ e memória do RX2
+### GPON-17 · IRQ reopening and RX2 memory
 
-A [variante do GMAC](openwrt/gpon/gmac-owner.patch) é aplicada a uma segunda cópia do driver e compilada para MIPS fora da imagem passiva. O [registro da IRQ](openwrt/gpon/rtl9607c_gmac_irq.h) só é publicado depois que o driver obtém a interrupção. A desconexão automática ocorre em `NETDEV_GOING_DOWN`. Se a reserva ainda existir em `ndo_stop`, o driver tenta liberar o RX2 com a IRQ original registrada. Só depois invalida o registro sob a trava do atendimento da fila e para o hardware.
+The [GMAC variant](openwrt/gpon/gmac-owner.patch) is applied to a second copy of the driver and compiled for MIPS outside the passive image. The [IRQ record](openwrt/gpon/rtl9607c_gmac_irq.h) is published only after the driver obtains the interrupt. Automatic disconnection happens on `NETDEV_GOING_DOWN`. If the reservation still exists at `ndo_stop`, the driver tries to release RX2 with the original registered IRQ. Only then does it invalidate the record under the queue service lock and stop the hardware.
 
-Compare o estado da reserva antes e depois da parada. Se houver transmissão pendente, vínculo ativo, dados residuais ou dúvida sobre a IRQ, preserve a reserva e seus objetos. O desligamento do GMAC prossegue mesmo nessa situação. A reabertura não dá ao novo atendente permissão para liberar uma reserva antiga. Depois de uma liberação confirmada, confira se a nova reserva usa a mesma memória do GMAC com a nova sequência de IRQ. Verifique separadamente o bloqueio de partida após falha de alimentação e a retirada do cliente de estado.
+Compare the reservation state before and after the stop. If there is a pending transmission, an active binding, residual data or doubt about the IRQ, preserve the reservation and its objects. The GMAC shutdown proceeds even in this situation. Reopening does not give the new handler permission to release an old reservation. After a confirmed release, check that the new reservation uses the same GMAC memory with the new IRQ sequence. Verify separately the startup block after power failure and the withdrawal of the status client.
 
-Na simulação, o primeiro registro tem sequência 1. A parada avança para 2 e a reabertura para 3. O número de IRQ e a estrutura da IRQ do Linux permanecem iguais. O adaptador recusa o atendente de outro dispositivo e os pedidos da reserva anterior. Ao esgotar a sequência de 32 bits, a mesma instância do GMAC deixa de aceitar novas reservas RX2. Esse contador é independente da sessão GPON e da geração do serviço.
+In the simulation, the first record has sequence 1. The stop advances to 2 and the reopening to 3. The IRQ number and the Linux IRQ structure remain the same. The adapter rejects the handler of another device and the requests of the previous reservation. When the 32-bit sequence is exhausted, the same GMAC instance stops accepting new RX2 reservations. This counter is independent of the GPON session and the service generation.
 
-No [registro GMAC v8](openwrt/GMAC-PARADA-21d1b9a1.txt), leia `irqowner` como a contagem até a primeira parada da interface com a reserva do RX2. A terceira solicitação ocorre na retomada. O campo `released` de `irqstop` inclui também a liberação anterior à primeira troca de atendente. Por isso o total de três liberações corresponde a duas paradas de interface e uma liberação inicial. A sequência 6 indica que o registro 5 já foi revogado.
+In the [GMAC v8 record](openwrt/GMAC-PARADA-21d1b9a1.txt), read `irqowner` as the count up to the first interface stop with the RX2 reservation. The third request occurs at resumption. The `released` field of `irqstop` also includes the release before the first handler change. That is why the total of three releases corresponds to two interface stops and one initial release. Sequence 6 indicates that record 5 has already been revoked.
 
-Após as observações de repouso, a associação inicial, a ligação ao controlador e a liberação verificam também os campos do anel e as duas áreas coerentes de memória. Na liberação, o controlador ainda precisa confirmar a parada e sincronizar a IRQ. Se houver um byte residual, a operação falha sem limpar os dados. A [verificação no PC e no MIPS](openwrt/gpon/test_omcc_ring.c) cobre separadamente cada byte da menor configuração aceita.
+After the idle observations, the initial association, the connection to the controller and the release also verify the ring fields and the two coherent memory areas. On release, the controller still needs to confirm the stop and synchronize the IRQ. If there is a residual byte, the operation fails without clearing the data. The [check on PC and MIPS](openwrt/gpon/test_omcc_ring.c) covers separately each byte of the smallest accepted configuration.
 
-O [registro da alocação](openwrt/gpon/rtl9607c_gmac_rx.h) começa quando o GMAC recebe a memória coerente. A chamada `uf_rx2_acquire` recebe a quantidade de posições, o tamanho de cada uma, o deslocamento e a capacidade de OMCI estendido. O GMAC fornece os endereços. Se a segunda conferência dos anéis falhar, o GMAC mantém a memória e o controlador fica sem reserva. A próxima tentativa deve usar a mesma configuração. O teste verifica trocas de ponteiros e endereços antes da primeira reserva e depois da reabertura da IRQ.
+The [allocation record](openwrt/gpon/rtl9607c_gmac_rx.h) begins when the GMAC receives the coherent memory. The `uf_rx2_acquire` call receives the number of slots, the size of each, the offset and the extended OMCI capacity. The GMAC provides the addresses. If the second check of the rings fails, the GMAC keeps the memory and the controller is left without a reservation. The next attempt must use the same configuration. The test verifies swaps of pointers and addresses before the first reservation and after the IRQ reopening.
 
-Na exportação `--gmac`, a versão 5 inclui a linha `irqowner`. No console, `rxclean=v1` separa as recusas na reserva, na associação e na liberação. A versão `rxclean=v2` acrescenta falhas de preparo inicial, substituições da memória, reutilizações confirmadas e chamadas do agendador com registro de IRQ anterior. Preserve o cabeçalho de `--capture` e o console da mesma rodada. O reprocessamento confere a versão declarada antes de gravar os arquivos. A latência, a continuidade da IRQ e o fim dos acessos ao barramento físico ainda dependem da placa.
+In the `--gmac` export, version 5 includes the `irqowner` line. In the console, `rxclean=v1` separates the rejections at reservation, association and release. Version `rxclean=v2` adds initial preparation failures, memory replacements, confirmed reuses and scheduler calls with a previous IRQ record. Preserve the `--capture` header and the console of the same round. Reprocessing checks the declared version before writing the files. The latency, the IRQ continuity and the end of accesses on the physical bus still depend on the board.
 
-Na revisão física, identifique a origem dos sinais usados por `tx.sense` ou `tx_feedback` e o efeito da fonte de comando escolhida no [controle de transmissão](openwrt/gpon/rtl9607c_omcc_gate.h). Registre a admissão real e o fim dos acessos do motor de gerenciamento em separado. Confira os dois sinais durante tráfego simultâneo da LAN. Uma leitura do comando gravado não confirma a parada.
+In the physical revision, identify the source of the signals used by `tx.sense` or `tx_feedback` and the effect of the command source selected in the [transmission control](openwrt/gpon/rtl9607c_omcc_gate.h). Record the actual admission and the end of the management engine's accesses separately. Check both signals during simultaneous LAN traffic. Reading back the written command does not confirm the stop.
 
-Na rotina de parada da via, confirme o bloqueio independente do transceptor e chame `uf_rx2_halt`. Mantenha a retirada da alimentação mesmo se a confirmação falhar. Se o fechamento de TX for incerto, preserve a reserva e os mapeamentos. Uma nova chamada só observa TX até obter duas leituras consecutivas de admissão fechada e motor ocioso. O GMAC continua responsável por devolver os descritores pendentes. O [teste em memória](openwrt/gpon/test_omcc_gate.c) reproduz a espera e as falhas de leitura e escrita.
+In the lane stop routine, confirm the transceiver's independent block and call `uf_rx2_halt`. Keep the power withdrawal even if the confirmation fails. If the TX closure is uncertain, preserve the reservation and the mappings. A new call only observes TX until it obtains two consecutive readings of admission closed and engine idle. The GMAC remains responsible for returning the pending descriptors. The [in-memory test](openwrt/gpon/test_omcc_gate.c) reproduces the wait and the read and write failures.
 
-Se uma interrupção de gerenciamento chegar após uma falha, apenas o controlador ainda associado à sessão encerrada pode usar `uf_rx2_retire_irq`, antes da remoção. A função exige a época completa de 64 bits, o NAPI desativado, a admissão fechada, a máscara aplicada, duas leituras de repouso em torno da sincronização da IRQ e descritores já liberados. Sem evento próprio, a função retorna `-EAGAIN` e não escreve. Uma tentativa de confirmação impede nova escrita na mesma época, inclusive se a resposta se perder. Em caso de dúvida, preserve a reserva. A associação de uma nova sessão recusa eventos pendentes.
+If a management interrupt arrives after a failure, only the controller still associated with the ended session may use `uf_rx2_retire_irq`, before removal. The function requires the complete 64-bit epoch, NAPI disabled, admission closed, the mask applied, two idle readings around the IRQ synchronization and descriptors already released. Without an event of its own, the function returns `-EAGAIN` and does not write. An acknowledgment attempt prevents another write in the same epoch, even if the response is lost. When in doubt, preserve the reservation. Binding a new session rejects pending events.
 
-No PC e no MIPS emulado, o [teste de interrupção tardia](openwrt/gpon/test_rx_retire.h) usa o código do adaptador com o barramento em memória. No QEMU, a linha `rxops` identifica as recusas de configuração, operações de outro controlador e chamadas após a liberação. Também separa as tentativas de associação conjunta, os eventos tardios e a preservação da LAN. O teste não determina a posição física dos bits de evento.
+On the PC and emulated MIPS, the [late interrupt test](openwrt/gpon/test_rx_retire.h) uses the adapter code with the in-memory bus. In QEMU, the `rxops` line identifies the configuration rejections, operations from another controller and calls after release. It also separates the joint binding attempts, the late events and the preservation of the LAN. The test does not determine the physical position of the event bits.
 
-### Quem controla cada recurso
+### Who controls each resource
 
-Na placa, `rx_state` deve ler os três indicadores da fonte dedicada de forma independente do comando, sob o bloqueio do GMAC e sem espera. A leitura não pode limpar eventos. Identifique na documentação da revisão qual indicação comprova que o motor concluiu os acessos à memória. A ausência de interrupção por si só não comprova essa condição.
+On the board, `rx_state` must read the three indicators of the dedicated source independently of the command, under the GMAC lock and without waiting. The read must not clear events. Identify in the revision's documentation which indication proves that the engine has finished its memory accesses. The absence of an interrupt alone does not prove this condition.
 
-| Momento | Admissão RX | Interrupção de gerenciamento | Motor |
+| Moment | RX admission | Management interrupt | Engine |
 | --- | --- | --- | --- |
-| Antes de armar e nas duas verificações do ACK | Fechada | Mascarada | Ocioso |
-| Logo após a abertura, antes da primeira consulta | Aberta | Mascarada | Ocioso ou ocupado |
-| Durante o processamento ou a espera por espaço | Aberta | Mascarada | Ocioso ou ocupado |
-| Após rearmar a interrupção | Aberta | Habilitada | Ocioso ou ocupado |
-| Antes da devolução de memória | Fechada | Mascarada | Ocioso e com parada confirmada |
+| Before arming and in both ACK checks | Closed | Masked | Idle |
+| Right after opening, before the first query | Open | Masked | Idle or busy |
+| During processing or the wait for space | Open | Masked | Idle or busy |
+| After rearming the interrupt | Open | Enabled | Idle or busy |
+| Before returning memory | Closed | Masked | Idle and with stop confirmed |
 
-| Recurso | Operação disponível | Critério para integrar na placa |
+| Resource | Available operation | Criterion for integrating on the board |
 | --- | --- | --- |
-| Anéis comuns do GMAC | `read_ring` compara duas vezes o estado de oito registradores. `uf-gpon gmac` resume o resultado. | Confrontar `matched` com a entrega do cobre. Uma base divergente ou formato alterado impede o uso pela PON. |
-| RX dedicado de gerenciamento | `gate` controla a admissão. `rx_publish` publica o anel inativo. `rx_readback` compara base, quantidade, passo e deslocamento em duas passagens antes de processar cada pedido e de transmitir a resposta. | O proprietário físico precisa demonstrar ausência de consumo até a confirmação de `Configure_Port-ID`. A leitura dos anéis comuns não mede isso. |
-| Interrupção do GMAC e NAPI | `rx_pending`, `rx_mask`, `rx_ack` e `rx_state` pertencem à fonte dedicada, sem espera dentro do bloqueio de IRQ. | Uma conclusão deve ser consumida uma vez. Incluir fila cheia, evento durante a reativação, IRQ ausente e evento simultâneo do cobre. |
-| Parada | O driver confere a memória e seu proprietário antes e depois de `rx_fenced`. Exige que o NAPI esteja desvinculado e que `rx_state` indique acesso fechado, IRQ mascarada e DMA ocioso. | Sem confirmação, reter associação e buffers. Verificar prazos de RX, TX e dados separadamente. |
-| Agendador e tabelas | `map_path`, `reserve`, `read_queues`, `read_encryption`, `publish`, `quiesce` e `release` associam caminho, filas e geração do serviço. | Traduzir o perfil real para T-CONT, Alloc-ID, GEM, SID de cada sentido e filas. Medir no hardware o estado do serviço antes e depois da publicação. |
+| Common GMAC rings | `read_ring` compares the state of eight registers twice. `uf-gpon gmac` summarizes the result. | Compare `matched` with the copper delivery. A mismatched base or changed format prevents use by the PON. |
+| Dedicated management RX | `gate` controls admission. `rx_publish` publishes the inactive ring. `rx_readback` compares base, count, stride and offset in two passes before processing each request and transmitting the response. | The physical owner must demonstrate the absence of consumption until the `Configure_Port-ID` acknowledgment. Reading the common rings does not measure this. |
+| GMAC interrupt and NAPI | `rx_pending`, `rx_mask`, `rx_ack` and `rx_state` belong to the dedicated source, with no waiting inside the IRQ lock. | A completion must be consumed once. Include a full queue, an event during re-enabling, a missing IRQ and a simultaneous copper event. |
+| Stop | The driver checks the memory and its owner before and after `rx_fenced`. It requires NAPI to be unbound and `rx_state` to indicate access closed, IRQ masked and DMA idle. | Without confirmation, retain the binding and buffers. Check RX, TX and data deadlines separately. |
+| Scheduler and tables | `map_path`, `reserve`, `read_queues`, `read_encryption`, `publish`, `quiesce` and `release` associate the path, queues and service generation. | Translate the real profile into T-CONT, Alloc-ID, GEM, the SID of each direction and queues. Measure the service state on the hardware before and after publication. |
 
-O controlador cruza o T-CONT e o GEM CTP do caminho OMCI com as duas filas, os dois descritores, os SIDs e a concessão inteira de VLANs. A posição física e o tipo de tráfego são resultados da seleção. Uma oferta nova que mistura rotas não altera o serviço vigente. A [conferência de filas](openwrt/queue_routes.py) compara o [registro fictício](openwrt/gpon/exemplo-filas.json) com os arquivos de OLT e ONU. Os formatos `v2` e `v3` selecionam a rota pela oferta e pelo vínculo. O `v3` também exige que `read_queues` informe a atividade dos dois motores. Confira `drenagem_conferida` no resultado. Uma fila fechada pode ter trabalho em curso. No hardware faltam a tabela autorizada e a leitura independente de cada recurso.
+The controller cross-checks the T-CONT and GEM CTP of the OMCI path against the two queues, the two descriptors, the SIDs and the entire VLAN grant. The physical position and traffic type are results of the selection. A new offer that mixes routes does not change the service in effect. The [queue check](openwrt/queue_routes.py) compares the [fictitious record](openwrt/gpon/exemplo-filas.json) with the OLT and ONU files. The `v2` and `v3` formats select the route by the offer and the binding. `v3` also requires `read_queues` to report the activity of both engines. Check `drenagem_conferida` in the result. A closed queue may have work in progress. On the hardware, the authorized table and the independent reading of each resource are still missing.
 
-O [adaptador do agendador](openwrt/gpon/rtl9607c_qmap.h) exige uma correspondência explícita entre a rota autorizada e os dois seletores físicos. Para avaliar uma revisão, documente o dispositivo inferior, o mapa de registradores, a propriedade exclusiva dos SIDs, os valores de repouso de cada seletor e o efeito de `PON_SIDVALID`. Confira em qual dos oito T-CONT do grupo a fila de subida aparece. Uma fila ausente, duplicada ou atribuída a outro T-CONT impede a reserva. A fila física 127 fica fora deste perfil.
+The [scheduler adapter](openwrt/gpon/rtl9607c_qmap.h) requires an explicit correspondence between the authorized route and the two physical selectors. To evaluate a revision, document the lower device, the register map, the exclusive ownership of the SIDs, the idle values of each selector and the effect of `PON_SIDVALID`. Check in which of the group's eight T-CONTs the upstream queue appears. A queue that is missing, duplicated or assigned to another T-CONT prevents the reservation. Physical queue 127 is outside this profile.
 
-Para usar o [agendador integrado](openwrt/gpon/rtl9607c_rx2.c), preencha as rotas de `uf_scheduler` e os pares de `uf_rx2_profile` na mesma ordem. Deixe livres os campos de reserva, publicação, parada, devolução e leitura das filas e do GEM. Confira se rotas que compartilham um seletor usam o mesmo valor de repouso. Se dois T-CONT do mesmo grupo reivindicarem a mesma fila de subida, corrija o perfil antes da associação.
+To use the [integrated scheduler](openwrt/gpon/rtl9607c_rx2.c), fill in the routes of `uf_scheduler` and the pairs of `uf_rx2_profile` in the same order. Leave free the fields for reservation, publication, stop, return and reading of the queues and GEM. Check that routes sharing a selector use the same idle value. If two T-CONTs of the same group claim the same upstream queue, fix the profile before binding.
 
-A placa precisa fornecer cinco operações. `claim` reserva o caminho fechado, `receive` controla a admissão de descida, `gem` mede o estado do serviço e `drop` devolve a reserva. Para a quinta operação, escolha `observe` com a leitura completa ou `stage` com a identificação independente da reserva e o [leitor dos motores de dados](openwrt/gpon/rtl9607c_data_feedback.h). Só use `-EAGAIN` em `claim` quando a disputa não tiver provocado nenhum efeito. Uma devolução inconclusiva bloqueia o controlador. No QEMU, compare `queueowner=v1` no console com o total de operações em `qmap=v1`. Uma interrupção antes da primeira escrita devolve a reserva sem restaurar seletores.
+The board must supply five operations. `claim` reserves the closed path, `receive` controls downstream admission, `gem` measures the service state and `drop` returns the reservation. For the fifth operation, choose `observe` with the complete reading or `stage` with the independent identification of the reservation and the [data engine reader](openwrt/gpon/rtl9607c_data_feedback.h). Only use `-EAGAIN` in `claim` when the contention has caused no effect. An inconclusive return blocks the controller. In QEMU, compare `queueowner=v1` on the console with the total operations in `qmap=v1`. An interrupt before the first write returns the reservation without restoring selectors.
 
-Ao usar `data_feedback`, deixe `observe` vazio e confirme se existe uma palavra de 32 bits no mapa do GMAC que conserve os dois SIDs de sete bits mesmo após o fechamento. Ela precisa fornecer uma indicação de validade ativa em nível alto e dois sinais separados de admissão e ociosidade em cada sentido. A leitura deve ser atômica, sem cache nem efeitos colaterais, em endereço distinto dos retornos de RX2 e de TX do OMCC. O endereço e as máscaras do [simulador](openwrt/gpon/vm/guest_data_feedback.h) são fictícios.
+When using `data_feedback`, leave `observe` empty and confirm that there is a 32-bit word in the GMAC map that retains both seven-bit SIDs even after closing. It must supply an active-high validity indication and two separate admission and idle signals in each direction. The read must be atomic, with no cache or side effects, at an address distinct from the RX2 and OMCC TX feedbacks. The address and masks of the [simulator](openwrt/gpon/vm/guest_data_feedback.h) are fictitious.
 
-Para qualificar a opção `UF_DATA_FEEDBACK_DUPLEX`, meça o intervalo desde a primeira leitura de `stage` até a confirmação da rota depois da consulta ao GMAC. A sessão, a revisão, a geração, os SIDs e os demais campos da rota devem coincidir. A reserva precisa continuar legível até a devolução dos seletores. Mantenha o RX2 e a IRQ do GMAC registrados nesse período. Se a revisão não oferecer essa leitura, use uma implementação independente de `observe`.
+To qualify the `UF_DATA_FEEDBACK_DUPLEX` option, measure the interval from the first `stage` reading to the route confirmation after the GMAC query. The session, revision, generation, SIDs and the other route fields must match. The reservation must remain readable until the selectors are returned. Keep RX2 and the GMAC IRQ registered during this period. If the revision does not offer this reading, use an independent implementation of `observe`.
 
-A indicação de admissão de descida e os dois sinais de fim de atividade precisam vir da placa. O [convidado](openwrt/gpon/vm/guest_qmap.h) usa sinais simulados. Verifique a devolução dos seletores na ordem inversa da reserva, inclusive após erro entre as aberturas de RX e TX. Use `--scheduler` para separar os totais dessa simulação dos arquivos de tráfego e de filas.
+The downstream admission indication and the two end-of-activity signals must come from the board. The [guest](openwrt/gpon/vm/guest_qmap.h) uses simulated signals. Check that the selectors are returned in the reverse order of the reservation, including after an error between the RX and TX openings. Use `--scheduler` to separate the totals of this simulation from the traffic and queue files.
 
-Mantenha `drain.poll_us` e `drain.timeout_us` em zero até obter medições do último acesso DMA nos dois sentidos. Esse perfil exige repouso imediato. Para avaliar uma espera, contabilize os comandos de fechamento, as leituras do switch e duas confirmações espaçadas dentro do prazo. Uma indicação de atividade entre as confirmações reinicia a contagem sem renovar o prazo. Confira que o tempo restante cabe na janela de supervisão ou que a via já está desligada. Um erro de consulta, inclusive `-EBUSY`, bloqueia a reutilização da reserva.
+Keep `drain.poll_us` and `drain.timeout_us` at zero until you obtain measurements of the last DMA access in both directions. This profile requires immediate idle. To evaluate a wait, account for the closing commands, the switch reads and two spaced confirmations within the deadline. An activity indication between the confirmations restarts the count without renewing the deadline. Check that the remaining time fits in the supervision window or that the lane is already powered off. A query error, including `-EBUSY`, blocks reuse of the reservation.
 
-O [ensaio em QEMU](openwrt/gpon/vm/guest_data_feedback.h) usa intervalo de 1 ms e prazo de 5 s exclusivos da simulação. No registro `queues=v4`, compare os ciclos de `queuedrain=v1` com os de `datafeedback=v2`. Cada ciclo tem uma leitura inicial e uma a mais por intervalo. Separe os retornos à atividade das duas leituras finais de repouso por ciclo. Preserve os registros anteriores com a versão original.
+The [QEMU test](openwrt/gpon/vm/guest_data_feedback.h) uses a 1 ms interval and a 5 s deadline exclusive to the simulation. In the `queues=v4` record, compare the `queuedrain=v1` cycles with the `datafeedback=v2` ones. Each cycle has one initial reading and one more per interval. Separate the returns to activity from the two final idle readings per cycle. Preserve the previous records with the original version.
 
-Para comparar os três arquivos locais, execute na raiz do repositório.
+To compare the three local files, run from the repository root.
 
 ```sh
 python3 -B openwrt/gpon/queue_profile.py \
@@ -301,50 +301,50 @@ python3 -B openwrt/gpon/queue_profile.py \
   --onu openwrt/gpon/exemplo-onu.txt
 ```
 
-O [comparador](openwrt/gpon/queue_profile.py) confere o CRC da imagem de RAM local, o vínculo e o ciclo completo das filas. A opção `--crc32` permite informar o CRC de referência de outra captura. O [perfil fictício](openwrt/gpon/vm/queue-profile.json) contém a tabela inteira de rotas na mesma ordem do arquivo de filas, inclusive os campos de VLAN e tráfego. Cada rota acrescenta quatro números.
+The [comparator](openwrt/gpon/queue_profile.py) checks the CRC of the local RAM image, the binding and the complete queue cycle. The `--crc32` option lets you supply the reference CRC of another capture. The [fictitious profile](openwrt/gpon/vm/queue-profile.json) contains the entire route table in the same order as the queue file, including the VLAN and traffic fields. Each route adds four numbers.
 
-| Campo | Significado |
+| Field | Meaning |
 | --- | --- |
-| `local_us` | Fila de subida de 0 a 31 dentro do grupo de oito T-CONT. O grupo começa em 0, 32, 64 ou 96. |
-| `seletor_ds` | Seletor de descida de 0 a 3 |
-| `repouso_us` | Valor anterior do seletor de subida de 0 a 127 |
-| `repouso_ds` | Valor anterior do seletor de descida de 0 a 3 |
+| `local_us` | Upstream queue from 0 to 31 within the group of eight T-CONTs. The group starts at 0, 32, 64 or 96. |
+| `seletor_ds` | Downstream selector from 0 to 3 |
+| `repouso_us` | Previous value of the upstream selector from 0 to 127 |
+| `repouso_ds` | Previous value of the downstream selector from 0 to 3 |
 
-No exemplo, a rota 2 está ativa na geração 9. As três filas de subida calculadas são 75, 75 e 93. O comparador rejeita uma rota ausente ou trocada, a fila ativa 127, conflitos entre T-CONT e valores de repouso incompatíveis. Um resultado positivo confirma a coerência dos arquivos. A propriedade dos fluxos e a resposta dos registradores dependem de observação na placa.
+In the example, route 2 is active in generation 9. The three calculated upstream queues are 75, 75 and 93. The comparator rejects a missing or swapped route, the active queue 127, conflicts between T-CONTs and incompatible idle values. A positive result confirms the consistency of the files. Ownership of the flows and the response of the registers depend on observation on the board.
 
-| Momento | Resultado esperado de `read_queues` |
+| Moment | Expected result of `read_queues` |
 | --- | --- |
-| Após reservar, antes da primeira operação na CAM | Geração, filas e fluxos corretos, RX e TX fechados e ociosos |
-| Após programar as tabelas e associar o GMAC | Mesma rota, ainda fechada e ociosa |
-| Após reler a CAM, os fluxos, a política de VLAN e os anéis, antes de publicar | Mesma rota, com os dois sentidos fechados e ociosos. Conferir novamente a atribuição e o estado do GEM. Diante de uma divergência, interromper antes de chamar `publish`. |
-| Após publicar e nas verificações seguintes | Rota em uso com os dois sentidos abertos. Cada motor pode estar ocioso ou ocupado. |
-| Após a parada, antes da remoção das tabelas | Mesma geração retirada, ambos os sentidos fechados e ociosos e reserva mantida até a liberação |
+| After reserving, before the first CAM operation | Correct generation, queues and flows, RX and TX closed and idle |
+| After programming the tables and binding the GMAC | Same route, still closed and idle |
+| After reading back the CAM, the flows, the VLAN policy and the rings, before publishing | Same route, with both directions closed and idle. Check the assignment and GEM state again. On a mismatch, stop before calling `publish`. |
+| After publishing and in subsequent checks | Route in use with both directions open. Each engine may be idle or busy. |
+| After the stop, before removing the tables | Same generation withdrawn, both directions closed and idle and reservation kept until release |
 
-O [controle de VLAN](openwrt/gpon/vlan.patch) mantém a propriedade da LAN com o DSA. O modelo requer filtragem, porta 5 com PVID 0 e preservação de etiquetas nas portas 5 e 9. Uma concessão contém até 17 IDs distintos e ordenados de 1 a 4083. Tráfego sem etiqueta e VID 0 precisam de autorização explícita. Testar os extremos 1 e 4083, os reservados 4084–4094, duplicidade, etiquetas empilhadas, alteração de uma VLAN da LAN e retirada durante erro de barramento. Conferir a tabela completa antes da partida, após reset e na retirada. A criação da interface no LuCI não concede tráfego.
+The [VLAN control](openwrt/gpon/vlan.patch) keeps LAN ownership with DSA. The model requires filtering, port 5 with PVID 0 and tag preservation on ports 5 and 9. A grant contains up to 17 distinct, ordered IDs from 1 to 4083. Untagged traffic and VID 0 need explicit authorization. Test the extremes 1 and 4083, the reserved 4084–4094, duplication, stacked tags, a change to a LAN VLAN and withdrawal during a bus error. Check the complete table before startup, after reset and on withdrawal. Creating the interface in LuCI does not grant traffic.
 
-## GPON-19 a 24 · OLT, instrumentação e serviço
+## GPON-19 to 24 · OLT, instrumentation and service
 
-A bancada ainda precisa informar fabricante, modelo, versão, porta de teste, perfil, método de autorização, formatos OMCI, inventário, VLAN ou serviço nativo e objetivo de tráfego. Registrar somente características técnicas. Não guardar identificadores de assinante, credenciais ou segredos. Para cada instrumento, registrar faixa, unidade, incerteza, referência de calibração e capacidade de captar rajadas. A montagem prevista é uma OLT de teste isolada, caminho óptico instrumentado com atenuação documentada e ONU em teste. O técnico responsável define limites, condições de interrupção e retorno antes da etapa óptica.
+The bench still needs to report manufacturer, model, version, test port, profile, authorization method, OMCI formats, inventory, VLAN or native service and traffic goal. Record only technical characteristics. Do not keep subscriber identifiers, credentials or secrets. For each instrument, record range, unit, uncertainty, calibration reference and ability to capture bursts. The planned setup is an isolated test OLT, an instrumented optical path with documented attenuation and the ONU under test. The responsible technician defines limits, interruption conditions and return before the optical stage.
 
-### GPON-19 · Conferir o perfil da OLT, a oferta e a medição
+### GPON-19 · Check the OLT profile, the offer and the measurement
 
-O [verificador](openwrt/gpon/olt_profile.py) lê arquivos locais e confere a imagem de RAM do projeto. Use a árvore de desenvolvimento com a imagem local disponível. A ferramenta não se comunica com a OLT ou a ONU. Não altera tabelas do switch nem habilita a fibra.
+The [checker](openwrt/gpon/olt_profile.py) reads local files and checks the project's RAM image. Use the development tree with the local image available. The tool does not communicate with the OLT or the ONU. It does not change switch tables or enable the fiber.
 
-Guarde uma cópia da [ficha vazia](openwrt/gpon/perfil-olt.json) fora do repositório. Mantenha o modelo público sem dados da bancada. A [ficha de exemplo](openwrt/gpon/exemplo-perfil-olt.json) é fictícia e usa o [agendador virtual](openwrt/gpon/vm/queue-profile.json). Os valores dela não servem para programar a placa.
+Keep a copy of the [blank record sheet](openwrt/gpon/perfil-olt.json) outside the repository. Keep the public template free of bench data. The [example record sheet](openwrt/gpon/exemplo-perfil-olt.json) is fictitious and uses the [virtual scheduler](openwrt/gpon/vm/queue-profile.json). Its values cannot be used to program the board.
 
-| Grupo | Como preencher |
+| Group | How to fill in |
 | --- | --- |
-| Origem e versão | Conserve `formato`. Use `simulacao` ou `bancada` em `origem` e o CRC32 de oito dígitos hexadecimais minúsculos da RAM em estudo. |
-| `olt` | Registre fabricante, modelo e versão. Use referências locais para a porta e o perfil. Omita dados de assinantes. |
-| `registro` | Indique `somente_sn`, `sn_com_senha` ou `outro`. Declare separadamente se o escopo foi confirmado, se a ONU tem cadastro próprio e se haverá leitura da OLT. Não inclua números de série, senhas ou chaves. A ficha não comprova a autorização. |
-| `atribuicoes` | Use inteiros para valores fixos e `dinamico` para atribuições negociadas. Em `alloc_id`, `onu_id` exige o mesmo valor do ONU-ID e a posição do OMCC. Tanto `dinamico` quanto um inteiro de 256 a 4095 exigem atribuição explícita em outra posição. |
-| `servico` | Informe instâncias OMCI, filas, descritores, SIDs, criptografia esperada, tráfego sem etiqueta e VLANs em ordem crescente, sem repetições. Use `ausente` quando GAL, IW ou inventário estiverem comprovadamente ausentes. Confira separadamente o formato da última alteração do serviço e os formatos que o inventário suporta. |
-| `acesso` | Use `dhcpv4`, `estatico`, `pppoe` ou `outro`. A VLAN 0 representa o serviço sem etiqueta. A comparação com tráfego do QEMU cobre DHCPv4 na VLAN 600. |
-| `metas` | Declare a MTU IPv4 em bytes, as taxas mínimas TCP em kbit/s, a perda máxima de ecos UDP em partes por milhão e o limite do percentil 95 do RTT em microssegundos. Defina os limites com o responsável pelo serviço. |
+| Source and version | Keep `formato`. Use `simulacao` or `bancada` in `origem` and the eight-digit lowercase hexadecimal CRC32 of the RAM under study. |
+| `olt` | Record manufacturer, model and version. Use local references for the port and the profile. Omit subscriber data. |
+| `registro` | Specify `somente_sn`, `sn_com_senha` or `outro`. Declare separately whether the scope was confirmed, whether the ONU has its own registration and whether there will be OLT readings. Do not include serial numbers, passwords or keys. The record sheet does not prove authorization. |
+| `atribuicoes` | Use integers for fixed values and `dinamico` for negotiated assignments. In `alloc_id`, `onu_id` requires the same value as the ONU-ID and the OMCC position. Both `dinamico` and an integer from 256 to 4095 require explicit assignment in another position. |
+| `servico` | Provide OMCI instances, queues, descriptors, SIDs, expected encryption, untagged traffic and VLANs in ascending order, without repetitions. Use `ausente` when GAL, IW or inventory are proven absent. Check separately the format of the last service change and the formats the inventory supports. |
+| `acesso` | Use `dhcpv4`, `estatico`, `pppoe` or `outro`. VLAN 0 represents the untagged service. The comparison with QEMU traffic covers DHCPv4 on VLAN 600. |
+| `metas` | Declare the IPv4 MTU in bytes, the minimum TCP rates in kbit/s, the maximum UDP echo loss in parts per million and the RTT 95th percentile limit in microseconds. Define the limits with the person responsible for the service. |
 
-Deixe `null` em cada informação desconhecida. `false` expressa uma negativa explícita e `0` pode ser um valor de serviço válido. O verificador rejeita campos extras ou repetidos. Os rótulos privados da OLT ficam fora da saída. A indicação `autenticacao_adicional` traduz apenas o método declarado. Um método diferente dos dois previstos mantém GPON-22 em aberto.
+Leave `null` in each unknown piece of information. `false` expresses an explicit negative and `0` may be a valid service value. The checker rejects extra or repeated fields. The OLT's private labels are kept out of the output. The `autenticacao_adicional` indication translates only the declared method. A method other than the two provided for keeps GPON-22 open.
 
-Execute os exemplos a partir da raiz do projeto. A primeira chamada deve listar 37 pendências e terminar com código 1. A segunda faz a comparação completa do exemplo com as exportações locais.
+Run the examples from the project root. The first call should list 37 open items and exit with code 1. The second performs the complete comparison of the example with the local exports.
 
 ```sh
 cd openwrt/gpon
@@ -357,16 +357,16 @@ python3 -B olt_profile.py --perfil exemplo-perfil-olt.json \
   --serie-qemu ../QEMU-21d1b9a1.zip
 ```
 
-A saída informa até onde a conferência avançou.
+The output reports how far the check progressed.
 
-1. `ficha` lista as pendências em `ausentes` e os conflitos em `divergencias`. O preenchimento completo permite a análise dos outros arquivos.
-2. `planejamento` usa `--omci` e `--agendador` juntos. A sequência precisa conservar o caminho após o último reset. A máscara de um Set não revela o valor programado nem se houve alteração. Uma leitura parcial da MIB aparece com o total disponível e o número de linhas lidas.
-3. `captura` acrescenta `--olt`, `--onu` e `--filas`. Compare o serviço observado em O5 com o perfil e veja se a rota selecionada coincide com a prevista. Quando aplicável, junte `--wan` com a leitura v2 da VLAN 600 na mesma geração.
-4. `trafego_virtual` exige também a WAN e o par `--trafego` e `--serie-qemu`. O verificador confere o ZIP de recuperações e a sessão, a revisão, a geração, a interface e os horários das três rodadas da primeira reserva. Avalia as metas apenas na rodada DHCPv4 correspondente. A tabela do [relatório](openwrt/RELATORIO-21d1b9a1.md) reproduz o exemplo. A sequência de planejamento e as mensagens OMCI que geraram a captura são evidências separadas.
+1. `ficha` lists the open items in `ausentes` and the conflicts in `divergencias`. Complete filling allows analysis of the other files.
+2. `planejamento` uses `--omci` and `--agendador` together. The sequence must retain the path after the last reset. A Set's mask does not reveal the programmed value or whether there was a change. A partial MIB reading appears with the available total and the number of lines read.
+3. `captura` adds `--olt`, `--onu` and `--filas`. Compare the service observed in O5 with the profile and see whether the selected route matches the expected one. When applicable, include `--wan` with the v2 reading of VLAN 600 in the same generation.
+4. `trafego_virtual` also requires the WAN and the `--trafego` and `--serie-qemu` pair. The checker checks the recoveries ZIP and the session, revision, generation, interface and times of the three rounds of the first reservation. It evaluates the goals only in the corresponding DHCPv4 round. The table in the [report](openwrt/RELATORIO-21d1b9a1.md) reproduces the example. The planning sequence and the OMCI messages that generated the capture are separate evidence.
 
-Para reconstruir os dados a partir de um único console virtual, mantenha o arquivo no caminho original indicado no cabeçalho. As novas capturas incluem o tamanho e o SHA-256 dos bytes do console em `host.log`. Conserve as quebras de linha originais. A comparação detecta uma substituição acidental quando o cabeçalho permanece íntegro. Os pares antigos continuam sujeitos aos controles do formato de origem. Na segunda chamada, mantenha `--perfil`, `--omci`, `--agendador` e `--olt`. Substitua as demais opções por `--captura-qemu caminho/host.log caminho/console.log`. O programa exige a tabela do convidado, valida o encerramento da máquina virtual e reconstitui as exportações em memória. Esse é o único modo que produz `console_conferido=true`. Com arquivos avulsos, números de geração e horários compatíveis não bastam para demonstrar origem comum.
+To reconstruct the data from a single virtual console, keep the file at the original path indicated in the header. New captures include the size and SHA-256 of the console bytes in `host.log`. Keep the original line breaks. The comparison detects an accidental substitution when the header remains intact. Old pairs remain subject to the controls of the source format. In the second call, keep `--perfil`, `--omci`, `--agendador` and `--olt`. Replace the other options with `--captura-qemu caminho/host.log caminho/console.log`. The program requires the guest table, validates the virtual machine shutdown and reconstructs the exports in memory. This is the only mode that produces `console_conferido=true`. With loose files, compatible generation numbers and times are not enough to demonstrate a common origin.
 
-Para conferir as dez saídas já exportadas de uma captura com `gemwindow=v1`, execute o comando abaixo na raiz do projeto, ajustando os caminhos para uma única rodada. O `test_vm.py` retorna 0 na confirmação e 2 ao recusar a comparação. A opção `--verify-exports` só compara os arquivos indicados. Um arquivo ausente ou divergente interrompe a conferência e permanece como estava. Sem essa opção, a reprodução exige caminhos novos para gerar as saídas.
+To check the ten outputs already exported from a capture with `gemwindow=v1`, run the command below at the project root, adjusting the paths for a single round. `test_vm.py` returns 0 on confirmation and 2 when it refuses the comparison. The `--verify-exports` option only compares the indicated files. A missing or mismatched file interrupts the check and stays as it was. Without this option, reproduction requires new paths to generate the outputs.
 
 ```sh
 python3 -B openwrt/gpon/test_vm.py --replay work/minha-rodada/host.log work/minha-rodada/console.log \
@@ -375,15 +375,15 @@ python3 -B openwrt/gpon/test_vm.py --replay work/minha-rodada/host.log work/minh
     --descriptors descritores.json --signal sinal.json --gem gem.json
 ```
 
-Nas capturas anteriores, omita as opções que não existiam na versão registrada em `host.log`. Uma captura sem `gemwindow=v1` continua apta às conferências originais.
+In previous captures, omit the options that did not exist in the version recorded in `host.log`. A capture without `gemwindow=v1` remains eligible for the original checks.
 
-Em `olt_profile.py`, o código 0 indica coerência no nível solicitado, 1 indica pendências ou divergências e 2 indica argumentos ou registros inválidos. A saída sempre mantém `ensaio_fisico=false`. A identificação real da OLT, o cadastro e a entrega do serviço continuam dependendo da bancada.
+In `olt_profile.py`, code 0 indicates consistency at the requested level, 1 indicates open items or mismatches and 2 indicates invalid arguments or records. The output always keeps `ensaio_fisico=false`. The actual OLT identification, registration and service delivery still depend on the bench.
 
-### GPON-20 · Revisar a documentação do medidor
+### GPON-20 · Review the meter documentation
 
-A [ficha vazia](openwrt/gpon/instrumento.json) tem 29 campos a preencher. Em uma cópia local, use o mesmo rótulo para cada componente em todos os arquivos da rodada. Use referências curtas a documentos locais para o modelo, certificado, diagrama, critérios de interrupção e procedimento de retorno. O programa só verifica o preenchimento e as correspondências entre arquivos. A revisão dos documentos cabe ao responsável pela bancada.
+The [blank item](openwrt/gpon/instrumento.json) has 29 fields to fill in. In a local copy, use the same label for each component in all the round's files. Use short references to local documents for the model, certificate, diagram, interruption criteria and return procedure. The program only checks the filling and the correspondences between files. Reviewing the documents is up to the person responsible for the bench.
 
-A partir da raiz do projeto, use o primeiro comando para listar o que falta antes de ter leituras. Ele termina com código 1 enquanto houver campos em branco. O segundo confere uma ficha fictícia. O terceiro compara essa ficha aos quatro pares simulados.
+From the project root, use the first command to list what is missing before you have readings. It exits with code 1 while there are blank fields. The second checks a fictitious record sheet. The third compares that sheet with the four simulated pairs.
 
 ```sh
 cd openwrt/gpon
@@ -393,25 +393,25 @@ python3 -B optical_series.py exemplo-serie-onu.json exemplo-serie-medidor.json \
   --sinal ../SINAL-21d1b9a1.json --instrumento exemplo-instrumento.json
 ```
 
-- Informe as datas de início e fim da validade declarada e a data da medição como `AAAA-MM-DD`. A comparação inclui os dois dias extremos. Para revisão antecipada, use a data prevista e confira novamente com a data real. O relógio do PC não substitui a data da medição.
-- Use identificadores locais de até 48 caracteres, começando por letra ou algarismo. Também são aceitos ponto, hífen e sublinhado. `calibracao` identifica a referência da ONU. `certificado` identifica a referência do instrumento. Deixe os dados desconhecidos como `null`.
-- Registre a atenuação da montagem em dB e as limitações do medidor para cada sentido. A incerteza usada na série deve cobrir o mínimo documentado para a potência em dB e para o tempo em ns. Os valores de potência em dBm e as magnitudes em dB são textos decimais. Os tempos são inteiros.
-- A margem da faixa usa o intervalo de potência completo, com incerteza. A menor janela garantida desconta a incerteza de tempo nas duas extremidades. A duração mínima da ficha é a exigida pelo instrumento naquele modo. Uma margem zero coincide com o limite declarado. Uma margem negativa mantém o resultado pendente.
-- A conferência conjunta exige confirmação de isolamento e de capacidade de medir rajadas nos registros correspondentes. Se houver pendência, os resultados individuais permanecem disponíveis, mas o programa omite os máximos da série e as margens consolidadas. Sem `--instrumento`, a comparação original não avalia a ficha.
+- Provide the start and end dates of the declared validity and the measurement date as `AAAA-MM-DD`. The comparison includes both end days. For an advance review, use the planned date and check again with the actual date. The PC clock does not replace the measurement date.
+- Use local identifiers of up to 48 characters, starting with a letter or digit. Period, hyphen and underscore are also accepted. `calibracao` identifies the ONU reference. `certificado` identifies the instrument reference. Leave unknown data as `null`.
+- Record the setup's attenuation in dB and the meter's limitations for each direction. The uncertainty used in the series must cover the documented minimum for power in dB and for time in ns. Power values in dBm and magnitudes in dB are decimal strings. Times are integers.
+- The range margin uses the complete power interval, with uncertainty. The smallest guaranteed window deducts the time uncertainty at both ends. The datasheet's minimum duration is the one required by the instrument in that mode. A zero margin coincides with the declared limit. A negative margin keeps the result pending.
+- The joint check requires confirmation of isolation and of burst measurement capability in the corresponding records. If there is an open item, the individual results remain available, but the program omits the series maximums and the consolidated margins. Without `--instrumento`, the original comparison does not evaluate the datasheet.
 
-As margens descrevem apenas a compatibilidade com o medidor informado. A [ficha de exemplo](openwrt/gpon/exemplo-instrumento.json) não estabelece os limites da placa. A aprovação da montagem e do retorno continua em aberto.
+The margins describe only compatibility with the specified meter. The [example datasheet](openwrt/gpon/exemplo-instrumento.json) does not establish the board's limits. Approval of the setup and of the feedback remains open.
 
-### Como conferir a observação do GEM
+### How to check the GEM observation
 
-O [leitor opcional](openwrt/gpon/rtl9607c_gem.h) precisa de uma indicação independente do motor de dados, com horário de cada coleta em nanossegundos de `CLOCK_BOOTTIME`. Falta identificar a fonte na revisão da placa, verificar quais campos estão disponíveis e medir o tempo de duas observações com a conferência das filas. O prazo de cinco segundos usado no QEMU serve apenas para a emulação. Uma operação travada ainda exige um limite no próprio barramento.
+The [optional reader](openwrt/gpon/rtl9607c_gem.h) needs an independent indication from the data engine, with the time of each sample in `CLOCK_BOOTTIME` nanoseconds. It remains to identify the source in the board revision, verify which fields are available and measure the time of two observations with the queue check. The five-second deadline used in QEMU serves only for emulation. A hung operation still requires a limit on the bus itself.
 
-1. Compare a sessão, revisão, geração, ONU-ID, Alloc-ID, GEM e os dois SIDs com a reserva ativa. As filas e a concessão de VLANs precisam continuar válidas até a última leitura.
-2. Confira os dois sentidos na fase fechada e repita durante o serviço. Os valores do decodificador de RX e do GEM de TX confirmam a associação. Somente a fonte independente pode indicar se o serviço está em modo claro ou ativo.
-3. Correlacione o resultado com a leitura da OLT do mesmo intervalo. Se faltar uma indicação ou houver divergência, registre o motivo e mantenha o aceite pendente. Repita após reconfiguração e recuperação. Registre apenas o estado observado e os identificadores de laboratório necessários à comparação.
+1. Compare the session, revision, generation, ONU-ID, Alloc-ID, GEM and both SIDs with the active reservation. The queues and the VLAN grant must remain valid until the last reading.
+2. Check both directions in the closed phase and repeat during service. The values from the RX decoder and the TX GEM confirm the binding. Only the independent source can indicate whether the service is in clear or active mode.
+3. Correlate the result with the OLT reading of the same interval. If an indication is missing or there is a mismatch, record the reason and keep acceptance pending. Repeat after reconfiguration and recovery. Record only the observed state and the lab identifiers needed for the comparison.
 
-#### Série de serviço no mesmo boot
+#### Service series in the same boot
 
-Para testar a conferência com [dados fictícios](openwrt/gpon/exemplo-serie-servico.json), execute na raiz do projeto.
+To test the check with [fictitious data](openwrt/gpon/exemplo-serie-servico.json), run at the project root.
 
 ```sh
 python3 -B openwrt/gpon/olt_profile.py \
@@ -420,21 +420,21 @@ python3 -B openwrt/gpon/olt_profile.py \
   --serie-servico openwrt/gpon/exemplo-serie-servico.json
 ```
 
-Os três registros do exemplo exercitam a concessão inicial, uma reconfiguração e um novo registro. Cada arquivo cobre um único boot. Para um ensaio futuro, use os planos sanitizados do laboratório e a tabela de rotas da revisão correspondente. O programa compara arquivos locais. O código 0 indica coerência entre os dados fornecidos, 1 indica pendência ou divergência e 2 indica entrada inválida.
+The three records in the example exercise the initial grant, a reconfiguration and a new registration. Each file covers a single boot. For a future test, use the lab's sanitized plans and the route table of the corresponding revision. The program compares local files. Code 0 indicates consistency among the supplied data, 1 indicates an open item or mismatch and 2 indicates invalid input.
 
-| Campo | O que registrar |
+| Field | What to record |
 | --- | --- |
-| `origem`, `crc32` e `limite_ns` | Mantenha a mesma origem e imagem nos arquivos. O prazo exclusivo da amostragem vem do leitor qualificado. Os valores do exemplo são fictícios. |
-| `olt` | Registre o serviço observado e o intervalo em que a OLT confirmou sua estabilidade. Converta as duas pontas para a escala de `CLOCK_BOOTTIME` da ONU e informe o erro máximo de alinhamento em `erro_ns`. Descontado esse erro de cada extremidade, o intervalo precisa cobrir a leitura inteira da ONU. |
-| `onu` | Guarde a saída de `uf-gpon binding` imediatamente antes e depois da medição, com os instantes que delimitam a coleta. A geração e o serviço precisam permanecer iguais. |
-| `motor` | Use a leitura independente de `uf_rx2_measure_gem` no formato `gemwindow=v1`. Os quatro instantes delimitam a operação e as duas confirmações. A linha também identifica a sessão, a revisão, a geração, o ONU-ID, o Alloc-ID, o GEM e os SIDs. Informe apenas o estado observado em `encrypted`. Se a fonte estiver indisponível, use `null`. |
-| `evento` e `retirada` | Comece com `inicial` e `retirada` nula. Entre duas concessões, registre o instante de `binding=unavailable` após o intervalo anterior e antes do próximo, levando em conta o erro da OLT. A geração precisa avançar. Use `reconfiguracao` para nova revisão na mesma sessão e `novo_registro` para nova sessão. |
+| `origem`, `crc32` e `limite_ns` | Keep the same source and image in the files. The exclusive sampling deadline comes from the qualified reader. The values in the example are fictitious. |
+| `olt` | Record the observed service and the interval in which the OLT confirmed its stability. Convert both ends to the ONU's `CLOCK_BOOTTIME` scale and report the maximum alignment error in `erro_ns`. With this error deducted from each end, the interval must cover the entire ONU reading. |
+| `onu` | Save the output of `uf-gpon binding` immediately before and after the measurement, with the instants that bound the collection. The generation and service must remain the same. |
+| `motor` | Use the independent reading of `uf_rx2_measure_gem` in the `gemwindow=v1` format. The four instants bound the operation and the two confirmations. The line also identifies the session, revision, generation, ONU-ID, Alloc-ID, GEM and SIDs. Report only the observed state in `encrypted`. If the source is unavailable, use `null`. |
+| `evento` e `retirada` | Start with `inicial` and a null `retirada`. Between two grants, record the instant of `binding=unavailable` after the previous interval and before the next, taking the OLT error into account. The generation must advance. Use `reconfiguracao` for a new revision in the same session and `novo_registro` for a new session. |
 
-Se o plano de serviço mudar, forneça `--perfil-apos` com a segunda ficha. Ela passa a valer a partir da primeira reconfiguração. O verificador exige a mesma bancada, porta e método de registro. Separe em arquivos distintos as trocas de boot. A comparação depende da procedência dos registros e da sincronização informada. A imagem passiva ainda não dispõe da indicação física do motor.
+If the service plan changes, supply `--perfil-apos` with the second record sheet. It takes effect from the first reconfiguration onward. The checker requires the same bench, port and registration method. Separate boot changes into distinct files. The comparison depends on the provenance of the records and on the reported synchronization. The passive image does not yet have the engine's physical indication.
 
-Na máquina virtual, a opção `--gem` de [test_vm.py](openwrt/gpon/test_vm.py) grava as três medições do [agendador integrado](openwrt/GEM-21d1b9a1.json). A conferência com `python3 -B scripts/check_backlog.py --artefatos` relaciona cada uma ao [tráfego](openwrt/GEM-TRAFEGO-21d1b9a1.json) e às [recuperações](openwrt/GEM-RETOMADAS-21d1b9a1.zip) da mesma execução. Essa série com OLT simulada serve para verificar a ordem dos eventos no convidado.
+In the virtual machine, the `--gem` option of [test_vm.py](openwrt/gpon/test_vm.py) writes the three measurements of the [integrated scheduler](openwrt/GEM-21d1b9a1.json). The check with `python3 -B scripts/check_backlog.py --artefatos` relates each one to the [traffic](openwrt/GEM-TRAFEGO-21d1b9a1.json) and the [recoveries](openwrt/GEM-RETOMADAS-21d1b9a1.zip) of the same run. This series with a simulated OLT serves to verify the order of events in the guest.
 
-Para verificar exclusivamente os três arquivos do motor virtual sem o console, use o comando abaixo. A saída informa a geração, a duração da leitura em nanossegundos e o estado observado para cada falha.
+To verify only the three virtual engine files without the console, use the command below. The output reports the generation, the reading duration in nanoseconds and the state observed for each failure.
 
 ```sh
 python3 -B openwrt/gpon/gem_history.py openwrt/GEM-21d1b9a1.json \
@@ -442,56 +442,56 @@ python3 -B openwrt/gpon/gem_history.py openwrt/GEM-21d1b9a1.json \
   --serie-qemu openwrt/GEM-RETOMADAS-21d1b9a1.zip
 ```
 
-### Transições previstas pela implementação
+### Transitions provided for by the implementation
 
-| Transição | Evento e relógio do [modelo de ativação](openwrt/gpon/onu_activation.c) | Correlação futura na OLT de teste |
+| Transition | Event and clock of the [activation model](openwrt/gpon/onu_activation.c) | Future correlation at the test OLT |
 | --- | --- | --- |
-| O1 → O2 | Sincronismo com identidade disponível. Entrada com transmissão inibida. A supervisão do controlador já precisa estar válida. | Registrar sincronismo da ONU e início da janela de descoberta da OLT. |
-| O2 → O3 | Recepção válida dos parâmetros de subida. Início de TO1. | Comparar o evento de descoberta e a resposta no intervalo previsto pelo perfil. |
-| O3 → O4 | Atribuição de ONU-ID para a ONU de teste. O prazo restante de TO1 é preservado. | Comparar a atribuição e o início do ajuste de atraso. |
-| O4 → O5 | `Ranging_Time` para a atribuição ativa. TO1 é encerrado. | Conferir o estado operacional dos dois lados. Registrar à parte autorização, OMCC, OMCI e serviço de dados. |
-| O3/O4 → O2 | TO1 esgotado. No modelo o prazo é de 10.000.000 µs. | Atribuição anterior descartada. Uma resposta atrasada não pode reabrir serviço. |
-| O5 → O6 | Perda de sincronismo na máquina de estados. TO2 vale 100.000 µs e uma repetição da perda não o renova. | Correlacionar alarme e interrupção do tráfego. O controlador pode encerrar a sessão por proteção antes da recuperação. |
-| O6 → O1/O4/O5 | Expiração de TO2, POPUP global ou dirigido, respectivamente. O retorno a O4 inicia novo TO1. | Verificar qual caminho foi observado. A recuperação completa em QEMU usa nova sessão e novo provisionamento. |
-| Desativação e O7 | A desativação válida remove a atribuição. O estado de parada exige evento aplicável para sair. | Distinguir encerramento administrativo de perda de sinal. Medir se as filas e a autorização antigas foram retiradas. |
+| O1 → O2 | Synchronization with identity available. Entry with transmission inhibited. The controller's supervision must already be valid. | Record the ONU synchronization and the start of the OLT's discovery window. |
+| O2 → O3 | Valid reception of the upstream parameters. Start of TO1. | Compare the discovery event and the response within the interval provided for by the profile. |
+| O3 → O4 | ONU-ID assignment for the test ONU. The remaining TO1 time is preserved. | Compare the assignment and the start of the delay adjustment. |
+| O4 → O5 | `Ranging_Time` for the active assignment. TO1 is ended. | Check the operational state on both sides. Record authorization, OMCC, OMCI and data service separately. |
+| O3/O4 → O2 | TO1 expired. In the model the deadline is 10,000,000 µs. | Previous assignment discarded. A late response cannot reopen service. |
+| O5 → O6 | Loss of synchronization in the state machine. TO2 is 100,000 µs and a repeated loss does not renew it. | Correlate alarm and traffic interruption. The controller may end the session as protection before recovery. |
+| O6 → O1/O4/O5 | TO2 expiry, broadcast or directed POPUP, respectively. The return to O4 starts a new TO1. | Verify which path was observed. Complete recovery in QEMU uses a new session and new provisioning. |
+| Deactivation and O7 | A valid deactivation removes the assignment. The stop state requires an applicable event to exit. | Distinguish administrative shutdown from loss of signal. Measure whether the old queues and authorization were withdrawn. |
 
-Os prazos acima são constantes do protocolo no código. Os limites elétricos de partida, supervisão e DMA da placa continuam desconhecidos. Conferir origem monotônica do tempo e instantes de entrada, evento, confirmação e encerramento. Descartar eventos de outra sessão. A simulação não determina o método de registro da OLT.
+The deadlines above are protocol constants in the code. The board's electrical limits for startup, supervision and DMA remain unknown. Check the monotonic origin of time and the instants of entry, event, acknowledgment and shutdown. Discard events from another session. The simulation does not determine the OLT's registration method.
 
-O verificador `--perfil-omci` compara a estrutura do inventário e dos pedidos. Use `--sequencia-omci` com a [sequência de 42 pedidos](openwrt/gpon/exemplo-sequencia-omci.json) para revisar a ordem desde a MIB inicial. Uma linha por nova transação permite distinguir uma leitura parcial da lista completa. Registre separadamente o contador real da MIB e as repetições. Registrar formato, classe, instância, máscara e ordem, sem valores privados. O modelo atual cobre um GEM CTP bidirecional de dados. Qualquer topologia adicional exige separar o que falta implementar do que o perfil não utiliza. Para a verificação de serviço, comparar a observação independente do GEM com o estado da ONU na mesma geração. Um campo desconhecido permanece pendente.
+The `--perfil-omci` checker compares the structure of the inventory and of the requests. Use `--sequencia-omci` with the [sequence of 42 requests](openwrt/gpon/exemplo-sequencia-omci.json) to review the order from the initial MIB. One line per new transaction makes it possible to distinguish a partial reading from the complete list. Record the real MIB counter and the repetitions separately. Record format, class, instance, mask and order, without private values. The current model covers one bidirectional data GEM CTP. Any additional topology requires separating what remains to be implemented from what the profile does not use. For service verification, compare the independent GEM observation with the ONU state in the same generation. An unknown field remains pending.
 
-### Conferir o inventário e as repetições do QEMU
+### Check the inventory and the QEMU repetitions
 
-A [matriz de OMCI](openwrt/OMCI-21d1b9a1.csv) registra a sessão virtual que começa depois da última retirada do serviço de dados. Para conferir o arquivo local, use o primeiro comando. O segundo compara uma matriz recém-gerada com o trecho de OMCI do console da mesma execução.
+The [OMCI matrix](openwrt/OMCI-21d1b9a1.csv) records the virtual session that begins after the last withdrawal of the data service. To check the local file, use the first command. The second compares a freshly generated matrix with the OMCI excerpt of the console from the same run.
 
 ```sh
 python3 -B openwrt/gpon/omci_history.py openwrt/OMCI-21d1b9a1.csv
 python3 -B openwrt/gpon/omci_history.py omci.csv --console work/minha-rodada/console.log
 ```
 
-Para gerar os arquivos do segundo comando, acrescente `--omci omci.csv --capture work/minha-rodada` ao [ensaio local](openwrt/README.md). Escolha destinos novos. O [verificador](openwrt/gpon/omci_history.py) exige uma sessão nova e independente da última concessão de dados. A matriz guarda apenas metadados da simulação. O cabeçalho e o console completos ficam no PC.
+To generate the files for the second command, add `--omci omci.csv --capture work/minha-rodada` to the [local test](openwrt/README.md). Choose new destinations. The [checker](openwrt/gpon/omci_history.py) requires a new session independent of the last data grant. The matrix keeps only simulation metadata. The complete header and console stay on the PC.
 
-1. Confira as dez linhas básicas antes da configuração. Os pedidos 18 a 21 atribuem o T-CONT e criam o GEM CTP, o GAL e a interligação Ethernet.
-2. Compare as leituras com as onze linhas estendidas após a configuração. O convidado compara internamente os atributos com os dados fictícios esperados. O CSV guarda apenas a quantidade de bytes.
-3. Nos pedidos 38 a 42, confira as três exclusões, o reinício da MIB e a leitura do contador em zero. A revisão do caminho chega a 10 depois de oito mudanças.
-4. A cada linha, RX e TX aumentam duas vezes. A resposta repetida deve ser idêntica e preservar o estado e o relógio da leitura. As colunas em microssegundos incluem o processamento da VM. Use o console da rodada para conferir os tempos exatos.
+1. Check the ten basic lines before configuration. Requests 18 to 21 assign the T-CONT and create the GEM CTP, the GAL and the Ethernet interworking.
+2. Compare the readings with the eleven extended lines after configuration. The guest internally compares the attributes with the expected fictitious data. The CSV keeps only the number of bytes.
+3. In requests 38 to 42, check the three deletions, the MIB reset and the counter reading of zero. The path revision reaches 10 after eight changes.
+4. On each line, RX and TX increase twice. The repeated response must be identical and preserve the state and the read clock. The microsecond columns include the VM's processing. Use the round's console to check the exact times.
 
-### Conferir os descritores do inventário no QEMU
+### Check the inventory descriptors in QEMU
 
-O [registro de 168 descritores](openwrt/DESCRITORES-21d1b9a1.json) acompanha a sessão virtual 180. Para produzir outro registro, acrescente `--descriptors descritores.json` à execução de `test_vm.py` ou ao reprocessamento de um console com o bloco `omd=v1`. O arquivo de quatro exemplos do kit é de outra sessão. Use a opção abaixo isoladamente ao conferir o inventário.
+The [record of 168 descriptors](openwrt/DESCRITORES-21d1b9a1.json) accompanies virtual session 180. To produce another record, add `--descriptors descritores.json` to the `test_vm.py` run or to the reprocessing of a console with the `omd=v1` block. The kit's four-example file is from another session. Use the option below on its own when checking the inventory.
 
 ```sh
 python3 -B openwrt/offline.py --descritores-omci openwrt/DESCRITORES-21d1b9a1.json --json
 ```
 
-Cada pedido da matriz tem quatro registros consecutivos. Os dois primeiros mostram a recepção do pedido e a transmissão da resposta. Os outros dois mostram a repetição. Compare a última posição de cada anel com o retorno à posição zero. O [decodificador](openwrt/gpon/descriptor_history.py) confere o comprimento dos quadros e as palavras de controle com a sequência prevista. A fila 4 e o comando de consulta vêm do plano de transmissão do driver. O ensaio ainda não determina a porta, os campos de controle ou o tratamento do FCS na revisão física.
+Each request in the matrix has four consecutive records. The first two show the reception of the request and the transmission of the response. The other two show the repetition. Compare the last position of each ring with the return to position zero. The [decoder](openwrt/gpon/descriptor_history.py) checks the frame length and control words against the expected sequence. Queue 4 and the query command come from the driver's transmission plan. The test does not yet determine the port, the control fields or the FCS handling on the physical revision.
 
-O arquivo não demonstra a aceitação pela OLT nem a validade do inventário da placa. Para uma futura comparação de bancada, mantenha a origem e a versão separadas e descarte os valores privados de atributos.
+The file does not demonstrate acceptance by the OLT or the validity of the board's inventory. For a future bench comparison, keep the source and version separate and discard private attribute values.
 
-### GPON-12, 15, 20 e 21 · Perda de sinal e recuperação
+### GPON-12, 15, 20 and 21 · Loss of signal and recovery
 
-O [observador do convidado](openwrt/gpon/vm/guest_signal.h) usa as leituras já feitas pelo driver. Ele registra o alarme simulado, o reconhecimento da interrupção da PON com a LAN ainda pendente, os dois deltas, a inibição de TX, o corte, a parada e o pedido de reinício. Depois registra O2, O3, O4, O5 e o retorno do serviço. As cinco amostras de superquadro usam o instante da leitura no convidado. O pedido de reinício não mede o retorno da luz.
+The [guest observer](openwrt/gpon/vm/guest_signal.h) uses the readings already made by the driver. It records the simulated alarm, the acknowledgment of the PON interrupt with the LAN one still pending, the two deltas, the TX inhibition, the cut, the stop and the restart request. It then records O2, O3, O4, O5 and the return of service. The five superframe samples use the read instant in the guest. The restart request does not measure the return of light.
 
-Para guardar outra execução, acrescente `--signal sinal.json --traffic trafego.json --recoveries recuperacoes.zip` à chamada de `test_vm.py` ou ao reprocessamento de um console que contenha `opttrace=v1`. Guarde os três arquivos da mesma execução. O [verificador](openwrt/gpon/signal_history.py) cruza as sessões e os horários com os dois arquivos associados e aceita `--console` para comparar também os eventos originais. O ZIP anterior `QEMU-21d1b9a1.zip` pertence a outra rodada.
+To save another run, add `--signal sinal.json --traffic trafego.json --recoveries recuperacoes.zip` to the `test_vm.py` call or to the reprocessing of a console that contains `opttrace=v1`. Keep the three files from the same run. The [checker](openwrt/gpon/signal_history.py) cross-checks the sessions and times against the two associated files and accepts `--console` to also compare the original events. The previous ZIP `QEMU-21d1b9a1.zip` belongs to another round.
 
 ```sh
 python3 -B openwrt/gpon/signal_history.py openwrt/SINAL-21d1b9a1.json \
@@ -500,27 +500,27 @@ python3 -B openwrt/gpon/optical_series.py openwrt/gpon/exemplo-serie-onu.json \
   openwrt/gpon/exemplo-serie-medidor.json --sinal openwrt/SINAL-21d1b9a1.json
 ```
 
-O segundo comando compara [leituras da ONU](openwrt/gpon/exemplo-serie-onu.json) com [janelas do instrumento](openwrt/gpon/exemplo-serie-medidor.json). As potências, a referência de retorno, as janelas e os limites são fictícios. Os tempos do QEMU só dão contexto a esse exemplo. Não use esses valores como especificação da placa.
+The second command compares [ONU readings](openwrt/gpon/exemplo-serie-onu.json) with [instrument windows](openwrt/gpon/exemplo-serie-medidor.json). The power levels, return reference, windows and limits are fictitious. The QEMU times only give context to this example. Do not use these values as a board specification.
 
-- Identifique uma única rodada com rótulos locais sem dados pessoais. Registre revisão, transceptor, calibração, OLT, instrumento, ponto de medição e procedimento de retorno. A identificação por si só não atesta a qualificação da bancada.
-- Nos dois arquivos, use o mesmo CRC, origem, ordem, fase e identificador crescente de rajada. São aceitos de 2 a 64 pares, com leituras antes e depois. Na retomada, sessão e geração avançam uma unidade. Para dados independentes, use `sinal_sha256` nulo e omita `--sinal`. Só uma simulação pode usar o registro do QEMU.
-- Todos os instantes são monotônicos em ns. Some `deslocamento_ns` ao relógio do instrumento para expressá-lo na escala da ONU. A incerteza declarada deve cobrir também o erro desse ajuste na rodada. A leitura inteira, incluindo a incerteza, precisa caber na janela mais estreita garantida pelo instrumento. As janelas de um mesmo sentido não podem se sobrepor ou alcançar a interrupção.
-- Registre potências em dBm e incertezas e tolerâncias em dB como texto decimal. O desvio absoluto mais a incerteza do instrumento deve caber na tolerância fornecida para cada sentido. O atraso de LOS usa o menor e o maior intervalo possíveis. Os limites de perda e de retorno são independentes.
-- Use `null` para uma medição desconhecida. O comparador devolve código 0 quando os valores são coerentes, 1 com pendências e 2 se os arquivos forem inválidos ou incompatíveis. Mesmo com código 0, o programa não executa ensaio físico nem autoriza transmissão.
+- Identify a single round with local labels without personal data. Record revision, transceiver, calibration, OLT, instrument, measurement point and return procedure. The identification by itself does not attest to the bench's qualification.
+- In both files, use the same CRC, source, order, phase and increasing burst identifier. From 2 to 64 pairs are accepted, with readings before and after. On resumption, session and generation advance by one. For independent data, use a null `sinal_sha256` and omit `--sinal`. Only a simulation may use the QEMU record.
+- All instants are monotonic in ns. Add `deslocamento_ns` to the instrument clock to express it on the ONU scale. The declared uncertainty must also cover the error of this adjustment in the round. The entire reading, including the uncertainty, must fit within the narrowest window guaranteed by the instrument. Windows of the same direction cannot overlap or reach the interruption.
+- Record power levels in dBm and uncertainties and tolerances in dB as decimal strings. The absolute deviation plus the instrument uncertainty must fit within the tolerance supplied for each direction. The LOS delay uses the smallest and largest possible intervals. The loss and return limits are independent.
+- Use `null` for an unknown measurement. The comparator returns code 0 when the values are consistent, 1 with open items and 2 if the files are invalid or incompatible. Even with code 0, the program does not run a physical test or authorize transmission.
 
-## GPON-25 a 29 · Rede e registro de resultados
+## GPON-25 to 29 · Network and recording of results
 
-Para revisar os dados já medidos no QEMU, use `python3 -B openwrt/offline.py --trafego openwrt/gpon/exemplo-trafego.json --serie-qemu openwrt/QEMU-21d1b9a1.zip`. O [guia de medições](openwrt/gpon/BANCADA.md#tráfego-e-recuperação-no-qemu) explica o que entra em cada intervalo. No ensaio físico, guarde a referência em cabo e os limites acordados por sentido em registro próprio. Nenhum tempo da máquina virtual constitui limite de aceite.
+To review the data already measured in QEMU, use `python3 -B openwrt/offline.py --trafego openwrt/gpon/exemplo-trafego.json --serie-qemu openwrt/QEMU-21d1b9a1.zip`. The [measurement guide](openwrt/gpon/BANCADA.md#traffic-and-recovery-on-qemu) explains what goes into each interval. In the physical test, keep the cable reference and the agreed limits per direction in a record of their own. No virtual machine time constitutes an acceptance limit.
 
-Para uma nova execução, use a [exportação do QEMU](openwrt/README.md) com `--endpoints pontas.txt --traffic trafego.json --recoveries retomadas.zip`. Confira o conjunto com `python3 -B scripts/check_backlog.py --pontas-qemu pontas.txt trafego.json retomadas.zip`. Os três arquivos precisam vir da mesma execução. A captura anterior do kit não tem o registro das pontas. O formato `v1` contém os contadores das interfaces. O `v2` também registra as rotas consultadas e as rotas alternativas recusadas. O `v3` cruza os contadores de recepção após a retomada com o ZIP e exige um descarte tardio em cada uma das quatro falhas. O `v4` do arquivo de interfaces inclui também as 12 trocas UDP pela LAN. A versão do arquivo de interfaces é independente da versão dos registros de recuperação no ZIP.
+For a new run, use the [QEMU export](openwrt/README.md) with `--endpoints pontas.txt --traffic trafego.json --recoveries retomadas.zip`. Check the set with `python3 -B scripts/check_backlog.py --pontas-qemu pontas.txt trafego.json retomadas.zip`. The three files must come from the same run. The kit's previous capture does not have the endpoint record. The `v1` format contains the interface counters. `v2` also records the queried routes and the rejected alternative routes. `v3` cross-checks the reception counters after resumption against the ZIP and requires one late discard in each of the four failures. `v4` of the interfaces file also includes the 12 UDP exchanges over the LAN. The version of the interfaces file is independent of the version of the recovery records in the ZIP.
 
-A comparação usa as diferenças dos contadores das interfaces de base durante cada rodada. Na subida, confira TX de `pon0`, RX de `ufwan0` e descritores concluídos. Na descida, confira TX de `ufwan0`, RX de `pon0` e quadros admitidos. Um erro ou descarte novo invalida a rodada. O total inclui tráfego de controle. Para vazão útil, consulte os bytes da aplicação e os tempos no JSON.
+The comparison uses the differences in the base interface counters during each round. Upstream, check TX of `pon0`, RX of `ufwan0` and completed descriptors. Downstream, check TX of `ufwan0`, RX of `pon0` and admitted frames. A new error or discard invalidates the round. The total includes control traffic. For useful throughput, see the application bytes and times in the JSON.
 
-### GPON-25 · Separar carga TCP, retransmissões e controle
+### GPON-25 · Separate TCP load, retransmissions and control
 
-No formato `endpoints=v5`, o [coletor](openwrt/gpon/uf_tcp_stats.h) mede a mesma conexão de cada rodada nas duas pontas. Há três leituras de `TCP_INFO`, uma depois da abertura, uma após as transferências sequenciais e outra após o envio simultâneo. O coletor aguarda que os dois sockets estejam sem dados na fila de envio e sem segmentos por confirmar. As leituras precedem o fechamento da conexão.
+In the `endpoints=v5` format, the [collector](openwrt/gpon/uf_tcp_stats.h) measures the same connection of each round at both ends. There are three `TCP_INFO` readings, one after opening, another after the sequential transfers and another after the simultaneous send. The collector waits until both sockets have no data in the send queue and no unacknowledged segments. The readings precede the closing of the connection.
 
-Para consultar a rodada arquivada, execute na raiz do projeto.
+To view the archived round, run at the project root.
 
 ```sh
 python3 -B openwrt/gpon/tcp_history.py openwrt/TCP-PONTAS-21d1b9a1.txt \
@@ -528,45 +528,45 @@ python3 -B openwrt/gpon/tcp_history.py openwrt/TCP-PONTAS-21d1b9a1.txt \
   --serie-qemu openwrt/TCP-RETOMADAS-21d1b9a1.zip --csv
 ```
 
-A saída reproduz a [tabela de 44 medições](openwrt/TCP-MEDICOES-21d1b9a1.csv). Omita `--csv` para incluir a origem, o CRC32 e a indicação de simulação em JSON. Para uma captura nova, use o trio de arquivos do mesmo ensaio. Os formatos v1 a v4 continuam disponíveis com `--pontas-qemu` e não permitem reconstruir estes contadores.
+The output reproduces the [table of 44 measurements](openwrt/TCP-MEDICOES-21d1b9a1.csv). Omit `--csv` to include the source, the CRC32 and the simulation indication in JSON. For a new capture, use the trio of files from the same test. Formats v1 to v4 remain available with `--pontas-qemu` and do not allow these counters to be reconstructed.
 
-| Colunas da tabela | Interpretação |
+| Table columns | Interpretation |
 | --- | --- |
-| Rodada, sessão, revisão, geração, interface e índice | Correlacione a conexão com o serviço. A leitura do vínculo antes e depois deve ser a mesma. |
-| Início e fim da coleta | Intervalo em nanossegundos no relógio monotônico do convidado. Inclui a espera pelas confirmações. A segunda janela também contém testes UDP, que não entram nos contadores TCP. |
-| Duração da carga e taxa útil | O tempo da aplicação cobre cada transferência sequencial ou a janela compartilhada de carga simultânea. O cálculo usa bytes úteis multiplicados por 8.000.000 e divididos pela duração em ns. A saída em kbit/s descarta a fração final. |
-| Enviados, confirmados, recebidos e retransmitidos | Subtraia dos bytes enviados os retransmitidos. O resultado deve coincidir com os bytes úteis confirmados pelo emissor e recebidos no destino. |
-| Segmentos | Os segmentos de dados incluem repetições. A diferença para o total indica os segmentos sem dados. A comparação exige o mesmo número de segmentos nas duas pontas e ausência de agregação. |
+| Round, session, revision, generation, interface and index | Correlate the connection with the service. The binding reading before and after must be the same. |
+| Start and end of collection | Interval in nanoseconds on the guest's monotonic clock. Includes the wait for acknowledgments. The second window also contains UDP tests, which are not counted in the TCP counters. |
+| Load duration and useful rate | The application time covers each sequential transfer or the shared simultaneous load window. The calculation uses useful bytes multiplied by 8,000,000 and divided by the duration in ns. The output in kbit/s drops the final fraction. |
+| Sent, acknowledged, received and retransmitted | Subtract the retransmitted bytes from the sent bytes. The result must match the useful bytes acknowledged by the sender and received at the destination. |
+| Segments | The data segments include repetitions. The difference from the total indicates the segments without data. The comparison requires the same number of segments at both ends and no aggregation. |
 
-A comparação do DMA também reserva espaço para os datagramas de MTU, eco, envio simultâneo e DNS. A abertura da conexão, o ARP e outros quadros podem elevar esse total. Para a bancada, confirme separadamente a MTU, a segmentação, a agregação e o escopo dos contadores da placa antes de comparar com os tempos e as metas do enlace.
+The DMA comparison also reserves room for the MTU, echo, simultaneous send and DNS datagrams. The connection opening, ARP and other frames may raise this total. For the bench, separately confirm the MTU, segmentation, aggregation and the scope of the board's counters before comparing with the link times and goals.
 
-### GPON-26 · Aguardar a primeira autorização antes de pedir IPv4
+### GPON-26 · Wait for the first authorization before requesting IPv4
 
-Use a candidata em RAM no ambiente virtual, com a fibra desconectada. No LuCI, abra **Internet na ONU** antes da primeira autorização e escolha **Aguardar O5 e iniciar DHCP**. Na linha de comando, a opção equivalente é `uf-ipoe await auto`. Use a seleção automática somente se houver um serviço. Para uma entrega conhecida, substitua `auto` por `untagged` ou pelo número da VLAN confirmado pela operadora. As VLANs dos testes são fictícias.
+Use the RAM candidate in the virtual environment, with the fiber disconnected. In LuCI, open **Internet na ONU** (Internet on the ONU) before the first authorization and choose **Aguardar O5 e iniciar DHCP** (Wait for O5 and start DHCP). On the command line, the equivalent option is `uf-ipoe await auto`. Use automatic selection only if there is a single service. For a known delivery, replace `auto` with `untagged` or with the VLAN number confirmed by the carrier. The test VLANs are fictitious.
 
-1. Confira `ipoe=pending` em `/tmp/uf-ipoe/state`. Durante a espera, o cliente mantém a configuração de rede original e não envia DHCP. Para cancelar pelo painel, use **Parar DHCP e cancelar espera**.
-2. Simule O5 e o provisionamento do serviço. O cliente aguarda a indicação de criptografia e duas leituras iguais com intervalo mínimo de um segundo. `uf-lease status` permite conferir a autorização, a proteção e as interfaces. Uma autorização ambígua no modo automático encerra a espera.
-3. Confira a passagem para `mode=watch` e `phase=active`. Valide o caminho até o gateway, o DNS e o servidor de teste pela interface correta. Retire a autorização e confira a remoção do IPv4 antes de simular uma nova geração.
+1. Check for `ipoe=pending` in `/tmp/uf-ipoe/state`. During the wait, the client keeps the original network configuration and does not send DHCP. To cancel from the panel, use **Parar DHCP e cancelar espera** (Stop DHCP and cancel waiting).
+2. Simulate O5 and service provisioning. The client waits for the encryption indication and two identical readings at least one second apart. `uf-lease status` lets you check the authorization, the protection and the interfaces. An ambiguous authorization in automatic mode ends the wait.
+3. Check the transition to `mode=watch` and `phase=active`. Validate the path to the gateway, DNS and test server through the correct interface. Withdraw the authorization and check that IPv4 is removed before simulating a new generation.
 
-Os testes `bash scripts/test.sh --candidate --ipoe` e `python3 -B openwrt/gpon/test_vm.py --ipoe --native-tools` exercitam a espera com provedor virtual. O registro físico e o serviço da operadora continuam pendentes.
+The tests `bash scripts/test.sh --candidate --ipoe` and `python3 -B openwrt/gpon/test_vm.py --ipoe --native-tools` exercise the wait with a virtual provider. The physical registration and the carrier's service are still pending.
 
-### GPON-26 · Conferência local de rotas IPv4
+### GPON-26 · Local check of IPv4 routes
 
-O [uf-route](openwrt/gpon/uf-route.c) é um executável MIPS separado, produzido em `work/uf-wifi-build/uf-route`. A imagem de RAM permanece inalterada. Os exemplos abaixo mostram as entradas do laboratório virtual. Os dois comandos correspondem a momentos diferentes da concessão.
+[uf-route](openwrt/gpon/uf-route.c) is a separate MIPS executable, produced in `work/uf-wifi-build/uf-route`. The RAM image remains unchanged. The examples below show the virtual lab's inputs. The two commands correspond to different moments of the grant.
 
 ```sh
 uf-route active pon0.600 198.51.100.101 198.51.100.2 198.51.100.2 198.18.0.53
 uf-route withdrawn 198.51.100.2 198.18.0.53
 ```
 
-* No modo `active`, informe a interface, origem IPv4, par diretamente conectado, próximo salto do DNS e resolvedor. Use `-` no lugar do próximo salto se o resolvedor também estiver diretamente conectado. O nome deve ser `pon0` ou uma VLAN da PON.
-* No modo `withdrawn`, o kernel precisa informar que não há rota nem para o par nem para o DNS. Uma rota pela administração, um erro de leitura e uma mudança durante a coleta impedem a confirmação. O código de saída é 0 para a condição confirmada, 1 para uma divergência ou leitura inconclusiva e 2 para argumentos inválidos.
-* O [leitor](openwrt/gpon/uf_ipv4_route.h) pede ao kernel a saída IPv4 escolhida para cada destino, sem impor origem ou interface. Ele verifica os dois destinos em ordem direta e inversa, sem enviar pacotes de teste nem alterar rotas. A consulta cobre o perfil de tabela principal do ensaio. Redes com múltiplas tabelas, regras por aplicação, marcação ou túneis exigem análise do perfil real.
-* Na bancada, correlacione os resultados com a geração, a concessão, o DNS recém-consultado e a interface em que chegou a resposta. Confira o isolamento da administração e do LuCI à parte. A consulta de rota por si só não comprova filtragem, retorno de tráfego ou acesso ao serviço.
+* In `active` mode, provide the interface, IPv4 source, directly connected peer, DNS next hop and resolver. Use `-` in place of the next hop if the resolver is also directly connected. The name must be `pon0` or a PON VLAN.
+* In `withdrawn` mode, the kernel must report that there is no route to either the peer or the DNS. A route through management, a read error and a change during collection prevent confirmation. The exit code is 0 for the confirmed condition, 1 for a mismatch or inconclusive reading and 2 for invalid arguments.
+* The [reader](openwrt/gpon/uf_ipv4_route.h) asks the kernel for the IPv4 output chosen for each destination, without imposing a source or interface. It checks both destinations in direct and reverse order, without sending test packets or changing routes. The query covers the test's main table profile. Networks with multiple tables, per-application rules, marking or tunnels require analysis of the real profile.
+* On the bench, correlate the results with the generation, the lease, the freshly queried DNS and the interface on which the response arrived. Check management and LuCI isolation separately. The route query by itself does not prove filtering, return traffic or access to the service.
 
-### GPON-26 · Acesso HTTPS pela LAN virtual
+### GPON-26 · HTTPS access over the virtual LAN
 
-Execute a partir da raiz. As três entradas precisam pertencer à mesma execução.
+Run from the root. All three inputs must belong to the same run.
 
 ```sh
 python3 -B scripts/check_backlog.py --pontas-qemu \
@@ -574,33 +574,33 @@ python3 -B scripts/check_backlog.py --pontas-qemu \
   openwrt/HTTPS-RETOMADAS-21d1b9a1.zip
 ```
 
-O formato `endpoints=v6` conserva as rodadas TCP e exige a conferência de 120 quadros sintéticos no [filtro de gerenciamento](openwrt/gpon/rtl9607c_management.h). Na PON virtual, o filtro recusa IPv4 e ARP com origem ou destino na rede administrativa 192.168.58.0/24. Ele depende de uma sub-rede exclusiva. Não cobre IPv6, encapsulamentos nem a configuração física do switch. A [alteração](openwrt/gpon/onu-management.patch) é compilada para o módulo de teste e o objeto MIPS separado. A imagem passiva permanece sem essa alteração.
+The `endpoints=v6` format retains the TCP rounds and requires the check of 120 synthetic frames in the [management filter](openwrt/gpon/rtl9607c_management.h). On the virtual PON, the filter rejects IPv4 and ARP with a source or destination in the management network 192.168.58.0/24. It depends on an exclusive subnet. It does not cover IPv6, encapsulations or the physical switch configuration. The [change](openwrt/gpon/onu-management.patch) is compiled for the test module and the separate MIPS object. The passive image remains without this change.
 
-O [cliente](openwrt/gpon/vm/guest_https.h) consulta a página estática do LuCI pela LAN antes, durante e após cada uma das quatro interrupções. A VM usa um certificado temporário para `uf-wifi-ram` e uma conexão direta a 192.168.58.1. A conferência inclui a identidade pelo nome, o código HTTP 200 e o conteúdo do arquivo. Não há login, CGI nem resolução DNS do nome de teste. A primeira tentativa usando a identidade IPv4 falhou. O gerador MIPS da imagem produziu um campo de endereço com 16 bytes para o IPv4. Continua pendente corrigir e verificar o certificado por IP da imagem antes do aceite.
+The [client](openwrt/gpon/vm/guest_https.h) queries the LuCI static page over the LAN before, during and after each of the four interruptions. The VM uses a temporary certificate for `uf-wifi-ram` and a direct connection to 192.168.58.1. The check includes the identity by name, HTTP code 200 and the file content. There is no login, CGI or DNS resolution of the test name. The first attempt using the IPv4 identity failed. The image's MIPS generator produced a 16-byte address field for IPv4. Fixing and verifying the image's IP certificate before acceptance is still pending.
 
-### GPON-26 · Diagnóstico da renovação DHCPv4 no QEMU
+### GPON-26 · Diagnosis of DHCPv4 renewal in QEMU
 
-O [verificador](openwrt/gpon/test_vm.py) compara o cliente MIPS com o servidor simulado na concessão de 32 segundos. O registro esperado nas capturas com `sidgate=v2` começa em `Lease bound` e termina em `Lease deconfigured`. As outras concessões ficam fora desse intervalo.
+The [checker](openwrt/gpon/test_vm.py) compares the MIPS client with the simulated server in the 32-second lease. The expected record in captures with `sidgate=v2` begins at `Lease bound` and ends at `Lease deconfigured`. The other leases fall outside this interval.
 
-* Na primeira renovação, confira o pedido direto, a nova concessão do mesmo endereço pelo mesmo servidor e `Lease renewed`. Se o cliente relatar perda antes disso, registre a quantidade de pedidos diretos e em difusão. Essa falha impede a aprovação do ensaio.
-* Na segunda renovação, o servidor deixa de responder de propósito. Confira a sequência dos pedidos diretos e em difusão, a perda declarada pelo cliente e a retirada do endereço. A soma e a ordem devem coincidir com a observação do servidor e os prazos de `Lease timing`.
-* Se houver divergência, preserve juntos o cabeçalho e o console da execução. A próxima medição deve distinguir o envio da resposta pelo servidor, a chegada à interface do cliente e o processamento pelo cliente. O registro atual não localiza uma perda entre esses pontos.
+* In the first renewal, check the direct request, the new lease of the same address by the same server and `Lease renewed`. If the client reports loss before that, record the number of direct and broadcast requests. This failure prevents passing the test.
+* In the second renewal, the server deliberately stops responding. Check the sequence of direct and broadcast requests, the loss declared by the client and the withdrawal of the address. The sum and order must match the server's observation and the `Lease timing` deadlines.
+* If there is a mismatch, preserve the run's header and console together. The next measurement must distinguish the server's sending of the response, its arrival at the client interface and the client's processing. The current record does not locate a loss between these points.
 
-### GPON-27 · Entrega no anel compartilhado
+### GPON-27 · Delivery on the shared ring
 
-No ensaio do [anel virtual](openwrt/gpon/vm/guest_ingress.h), um quadro da geração antiga fica pronto depois da retirada e aguarda a publicação do novo vínculo. Durante a interrupção e na retomada, a rotina precisa encaminhar dois quadros da LAN ao caminho Ethernet. O verificador compara os contadores de RX nas três fases e confere a ausência de nova admissão antes da carga. O [teste da LAN](openwrt/gpon/vm/ip.c) usa um par Ethernet em outro espaço de rede. Repete a troca antes, durante e após cada falha com oito datagramas por sentido. Confira a sequência das fases, as contagens, os horários e o conteúdo recebido. A entrada usa o anel compartilhado. O retorno usa o enlace virtual do ensaio. As amostras cobrem os instantes observados. Na bancada, os tempos e contadores do cliente conectado à porta LAN precisam demonstrar a continuidade física.
+In the [virtual ring](openwrt/gpon/vm/guest_ingress.h) test, a frame from the old generation becomes ready after the withdrawal and awaits publication of the new binding. During the interruption and on resumption, the routine must forward two LAN frames to the Ethernet path. The checker compares the RX counters in the three phases and checks the absence of new admission before the load. The [LAN test](openwrt/gpon/vm/ip.c) uses an Ethernet pair in another network namespace. It repeats the exchange before, during and after each failure with eight datagrams per direction. Check the phase sequence, the counts, the times and the received content. Input uses the shared ring. The return uses the test's virtual link. The samples cover the observed instants. On the bench, the times and counters of the client connected to the LAN port must demonstrate physical continuity.
 
-| Item | Condições a combinar antes do ensaio | O que guardar |
+| Item | Conditions to agree on before the test | What to keep |
 | --- | --- | --- |
-| 25 | Par de tráfego autorizado, VLAN ou serviço nativo, sentido, protocolo, quantidade, duração, tamanhos, metas de perda, latência e vazão | Referência Ethernet nas mesmas condições, contadores das duas pontas, percentis e vazão útil. Manter resultados virtuais em separado. |
-| 26 | Método de acesso, origem da configuração, família IP, rota e resolvedor esperados | Interface, tipo de endereço sem dados de cliente, mudança de concessão, rota selecionada e resposta do DNS. Conferir separadamente acesso local e externo. |
-| 27 | Ensaios separados de perda de sinal, energia, saturação, troca de serviço, isolamento e prazo vencido | Instantes de falha, bloqueio e retorno, marcador de tráfego por sessão, saldos DMA e endereços restantes. Usar registros v4 somente para a mesma interface VLAN 600 com IPv4 na mesma inicialização. Um corte real de energia exige registros separados. |
-| 28 | Confirmar se o rádio integra a entrega, modo, canal, distância, par de teste e uma única fonte de DHCP | Resultado com cabo e com rádio, perda, vazão e isolamento da administração. A interface virtual do AP não mede RF. |
-| 29 | Associar cada tentativa ao ID do backlog, data, versão e ambiente | Usar o [registro de tentativa](BACKLOG.md#registro) e conferir a cópia de [TENTATIVAS.csv](TENTATIVAS.csv) com `--tentativas`. Consultar a [matriz por versão e ambiente](openwrt/MATRIZ-21d1b9a1.csv) ou gerar outra com `--matriz-tentativas`. Marcar falha, pendência ou dispensa justificada. Só atualizar o aceite quando houver evidência correspondente. |
+| 25 | Authorized traffic pair, VLAN or native service, direction, protocol, quantity, duration, sizes, loss, latency and throughput goals | Ethernet reference under the same conditions, counters from both ends, percentiles and useful throughput. Keep virtual results separate. |
+| 26 | Access method, configuration source, IP family, expected route and resolver | Interface, address type without customer data, lease change, selected route and DNS response. Check local and external access separately. |
+| 27 | Separate tests of loss of signal, power, saturation, service change, isolation and expired deadline | Instants of failure, block and return, per-session traffic marker, DMA balances and remaining addresses. Use v4 records only for the same VLAN 600 interface with IPv4 in the same boot. A real power cut requires separate records. |
+| 28 | Confirm whether the radio is part of the delivery, mode, channel, distance, test pair and a single DHCP source | Result with cable and with radio, loss, throughput and management isolation. The AP's virtual interface does not measure RF. |
+| 29 | Associate each attempt with the backlog ID, date, version and environment | Use the [attempt record](BACKLOG.md#registro) and check the copy of [TENTATIVAS.csv](TENTATIVAS.csv) with `--tentativas`. Consult the [matrix by version and environment](openwrt/MATRIZ-21d1b9a1.csv) or generate another with `--matriz-tentativas`. Mark failure, open item or justified waiver. Only update acceptance when there is corresponding evidence. |
 
-### GPON-28 · Decisão de escopo e registro do cliente Wi-Fi
+### GPON-28 · Scope decision and Wi-Fi client record
 
-Use o [verificador local](openwrt/wifi_record.py) com a imagem de RAM disponível. Os comandos abaixo só leem arquivos e imprimem JSON. O [exemplo](openwrt/gpon/exemplo-wifi.json) é fictício.
+Use the [local checker](openwrt/wifi_record.py) with the available RAM image. The commands below only read files and print JSON. The [example](openwrt/gpon/exemplo-wifi.json) is fictitious.
 
 ```sh
 python3 -B openwrt/wifi_record.py --modelo
@@ -608,12 +608,12 @@ python3 -B openwrt/wifi_record.py --modelo ap wds
 python3 -B openwrt/wifi_record.py --registro openwrt/gpon/exemplo-wifi.json
 ```
 
-O primeiro modelo deixa `modos` em `null` até haver decisão. Se a entrega dispensar o Wi-Fi por usar apenas Ethernet ou um rádio externo, preencha `modos` e `ensaios` com `[]` e use `somente_ethernet` ou `radio_externo` em `dispensa`. Para outra justificativa, documente a decisão na ficha GPON-28. Para testar só um modo, passe `--modelo ap` ou `--modelo wds`. Guarde uma cópia local e confira com `--registro`. Não inclua SSID, chaves, nomes de cliente nem endereços.
+The first template leaves `modos` as `null` until there is a decision. If the delivery waives Wi-Fi because it uses only Ethernet or an external radio, fill in `modos` and `ensaios` with `[]` and use `somente_ethernet` or `radio_externo` in `dispensa`. For another justification, document the decision in the GPON-28 item. To test only one mode, pass `--modelo ap` or `--modelo wds`. Keep a local copy and check it with `--registro`. Do not include SSID, keys, client names or addresses.
 
-Registre cada modo em separado, com a fibra desconectada, a administração isolada, DHCP e HTTPS locais desligados e a mesma estação de teste sem rota alternativa. O rádio deve começar e terminar desligado. No modo AP, use só uma LAN ativa para a rede de teste. No repetidor, mantenha todas as LANs desconectadas e confira em cada fase o par WDS, os quatro endereços e o encaminhamento do cliente pela ponte.
+Record each mode separately, with the fiber disconnected, management isolated, local DHCP and HTTPS turned off and the same test station with no alternative route. The radio must start and end turned off. In AP mode, use only one active LAN for the test network. In the repeater, keep all LANs disconnected and check in each phase the WDS pair, the four addresses and the forwarding of the client through the bridge.
 
-1. Registre a fase inicial sem instantes de queda ou retorno. Repita as verificações após a perda e o retorno do enlace e depois de uma interrupção do AP local.
-2. Use o mesmo relógio monotônico em milissegundos ao longo de cada modo. Registre a queda, o retorno e as confirmações de associação, concessão externa válida e tráfego bidirecional. Mesmo que a associação ou o endereço tenham sido mantidos, use a hora da nova confirmação. Verifique uma única fonte de DHCP e o DNS em cada fase.
-3. Conte pacotes de teste enviados e recebidos sem duplicatas, por fase e por sentido. A subida parte do cliente. O verificador calcula as perdas e exige entrega em ambos os sentidos. Compare as perdas com as metas do ensaio. O intervalo de retomada começa no retorno do enlace ou do AP e termina na confirmação do tráfego. Deixe `limite_retomada_ms` em `null` se não houver meta acordada.
+1. Record the initial phase without drop or return instants. Repeat the verifications after the link loss and return and after an interruption of the local AP.
+2. Use the same monotonic clock in milliseconds throughout each mode. Record the drop, the return and the confirmations of association, valid external lease and bidirectional traffic. Even if the association or address was kept, use the time of the new confirmation. Verify a single DHCP source and DNS in each phase.
+3. Count test packets sent and received without duplicates, per phase and per direction. Upstream starts at the client. The checker calculates the losses and requires delivery in both directions. Compare the losses with the test goals. The resumption interval begins at the return of the link or the AP and ends at the traffic confirmation. Leave `limite_retomada_ms` as `null` if there is no agreed goal.
 
-O campo de saída `ensaio_fisico` permanece falso. A conferência valida a consistência do registro e deixa a comprovação por rádio para a bancada.
+The `ensaio_fisico` output field remains false. The check validates the consistency of the record and leaves the over-the-radio proof to the bench.

@@ -1,79 +1,79 @@
-# UF-WIFI rev. A · Abertura do canal de gerenciamento GPON
+# UF-WIFI rev. A · Opening of the GPON management channel
 
-**Imagem de RAM b936d0e2 · 22 de dezembro de 2026**
+**RAM image b936d0e2 · 22 December 2026**
 
-Uma ONU pode chegar a O5 e ainda não conseguir trocar mensagens de gerenciamento. Esta versão verifica se os recursos reservados para o canal OMCI continuam disponíveis enquanto o controlador prepara a confirmação de `Configure_Port-ID`.
+An ONU can reach O5 and still be unable to exchange management messages. This version checks whether the resources reserved for the OMCI channel remain available while the controller prepares the `Configure_Port-ID` acknowledgment.
 
-## O que o driver verifica
+## What the driver checks
 
-O [controlador](../gpon/rtl9607c_controller.c) faz duas verificações com a recepção de gerenciamento bloqueada. A primeira ocorre depois de preparar a sexta palavra da resposta e antes de colocá-la na fila urgente. A segunda ocorre após o enfileiramento e antes de liberar a recepção.
+The [controller](../gpon/rtl9607c_controller.c) performs two checks with management reception blocked. The first happens after preparing the sixth word of the response and before placing it in the urgent queue. The second happens after enqueuing and before unblocking reception.
 
-| Momento da falha | Comportamento exigido |
+| Moment of the failure | Required behavior |
 | --- | --- |
-| Antes do enfileiramento | Nenhuma confirmação entra na fila. O canal permanece fechado. |
-| Após o enfileiramento | Uma confirmação já entrou na fila. O controlador interrompe a sessão sem habilitar o canal nem repetir a mensagem. |
-| Durante a preparação da resposta | Se a supervisão vencer, a escrita para antes da próxima palavra. |
-| Durante a operação | Se a reserva de transmissão mudar, o monitor retira a sessão e exige nova ativação. |
+| Before enqueuing | No acknowledgment enters the queue. The channel remains closed. |
+| After enqueuing | An acknowledgment has already entered the queue. The controller stops the session without enabling the channel or repeating the message. |
+| During response preparation | If supervision expires, writing stops before the next word. |
+| During operation | If the transmit reservation changes, the monitor withdraws the session and requires a new activation. |
 
-Enfileirar uma confirmação no MAC não prova que a OLT a recebeu. O software não pode retirar uma confirmação já entregue à fila. O responsável pela placa precisa garantir que o motor DMA não consuma o novo anel antes da abertura e que a parada seja confirmada antes de liberar os buffers.
+Enqueuing an acknowledgment in the MAC does not prove that the OLT received it. The software cannot withdraw an acknowledgment already handed to the queue. The board owner must ensure that the DMA engine does not consume the new ring before opening and that the stop is confirmed before freeing the buffers.
 
-## Falhas introduzidas no QEMU
+## Failures introduced in QEMU
 
-O [ensaio](../gpon/vm/guest_activation.h) usa uma sessão nova para cada falha. Os testes de descritores modificam a última posição do anel e mantêm a primeira intacta. Assim, conferir apenas a cabeça da fila seria insuficiente.
+The [test](../gpon/vm/guest_activation.h) uses a new session for each failure. The descriptor tests modify the last slot of the ring and keep the first one intact. Therefore, checking only the head of the queue would be insufficient.
 
-| Recurso | Alterações individuais | Por momento |
+| Resource | Individual changes | Per moment |
 | --- | --- | ---: |
-| Anel de recepção | Endereço do buffer, conclusão prematura, fim do anel, tamanho e duas palavras de metadados | 6 |
-| Configuração e interrupção | Endereço base publicado, erro de leitura da interrupção e evento pendente | 3 |
-| Reserva de transmissão | SID, GEM, sessão, identificador da última resposta e suporte ao formato estendido | 5 |
-| Rota de gerenciamento | Decodificador de recepção e GEM de transmissão | 2 |
-| Isolamento e supervisão | Filtragem de entrada da porta PON e prazo vencido | 2 |
+| Receive ring | Buffer address, premature completion, end of ring, size and two metadata words | 6 |
+| Configuration and interrupt | Published base address, interrupt read error and pending event | 3 |
+| Transmit reservation | SID, GEM, session, last response identifier and extended format support | 5 |
+| Management route | Receive decoder and transmit GEM | 2 |
+| Isolation and supervision | PON port ingress filtering and expired deadline | 2 |
 
-Os 18 casos são repetidos dos dois lados do enfileiramento. Dois ensaios adicionais vencem o prazo após a terceira palavra da confirmação e alteram o GEM reservado para transmissão depois da abertura. O controlador precisa preservar a primeira causa da falha, fechar o caminho no switch, encerrar a recepção e liberar os recursos após a parada confirmada. Nenhum desses testes deve contabilizar uma mensagem OMCI recebida ou transmitida.
+The 18 cases are repeated on both sides of the enqueuing. Two additional tests expire the deadline after the third word of the acknowledgment and change the GEM reserved for transmission after opening. The controller must preserve the first cause of failure, close the path in the switch, shut down reception and free the resources after the confirmed stop. None of these tests should count an OMCI message as received or transmitted.
 
-## Resultado da abertura do canal
+## Channel opening result
 
-Os 38 ensaios passaram. Nas 18 falhas anteriores ao enfileiramento, o MAC virtual não recebeu nenhuma confirmação. Nas 18 falhas posteriores, recebeu uma por tentativa. A recepção ficou fechada nos 36 casos. O teste do prazo interrompeu a resposta após a terceira palavra. No último caso, o canal abriu corretamente e o monitor detectou a alteração posterior do GEM da reserva TX. A sessão foi retirada.
+The 38 tests passed. In the 18 failures before enqueuing, the virtual MAC received no acknowledgment. In the 18 later failures, it received one per attempt. Reception stayed closed in the 36 cases. The deadline test stopped the response after the third word. In the last case, the channel opened correctly and the monitor detected the later change of the TX reservation GEM. The session was withdrawn.
 
-O contador `uf-gpon gtc` registrou 44 entradas automáticas em O5, incluindo as 38 tentativas dedicadas a falhas do canal de gerenciamento. A verificação de serviço também precisa conferir se o canal de gerenciamento está operacional, se houve provisionamento OMCI e se existe uma concessão de dados ativa.
+The `uf-gpon gtc` counter recorded 44 automatic entries into O5, including the 38 attempts dedicated to management channel failures. The service check also needs to verify whether the management channel is operational, whether there was OMCI provisioning and whether there is an active data grant.
 
-## Recuperação e rede
+## Recovery and network
 
-O teste completo manteve o canal operacional nos cenários válidos, incluindo provisionamento OMCI, perda de sinal e reativação. Cada falha abaixo deixou um descritor de dados pendente. O controlador descartou esse descritor antes de retomar o tráfego e recusou um quadro de teste durante a interrupção. O driver bloqueou a reabertura da VLAN 600 enquanto restava um endereço IPv4 anterior.
+The full test kept the channel operational in the valid scenarios, including OMCI provisioning, loss of signal and reactivation. Each failure below left one data descriptor pending. The controller discarded that descriptor before resuming traffic and rejected a test frame during the interruption. The driver blocked the reopening of VLAN 600 while a previous IPv4 address remained.
 
-| Falha virtual | Sessão anterior → nova | Geração anterior → nova |
+| Virtual failure | Previous → new session | Previous → new generation |
 | --- | --- | --- |
-| Perda de sinal | 101 → 102 | 11 → 12 |
-| Perda de confirmação da alimentação | 102 → 103 | 24 → 25 |
-| Perda do isolamento de VLAN | 103 → 104 | 25 → 26 |
-| Prazo de supervisão vencido | 104 → 105 | 26 → 27 |
+| Loss of signal | 101 → 102 | 11 → 12 |
+| Loss of power confirmation | 102 → 103 | 24 → 25 |
+| Loss of VLAN isolation | 103 → 104 | 25 → 26 |
+| Supervision deadline expired | 104 → 105 | 26 → 27 |
 
-A diferença entre as gerações 12 e 24 decorre dos testes intermediários de ofertas rejeitadas e falhas de DMA. O ensaio terminou com 1.025 descritores de dados publicados, 1.016 concluídos, 9 descartados e nenhum pendente. O canal de gerenciamento contabilizou 52 recepções e 39 transmissões. O monitor recuperou duas recepções sem entrega de interrupção.
+The difference between generations 12 and 24 comes from the intermediate tests of rejected offers and DMA failures. The test ended with 1,025 data descriptors published, 1,016 completed, 9 discarded and none pending. The management channel counted 52 receptions and 39 transmissions. The monitor recovered two receptions without interrupt delivery.
 
-O cliente MIPS obteve oito concessões DHCP. As 11 rodadas de tráfego virtual devolveram 352 de 352 datagramas UDP. Cada rodada transferiu 32.768 bytes TCP por sentido. Os resultados descrevem o ambiente virtual. A vazão da fibra continua desconhecida.
+The MIPS client obtained eight DHCP leases. The 11 rounds of virtual traffic returned 352 of 352 UDP datagrams. Each round transferred 32,768 TCP bytes per direction. The results describe the virtual environment. Fiber throughput remains unknown.
 
-## Validação local
+## Local validation
 
-A compilação para MIPS e a recompilação produziram imagem, árvore de dispositivos e manifesto idênticos. O aviso anterior sobre o endereço unitário do nó `/soc` permanece. O ZIP do kit saiu idêntico em duas gerações e contém 50 entradas, incluindo o manifesto. A suíte completa passou em 200 testes e a rápida em 178, com casos em comum. Passaram também os 38 testes MIPS e o ensaio de DHCP em bridge isolada com quatro portas virtuais e um par Ethernet simulando a ligação do ponto de acesso.
+The MIPS build and the rebuild produced identical image, device tree and manifest. The earlier warning about the unit address of the `/soc` node remains. The kit ZIP came out identical in two generations and contains 50 entries, including the manifest. The full suite passed 200 tests and the fast one 178, with cases in common. The 38 MIPS tests and the DHCP test on an isolated bridge with four virtual ports and one Ethernet pair simulating the access point link also passed.
 
-Os testes do controlador usam o módulo do driver em um kernel x86-64, com GMAC, barramento, interrupções e transceptor virtuais. As ferramentas MIPS vêm da imagem de RAM. O QEMU não tem disco nem adaptador de rede externo. Não houve acesso à placa, à porta serial física, à flash ou a uma OLT.
+The controller tests use the driver module in an x86-64 kernel, with virtual GMAC, bus, interrupts and transceiver. The MIPS tools come from the RAM image. QEMU has no disk or external network adapter. There was no access to the board, the physical serial port, the flash or an OLT.
 
-| Arquivo | Bytes | SHA-256 |
+| File | Bytes | SHA-256 |
 | --- | ---: | --- |
-| `openwrt/UF-WIFI-RAM.uImage` no kit desta versão | 4.131.287 | `bc730839ab70af289a99d4c8162aed860c8e401bfbbbea8e7a654134840e11ef` |
-| `openwrt/UF-WIFI.dtb` no kit desta versão | 9.511 | `165a7f1f481afd0eafda51b4c2d3cef7c5157bd3b8fd56f674b59fbac6335b9c` |
-| `artifacts/UF-WIFI-RAM-b936d0e2.zip` | 4.231.526 | `54f660a7d350d1788350ab80452af9c53c5c54d71ae24d24e7c4c38e0b579317` |
-| `artifacts/QEMU-b936d0e2.zip` | 10.915 | `6eb50a66cb31c39a1d413f1bd277ec445db2fbd6b851de9abb5ecf62dea5c346` |
+| `openwrt/UF-WIFI-RAM.uImage` in this version's kit | 4,131,287 | `bc730839ab70af289a99d4c8162aed860c8e401bfbbbea8e7a654134840e11ef` |
+| `openwrt/UF-WIFI.dtb` in this version's kit | 9,511 | `165a7f1f481afd0eafda51b4c2d3cef7c5157bd3b8fd56f674b59fbac6335b9c` |
+| `artifacts/UF-WIFI-RAM-b936d0e2.zip` | 4,231,526 | `54f660a7d350d1788350ab80452af9c53c5c54d71ae24d24e7c4c38e0b579317` |
+| `artifacts/QEMU-b936d0e2.zip` | 10,915 | `6eb50a66cb31c39a1d413f1bd277ec445db2fbd6b851de9abb5ecf62dea5c346` |
 
-Extraia os quatro registros JSON do QEMU na pasta do kit descompactado, junto de `onu-id`. Confira um caso com o comando abaixo.
+Extract the four QEMU JSON records into the folder of the unpacked kit, next to `onu-id`. Check one case with the command below.
 
 ```sh
 sh onu-id offline --recuperacao qemu-b936d0e2-watchdog.json --json
 ```
 
-O verificador retorna código 1 nos quatro casos. As duas pendências esperadas em cada registro são a criptografia da ONU antes e depois da recuperação. A OLT virtual fornece o perfil esperado, mas o agendador não confirma a negociação de forma independente. Os arquivos descrevem as quatro recuperações de serviço. Os testes de falha na abertura do canal são executados pelo [módulo de teste](../gpon/vm/guest_activation.h).
+The checker returns exit code 1 in the four cases. The two expected open items in each record are the ONU encryption before and after recovery. The virtual OLT provides the expected profile, but the scheduler does not confirm the negotiation independently. The files describe the four service recoveries. The channel opening failure tests are run by the [test module](../gpon/vm/guest_activation.h).
 
-Para repetir os testes na árvore de desenvolvimento, siga as [dependências do ensaio virtual](../README.md#optional-virtual-kernel-test) e escolha um novo nome de arquivo para a exportação.
+To repeat the tests in the development tree, follow the [virtual test dependencies](../README.md#optional-virtual-kernel-test) and choose a new file name for the export.
 
 ```sh
 bash openwrt/build.sh --recheck
@@ -85,4 +85,4 @@ bash scripts/test.sh --bridge
 python3 -B openwrt/gpon/test_vm.py --recoveries qemu.zip
 ```
 
-As [29 verificações físicas](../../ROADMAP.md) permanecem abertas. A versão instalada conhecida continua sendo `9c457380`. Faltam o controle elétrico e a calibração do transceptor, a temporização da via, as filas e interrupções reais do GMAC e a validação do registro e do tráfego em uma OLT de bancada. Mantenha a fibra desconectada.
+The [29 physical checks](../../ROADMAP.md) remain open. The known installed version is still `9c457380`. Still to do are the electrical control and calibration of the transceiver, lane timing, the real GMAC queues and interrupts and the validation of registration and traffic on a bench OLT. Keep the fiber disconnected.

@@ -1,63 +1,63 @@
-# UF-WIFI rev. A · Ensaio offline da WAN na imagem b36d6d9e
+# UF-WIFI rev. A · Offline WAN test on image b36d6d9e
 
-**22 de dezembro de 2026** · O cliente DHCP MIPS recebeu sete endereços distintos na VLAN 600 virtual. Em três falhas, o tráfego parou e as rotas para o par e para o DNS ficaram indisponíveis. O Linux ainda mantinha um IPv4 na interface desativada. O teste detectou esse endereço, retirou apenas o IPv4 concedido naquela rodada e confirmou a limpeza antes da próxima concessão.
+**22 December 2026** · The MIPS DHCP client received seven distinct addresses on virtual VLAN 600. In three failures, traffic stopped and the routes to the peer and to DNS became unavailable. Linux still kept an IPv4 on the disabled interface. The test detected this address, removed only the IPv4 leased in that round and confirmed the cleanup before the next lease.
 
-A imagem de RAM mantém a WAN desativada na inicialização. O teste usou DHCP como hipótese de laboratório. A VLAN e o método de acesso da operadora ainda precisam ser confirmados.
+The RAM image keeps the WAN disabled at boot. The test used DHCP as a lab assumption. The carrier's VLAN and access method still need to be confirmed.
 
-## O que foi exercitado
+## What was exercised
 
-O QEMU executou o código comum do driver em um kernel Linux x86-64, sem disco e sem placa de rede externa. O cliente `udhcpc` veio do BusyBox MIPS da imagem verificada. Um servidor de teste em outro espaço de rede da máquina virtual forneceu o endereço, a máscara, o gateway, o DNS e um prazo de 120 segundos. O servidor conferiu o identificador da transação, o MAC do cliente e a seleção do endereço e do servidor.
+QEMU ran the driver's common code on a Linux x86-64 kernel, without a disk and without an external network card. The `udhcpc` client came from the MIPS BusyBox of the verified image. A test server in another network namespace of the virtual machine supplied the address, the mask, the gateway, the DNS and a lease time of 120 seconds. The server checked the transaction identifier, the client MAC and the selection of address and server.
 
-O [programa de teste](../gpon/vm/guest_dhcp.h) conferiu os parâmetros entregues ao script do cliente. O [teste IP](../gpon/vm/ip.c) aplicou o endereço e uma rota específica para o DNS, sem alterar a rota padrão. A consulta usou um socket sem vínculo com interface ou endereço de origem. O par conferiu a origem, o conteúdo da consulta e o isolamento da rede de administração.
+The [test program](../gpon/vm/guest_dhcp.h) checked the parameters handed to the client script. The [IP test](../gpon/vm/ip.c) applied the address and a specific route to DNS, without changing the default route. The query used a socket not bound to an interface or source address. The peer checked the origin, the query content and the isolation of the administration network.
 
-| Rodada | Geração do serviço | Evento e resultado |
+| Round | Service generation | Event and result |
 | ---: | ---: | --- |
-| 1 | 9 | Primeira concessão e tráfego bidirecional |
-| 2 | 10 | Nova concessão após reconfiguração OMCI |
-| 3 | 11 | Perda de sinal com conexões abertas e rota para o DNS instalada |
-| 4 | 12 | Novo O5 simulado e retomada com outro endereço |
-| 5 | 24 | Perda da confirmação de alimentação do transceptor |
-| 6 | 25 | Retomada e perda de isolamento no switch virtual |
-| 7 | 26 | Novo serviço com a VLAN 600 e tráfego restabelecido |
+| 1 | 9 | First lease and bidirectional traffic |
+| 2 | 10 | New lease after OMCI reconfiguration |
+| 3 | 11 | Loss of signal with open connections and DNS route installed |
+| 4 | 12 | New simulated O5 and resumption with another address |
+| 5 | 24 | Loss of transceiver power confirmation |
+| 6 | 25 | Resumption and loss of isolation in the virtual switch |
+| 7 | 26 | New service with VLAN 600 and traffic restored |
 
-Em cada falha, o controlador fechou a VLAN. Antes de remover o endereço, o teste abriu novos sockets e verificou que o gateway e o DNS ficaram inalcançáveis. As duas direções de UDP pararam. A limpeza do endereço foi feita pelo programa de teste da VM. O driver da imagem não remove endereços de terceiros. O ensaio usou novas concessões após a recuperação. Renovação por temporizador e expiração do contrato DHCP continuam sem validação.
+In each failure, the controller closed the VLAN. Before removing the address, the test opened new sockets and verified that the gateway and the DNS had become unreachable. Both directions of UDP stopped. The address cleanup was done by the VM test program. The image's driver does not remove addresses belonging to others. The test used new leases after recovery. Timer-driven renewal and expiry of the DHCP lease remain unvalidated.
 
-## Como conferir uma captura
+## How to check a capture
 
-O comando `uf-gpon wan` informa o índice local, a geração da concessão, a autorização da VLAN, a abertura da interface, o enlace e a contagem de IPv4. Ele não mostra endereços nem identificadores de assinante. O LuCI indica **IPv4 mantido com a VLAN inativa** quando detecta o estado residual. A presença de um IPv4 sozinha não comprova acesso.
+The `uf-gpon wan` command reports the local index, the grant generation, the VLAN authorization, the interface opening, the link and the IPv4 count. It does not show addresses or subscriber identifiers. LuCI indicates **IPv4 mantido com a VLAN inativa** (IPv4 kept with the VLAN inactive) when it detects the residual state. The presence of an IPv4 alone does not prove access.
 
-Para conferir o exemplo local, entre na pasta extraída do kit de RAM (`artifacts/UF-WIFI-RAM-b36d6d9e.zip`) e execute o comando abaixo.
+To check the local example, enter the folder extracted from the RAM kit (`artifacts/UF-WIFI-RAM-b36d6d9e.zip`) and run the command below.
 
 ```sh
 sh onu-id offline --olt openwrt/gpon/exemplo-olt.json --onu openwrt/gpon/exemplo-onu.txt --wan openwrt/gpon/exemplo-wan.txt --json
 ```
 
-O [guia de bancada](../gpon/BANCADA.md#wan-na-vlan-600) explica as leituras e os códigos de saída. O teste com a cópia extraída conferiu sete capturas do serviço e 14 leituras de WAN, incluindo os três endereços residuais. A troca de arquivos entre gerações gerou divergência. Campos extras e uma cópia corrompida da imagem foram rejeitados. As três sequências de recuperação mantiveram a criptografia sem confirmação. As comparações v1, v2 e v3 foram verificadas.
+The [bench guide](../gpon/BANCADA.md#wan-on-vlan-600) explains the readings and the exit codes. The test with the extracted copy checked seven service captures and 14 WAN readings, including the three residual addresses. Swapping files between generations produced a mismatch. Extra fields and a corrupted copy of the image were rejected. The three recovery sequences kept encryption unconfirmed. The v1, v2 and v3 comparisons were verified.
 
-## Verificações
+## Checks
 
-| Ensaio | Resultado |
+| Test | Result |
 | --- | --- |
-| PC | 195 testes na suíte completa e 173 na rápida, com sobreposição |
-| Código C | Testes do núcleo, ativação, canal e armazenamento com AddressSanitizer e UndefinedBehaviorSanitizer. O programa IP compilou com GCC e Clang com avisos tratados como erros |
-| MIPS e LAN | 38 testes, incluindo o LuCI. Ensaio separado da bridge com DHCP, quatro enlaces virtuais, par do AP e isolamento da PON |
-| Tráfego local | Dez rodadas entre `pon0`, `pon0.303` e `pon0.600`. MTU IPv4 de 1.500 bytes, DNS local e 320 respostas em 320 envios UDP de 1.024 bytes. TCP de 327.680 bytes em cada sentido |
-| DMA de dados | 918 publicações, 910 conclusões válidas, oito descartes e nenhuma pendência ao final |
-| Recepção | 894 quadros aceitos, 60 antigos, três sem serviço e 18 rejeitados |
-| Ativação simulada | Cinco entradas automáticas em O5, nove prazos TO1 vencidos, três eventos tratados pelo monitor e cinco falhas de interrupção |
+| PC | 195 tests in the full suite and 173 in the quick one, with overlap |
+| C code | Core, activation, channel and storage tests with AddressSanitizer and UndefinedBehaviorSanitizer. The IP program compiled with GCC and Clang with warnings treated as errors |
+| MIPS and LAN | 38 tests, including LuCI. Separate bridge test with DHCP, four virtual links, AP pair and PON isolation |
+| Local traffic | Ten rounds across `pon0`, `pon0.303` and `pon0.600`. 1,500-byte IPv4 MTU, local DNS and 320 responses to 320 UDP transmissions of 1,024 bytes. TCP of 327,680 bytes in each direction |
+| Data DMA | 918 publications, 910 valid completions, eight discards and nothing pending at the end |
+| Reception | 894 frames accepted, 60 old, three without service and 18 rejected |
+| Simulated activation | Five automatic entries into O5, nine expired TO1 deadlines, three events handled by the monitor and five interrupt failures |
 
-Na última execução, as medianas de ida e volta por rodada variaram de 0,047 a 0,060 ms, e o percentil 95 ficou entre 0,093 e 0,151 ms. A taxa de dados TCP ficou em 31,73 Mbit/s de saída e 169,50 Mbit/s de entrada. Essas medições refletem o ambiente virtual e a carga do PC.
+In the last run, the round-trip medians per round ranged from 0.047 to 0.060 ms, and the 95th percentile was between 0.093 and 0.151 ms. The TCP data rate was 31.73 Mbit/s outbound and 169.50 Mbit/s inbound. These measurements reflect the virtual environment and the PC load.
 
-## Arquivos locais
+## Local files
 
-| Artefato | Bytes | SHA-256 |
+| Artifact | Bytes | SHA-256 |
 | --- | ---: | --- |
-| Imagem de RAM no kit da versão (`artifacts/UF-WIFI-RAM-b36d6d9e.zip`) | 4.130.263 | `c9a181009c1d207845bec621099d6105f342ef0e8474f16a24c98875773558eb` |
-| `openwrt/UF-WIFI.dtb` no kit desta versão | 9.511 | `165a7f1f481afd0eafda51b4c2d3cef7c5157bd3b8fd56f674b59fbac6335b9c` |
-| Kit (`artifacts/UF-WIFI-RAM-b36d6d9e.zip`) | 4.227.151 | `d531e118d2f31c5896ba33a92fb2bd007d7242202f9545f97890acb693a93387` |
+| RAM image in the version kit (`artifacts/UF-WIFI-RAM-b36d6d9e.zip`) | 4,130,263 | `c9a181009c1d207845bec621099d6105f342ef0e8474f16a24c98875773558eb` |
+| `openwrt/UF-WIFI.dtb` in this version's kit | 9,511 | `165a7f1f481afd0eafda51b4c2d3cef7c5157bd3b8fd56f674b59fbac6335b9c` |
+| Kit (`artifacts/UF-WIFI-RAM-b36d6d9e.zip`) | 4,227,151 | `d531e118d2f31c5896ba33a92fb2bd007d7242202f9545f97890acb693a93387` |
 
-Duas compilações produziram a mesma imagem, árvore de dispositivos e lista de hashes. O aviso existente sobre a ausência de endereço unitário no nó `/soc` permanece. Duas gerações do kit produziram o mesmo ZIP. O arquivo contém 49 entradas, incluindo o manifesto de integridade.
+Two builds produced the same image, device tree and hash list. The existing warning about the missing unit address on the `/soc` node remains. Two generations of the kit produced the same ZIP. The file contains 49 entries, including the integrity manifest.
 
-## Limites
+## Limits
 
-A versão instalada conhecida continua sendo `9c457380`. Não houve acesso à placa, à serial física, à flash ou à OLT. As [29 verificações físicas](../../ROADMAP.md) permanecem abertas. As etapas 25 a 27 ganharam cobertura virtual. O controle e a calibração do transceptor, a integração do agendador e das filas DMA físicas, o registro e o serviço na OLT ainda dependem da bancada. Mantenha a fibra desconectada.
+The known installed version is still `9c457380`. There was no access to the board, the physical serial, the flash or the OLT. The [29 physical checks](../../ROADMAP.md) remain open. Stages 25 to 27 gained virtual coverage. Transceiver control and calibration, integration of the scheduler and the physical DMA queues, registration and service on the OLT still depend on the bench. Keep the fiber disconnected.

@@ -42,6 +42,11 @@ ATTEMPT_FIELDS = (*ATTEMPT_KEYS, 'Tentativa', 'Data', 'Ambiente', 'CRC32', 'Revi
                   'Referência local', 'Próxima ação')
 ENVIRONMENTS = ('PC', 'MIPS emulado', 'QEMU', 'placa sem fibra', 'bancada óptica isolada')
 OUTCOMES = ('aprovado', 'falhou', 'inconclusivo', 'não aplicável')
+# The records keep their Portuguese values. The English documents show these names.
+SHOWN = {'MIPS emulado': 'Emulated MIPS', 'placa sem fibra': 'Board without fiber',
+         'bancada óptica isolada': 'Isolated optical bench', 'subida': 'upstream', 'descida': 'downstream',
+         'antes': 'before', 'depois': 'after',
+         'sinal': 'Signal', 'alimentação': 'Power', 'isolamento': 'Isolation', 'prazo de supervisão': 'Supervision deadline'}
 
 
 def write_attempts(rows, dst):
@@ -164,20 +169,20 @@ def pending_table(rows):
     depth = {}
     for key in TopologicalSorter(inputs).static_order():
         depth[key] = 1 + max((depth[p] for p in inputs[key]), default=0)
-    lines = ['| Ordem | Item | Prioridade | Pendência | Insumos ainda abertos |',
+    lines = ['| Order | Item | Priority | Open item | Inputs still open |',
              '| ---: | --- | --- | --- | --- |']
     for key in sorted(tasks, key=lambda k: (depth[k], tasks[k]['Prioridade sugerida'], k)):
         row = tasks[key]
         priority = row['Prioridade sugerida']
         if 'condicional' in row['Situação']:
-            priority += ' · condicional'
+            priority += ' · conditional'
         links = ', '.join(f'[{p[-2:]}](#{p.lower()})' for p in inputs[key]) or '—'
         lines.append(f"| {depth[key]} | [{key}](#{key.lower()}) | {priority} | {row['Título']} | {links} |")
     return '\n'.join(lines)
 
 
 def verify_pending(backlog, rows):
-    title = '## Pendências por ordem de dependência'
+    title = '## Open items by dependency order'
     require(backlog.splitlines().count(title) == 1, 'Pendências', 'Seção ausente ou repetida')
     section = backlog.split(title, 1)[1].split('\n## ', 1)[0]
     table = '\n'.join(line for line in section.splitlines() if line.lstrip().startswith('|'))
@@ -261,7 +266,7 @@ def validate(rows, roadmap, backlog):
     for row, (key, block), group in zip(rows, blocks, groups):
         require(None not in row and None not in row.values(), key, 'Linha CSV incompleta')
         match = re.fullmatch(r'ROADMAP\.md#L([1-9]\d*)', row['Origem'])
-        require(match and f"[Roteiro, linha {match[1]}]({match[0]})" in block, key, 'Origem divergente')
+        require(match and f"[Roadmap, line {match[1]}]({match[0]})" in block, key, 'Origem divergente')
         line = int(match[1])
         require(line <= len(roadmap) and line not in sources, key, 'Linha ausente ou repetida')
         require(group and group == row['Etapa'] == phases[line-1], key, 'Etapa diferente do roteiro')
@@ -274,9 +279,9 @@ def validate(rows, roadmap, backlog):
         body = block.splitlines()
         require(body and body[0] == row['Título'] and
                 f'<a id="{key.lower()}"></a>\n\n### {key} · ' in backlog, key, 'Título ou âncora divergente')
-        for col, label in (('Evidência atual', ''), ('Preparo sem serial', 'Sem serial'),
-                           ('Trabalho pendente', 'Falta fazer'), ('Critério de aceite', 'Aceite'),
-                           ('Evidência a guardar', 'Evidência')):
+        for col, label in (('Evidência atual', ''), ('Preparo sem serial', 'Without serial'),
+                           ('Trabalho pendente', 'Still to do'), ('Critério de aceite', 'Acceptance'),
+                           ('Evidência a guardar', 'Evidence')):
             prefix = f'- **{label}** — ' if label else ''
             require(row[col] and prefix + row[col] in body, key, col)
         local = [s for s in re.findall(r'\]\(([^)#]+)\)', block) if not s.startswith(('https://', 'http://'))]
@@ -286,7 +291,7 @@ def validate(rows, roadmap, backlog):
                 key, 'Dependência desconhecida ou repetida')
         links = ', '.join(f'[{dep}](#{dep.lower()})' for dep in deps)
         inputs = (links + ' · ' if links else '') + row['Recursos ou dados necessários']
-        header = f"**{row['Prioridade sugerida']}** · {row['Tipo']} · **Insumos** — {inputs}"
+        header = f"**{row['Prioridade sugerida']}** · {row['Tipo']} · **Inputs** — {inputs}"
         require(header in body, key, 'Prioridade, tipo ou insumos divergentes')
         dependencies[key] = deps
         result, ref = row['Resultado'], row['Referência da evidência']
@@ -295,14 +300,14 @@ def validate(rows, roadmap, backlog):
             continue
         require(result and ref and when and date.fromisoformat(when).isoformat() == when,
                 key, 'Registro de tentativa incompleto')
-        if ref.startswith('openwrt/RELATORIO-') or ref.endswith('#cobertura-por-item'):
+        if ref.startswith('openwrt/RELATORIO-') or ref.endswith('#coverage-by-item'):
             name, _, section = ref.partition('#')
             require(re.fullmatch(r'openwrt/RELATORIO-[a-f0-9]{8}\.md', name)
-                    and section == 'cobertura-por-item', key, 'Relatório inválido')
+                    and section == 'coverage-by-item', key, 'Relatório inválido')
             if name not in reports:
                 reports[name] = (ROOT/name).read_text(encoding='utf-8').splitlines()
             prefix = f'| [{key}](../BACKLOG.md#{key.lower()}) | '
-            require('## Cobertura por item' in reports[name] and
+            require('## Coverage by item' in reports[name] and
                     [line for line in reports[name] if line.startswith(prefix)] == [prefix + result + ' |'],
                     key, 'Evidência diferente do relatório')
         attempts += 1
@@ -332,7 +337,7 @@ def verify_table(lines, artifacts):
 
 
 def verify_kernel_notes(lines, digest):
-    recorded = re.findall(r'^As notas do kernel têm SHA-256 `([0-9a-f]{64})`', '\n'.join(lines), re.M)
+    recorded = re.findall(r'^The kernel notes have SHA-256 `([0-9a-f]{64})`', '\n'.join(lines), re.M)
     require(recorded == [digest], 'Kernel', 'Identificador ausente, duplicado ou diferente da imagem de RAM')
 
 
@@ -361,16 +366,16 @@ def verify_protection_table(lines, traces):
         rows.append((f'`{name}`', trial['eventos'], intervals['estabilizacao_min'],
                      intervals['partida_max'], intervals['desligamento_max'], trial['parada_controlador_max_us'],
                      feedback['presente_max'], feedback['ausente_max']))
-    verify_rows(lines, 'Ensaio fictício | Eventos | Estabilização mínima em µs | Partida máxima em µs | '
-                'Desligamento total máximo em µs | Parada do controlador máxima em µs | '
-                'Tempo máximo até presença (µs) | Tempo máximo até ausência (µs)', rows)
+    verify_rows(lines, 'Fictitious test | Events | Minimum settling in µs | Maximum startup in µs | '
+                'Maximum total shutdown in µs | Maximum controller stop in µs | '
+                'Maximum time to presence (µs) | Maximum time to absence (µs)', rows)
 
 
 def verify_inconclusive(backlog, rows, groups):
     """Check the summary against the history and the direct consumers of each input."""
     keys = [row['ID'] for row in rows
             if any(t['inconclusivo'] for t in groups.get(row['ID'], {}).values())]
-    overview = backlog.partition('## Índice das pendências')[0]
+    overview = backlog.partition('## Index of open items')[0]
     entries = [line.split(' | ') for line in overview.splitlines() if line.startswith('| [GPON-')]
     require(len(entries) == len(keys), 'Histórico', 'Total de itens inconclusivos divergente')
     for key, fields in zip(keys, entries, strict=True):
@@ -384,36 +389,36 @@ def verify_history(lines, rows, src, crc, *, backlog=None):
     totals, missing = check_attempts(rows, src, image=crc, groups=groups, latest=latest)
     require(not missing, 'Histórico', 'Há itens sem tentativa na rodada de software')
     count = sum(sum(outcomes.values()) for outcomes in totals.values())
-    label = f'[histórico desta rodada](TENTATIVAS-{crc}.csv) contém {count} registros para os {len(rows)} itens.'
+    label = f'[history of this round](TENTATIVAS-{crc}.csv) contains {count} records for the {len(rows)} items.'
     require(sum(label in line for line in lines) == 1, 'Histórico', 'Quantidade ou vínculo divergente')
     for task in rows:
         require(latest[task['ID']] == task['Data da última tentativa'],
                 task['ID'], 'A data no backlog diverge da tentativa mais recente')
     if backlog is not None:
-        label = (f'[histórico da RAM {crc}](openwrt/TENTATIVAS-{crc}.csv) '
-                 f'registra {count} verificações dos {len(rows)} itens ')
+        label = (f'[RAM history for {crc}](openwrt/TENTATIVAS-{crc}.csv) '
+                 f'records {count} checks of the {len(rows)} items ')
         require(backlog.count(label) == 1, 'Histórico', 'Versão ou total de tentativas divergente no backlog')
         verify_inconclusive(backlog, rows, groups)
-    verify_rows(lines, 'Ambiente de teste | Aprovado | Falhou | Inconclusivo | Não aplicável',
-                [(env, *outcomes.values()) for env, outcomes in totals.items() if sum(outcomes.values())])
+    verify_rows(lines, 'Test environment | Passed | Failed | Inconclusive | Not applicable',
+                [(SHOWN.get(env, env), *outcomes.values()) for env, outcomes in totals.items() if sum(outcomes.values())])
     return groups
 
 
 def verify_qemu_tables(lines, traffic, trials, trace):
     """Check the published numbers, including units and order, against this run."""
     def decimal(value):
-        return f'{value:.3f}'.replace('.', ',')
+        return f'{value:.3f}'
 
-    phases = {'reserva': 'Reserva', 'programacao': 'Programação', 'conferencia': 'Conferência',
-              'publicacao': 'Publicação', 'supervisao': 'Supervisão', 'parada': 'Parada'}
-    verify_rows(lines, 'Etapa | Admissão RX e TX | Motor RX | Motor TX | Instante no relógio monotônico do convidado em ns', [
-        (phases[row['fase']], 'Aberta' if row['rx_ativo'] else 'Fechada',
-         'Ocioso' if row['rx_ocioso'] else 'Ocupado', 'Ocioso' if row['tx_ocioso'] else 'Ocupado', row['ns'])
+    phases = {'reserva': 'Reservation', 'programacao': 'Programming', 'conferencia': 'Check',
+              'publicacao': 'Publication', 'supervisao': 'Supervision', 'parada': 'Stop'}
+    verify_rows(lines, 'Stage | RX and TX admission | RX engine | TX engine | Instant on the guest monotonic clock in ns', [
+        (phases[row['fase']], 'Open' if row['rx_ativo'] else 'Closed',
+         'Idle' if row['rx_ocioso'] else 'Busy', 'Idle' if row['tx_ocioso'] else 'Busy', row['ns'])
         for row in trace['leituras']
     ])
     rounds = traffic['rodadas']
-    verify_rows(lines, 'Rodada | Interface | Sessão / geração | DNS | Eco p50 em ms | Eco p95 em ms | '
-          'UDP simultâneo por sentido em Mbit/s | TCP simultâneo por sentido em Mbit/s', [
+    verify_rows(lines, 'Round | Interface | Session / generation | DNS | Echo p50 in ms | Echo p95 in ms | '
+          'Simultaneous UDP per direction in Mbit/s | Simultaneous TCP per direction in Mbit/s', [
         (r['rodada'], f"`{r['interface']}`", f"{r['sessao']['epoch']} / {r['sessao']['generation']}",
          r['consultas_dns'], decimal(r['udp']['p50_ns']/1e6), decimal(r['udp']['p95_ns']/1e6),
          decimal(r['udp_duplex']['mbps_por_sentido']), decimal(r['tcp_duplex']['mbps_por_sentido']))
@@ -421,7 +426,7 @@ def verify_qemu_tables(lines, traffic, trials, trace):
     ])
     outages, messages = [], []
     for fault, trial in zip(traffic['falhas'], trials, strict=True):
-        label = fault['motivo'].capitalize()
+        label = SHOWN[fault['motivo']]
         before, after = fault['de'], fault['para']
         require(fault['motivo'] == trial['motivo'] and 1 <= before < after <= len(rounds),
                 label, 'Falha diferente da série de recuperações')
@@ -432,9 +437,9 @@ def verify_qemu_tables(lines, traffic, trials, trace):
         counts = trial['gerenciamento']
         messages.append((label, counts['ate_falha']['rx'], counts['ate_falha']['tx'],
                          counts['retomada']['rx'], counts['retomada']['tx']))
-    verify_rows(lines, 'Falha simulada | Rodadas | Sessão | Geração | Fechamento em ms | Retomada em s', outages)
-    verify_rows(lines, 'Falha | Pedidos até a falha | Respostas concluídas até a falha | '
-          'Pedidos na retomada | Respostas na retomada', messages)
+    verify_rows(lines, 'Simulated failure | Rounds | Session | Generation | Closing in ms | Resumption in s', outages)
+    verify_rows(lines, 'Failure | Requests up to the failure | Responses completed up to the failure | '
+          'Requests in the resumption | Responses in the resumption', messages)
 
 
 def olt_checker():
@@ -476,9 +481,9 @@ def verify_gem_record(lines, crc, example, scheduler, record, traffic, series, i
             'GEM', 'Série de exemplo sem reconfiguração e novo registro coerentes')
     route = checker.gem_history.guest_route(crc, table=table, plan=plan)
     samples = checker.gem_history.verify(record, crc, traffic, series, route)
-    names = ('Alimentação', 'Isolamento', 'Supervisão')
-    verify_rows(lines, 'Retomada do GEM | Sessão | Revisão | Geração | Primeira leitura em ns | '
-                'Segunda leitura em ns | Duração total em ns',
+    names = ('Power', 'Isolation', 'Supervision')
+    verify_rows(lines, 'GEM resumption | Session | Revision | Generation | First read in ns | '
+                'Second read in ns | Total duration in ns',
                 [(cause, m['epoch'], m['revision'], m['generation'], m['first'], m['last'],
                   m['end'] - m['start']) for cause, m in zip(names, samples, strict=True)])
 
@@ -504,17 +509,17 @@ def verify_olt_record(lines, crc, blank, example, scheduler, files, series):
     flow, route, omci = result['trafego'], result['selecao'], result['omci']
     require(len(omci['leituras_mib']) == 1, 'OLT', 'Leitura da MIB ausente ou repetida')
     upload = omci['leituras_mib'][0]
-    verify_rows(lines, 'Perfil simulado da OLT | Resultado', [
-        ('Campos em branco no modelo', count), ('Pedidos OMCI no plano', omci['pedidos']),
-        ('Linhas lidas e disponíveis na MIB', f"{upload['lidas']} de {upload['linhas']}"),
-        ('Rota prevista e observada', f"{route['rota']} e {result['rota_observada']}"),
-        ('Posição do T-CONT', route['slot']), ('Fila física de subida simulada', route['fila_fisica_us']),
-        ('Seletor de descida', route['seletor_ds']), ('Geração', result['geracao']),
-        ('Rodada DHCPv4', flow['rodada']), ('Consultas DNS', flow['consultas_dns']),
-        ('MTU IPv4 em bytes', flow['mtu_ip']),
-        ('Ecos UDP perdidos e enviados', f"{flow['perdidos']} de {flow['enviados']}"),
-        ('RTT p95 em ns', flow['rtt_p95_ns']), ('Bytes TCP por sentido', flow['bytes_tcp_por_sentido']),
-        ('Subida em ns', flow['subida_ns']), ('Descida em ns', flow['descida_ns']),
+    verify_rows(lines, 'Simulated OLT profile | Result', [
+        ('Blank fields in the template', count), ('OMCI requests in the plan', omci['pedidos']),
+        ('Rows read and available in the MIB', f"{upload['lidas']} of {upload['linhas']}"),
+        ('Expected and observed route', f"{route['rota']} and {result['rota_observada']}"),
+        ('T-CONT position', route['slot']), ('Simulated upstream physical queue', route['fila_fisica_us']),
+        ('Downstream selector', route['seletor_ds']), ('Generation', result['geracao']),
+        ('DHCPv4 round', flow['rodada']), ('DNS queries', flow['consultas_dns']),
+        ('IPv4 MTU in bytes', flow['mtu_ip']),
+        ('UDP echoes lost and sent', f"{flow['perdidos']} of {flow['enviados']}"),
+        ('RTT p95 in ns', flow['rtt_p95_ns']), ('TCP bytes per direction', flow['bytes_tcp_por_sentido']),
+        ('Upstream in ns', flow['subida_ns']), ('Downstream in ns', flow['descida_ns']),
     ])
 
 
@@ -532,59 +537,59 @@ def verify_gmac_record(lines, raw, crc, *, gate=False, owner=False, integrated=F
     record = read_export(raw, crc, gate=gate, owner=owner, integrated=integrated,
                          registration=registration, feedback=feedback, tx=tx, stop=stop)
     irq, fences, ring = record[:3]
-    title = 'Contador do GMAC virtual'
+    title = 'Virtual GMAC counter'
     metrics = [
-        ('Habilitações de IRQ', irq[0]), ('Bloqueios de IRQ', irq[1]),
-        ('Leituras de ISR1', irq[2]), ('Confirmações seletivas', irq[3]),
-        ('Confirmações com LAN pendente', irq[4]), ('Eventos atendidos pela LAN', irq[5]),
-        ('Paradas confirmadas', fences), ('Escritas no segundo anel', ring[0]),
-        ('Escritas da base', ring[1]), ('Leituras completas da configuração', ring[2]),
+        ('IRQ enables', irq[0]), ('IRQ blocks', irq[1]),
+        ('ISR1 reads', irq[2]), ('Selective acknowledgments', irq[3]),
+        ('Acknowledgments with LAN pending', irq[4]), ('Events serviced by the LAN', irq[5]),
+        ('Confirmed stops', fences), ('Writes to the second ring', ring[0]),
+        ('Base writes', ring[1]), ('Complete configuration reads', ring[2]),
     ]
     if gate or owner or integrated:
-        title = 'Contador com admissão do segundo anel'
+        title = 'Counter with second-ring admission'
         opens, injected, closes = record[3]
-        metrics.extend([('Aberturas pelo adaptador', opens), ('Fluxos já abertos no teste', injected),
-                        ('Fechamentos pelo adaptador', closes)])
+        metrics.extend([('Openings by the adapter', opens), ('Flows already open in the test', injected),
+                        ('Closings by the adapter', closes)])
     if owner or integrated:
-        title = 'Contador com vínculo do GMAC'
-        metrics.extend(zip(('Vínculos recusados', 'Retenções por divergência do vínculo',
-                            'Aberturas recusadas antes do comando', 'Conflitos entre controladores',
-                            'Novos vínculos após liberação'), record[4], strict=True))
+        title = 'Counter with GMAC binding'
+        metrics.extend(zip(('Rejected bindings', 'Retentions due to binding mismatch',
+                            'Openings rejected before the command', 'Conflicts between controllers',
+                            'New bindings after release'), record[4], strict=True))
     if integrated:
-        title = 'Contador com associação do RX2 ao cliente de estado'
-        metrics.extend(zip(('Configurações de recepção recusadas', 'Chamadas de outro controlador',
-                            'Chamadas após liberação', 'Associações conjuntas recusadas',
-                            'Associações diretas concluídas', 'Interrupções tardias confirmadas',
-                            'Eventos da LAN preservados', 'Confirmações indevidas recusadas',
-                            'Reservas I²C recusadas', 'Conflitos de endereço I²C',
-                            'Reservas I²C liberadas', 'Vínculos I²C concluídos',
-                            'Falhas na verificação prévia do cliente', 'Remoções do cliente bloqueadas',
-                            'Trocas de memória ao associar', 'Trocas de memória ao liberar'),
+        title = 'Counter with binding of RX2 to the status client'
+        metrics.extend(zip(('Receive configurations rejected', 'Calls from another controller',
+                            'Calls after release', 'Joint bindings rejected',
+                            'Direct bindings completed', 'Late interrupts acknowledged',
+                            'LAN events preserved', 'Improper acknowledgments rejected',
+                            'I²C reservations rejected', 'I²C address conflicts',
+                            'I²C reservations released', 'I²C bindings completed',
+                            'Failures in the preliminary client check', 'Client removals blocked',
+                            'Memory swaps on binding', 'Memory swaps on release'),
                            record[5], strict=True))
     if registration:
-        title = 'GMAC após reabertura da IRQ'
-        requests = 'Registros do GMAC até a primeira parada da interface' if stop else 'Registros do GMAC na IRQ'
-        metrics.extend(zip((requests, 'Registros de outro atendente recusados',
-                            'Operações com o registro anterior recusadas', 'Primeira sequência',
-                            'Sequência após a reabertura'), record[6], strict=True))
+        title = 'GMAC after IRQ reopening'
+        requests = 'GMAC registrations until the first interface stop' if stop else 'GMAC registrations on the IRQ'
+        metrics.extend(zip((requests, 'Registrations of another handler rejected',
+                            'Operations with the previous registration rejected', 'First sequence',
+                            'Sequence after reopening'), record[6], strict=True))
     if feedback:
-        title = 'GMAC com leitura independente do RX2'
-        metrics.extend(zip(('Vínculos recusados por falha de leitura', 'Liberações retidas por falha de leitura',
-                            'Leituras de estado do motor', 'Leituras de formato dos buffers',
-                            'Amostras com admissão aberta', 'Amostras com motor ocupado'), record[7], strict=True))
+        title = 'GMAC with independent reading of RX2'
+        metrics.extend(zip(('Bindings rejected due to read failure', 'Releases retained due to read failure',
+                            'Engine state reads', 'Buffer format reads',
+                            'Samples with admission open', 'Samples with engine busy'), record[7], strict=True))
     if tx:
-        title = 'GMAC com retorno de TX por SID'
-        metrics.extend(zip(('Vínculos recusados na leitura inicial de TX', 'Controles de TX divergentes recusados',
-                            'Sobreposições com o retorno de RX2 recusadas', 'Liberações retidas por falha no TX',
-                            'Falhas de leitura de TX em serviço', 'Leituras de TX por SID',
-                            'Amostras com TX aberto', 'Amostras com TX ocupado',
-                            'Aberturas confirmadas no TX do OMCC', 'Fechamentos confirmados no TX do OMCC'),
+        title = 'GMAC with TX feedback by SID'
+        metrics.extend(zip(('Bindings rejected on the initial TX read', 'Mismatched TX controls rejected',
+                            'Overlaps with the RX2 feedback rejected', 'Releases retained due to TX failure',
+                            'TX read failures in service', 'TX reads by SID',
+                            'Samples with TX open', 'Samples with TX busy',
+                            'Openings confirmed on the OMCC TX', 'Closings confirmed on the OMCC TX'),
                            record[8], strict=True))
     if stop:
-        title = 'GMAC com liberação do RX2 antes da remoção da IRQ'
-        metrics.extend(zip(('Liberações recusadas com serviço ativo', 'Retenções antes da última parada',
-                            'Reservas liberadas com a IRQ registrada', 'Paradas da interface pelo kernel',
-                            'Reaberturas com nova reserva', 'Sequência após a última parada'),
+        title = 'GMAC with RX2 release before IRQ removal'
+        metrics.extend(zip(('Releases rejected with active service', 'Retentions before the last stop',
+                            'Reservations released with the IRQ registered', 'Interface stops by the kernel',
+                            'Reopenings with a new reservation', 'Sequence after the last stop'),
                            record[9], strict=True))
     verify_rows(lines, title + ' | Total', metrics)
 
@@ -597,46 +602,46 @@ def verify_scheduler_record(lines, raw, crc, *, sid_gate=False, data=False, drai
         sys.path.pop(0)
     report = read_export(raw, crc, sid_gate=sid_gate, data=data, drain=drain)
     progress, totals = report[:2]
-    verify_rows(lines, 'Geração ativa | Instalações acumuladas | Reservas devolvidas', progress)
-    verify_rows(lines, 'Escritas nos seletores e na admissão | Aberturas TX | Fechamentos TX | Devoluções',
+    verify_rows(lines, 'Active generation | Cumulative installations | Reservations returned', progress)
+    verify_rows(lines, 'Writes to the selectors and to admission | TX openings | TX closings | Returns',
                 [totals])
     if sid_gate or data or drain:
         sid, engine = report[2:4]
         labels = (
-            'Configurações recusadas antes da reserva',
-            'Conflitos de fila recusados',
-            'Aberturas no seletor do SID',
-            'Fechamentos no seletor do SID',
-            'Comandos de dados com o SID de gerenciamento ativo',
-            'Comandos de dados com o SID de gerenciamento inativo',
-            'Comandos de dados sem efeito',
-            'Recusas do controle TX',
-            'Interrupções do controle TX',
-            'Falhas com TX ativo',
-            'Reservas mantidas até a confirmação',
-            'Aberturas confirmadas pelo motor',
-            'Fechamentos confirmados pelo motor',
+            'Configurations rejected before the reservation',
+            'Queue conflicts rejected',
+            'Openings in the SID selector',
+            'Closings in the SID selector',
+            'Data commands with the management SID active',
+            'Data commands with the management SID inactive',
+            'Data commands with no effect',
+            'TX control rejections',
+            'TX control interrupts',
+            'Failures with TX active',
+            'Reservations held until confirmation',
+            'Openings confirmed by the engine',
+            'Closings confirmed by the engine',
         )
-        verify_rows(lines, 'Controle do SID de gerenciamento | Total', list(zip(labels, sid + engine, strict=True)))
+        verify_rows(lines, 'Management SID control | Total', list(zip(labels, sid + engine, strict=True)))
     if data or drain:
         owner, samples = report[4:6]
         labels = (
-            'Perfis do agendador recusados', 'Pedidos com vínculo antigo recusados',
-            'Recusas por contenção', 'Reservas interrompidas antes da escrita',
-            'Reservas obtidas', 'Reservas devolvidas', 'Serviços com leitura de GEM',
-            'Perfis de leitura do motor recusados', 'Falhas na consulta das filas',
-            'Falhas na consulta do GEM', 'Ciclos com RX e TX observados',
-            'Estados recusados após parada', 'Estados de repouso confirmados',
-            'Estados aceitos com o serviço ativo', 'Estados recusados por perda de admissão',
+            'Scheduler profiles rejected', 'Requests with old binding rejected',
+            'Contention rejections', 'Reservations interrupted before the write',
+            'Reservations obtained', 'Reservations returned', 'Services with GEM read',
+            'Engine read profiles rejected', 'Failures in the queue query',
+            'Failures in the GEM query', 'Cycles with RX and TX observed',
+            'States rejected after stop', 'Idle states confirmed',
+            'States accepted with the service active', 'States rejected due to loss of admission',
         )
-        verify_rows(lines, 'Retorno do motor de dados | Total', list(zip(labels, owner + samples, strict=True)))
+        verify_rows(lines, 'Data engine feedback | Total', list(zip(labels, owner + samples, strict=True)))
     if drain:
         labels = (
-            'Perfis com prazos inválidos recusados', 'Paradas com espera',
-            'Leituras com RX ou TX ocupado', 'Leituras com ambos em repouso',
-            'Intervalos de espera', 'Retornos à atividade após repouso',
+            'Profiles with invalid deadlines rejected', 'Stops with waiting',
+            'Reads with RX or TX busy', 'Reads with both idle',
+            'Wait intervals', 'Returns to activity after idle',
         )
-        verify_rows(lines, 'Parada das filas de dados | Total', list(zip(labels, report[6], strict=True)))
+        verify_rows(lines, 'Data queue stop | Total', list(zip(labels, report[6], strict=True)))
 
 
 def verify_omci_record(lines, raw, crc):
@@ -655,7 +660,7 @@ def verify_omci_record(lines, raw, crc):
         results.append((f'{start}–{end}', final['revisao'], final['sincronismo_mib'],
                         final['rx'], final['tx'], max(int(r['primeira_us']) for r in chunk),
                         max(int(r['repeticao_us']) for r in chunk)))
-    verify_rows(lines, 'Pedidos OMCI | Revisão | Sincronismo MIB | RX | TX | Máx. inicial em µs | Máx. repetição em µs',
+    verify_rows(lines, 'OMCI requests | Revision | MIB sync | RX | TX | Max. initial in µs | Max. repetition in µs',
                 results)
 
 
@@ -673,11 +678,11 @@ def verify_descriptor_record(lines, raw, crc, epoch):
     for direction in ('rx', 'tx'):
         for fmt in ('basico', 'estendido'):
             samples = [s for s in data['amostras'] if s['sentido'] == direction and s['formato'] == fmt]
-            results.append((direction.upper(), 'Básico' if fmt == 'basico' else 'Estendido',
+            results.append((direction.upper(), 'Basic' if fmt == 'basico' else 'Extended',
                             len(samples), sum(s['bytes_omci'] for s in samples),
                             samples[0]['indice'], samples[-1]['indice'],
                             sum(s['indice'] == data[direction]['posicoes'] - 1 for s in samples)))
-    verify_rows(lines, 'Anel OMCI | Formato | Amostras | Bytes OMCI | Primeiro índice | Último índice | Fins de anel',
+    verify_rows(lines, 'OMCI ring | Format | Samples | OMCI bytes | First index | Last index | Ring wraps',
                 results)
 
 
@@ -700,7 +705,7 @@ def verify_wiring_template(lines, crc, raw, tree):
         groups = [name for name, pins in sw['grupos'].items() if pin in pins]
         uses = [name for name, n in sw['parametros_script'].items() if pin == n]
         results.append((pin, ', '.join(groups) or '—', ', '.join(uses) or '—'))
-    verify_rows(lines, 'Pino reservado | Grupos consultados | Parâmetro do script', results)
+    verify_rows(lines, 'Reserved pin | Groups consulted | Script parameter', results)
 
 
 def verify_signal_record(lines, crc, raw, traffic, series, onu, meter, blank, instrument):
@@ -720,21 +725,21 @@ def verify_signal_record(lines, crc, raw, traffic, series, onu, meter, blank, in
     pair = optical_series.check(json.loads(onu, object_pairs_hook=unique),
                                 json.loads(meter, object_pairs_hook=unique), crc, trace=raw, instrument=spec)
     require(not pair['pendencias'] and pair['leituras'] == {'antes': 2, 'depois': 2},
-            'Sinal', 'Série de potência simulada divergente')
-    verify_rows(lines, 'Intervalo do QEMU | Duração em ns', [
-        ('LOS até reconhecimento seletivo', timing['reconhecimento_ns']),
-        ('LOS até inibição', timing['inibicao_ns']),
-        ('LOS até corte', timing['corte_ns']),
-        ('LOS até parada', timing['parada_ns']),
-        ('O2 até O5', timing['ativacao_ns']),
-        ('O5 até serviço', timing['servico_ns']),
-        ('Início da interrupção até rede pronta', timing['rede_ns']),
+            'Signal', 'Série de potência simulada divergente')
+    verify_rows(lines, 'QEMU interval | Duration in ns', [
+        ('LOS to selective acknowledgment', timing['reconhecimento_ns']),
+        ('LOS to inhibit', timing['inibicao_ns']),
+        ('LOS to cutoff', timing['corte_ns']),
+        ('LOS to stop', timing['parada_ns']),
+        ('O2 to O5', timing['ativacao_ns']),
+        ('O5 to service', timing['servico_ns']),
+        ('Start of interruption to network ready', timing['rede_ns']),
     ])
-    verify_rows(lines, 'Par simulado | Fase | Erro máximo RX em dB | Erro máximo TX em dB', [
-        (p['ordem'], p['fase'], p['rx_erro_max_db'], p['tx_erro_max_db']) for p in pair['pares']
+    verify_rows(lines, 'Simulated pair | Phase | Maximum RX error in dB | Maximum TX error in dB', [
+        (p['ordem'], SHOWN[p['fase']], p['rx_erro_max_db'], p['tx_erro_max_db']) for p in pair['pares']
     ])
-    verify_rows(lines, 'Medidor fictício | Margem da faixa em dB | Menor janela garantida em ns | '
-                'Mínimo declarado em ns | Margem de tempo em ns', [
+    verify_rows(lines, 'Fictitious meter | Range margin in dB | Shortest guaranteed window in ns | '
+                'Declared minimum in ns | Time margin in ns', [
         (direction.upper(), row['margem_faixa_db'], row['menor_janela_ns'], row['janela_min_ns'],
          row['margem_janela_ns']) for direction, row in pair['instrumento'].items()
     ])
@@ -756,15 +761,15 @@ def verify_tcp_record(lines, crc, stats, traffic, series, measurements):
     writer.writerows(tcp)
     require(stream.getvalue().encode('ascii') == measurements, 'TCP', 'Medições incompatíveis com o registro v5')
     expected = []
-    for phase, label in (('sequencial', 'Sequencial'), ('simultanea', 'Simultânea')):
+    for phase, label in (('sequencial', 'Sequential'), ('simultanea', 'Simultaneous')):
         for direction in ('subida', 'descida'):
             group = [r for r in tcp if r['fase'] == phase and r['sentido'] == direction]
             require([r['rodada'] for r in group] == list(range(1, 12)), 'TCP', 'Rodada fora de ordem')
             totals = [sum(r[k] for r in group) for k in ('bytes_uteis', 'bytes_retransmitidos',
                       'segmentos_dados', 'segmentos_sem_dados', 'duracao_carga_ns')]
-            expected.append((label, direction, *totals, totals[0] * 8_000_000 // totals[-1]))
-    verify_rows(lines, 'Modalidade TCP | Sentido | Bytes úteis | Bytes repetidos | Segmentos com dados | '
-                'Segmentos sem dados | Tempo de carga em ns | Taxa útil em kbit/s', expected)
+            expected.append((label, SHOWN[direction], *totals, totals[0] * 8_000_000 // totals[-1]))
+    verify_rows(lines, 'TCP mode | Direction | Payload bytes | Repeated bytes | Segments with data | '
+                'Segments without data | Load time in ns | Goodput in kbit/s', expected)
 
 
 def verify_management_record(lines, crc, stats, traffic, series):
@@ -778,13 +783,13 @@ def verify_management_record(lines, crc, stats, traffic, series):
     endpoint_history.read_export(stats, crc, traffic, series, management=exchanges)
     require(len(exchanges) == 12, 'HTTPS', 'Faltam as 12 consultas pela LAN virtual')
     expected = []
-    for cause, label in (('signal', 'Sinal'), ('supply', 'Alimentação'),
-                         ('isolation', 'Isolamento'), ('watchdog', 'Supervisão')):
+    for cause, label in (('signal', 'Signal'), ('supply', 'Power'),
+                         ('isolation', 'Isolation'), ('watchdog', 'Supervision')):
         group = [(phase, ns) for fault, phase, ns in exchanges if fault == cause]
         require([phase for phase, _ in group] == ['antes', 'durante', 'depois'],
                 'HTTPS', 'Fase da consulta pela LAN fora de ordem')
         expected.append((label, *(ns for _, ns in group)))
-    verify_rows(lines, 'Falha do serviço | Antes em ns | Durante em ns | Depois em ns', expected)
+    verify_rows(lines, 'Service failure | Before in ns | During in ns | After in ns', expected)
 
 
 def check_endpoints(stats, traffic, series):
@@ -835,7 +840,7 @@ def verify_wifi_record(lines, raw, crc):
     require(result['origem'] == 'simulacao' and not result['ensaio_fisico'] and
             [r['modo'] for r in result['ensaios']] == ['ap', 'wds'],
             'Wi-Fi', 'O exemplo precisa conter os dois modos simulados')
-    names = {'inicial': 'Inicial', 'apos_enlace': 'Após o enlace', 'apos_ap': 'Após o AP'}
+    names = {'inicial': 'Initial', 'apos_enlace': 'After the link', 'apos_ap': 'After the AP'}
     rows = []
     for run in result['ensaios']:
         for phase in run['fases']:
@@ -843,8 +848,8 @@ def verify_wifi_record(lines, raw, crc):
                          phase.get('interrupcao_ms', '—'), phase.get('retomada_ms', '—'),
                          phase['subida']['recebidos'], phase['subida']['perdidos'],
                          phase['descida']['recebidos'], phase['descida']['perdidos']))
-    verify_rows(lines, 'Wi-Fi fictício | Fase | Limite (ms) | Interrupção (ms) | Retomada (ms) | '
-                'Recebidos na subida | Perdidos na subida | Recebidos na descida | Perdidos na descida', rows)
+    verify_rows(lines, 'Fictitious Wi-Fi | Phase | Limit (ms) | Interruption (ms) | Resumption (ms) | '
+                'Received upstream | Lost upstream | Received downstream | Lost downstream', rows)
 
 
 def check_artifacts(backlog, rows):

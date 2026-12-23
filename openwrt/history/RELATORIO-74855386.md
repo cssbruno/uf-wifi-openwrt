@@ -1,67 +1,67 @@
-# UF-WIFI rev. A · Troca de serviço e renovação DHCP
+# UF-WIFI rev. A · Service change and DHCP renewal
 
-**Imagem de RAM 74855386 · 22 de dezembro de 2026**
+**RAM image 74855386 · 22 December 2026**
 
-O driver bloqueou duas tentativas de reabrir a VLAN 600 com IPv4 da sessão anterior. A proteção permaneceu ativa após a remoção de um dos dois endereços. O driver preservou os endereços e aceitou uma configuração estática nova após a limpeza completa.
+The driver blocked two attempts to reopen VLAN 600 with IPv4 from the previous session. The protection stayed active after the removal of one of the two addresses. The driver preserved the addresses and accepted a new static configuration after the complete cleanup.
 
-O teste foi executado no PC em uma máquina virtual sem disco e sem interface externa. A versão instalada conhecida continua sendo `9c457380`. Não houve acesso à placa, à serial física, à flash ou à OLT.
+The test was run on the PC in a virtual machine without a disk and without an external interface. The known installed version is still `9c457380`. There was no access to the board, the physical serial, the flash or the OLT.
 
-## Troca da concessão GPON virtual
+## Virtual GPON grant change
 
-O ensaio manteve a mesma interface Linux e a mesma VLAN durante a troca de serviço OMCI. As duas gerações permitiam a VLAN 600. A coluna `stale` registra a proteção em `uf-gpon wan`.
+The test kept the same Linux interface and the same VLAN during the OMCI service change. Both generations allowed VLAN 600. The `stale` column records the protection in `uf-gpon wan`.
 
-| Momento | Geração | Interface | IPv4 na lista | `stale` | Resultado |
+| Moment | Generation | Interface | IPv4 in the list | `stale` | Result |
 | --- | ---: | --- | ---: | ---: | --- |
-| Antes da troca | 9 | Aberta | 2 | 0 | Dois endereços de teste configurados |
-| Após a troca | 10 | Fechada | 2 | 1 | Reabertura recusada |
-| Após a primeira remoção | 10 | Fechada | 1 | 1 | Reabertura recusada de novo |
-| Após a última remoção | 10 | Fechada | 0 | 0 | Bloqueio retirado |
-| Nova configuração estática | 10 | Aberta | 1 | 0 | Abertura e novo ciclo administrativo aceitos |
-| Limpeza do ensaio | 10 | Fechada | 0 | 0 | Pronta para a rodada DHCP seguinte |
+| Before the change | 9 | Open | 2 | 0 | Two test addresses configured |
+| After the change | 10 | Closed | 2 | 1 | Reopening rejected |
+| After the first removal | 10 | Closed | 1 | 1 | Reopening rejected again |
+| After the last removal | 10 | Closed | 0 | 0 | Block lifted |
+| New static configuration | 10 | Open | 1 | 0 | Opening and new administrative cycle accepted |
+| Test cleanup | 10 | Closed | 0 | 0 | Ready for the next DHCP round |
 
-O [driver](../gpon/rtl9607c_onu.c) acompanha o dispositivo VLAN ligado a `pon0`. A remoção do último IPv4 ou o encerramento do registro desse dispositivo desfaz a marca. O driver não guarda nem remove os valores dos endereços. O bloqueio se restringe ao IPv4 da VLAN 600. Ele não verifica IPv6, outras VLANs, tabelas de rotas ou caches DNS.
+The [driver](../gpon/rtl9607c_onu.c) tracks the VLAN device attached to `pon0`. Removing the last IPv4 or unregistering this device clears the mark. The driver does not store or remove the address values. The block is restricted to the IPv4 of VLAN 600. It does not check IPv6, other VLANs, routing tables or DNS caches.
 
-O LuCI mostra **Reabertura bloqueada · IPv4 da sessão anterior**. O [guia do kit](../gpon/BANCADA.md#wan-na-vlan-600) explica o campo `stale` em `wan=v2`. O comparador do PC ainda aceita `wan=v1`, que não informa se a reabertura está bloqueada.
+LuCI shows **Reabertura bloqueada · IPv4 da sessão anterior** (Reopening blocked · IPv4 from the previous session). The [kit guide](../gpon/BANCADA.md#wan-on-vlan-600) explains the `stale` field in `wan=v2`. The PC comparator still accepts `wan=v1`, which does not report whether reopening is blocked.
 
-## DHCP com a sessão GPON mantida
+## DHCP with the GPON session kept
 
-O [ensaio do temporizador](../gpon/vm/guest_lease_timer.h) executou o `udhcpc` MIPS da imagem. A VLAN ficou aberta, com enlace e concessão GPON na geração 9 durante toda a sequência. O servidor de teste ofereceu 32 segundos por concessão. A renovação automática manteve o IPv4 e mudou o resolvedor. A rota para o DNS anterior foi removida antes da consulta ao substituto.
+The [timer test](../gpon/vm/guest_lease_timer.h) ran the MIPS `udhcpc` from the image. The VLAN stayed open, with link and GPON grant in generation 9 throughout the sequence. The test server offered 32 seconds per lease. Automatic renewal kept the IPv4 and changed the resolver. The route to the previous DNS was removed before querying the replacement.
 
-O cliente renovou após **16,134 s** contados do primeiro ACK. Após responder à renovação, o servidor suspendeu as respostas. Os tempos abaixo partem desse segundo ACK e vêm do relógio monotônico da máquina virtual.
+The client renewed after **16.134 s** counted from the first ACK. After answering the renewal, the server suspended responses. The times below start from this second ACK and come from the virtual machine's monotonic clock.
 
-| Tempo | Evento observado |
+| Time | Observed event |
 | ---: | --- |
-| 16,026 s | Primeiro pedido unicast sem resposta |
-| 18,041 s | Primeiro pedido em broadcast |
-| 24,105 s | O cliente sinalizou a perda da concessão. O programa do ensaio retirou a rota de DNS e o IPv4 |
-| 32,004 s | Verificação após o prazo anunciado. A interface continuava sem IPv4 e sem rota para o gateway ou o DNS |
+| 16.026 s | First unicast request unanswered |
+| 18.041 s | First broadcast request |
+| 24.105 s | The client signaled the loss of the lease. The test program removed the DNS route and the IPv4 |
+| 32.004 s | Check after the announced lease time. The interface was still without IPv4 and without a route to the gateway or the DNS |
 
-Houve 1 pedido unicast e 3 pedidos em broadcast sem resposta. **A desconfiguração ocorreu antes dos 32 segundos anunciados.** O ensaio mede separadamente a notificação do cliente e o estado após o prazo. Não há confirmação de que o endereço permaneça utilizável pelo prazo integral.
+There were 1 unicast request and 3 broadcast requests unanswered. **The deconfiguration occurred before the announced 32 seconds.** The test measures the client notification and the state after the deadline separately. There is no confirmation that the address remains usable for the full lease time.
 
-O mesmo processo retomou a descoberta, recebeu um endereço diferente, consultou um terceiro resolvedor e enviou uma liberação explícita. O programa de teste confirmou a retirada do último endereço e das rotas. A configuração de rede foi aplicada pelo auxiliar da VM. A imagem permanece com `proto none` e `auto 0` na WAN.
+The same process resumed discovery, received a different address, queried a third resolver and sent an explicit release. The test program confirmed the withdrawal of the last address and of the routes. The network configuration was applied by the VM helper. The image keeps `proto none` and `auto 0` on the WAN.
 
-## Validação e reprodução
+## Validation and reproduction
 
-- O PC passou em 197 testes da suíte completa e 175 da rápida, com casos em comum. Passaram os 38 testes MIPS, incluindo LuCI, e o ensaio separado da bridge com as quatro portas virtuais, DHCP e o par do AP.
-- A VM confirmou sete rodadas de DHCP na VLAN 600, além do ensaio por temporizador. Também validou perda de sinal, da confirmação de alimentação e do isolamento. A criptografia continuou sem confirmação na recuperação.
-- Dez rodadas de tráfego verificaram a MTU de 1.500 bytes, 320 respostas UDP em 320 envios e 327.680 bytes TCP por sentido. Os resultados refletem a máquina virtual.
-- O GMAC virtual registrou 939 publicações, 931 confirmações, oito descartes e nenhuma transmissão pendente no fim. Na recepção, aceitou 924 quadros e descartou 60 antigos, três sem serviço e 18 por critérios de admissão.
-- O kit extraído conferiu sete vínculos de serviço, 14 amostras da WAN, seis da troca OMCI e seis do temporizador. O comparador detectou os estados bloqueados, uma leitura de outra geração e uma imagem alterada. As verificações dos três formatos de recuperação também passaram.
+- The PC passed 197 tests of the full suite and 175 of the quick one, with cases in common. The 38 MIPS tests passed, including LuCI, and the separate bridge test with the four virtual ports, DHCP and the AP pair.
+- The VM confirmed seven DHCP rounds on VLAN 600, in addition to the timer test. It also validated loss of signal, of power confirmation and of isolation. Encryption remained without confirmation in recovery.
+- Ten traffic rounds verified the 1,500-byte MTU, 320 UDP responses to 320 transmissions and 327,680 TCP bytes per direction. The results reflect the virtual machine.
+- The virtual GMAC recorded 939 publications, 931 confirmations, eight discards and no pending transmission at the end. On reception, it accepted 924 frames and discarded 60 old ones, three without service and 18 by admission criteria.
+- The extracted kit checked seven service bindings, 14 WAN samples, six from the OMCI change and six from the timer. The comparator detected the blocked states, a reading from another generation and an altered image. The checks of the three recovery formats also passed.
 
-Para repetir o ensaio na árvore de desenvolvimento, consulte os [pré-requisitos do QEMU](../README.md#optional-virtual-kernel-test) e execute na raiz do repositório.
+To repeat the test in the development tree, see the [QEMU prerequisites](../README.md#optional-virtual-kernel-test) and run it from the repository root.
 
 ```sh
 UF_QEMU_MIPS="$(command -v qemu-mips-static)" python3 -B openwrt/gpon/test_vm.py
 ```
 
-## Arquivos conferidos
+## Checked files
 
-| Artefato | Bytes | SHA-256 |
+| Artifact | Bytes | SHA-256 |
 | --- | ---: | --- |
-| Imagem de RAM no kit 74855386 (`artifacts/UF-WIFI-RAM-74855386.zip`) | 4.130.375 | `f555d737cae28a02da3fab5edbd984126d16e1ae57c9ed23da8155b58d986eaa` |
-| `openwrt/UF-WIFI.dtb` no kit desta versão | 9.511 | `165a7f1f481afd0eafda51b4c2d3cef7c5157bd3b8fd56f674b59fbac6335b9c` |
-| Kit (`artifacts/UF-WIFI-RAM-74855386.zip`) | 4.227.901 | `78fad832859d1787157ce8de48510d3fb8d4e3e975eeb5c671d117a4c58bdb0a` |
+| RAM image in kit 74855386 (`artifacts/UF-WIFI-RAM-74855386.zip`) | 4,130,375 | `f555d737cae28a02da3fab5edbd984126d16e1ae57c9ed23da8155b58d986eaa` |
+| `openwrt/UF-WIFI.dtb` in this version's kit | 9,511 | `165a7f1f481afd0eafda51b4c2d3cef7c5157bd3b8fd56f674b59fbac6335b9c` |
+| Kit (`artifacts/UF-WIFI-RAM-74855386.zip`) | 4,227,901 | `78fad832859d1787157ce8de48510d3fb8d4e3e975eeb5c671d117a4c58bdb0a` |
 
-Duas compilações da imagem, da árvore de dispositivos e do manifesto coincidiram byte a byte. O aviso anterior sobre o endereço unitário do nó `/soc` permanece. Duas gerações do arquivo ZIP produziram o mesmo SHA-256. O ZIP tem 49 entradas, incluindo o manifesto.
+Two builds of the image, the device tree and the manifest matched byte for byte. The earlier warning about the unit address of the `/soc` node remains. Two generations of the ZIP file produced the same SHA-256. The ZIP has 49 entries, including the manifest.
 
-As [29 verificações físicas](../../ROADMAP.md) continuam abertas. A VLAN e o acesso por DHCP são hipóteses do ensaio. O controle e a calibração do transceptor, as filas DMA e o agendador físicos, o registro na OLT e o tráfego real ainda dependem da bancada. Mantenha a fibra desconectada.
+The [29 physical checks](../../ROADMAP.md) remain open. The VLAN and DHCP access are assumptions of the test. Transceiver control and calibration, the physical DMA queues and scheduler, OLT registration and real traffic still depend on the bench. Keep the fiber disconnected.

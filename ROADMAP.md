@@ -1,160 +1,160 @@
-# UF-WIFI rev. A · Roteiro até a conexão GPON
+# UF-WIFI rev. A · Roadmap to the GPON connection
 
-**Meta de bancada** — registrar a ONU em uma OLT de teste autorizada, provisionar o serviço e comprovar tráfego nos dois sentidos. O registro, a configuração do serviço e o acesso à internet são três verificações separadas.
+**Bench goal** — register the ONU on an authorized test OLT, provision the service and prove traffic in both directions. Registration, service configuration and internet access are three separate verifications.
 
-**Situação atual** — a versão instalada conhecida é `9c457380`. O último ensaio físico documentado com a imagem de RAM `fc70664e` encontrou a via óptica desligada. A nova versão `21d1b9a1` passou nos testes de software. Na verificação anterior, a conta da bancada não tinha acesso à porta USB. Nesta etapa não houve acesso à serial nem à flash. O agendador físico continua ausente. Mantenha a fibra desconectada.
+**Current status** — the known installed version is `9c457380`. The last documented physical test with the RAM image `fc70664e` found the optical lane powered off. The new version `21d1b9a1` passed the software tests. In the previous verification, the bench account did not have access to the USB port. At this stage there was no access to the serial or the flash. The physical scheduler is still absent. Keep the fiber disconnected.
 
-Marque um item de hardware somente com evidência da placa e da versão em teste. Para cada ensaio, anote data, CRC32, revisão da placa, equipamento, resultado e erro observado. Guarde os registros localmente, sem senhas ou identificadores de assinantes.
+Mark a hardware item only with evidence from the board and the version under test. For each test, note date, CRC32, board revision, equipment, result and observed error. Keep the records locally, without passwords or subscriber identifiers.
 
-## Checklist de software sem a placa
+## Software checklist without the board
 
-A versão `21d1b9a1` confere a correspondência entre o caminho OMCI, os identificadores de fluxo, as filas e a lista exata de VLANs. A transmissão e a recepção de dados ficam vinculadas à geração do serviço. Ao abrir uma nova concessão, o GMAC identifica os descritores já concluídos em todo o anel. Ele descarta os quadros antigos da porta 5 e preserva os de cobre. A troca de sessão aguarda a devolução dos descritores antigos. O driver verifica o prazo de transmissão, as VLANs da PON na tabela DSA e o prazo de ativação até a confirmação de O5. O QEMU registrou 71 entradas em O5, incluindo 65 ensaios de falha no canal de gerenciamento, nove vencimentos de TO1 e seis falhas no caminho de interrupção. Em uma das ativações, o monitor tratou três eventos GPON pendentes sem depender da entrega da interrupção.
+Version `21d1b9a1` checks the correspondence between the OMCI path, the flow identifiers, the queues and the exact list of VLANs. Data transmission and reception are bound to the service generation. When opening a new grant, the GMAC identifies the already completed descriptors across the whole ring. It discards the old frames from port 5 and preserves the copper ones. The session change waits for the old descriptors to be returned. The driver checks the transmission deadline, the PON VLANs in the DSA table and the activation deadline until O5 is confirmed. QEMU recorded 71 entries into O5, including 65 failure tests on the management channel, nine TO1 expiries and six failures on the interrupt path. In one of the activations, the monitor handled three pending GPON events without depending on the interrupt being delivered.
 
-O controlador desativa as VLANs em uso quando o serviço é retirado e impede que uma VLAN da PON seja ligada à bridge da LAN. O LuCI e o gerenciador aceitam apenas IDs de clientes entre 1 e 4083. O ensaio usa um serviço Ethernet bidirecional e um inventário virtual. O suporte da OLT e as características físicas da placa continuam em aberto nas etapas 1 a 7.
+The controller deactivates the VLANs in use when the service is withdrawn and prevents a PON VLAN from being attached to the LAN bridge. LuCI and the manager accept only customer IDs between 1 and 4083. The test uses a bidirectional Ethernet service and a virtual inventory. OLT support and the board's physical characteristics remain open in stages 1 to 7.
 
-- [x] Ampliar o OMCI com criação, alteração, consulta e exclusão de GEM, interligação Ethernet e perfil GAL. Validar referências, repetição e bloqueio administrativo.
-- [x] Cobrir as nove classes obrigatórias de GPON da tabela 8-1 da [ITU-T G.988](https://www.itu.int/rec/T-REC-G.988-202211-I/en) no inventário de teste. As classes 2, 5, 7, 256, 257, 262, 263, 266 e 268 têm leitura e participação na MIB. Os dois registros de software são apenas informativos. A classe 272 complementa o serviço Ethernet. O verificador `--perfil-omci` compara classes, instâncias, operações e máscaras com o inventário declarado. O modo `--sequencia-omci` confere a ordem das operações e a leitura da MIB. O exemplo de 42 pedidos foi comparado com o driver em C no PC e no MIPS emulado.
-- [x] Processar mensagens OMCI estendidas quando o controlador declarar suporte. Conferir tamanho, CRC e repetição do quadro completo até 1.980 bytes. Testar leituras e alterações nos dois formatos.
-- [x] Recuperar o serviço automaticamente quando a reserva estiver ocupada antes de qualquer escrita. Limitar as tentativas e impedir a reativação de uma geração vencida.
-- [x] Preparar os buffers e descritores RX de gerenciamento no GMAC. Recusar anel ocupado, dimensões incompatíveis e formato sem suporte. Vincular a memória do anel e conferir duas leituras da configuração antes do pedido OMCI e da resposta. A programação da fila física depende da etapa 5.
-- [x] Conferir o tipo de tráfego de recepção e o GEM de transmissão depois da publicação e a cada revalidação. Retirar a geração rejeitada e preservar entradas que mudaram de dono.
-- [x] Exportar uma leitura de serviço ativa sem credenciais. Distinguir o formato da última alteração OMCI da capacidade anunciada e tratar criptografia sem confirmação como pendência. Conferir a observação do GEM duas vezes antes de publicar, após abrir as filas e durante a sessão. Recusar 60 falhas simuladas de leitura em quatro momentos.
-- [x] Exibir no LuCI a fase da sessão, o canal OMCC, a sincronização da MIB, as filas RX e TX e o estado do serviço. Recusar leituras contraditórias.
+- [x] Extend OMCI with creation, modification, query and deletion of GEM, Ethernet interworking and GAL profile. Validate references, repetition and administrative lock.
+- [x] Cover the nine mandatory GPON classes of table 8-1 of [ITU-T G.988](https://www.itu.int/rec/T-REC-G.988-202211-I/en) in the test inventory. Classes 2, 5, 7, 256, 257, 262, 263, 266 and 268 have reading and participation in the MIB. The two software records are informative only. Class 272 complements the Ethernet service. The `--perfil-omci` checker compares classes, instances, operations and masks with the declared inventory. The `--sequencia-omci` mode checks the order of operations and the MIB reading. The 42-request example was compared with the C driver on the PC and on emulated MIPS.
+- [x] Process extended OMCI messages when the controller declares support. Check size, CRC and repetition of the complete frame up to 1,980 bytes. Test reads and changes in both formats.
+- [x] Recover the service automatically when the reservation is busy before any write. Limit the attempts and prevent the reactivation of an expired generation.
+- [x] Prepare the management RX buffers and descriptors in the GMAC. Reject a busy ring, incompatible dimensions and unsupported format. Bind the ring memory and check two readings of the configuration before the OMCI request and the response. Programming the physical queue depends on stage 5.
+- [x] Check the receive traffic type and the transmit GEM after publication and at each revalidation. Withdraw the rejected generation and preserve entries that changed owner.
+- [x] Export an active service reading without credentials. Distinguish the format of the last OMCI change from the advertised capability and treat unconfirmed encryption as an open item. Check the GEM observation twice before publishing, after opening the queues and during the session. Reject 60 simulated read failures at four moments.
+- [x] Display in LuCI the session phase, the OMCC channel, the MIB synchronization, the RX and TX queues and the service state. Reject contradictory readings.
 
-Na árvore de desenvolvimento, consulte `openwrt/BENCH.md` para os resultados e `openwrt/gpon/README.md` para os limites do perfil. O kit contém a imagem e as ferramentas de bancada.
+In the development tree, see `openwrt/BENCH.md` for the results and `openwrt/gpon/README.md` for the profile limits. The kit contains the image and the bench tools.
 
-## Cobertura das 29 pendências em 21d1b9a1
+## Coverage of the 29 open items in 21d1b9a1
 
-Os intervalos seguem a ordem das caixas abertas abaixo. A coluna central registra o que foi executado no PC. As caixas continuam abertas até haver evidência da placa.
+The ranges follow the order of the open boxes below. The middle column records what was run on the PC. The boxes remain open until there is evidence from the board.
 
-| Itens | Implementado e verificado sem placa | Falta para fechar |
+| Items | Implemented and verified without the board | Still to do to close |
 | --- | --- | --- |
-| 1–3 · Console e RAM | Conferência local de imagem, endereços e hashes. Transferência YMODEM entre processos e recepção em pseudoterminal. | Acesso exclusivo à UART, console e boot real em RAM com CRC. |
-| 4–7 · Placa e LAN | Verificação do kernel sem MTD, GPIO, I²C, portas DSA, rádio e bridge. O comparador `--arvore` conferiu os 64 nós e as 323 propriedades do DTB e reconheceu o par adicional de limites do initrd. Matriz de conectores, negociação, perdas, vazão e tempo de retorno testada com 16 medições fictícias e quatro relatórios. Conferência das 23 regiões do barramento SoC, da conexão do GMAC0 à porta CPU 9 e das referências de interrupção, clock e reset. Quatro portas virtuais passaram por perda e retorno de enlace. A bridge entregou 480 quadros em 20 caminhos e mais 1.920 em testes por par antes e depois das quedas. Com todos os emissores ativos em concorrência, cada execução entregou outros 4.800 quadros, inclusive 2.880 durante as quedas. As cinco interfaces virtuais recuperaram DHCP e tráfego. O diagnóstico Ethernet salva os contadores do PC e da LAN e compara os anéis do GMAC antes e depois das três sondas. O verificador `--portas` compara quatro relatórios com dados de teste. Conferência local de três amostras com o LuCI e da sequência de retorno com registros fictícios. | Conferir perfil, leituras, DMA, numeração e desempenho das portas. Comprovar o retorno à imagem instalada. |
-| 8–12 · Transceptor | Comparação de 73 eventos fictícios de proteção e do histórico de falhas com `--protecao`. O controlador verifica os tempos de estabilização e de desligamento. O teste com relógio simulado cobre 56 cenários por arquitetura. O código GPIO opcional compilou para o kernel MIPS, fora da imagem. Os ensaios com quatro linhas simuladas cobrem 40 recusas e 64 ciclos por arquitetura. Pedido de corte antes da espera pelo NAPI nas quatro perdas de serviço simuladas. Sequência de bloqueio de TX, alimentação com confirmação independente, prazo de partida e conferência dos quatro blocos com transceptor virtual antes e depois do reset. Supervisão da espera mesmo sem IRQ e bloqueio de nova partida após desligamento incerto. Comparação local de potência RX e TX com referência independente, incerteza, tolerância e sequência LOS em arquivos fictícios. | Identificar componente, pinos e polaridades. Implementar as operações elétricas e a tradução do perfil para a revisão medida. Validar calibração e potência. |
-| 13–15 · Via e MAC | Preparação, referência, sincronismo e reset no kernel virtual. Testes de prazo nas cinco fases, confirmação de mudança no clock e no reset e recusa de uma liberação após alteração inesperada. Três conferências do GMAC durante a partida com 192 falhas de leitura recusadas antes de O2. Prazo para a supervisão da sessão a partir de O2. Detecção de contador parado ou regressivo, passagem pelo zero e alarmes LOS, LOF e LOM. Verificação das máscaras de interrupção e recuperação de eventos GPON pendentes sem alterar os da LAN. | Confirmar referência, temporização e recuperação da SerDes. Ligar os controles e eventos à placa e verificar a IRQ óptica. |
-| 16–18 · DMA e switch | Comparação de quatro descritores OMCI simulados com `--descritores-omci`. Proteção contra troca da memória RX e quatro falhas de configuração no NAPI virtual. Conferência da reserva TX e de todos os descritores RX antes de abrir o canal OMCI. A função `rx_state` informa admissão, máscara e atividade do DMA. O teste no PC e no MIPS confere também 384 combinações de leitura, 33 casos de retenção e 50 falhas de preparo. Antes de armar os descritores, antes de publicar e depois da releitura, o controlador confere o vínculo, o estado dos anéis comuns e a ausência de interrupções de gerenciamento pendentes. A conferência de TX cobre 36.720 disposições de fila, 1.026 combinações de formato e 128 alterações de bits por formato. Duas leituras de oito registradores dos anéis compartilhados no driver. Seis leituras independentes da reserva à parada. Confirmação de admissão e atividade separadas em RX e TX. O controlador recusou 121 falhas de leitura de filas e 39 falhas na conferência da CAM, dos fluxos, do switch e do GMAC antes de publicar. Emulação de 64 falhas de leitura e sete falhas de disposição da memória. Publicação e releitura do anel OMCI, interrupção compartilhada do GMAC, NAPI, retomada sem IRQ e retenção até parada confirmada. Isolamento CPU–PON, nova varredura completa após reset, programação e releitura das VLANs por serviço em tabela virtual, preservação da LAN e conferência dos fluxos de dados. Reutilização de SID e VLAN com descritores antigos nos dois sentidos. Teste de fila cheia, falhas de TX, prazos vencidos e recepção fora de ordem pelo NAPI. | Confirmar formato, filas e registradores do GMAC. Integrar a fonte física da interrupção. Validar o modo da porta 5 e a atribuição de VLANs do perfil da OLT. Medir isolamento e parada sob carga. |
-| 19–24 · Registro e serviço | Ativação até O5, perda do sinal ou da confirmação de alimentação com DMA pendente e novo registro com provisionamento OMCI em ambiente virtual. Comparação de oito capturas da ONU virtual e verificação de quatro sequências de falha e recuperação, com estado simulado do GEM confirmado nos dois extremos de cada ensaio. O comando `--serie-qemu` confere também a continuidade entre os registros. | Definir OLT, perfil e instrumentação. Integrar temporização, autenticação provisionada e inventário real. Conferir registro e recuperação nos dois lados. |
-| 25–29 · Rede e relatório | UDP, TCP, MTU, rota e DNS locais. Renovação e perda da concessão DHCP no cliente MIPS, mudança de DNS e bloqueio de IPv4 antigo em `pon0` e nas VLANs virtuais 0, 202, 303, 600 e 4083. DHCP em quatro portas e no lado Ethernet de um AP simulado. Perda de sinal, alimentação, isolamento e prazo de supervisão com sockets abertos. O comando `--trafego` confere onze rodadas com MTU, UDP e TCP simultâneos, 14 consultas DNS e a duração das quatro recuperações. Com `--serie-qemu`, compara o ZIP, a WAN e os contadores da mesma execução. Guia e registro de ensaio no kit. | Medir acesso real, falhas de energia e sinal, recuperação e Wi-Fi por rádio. Registrar os resultados e o procedimento de retorno comprovado. |
+| 1–3 · Console and RAM | Local check of image, addresses and hashes. YMODEM transfer between processes and reception on a pseudoterminal. | Exclusive access to the UART, console and real RAM boot with CRC. |
+| 4–7 · Board and LAN | Verification of the kernel without MTD, GPIO, I²C, DSA ports, radio and bridge. The `--arvore` comparator checked the 64 nodes and 323 properties of the DTB and recognized the additional pair of initrd limits. Connector matrix, negotiation, losses, throughput and return time tested with 16 fictitious measurements and four reports. Check of the 23 SoC bus regions, of the connection from GMAC0 to CPU port 9 and of the interrupt, clock and reset references. Four virtual ports went through link loss and return. The bridge delivered 480 frames over 20 paths and another 1,920 in per-pair tests before and after the drops. With all senders active concurrently, each run delivered another 4,800 frames, including 2,880 during the drops. The five virtual interfaces recovered DHCP and traffic. The Ethernet diagnostic saves the PC and LAN counters and compares the GMAC rings before and after the three probes. The `--portas` checker compares four reports with test data. Local check of three samples with LuCI and of the return sequence with fictitious records. | Check the profile, readings, DMA, numbering and performance of the ports. Prove the return to the installed image. |
+| 8–12 · Transceiver | Comparison of 73 fictitious protection events and of the failure history with `--protecao`. The controller checks the settling and shutdown times. The simulated clock test covers 56 scenarios per architecture. The optional GPIO code compiled for the MIPS kernel, outside the image. The tests with four simulated lines cover 40 rejections and 64 cycles per architecture. Cut requested before the NAPI wait in the four simulated service losses. TX block sequence, power with independent confirmation, startup deadline and check of the four blocks with a virtual transceiver before and after reset. Supervision of the wait even without IRQ and blocking of a new startup after an uncertain shutdown. Local comparison of RX and TX power with independent reference, uncertainty, tolerance and LOS sequence in fictitious files. | Identify the component, pins and polarities. Implement the electrical operations and the translation of the profile for the measured revision. Validate calibration and power. |
+| 13–15 · Lane and MAC | Preparation, reference, synchronization and reset in the virtual kernel. Deadline tests in the five phases, confirmation of the clock and reset change and rejection of a release after an unexpected change. Three GMAC checks during startup with 192 read failures rejected before O2. Deadline for session supervision from O2. Detection of a stopped or regressing counter, wraparound through zero and LOS, LOF and LOM alarms. Verification of the interrupt masks and recovery of pending GPON events without changing the LAN ones. | Confirm the reference, timing and recovery of the SerDes. Connect the controls and events to the board and verify the optical IRQ. |
+| 16–18 · DMA and switch | Comparison of four simulated OMCI descriptors with `--descritores-omci`. Protection against RX memory replacement and four configuration failures in the virtual NAPI. Check of the TX reservation and of all RX descriptors before opening the OMCI channel. The `rx_state` function reports DMA admission, mask and activity. The test on the PC and on MIPS also checks 384 read combinations, 33 retention cases and 50 preparation failures. Before arming the descriptors, before publishing and after reading back, the controller checks the binding, the state of the common rings and the absence of pending management interrupts. The TX check covers 36,720 queue arrangements, 1,026 format combinations and 128 bit changes per format. Two readings of eight registers of the shared rings in the driver. Six independent readings from reservation to stop. Separate confirmation of admission and activity in RX and TX. The controller rejected 121 queue read failures and 39 failures in the check of the CAM, the flows, the switch and the GMAC before publishing. Emulation of 64 read failures and seven memory layout failures. Publication and read-back of the OMCI ring, shared GMAC interrupt, NAPI, resumption without IRQ and retention until confirmed stop. CPU–PON isolation, new full scan after reset, programming and read-back of the per-service VLANs in a virtual table, preservation of the LAN and check of the data flows. Reuse of SID and VLAN with old descriptors in both directions. Test of a full queue, TX failures, expired deadlines and out-of-order reception through NAPI. | Confirm the GMAC format, queues and registers. Integrate the physical interrupt source. Validate the port 5 mode and the VLAN assignment of the OLT profile. Measure isolation and stop under load. |
+| 19–24 · Registration and service | Activation up to O5, loss of the signal or of the power confirmation with pending DMA and new registration with OMCI provisioning in a virtual environment. Comparison of eight captures of the virtual ONU and verification of four failure and recovery sequences, with the simulated GEM state confirmed at both ends of each test. The `--serie-qemu` command also checks the continuity between records. | Define OLT, profile and instrumentation. Integrate timing, provisioned authentication and real inventory. Check registration and recovery on both sides. |
+| 25–29 · Network and report | Local UDP, TCP, MTU, route and DNS. DHCP lease renewal and loss on the MIPS client, DNS change and blocking of old IPv4 on `pon0` and on virtual VLANs 0, 202, 303, 600 and 4083. DHCP on four ports and on the Ethernet side of a simulated AP. Loss of signal, power, isolation and supervision deadline with open sockets. The `--trafego` command checks eleven rounds with MTU, UDP and simultaneous TCP, 14 DNS queries and the duration of the four recoveries. With `--serie-qemu`, it compares the ZIP, the WAN and the counters of the same run. Test guide and record in the kit. | Measure real access, power and signal failures, recovery and Wi-Fi over radio. Record the results and the proven return procedure. |
 
-Após extrair o kit, execute `sh onu-id offline`. O exemplo `sh onu-id offline --comparar openwrt/gpon/exemplo-servico.json --json` usa dados fictícios. Para comparar o exemplo de OLT com uma captura do driver virtual, use `sh onu-id offline --olt openwrt/gpon/exemplo-olt.json --onu openwrt/gpon/exemplo-onu.txt --json`. Para verificar uma sequência fictícia de recuperação, use `sh onu-id offline --recuperacao openwrt/gpon/exemplo-recuperacao.json --json`. O resultado não atualiza as caixas. Veja o formato no `LEIA-ME.md` do kit ou em `openwrt/gpon/BANCADA.md` na árvore de desenvolvimento.
+After extracting the kit, run `sh onu-id offline`. The example `sh onu-id offline --comparar openwrt/gpon/exemplo-servico.json --json` uses fictitious data. To compare the OLT example with a capture from the virtual driver, use `sh onu-id offline --olt openwrt/gpon/exemplo-olt.json --onu openwrt/gpon/exemplo-onu.txt --json`. To verify a fictitious recovery sequence, use `sh onu-id offline --recuperacao openwrt/gpon/exemplo-recuperacao.json --json`. The result does not update the boxes. See the format in the kit's `LEIA-ME.md` or in `openwrt/gpon/BANCADA.md` in the development tree.
 
-**Retorno previsto para um futuro ensaio em RAM** — mantenha a fibra desconectada e não grave a imagem nem altere o ambiente persistente. Ao reiniciar, confira a versão instalada `9c457380`, o perfil e a LAN antes de repetir o ensaio. Em caso de divergência, interrompa o teste e preserve os registros. A retomada após esta versão de RAM ainda precisa de confirmação.
+**Planned return for a future RAM test** — keep the fiber disconnected and do not write the image to flash or change the persistent environment. On restart, check the installed version `9c457380`, the profile and the LAN before repeating the test. On a mismatch, stop the test and preserve the records. Resumption after this RAM version still needs confirmation.
 
-## 1. Preparar o PC e a imagem
+## 1. Prepare the PC and the image
 
-- [x] Compilar o kernel MIPS e o OpenWrt com LuCI, conferir o CRC32 e repetir a compilação com comparação byte a byte.
-- [x] Testar o controlador no QEMU sem placa de rede, o LuCI em MIPS e a bridge Linux isolada.
-- [x] Identificar o CP2102 no PC e verificar a presença de `fuser`, `sb` e pySerial.
-- [x] Disponibilizar `./onu-id diagnostico` para verificar o kit e a porta sem abrir a serial. No ZIP, use `sh onu-id diagnostico` após configurar `UF_SERIAL`.
-- [x] Distinguir os kernels de `077b2c6c` e `15685690` no PC, mesmo com o utilitário GPON idêntico nas duas imagens.
-- [ ] Liberar a porta serial para a conta da bancada e confirmar que outro terminal não está usando o adaptador.
-- [ ] Confirmar o console UART a 115200 8N1 e registrar se a placa está no Linux ou no U-Boot. Se houver erros de recepção, resolver antes de transferir a imagem.
-- [ ] Carregar a versão de RAM do kit no U-Boot, verificar o CRC recebido e conferir a inicialização sem gravação persistente.
+- [x] Build the MIPS kernel and OpenWrt with LuCI, check the CRC32 and repeat the build with a byte-for-byte comparison.
+- [x] Test the controller in QEMU without a network card, LuCI on MIPS and the isolated Linux bridge.
+- [x] Identify the CP2102 on the PC and verify the presence of `fuser`, `sb` and pySerial.
+- [x] Provide `./onu-id diagnostico` to check the kit and the port without opening the serial. In the ZIP, use `sh onu-id diagnostico` after configuring `UF_SERIAL`.
+- [x] Distinguish the `077b2c6c` and `15685690` kernels on the PC, even with the GPON utility identical in both images.
+- [ ] Grant the bench account access to the serial port and confirm that no other terminal is using the adapter.
+- [ ] Confirm the UART console at 115200 8N1 and record whether the board is in Linux or in U-Boot. If there are reception errors, resolve them before transferring the image.
+- [ ] Load the kit's RAM version in U-Boot, verify the received CRC and check the boot without persistent writes.
 
-## 2. Conferir a placa sem fibra
+## 2. Check the board without fiber
 
-- [x] Confirmar em uma versão anterior duas cópias íntegras e iguais do perfil óptico de fábrica, LAN3, interrupção do switch e VLAN 600.
-- [ ] Repetir as verificações na imagem atual. Conferir árvore de dispositivos, GPIO reservados, ausência de MTD, rádio desligado e `pon0` fora da bridge.
-- [x] Exibir a via, o reset e os controles digitais no LuCI e rejeitar leituras contraditórias no teste MIPS.
-- [ ] Executar `sh onu-id conferir` no kit. Comparar as três leituras do perfil, modo da via, reset e seletores de clock e rajada com o LuCI. Registrar o resultado.
-- [ ] Validar o novo caminho DMA Ethernet nas quatro portas. Anotar numeração física, negociação, perda, erros, vazão e recuperação após queda do enlace.
-- [ ] Confirmar que o reinício devolve a versão instalada e preserva o perfil original. Manter o procedimento de recuperação disponível.
+- [x] Confirm on a previous version two intact and identical copies of the factory optical profile, LAN3, the switch interrupt and VLAN 600.
+- [ ] Repeat the verifications on the current image. Check device tree, reserved GPIOs, absence of MTD, radio off and `pon0` outside the bridge.
+- [x] Display the lane, the reset and the digital controls in LuCI and reject contradictory readings in the MIPS test.
+- [ ] Run `sh onu-id conferir` in the kit. Compare the three readings of the profile, lane mode, reset and clock and burst selectors with LuCI. Record the result.
+- [ ] Validate the new Ethernet DMA path on the four ports. Note physical numbering, negotiation, loss, errors, throughput and recovery after a link drop.
+- [ ] Confirm that the restart brings back the installed version and preserves the original profile. Keep the recovery procedure available.
 
-## 3. Identificar e controlar o transceptor
+## 3. Identify and control the transceiver
 
-- [x] Reler A0, A2, A4 e APC após o reset com TX bloqueado, sem reaplicar o perfil. Testar divergências nos quatro blocos, oito erros de leitura SMBus e perda do bloqueio ou do prazo na última amostra.
+- [x] Reread A0, A2, A4 and APC after reset with TX blocked, without reapplying the profile. Test mismatches in the four blocks, eight SMBus read errors and loss of the block or of the deadline on the last sample.
 
-- [x] Validar a estrutura do perfil Europa, a leitura dos blocos A0, A2, A4 e APC e o descarte de estado parcial no teste virtual.
-- [x] Validar o cliente antes de pedir energia, reservar o segmento em cada grupo de quatro leituras e exigir o comprimento exato dos blocos. Testar leituras SMBus no kernel virtual, conferir o perfil novamente antes da partida e interromper a sessão simulada se o bloqueio de TX falhar.
-- [x] Limitar o tempo entre o pedido de alimentação e a preparação da interrupção. Verificar o prazo, a alimentação e o bloqueio de TX em 22 pontos da aplicação e 18 da releitura do perfil.
-- [x] Supervisionar o transceptor virtual enquanto a partida não é solicitada. Testar prazo vencido, perda de confirmação de alimentação e falha do bloqueio de TX antes da IRQ.
-- [x] Exibir o estado da proteção, a última falha monitorada, a fase e o total de ocorrências no LuCI e em `uf-gpon guard`. Manter bloqueada a nova associação após desligamento sem confirmação.
-- [ ] Identificar o componente montado, sua revisão e o mapa elétrico de TXDIS, TXPWR, interrupção e I²C. Obter esquema ou medições da placa.
-- [ ] Confirmar polaridade, sequência de alimentação e bloqueio físico independente do laser durante partida, falha e desligamento. Registrar medições com instrumentos adequados.
-- [ ] Verificar a rota I²C0 e a compatibilidade com os demais pinos. Integrar o cliente do transceptor após confirmar endereço, temporização e leitura sem efeitos colaterais.
-- [ ] Implementar o controle físico de alimentação e bloqueio, a tradução do perfil para a revisão confirmada e a leitura independente dos valores aplicados.
-- [ ] Validar a calibração, a detecção de perda de sinal e as medições ópticas na bancada isolada. Um indicador de software não comprova a potência.
+- [x] Validate the structure of the Europa profile, the reading of blocks A0, A2, A4 and APC and the discarding of partial state in the virtual test.
+- [x] Validate the client before requesting power, reserve the segment in each group of four readings and require the exact length of the blocks. Test SMBus reads in the virtual kernel, check the profile again before startup and end the simulated session if the TX block fails.
+- [x] Limit the time between the power request and the interrupt preparation. Verify the deadline, power and TX block at 22 points of the application and 18 of the profile reread.
+- [x] Supervise the virtual transceiver while startup is not requested. Test expired deadline, loss of power confirmation and failure of the TX block before the IRQ.
+- [x] Display the protection state, the last monitored failure, the phase and the total occurrences in LuCI and in `uf-gpon guard`. Keep the new binding blocked after an unconfirmed shutdown.
+- [ ] Identify the mounted component, its revision and the electrical map of TXDIS, TXPWR, interrupt and I²C. Obtain a schematic or measurements of the board.
+- [ ] Confirm polarity, power sequence and independent physical blocking of the laser during startup, failure and shutdown. Record measurements with suitable instruments.
+- [ ] Verify the I²C0 route and compatibility with the other pins. Integrate the transceiver client after confirming address, timing and side-effect-free reading.
+- [ ] Implement the physical power and blocking control, the translation of the profile for the confirmed revision and the independent reading of the applied values.
+- [ ] Validate calibration, loss of signal detection and optical measurements on the isolated bench. A software indicator does not prove the power.
 
-## 4. Inicializar a via e o MAC
+## 4. Initialize the lane and the MAC
 
-- [x] Recusar a partida sem prazo de supervisão da sessão. Testar renovação após uma verificação completa e vencimento antes e durante uma verificação em O2. Confirmar a polaridade da interrupção depois do reset.
+- [x] Reject startup without a session supervision deadline. Test renewal after a complete verification and expiry before and during a verification in O2. Confirm the interrupt polarity after reset.
 
-- [x] Testar em memória a ordem das operações, os limites de espera, os erros de barramento e a perda de sincronismo.
-- [ ] Medir a referência e determinar como verificar o sincronismo da SerDes. Confirmar dependências com o switch e a recuperação após reset interrompido.
-- [ ] Integrar o preparo da via 0, o reset do MAC e os controles de clock e rajada com bloqueio físico confirmado. Verificar a transição de reset e o estado dos enlaces de cobre.
-- [ ] Confirmar recepção estável, alarmes LOS, LOF e LOM, contador de quadros e IRQ GPON. A interrupção da LAN testa apenas a rota compartilhada.
+- [x] Test in memory the order of operations, the wait limits, bus errors and loss of synchronization.
+- [ ] Measure the reference and determine how to verify SerDes synchronization. Confirm dependencies with the switch and recovery after an interrupted reset.
+- [ ] Integrate the preparation of lane 0, the MAC reset and the clock and burst controls with confirmed physical blocking. Verify the reset transition and the state of the copper links.
+- [ ] Confirm stable reception, LOS, LOF and LOM alarms, frame counter and GPON IRQ. The LAN interrupt tests only the shared route.
 
-## 5. Integrar DMA e isolamento do switch
+## 5. Integrate DMA and switch isolation
 
-- [x] Validar a reserva de transmissão do GMAC, a configuração do anel de gerenciamento, cada descritor e a interrupção pendente com o canal fechado. Conferir a reserva novamente durante a sessão.
+- [x] Validate the GMAC transmission reservation, the management ring configuration, each descriptor and the pending interrupt with the channel closed. Check the reservation again during the session.
 
-- [x] Repetir a verificação de isolamento após o reset da via. Testar máscara, cinco condições das portas, presença da PON na última entrada de VLAN, erro de barramento e prazo vencido na metade da varredura. Confirmar que nenhuma entrada foi alterada pelo controlador.
+- [x] Repeat the isolation verification after the lane reset. Test mask, five port conditions, presence of the PON in the last VLAN entry, bus error and expired deadline halfway through the scan. Confirm that no entry was changed by the controller.
 
-- [x] Recusar a associação de `pon0` e das VLANs da PON à bridge no Linux virtual. Recusar interfaces 802.1ad, empilhadas ou com ID reservado pelo switch.
-- [x] Validar os IDs de 1 a 4083 e os contadores no LuCI, no gerenciador e no leitor do PC. Preservar a interface substituída por outra com o mesmo nome e índice diferente.
-- [x] Validar em software a reserva de oito respostas OMCI, a fila RX dedicada, o retorno dos descritores, a saturação, a troca de revisão e o encerramento com quadros pendentes.
-- [x] Conferir todos os descritores de recepção antes de abrir uma nova geração. Processar a PON dentro da sessão e manter a LAN no caminho DSA. Recusar uma entrega direta à interface inferior sem o descritor correspondente.
-- [x] Testar no QEMU uma fila mista com 64 posições, lacuna, quadro de cobre e erros de endereço e fim de anel. Conferir o descarte de quadros anteriores e a reutilização das posições pelo serviço novo.
-- [x] Validar a geração, o SID e a VLAN em cada envio de dados pelo GMAC. Bloquear a troca de serviço no QEMU com descritores pendentes e manter a reserva OMCI durante a saturação da fila.
-- [x] Detectar falha do comando de TX, troca do endereço e vencimento do prazo na verificação do serviço e na devolução do descritor. Separar os contadores da LAN, de OMCI e de dados da PON no driver.
-- [x] Testar no QEMU a recepção OMCI pelo NAPI do Linux, a espera com a interrupção mascarada e a retomada após a liberação de uma vaga na fila.
-- [x] Recuperar no QEMU duas conclusões DMA sem interrupção entregue, com e sem evento de gerenciamento registrado. Preservar o evento da LAN e conferir uma única resposta por pedido.
-- [x] Manter o prazo original do quadro retido até a admissão na fila. Interromper a sessão virtual se vencer o prazo de um descritor retido ou de uma cópia na fila.
-- [x] Descartar conclusões da revisão anterior ao reprovisionar o serviço. Testar um anel cheio e um quadro fora de ordem após uma lacuna. Conferir os contadores acumulados no LuCI e em `uf-gpon dma`.
-- [x] Integrar o despacho de interrupções ao GMAC no kernel MIPS. Testar no QEMU eventos simultâneos com a LAN, dois casos de chegada de quadros durante a reativação da interrupção e cinco falhas da fonte simulada.
-- [x] Ligar o controlador ao driver de transmissão do GMAC no kernel MIPS. Testar no QEMU a reserva de espaço, a suspensão e retomada da LAN, a falha do comando de envio, a conclusão tardia e o desligamento da interface. Conferir a ordem das respostas na fila compartilhada e rejeitar 159 alterações de um bit na devolução de descritores de dados PON e outras 159 em descritores de gerenciamento.
-- [x] No controlador virtual, recusar um tipo de recepção inesperado ao abrir o serviço e um GEM de transmissão divergente ao renovar a oferta. Testar o desligamento pelo monitor periódico com a via ainda sincronizada. Verificar o mapa de filas no PC e em MIPS emulado, incluindo a retenção das tabelas após uma parada sem confirmação e o bloqueio após perda da associação ao GMAC ou remoção incerta da CAM.
-- [ ] Confirmar no GMAC o formato OMCI recebido, origem, motivo, SID, tamanho, deslocamento, FCS, tratamento de CRC e bit 27 de TX. Preservar as etiquetas DSA da LAN.
-- [ ] Reservar as filas físicas e integrar as interrupções do GMAC ao NAPI na placa. Validar a publicação, a confirmação e a parada de DMA. Medir prazos e garantir que a memória não seja reutilizada antes da parada confirmada.
-- [x] Integrar a tabela de VLANs ao driver DSA na compilação MIPS. No controlador virtual, examinar 4.096 entradas e verificar cinco condições de porta, 20 falhas de barramento, perda de confirmação, mudança de proprietário e atualização da LAN.
-- [x] Conferir as entradas da PON antes e depois da publicação do serviço e na renovação. Varrer também as entradas sem concessão e retirar a sessão se a porta 5 aparecer na VLAN reservada 4084.
-- [ ] Confirmar o controle da porta 5, das tabelas de fluxo e das VLANs no switch físico. Integrar o perfil autorizado da OLT ao agendador da placa. Conferir isolamento entre LAN, gerenciamento e dados em carga e durante falhas.
+- [x] Reject binding `pon0` and the PON VLANs to the bridge in virtual Linux. Reject 802.1ad interfaces, stacked ones or those with an ID reserved by the switch.
+- [x] Validate IDs from 1 to 4083 and the counters in LuCI, in the manager and in the PC reader. Preserve an interface replaced by another with the same name and a different index.
+- [x] Validate in software the reservation of eight OMCI responses, the dedicated RX queue, the return of descriptors, saturation, the revision change and shutdown with pending frames.
+- [x] Check all receive descriptors before opening a new generation. Process PON within the session and keep the LAN on the DSA path. Reject a direct delivery to the lower interface without the corresponding descriptor.
+- [x] Test in QEMU a mixed queue with 64 slots, a gap, a copper frame, and address and end-of-ring errors. Check that earlier frames are discarded and that the new service reuses the slots.
+- [x] Validate the generation, SID and VLAN on every data transmission through the GMAC. Block the service change in QEMU while descriptors are pending and keep the OMCI reservation during queue saturation.
+- [x] Detect a TX command failure, an address change and an expired deadline in the service verification and in the descriptor return. Keep the LAN, OMCI and PON data counters separate in the driver.
+- [x] Test in QEMU OMCI reception through the Linux NAPI, waiting with the interrupt masked and resumption after a queue slot is freed.
+- [x] Recover in QEMU two DMA completions with no interrupt delivered, with and without a recorded management event. Preserve the LAN event and check for a single response per request.
+- [x] Keep the original deadline of the held frame until it is admitted to the queue. Stop the virtual session if the deadline of a held descriptor or of a copy in the queue expires.
+- [x] Discard completions from the previous revision when reprovisioning the service. Test a full ring and an out-of-order frame after a gap. Check the accumulated counters in LuCI and in `uf-gpon dma`.
+- [x] Integrate interrupt dispatch with the GMAC in the MIPS kernel. Test in QEMU events simultaneous with the LAN, two cases of frames arriving while the interrupt is being re-enabled and five failures of the simulated source.
+- [x] Connect the controller to the GMAC transmit driver in the MIPS kernel. Test in QEMU the space reservation, LAN suspend and resume, transmit command failure, late completion and interface shutdown. Check the order of responses in the shared queue and reject 159 single-bit changes in the return of PON data descriptors and another 159 in management descriptors.
+- [x] In the virtual controller, reject an unexpected receive type when opening the service and a mismatched transmit GEM when renewing the offer. Test shutdown by the periodic monitor with the lane still synchronized. Verify the queue map on the PC and on emulated MIPS, including table retention after an unconfirmed stop and the block after loss of the GMAC association or uncertain CAM removal.
+- [ ] Confirm on the GMAC the received OMCI format, source, reason, SID, size, offset, FCS, CRC handling and TX bit 27. Preserve the LAN DSA tags.
+- [ ] Reserve the physical queues and integrate the GMAC interrupts with NAPI on the board. Validate DMA publication, acknowledgment and stop. Measure deadlines and ensure memory is not reused before the stop is confirmed.
+- [x] Integrate the VLAN table into the DSA driver in the MIPS build. In the virtual controller, examine 4,096 entries and verify five port conditions, 20 bus failures, loss of acknowledgment, owner change and LAN update.
+- [x] Check the PON entries before and after the service is published and on renewal. Also sweep the entries without a grant and withdraw the session if port 5 appears in reserved VLAN 4084.
+- [ ] Confirm the control of port 5, of the flow tables and of the VLANs on the physical switch. Integrate the authorized OLT profile with the board scheduler. Check isolation between LAN, management and data under load and during failures.
 
-## 6. Registrar a ONU e provisionar o serviço
+## 6. Register the ONU and provision the service
 
-- [x] Testar 25 falhas antes e depois de enfileirar a confirmação de Configure_Port-ID. Manter o canal fechado e não repetir a confirmação. Testar vencimento no meio da mensagem, quatro divergências ao abrir e seis falhas com o canal em serviço, incluindo a divergência entre a fila de respostas e o GMAC.
+- [x] Test 25 failures before and after queuing the Configure_Port-ID acknowledgment. Keep the channel closed and do not repeat the acknowledgment. Test expiry in the middle of the message, four mismatches on opening and six failures with the channel in service, including the mismatch between the response queue and the GMAC.
 
-- [x] Simular atraso do monitor em O5 enquanto o kernel aguarda a liberação do bloqueio de rede. Recusar dados e OMCI antes da limpeza. Conferir a retirada da concessão, o descarte de DMA antigo e a nova ativação.
+- [x] Simulate a monitor delay in O5 while the kernel waits for the network lock to be released. Reject data and OMCI before cleanup. Check the withdrawal of the grant, the discarding of old DMA and the new activation.
 
-- [x] Testar o prazo TO1 durante a preparação e a espera em O3 e O4 e até a confirmação final de O5. Conferir os contadores do controlador virtual em `uf-gpon gtc` e validar a leitura no LuCI com dados simulados.
-- [x] Simular O1 a O5, resposta de serial, atribuição de ONU-ID, ranging, requisição de registro com dados fictícios e falhas de ativação.
-- [x] Testar OMCI básico, descoberta, leitura e reinício da MIB, T-CONT, GEM e retirada e restauração do serviço.
-- [x] Simular perda de sinal em O5 com uma recepção ainda sem interrupção e uma resposta em trânsito. Confirmar retorno a O1, limpeza da MIB e novo registro até O5. Repetir as transações OMCI e rejeitar os eventos da sessão anterior.
-- [x] Conferir a captura de `uf-gpon binding` durante o serviço, após o reprovisionamento e após a perda de sinal simulada. Invalidar a leitura anterior e recusar alterações de criptografia na mesma geração.
-- [ ] Identificar OLT, versão, perfil de serviço e método de registro da bancada. Confirmar cadastro da ONU com seu próprio identificador autorizado.
-- [ ] Registrar o modelo do medidor, atenuação, potência no ponto de teste e capacidade de medir rajadas. Confirmar com o técnico a montagem isolada e o procedimento de retorno.
-- [ ] Confirmar a ordem de bytes do slot automático e os tempos de rajada. Integrar os eventos físicos ao controlador, testar O2, O3, O4 e O5 e conferir o resultado na OLT.
-- [ ] Integrar o método de autenticação provisionado, se exigido. Manter segredos fora dos relatórios e descartar os dados temporários ao encerrar a sessão.
-- [ ] Validar o canal de gerenciamento com a OLT. Confirmar o inventário real, as instâncias, os atributos, o formato OMCI escolhido e os objetos adicionais exigidos pelo perfil contratado.
-- [ ] Verificar OMCC, Alloc-ID, T-CONT, GEM, filas, criptografia negociada e VLANs na OLT e na ONU. Validar reconfiguração, queda de sinal e novo registro.
+- [x] Test the TO1 deadline during preparation and the wait in O3 and O4 and up to the final O5 confirmation. Check the virtual controller counters in `uf-gpon gtc` and validate the reading in LuCI with simulated data.
+- [x] Simulate O1 to O5, serial number response, ONU-ID assignment, ranging, registration request with fictitious data and activation failures.
+- [x] Test basic OMCI, discovery, MIB read and reset, T-CONT, GEM, and service withdrawal and restoration.
+- [x] Simulate loss of signal in O5 with a reception still without an interrupt and a response in transit. Confirm the return to O1, MIB cleanup and new registration up to O5. Repeat the OMCI transactions and reject events from the previous session.
+- [x] Check the `uf-gpon binding` capture during service, after reprovisioning and after the simulated loss of signal. Invalidate the previous reading and reject encryption changes in the same generation.
+- [ ] Identify the bench OLT, version, service profile and registration method. Confirm that the ONU is enrolled with its own authorized identifier.
+- [ ] Record the meter model, attenuation, power at the test point and ability to measure bursts. Confirm with the technician the isolated setup and the return procedure.
+- [ ] Confirm the byte order of the automatic slot and the burst timings. Integrate the physical events into the controller, test O2, O3, O4 and O5 and check the result on the OLT.
+- [ ] Integrate the provisioned authentication method, if required. Keep secrets out of reports and discard temporary data when the session ends.
+- [ ] Validate the management channel with the OLT. Confirm the real inventory, the instances, the attributes, the chosen OMCI format and the additional objects required by the contracted profile.
+- [ ] Verify OMCC, Alloc-ID, T-CONT, GEM, queues, negotiated encryption and VLANs on the OLT and the ONU. Validate reconfiguration, signal drop and new registration.
 
-## 7. Demonstrar tráfego e fechar o ensaio
+## 7. Demonstrate traffic and close out the test
 
-- [x] Bloquear a reabertura de cada VLAN direta com IPv4 da sessão anterior e a concessão sem tag com IPv4 residual em `pon0`. A leitura de WAN é específica da VLAN 600. Manter a proteção após a retirada parcial de dois endereços, aceitar uma nova configuração após a limpeza e sinalizar o bloqueio no LuCI e no verificador offline.
-- [x] Testar o cliente DHCP MIPS sem encerrar o processo após a primeira concessão. Conferir renovação por temporizador, mudança de DNS, tentativas sem resposta, retirada do IPv4 e das rotas, nova descoberta e liberação explícita na mesma sessão GPON virtual.
+- [x] Block the reopening of each direct VLAN with IPv4 from the previous session and the untagged grant with residual IPv4 on `pon0`. The WAN reading is specific to VLAN 600. Keep the protection after partial withdrawal of two addresses, accept a new configuration after cleanup and signal the block in LuCI and in the offline verifier.
+- [x] Test the MIPS DHCP client without terminating the process after the first lease. Check timer-driven renewal, DNS change, unanswered attempts, removal of the IPv4 address and routes, new discovery and explicit release in the same virtual GPON session.
 
-- [x] Obter oito endereços distintos com o cliente DHCP MIPS na VLAN 600 do QEMU. Conferir o endereço, a rota até o DNS local e a retirada do serviço em quatro falhas. Verificar o IPv4 residual antes de retirar apenas o endereço de teste.
-- [x] Expor a situação da VLAN 600 no LuCI e em `uf-gpon wan`. Comparar a geração e a autorização com a leitura da ONU e conferir o serviço da OLT em arquivos locais com `onu-id offline --olt … --onu … --wan …`.
-- [x] Conferir que as VLANs 303 e 600 em uso ficam desativadas ao mudar o serviço OMCI, mesmo quando os dois IDs continuam autorizados na nova geração.
-- [x] Injetar perda de sinal e da confirmação de alimentação com sockets abertos em `pon0.600`. Conferir a interrupção do tráfego UDP e a perda da rota para o par. Encerrar as conexões de teste, reativar a VLAN após novo registro virtual e repetir o tráfego nas mesmas portas.
-- [x] Testar ARP, UDP e TCP bidirecionais nas interfaces virtuais `pon0`, `pon0.600` e `pon0.303`.
-- [x] Verificar tráfego, MTU, rota temporária e DNS na VLAN 600 antes e depois da perda de sinal simulada. Recusar a ativação da VLAN enquanto a sessão estiver inativa.
-- [x] Repetir o tráfego IP na VLAN 600 após o descarte de ofertas inconsistentes no QEMU. Incluir no kit os exemplos e o comparador de arquivos locais com saída em JSON.
-- [x] Simular perda da confirmação da alimentação em O5, com RX e TX de gerenciamento pendentes e sem alarme GPON. Conferir descarte do estado anterior, novo provisionamento e tráfego IP na VLAN 600.
-- [x] Comparar três leituras completas do controlador virtual em cada falha de sinal, alimentação, isolamento e supervisão. Conferir a retirada do serviço, a troca de sessão e o avanço das filas. Manter a criptografia pendente se não houver confirmação.
-- [x] Auditar a recepção no intervalo entre a falha e a retomada do tráfego. Conferir `uf-gpon ingress` no QEMU e as leituras equivalentes no LuCI. Validar no PC arquivos de recuperação v1, v2 e v3.
-- [x] Cruzar as leituras da concessão com a mesma interface WAN antes, durante e depois de cada falha no formato v4. Exigir bloqueio do IPv4 residual e verificar a pausa antes de reabrir a VLAN 600 na nova geração.
-- [x] Conferir o saldo de descritores de dados nas quatro falhas. Mostrar os contadores em `uf-gpon data` e no LuCI. Verificar no PC se as pendências foram descartadas antes da retomada, com suporte aos relatórios anteriores.
-- [x] Medir no QEMU o tempo de ida e volta de datagramas identificados e a transferência TCP nos dois sentidos. Verificar a perda da rota e a interrupção do tráfego após falha de isolamento com as conexões abertas.
-- [ ] Confirmar a VLAN do serviço e o método de acesso. Medir tráfego real nos dois sentidos, MTU, perda, latência e vazão com destino de teste autorizado.
-- [ ] Testar endereçamento, rota e DNS do serviço sem depender de outra interface do PC. Confirmar que a rede de administração continua isolada.
-- [ ] Repetir com quedas de energia, perda de sinal, saturação e troca de serviço. Conferir ausência de pacotes da sessão anterior e recuperação da LAN.
-- [ ] Se o Wi-Fi fizer parte da entrega, testar associação, DHCP, tráfego e recuperação do AP. Validar repetição apenas no modo usado na bancada.
-- [ ] Consolidar os resultados, limitações e instruções de recuperação. A instalação permanente é uma decisão separada e não faz parte do teste em RAM.
+- [x] Obtain eight distinct addresses with the MIPS DHCP client on QEMU VLAN 600. Check the address, the route to the local DNS and the service withdrawal in four failures. Verify the residual IPv4 before removing only the test address.
+- [x] Expose the status of VLAN 600 in LuCI and in `uf-gpon wan`. Compare the generation and the authorization with the ONU reading and check the OLT service in local files with `onu-id offline --olt … --onu … --wan …`.
+- [x] Check that VLANs 303 and 600 in use are disabled when the OMCI service changes, even when both IDs remain authorized in the new generation.
+- [x] Inject loss of signal and of power confirmation with sockets open on `pon0.600`. Check the interruption of UDP traffic and the loss of the route to the peer. Close the test connections, reactivate the VLAN after a new virtual registration and repeat the traffic on the same ports.
+- [x] Test bidirectional ARP, UDP and TCP on the virtual interfaces `pon0`, `pon0.600` and `pon0.303`.
+- [x] Verify traffic, MTU, temporary route and DNS on VLAN 600 before and after the simulated loss of signal. Reject VLAN activation while the session is inactive.
+- [x] Repeat the IP traffic on VLAN 600 after inconsistent offers are discarded in QEMU. Include in the kit the examples and the local file comparator with JSON output.
+- [x] Simulate loss of the power confirmation in O5, with management RX and TX pending and no GPON alarm. Check the discarding of the previous state, new provisioning and IP traffic on VLAN 600.
+- [x] Compare three complete readings of the virtual controller in each signal, power, isolation and supervision failure. Check the service withdrawal, the session change and the progress of the queues. Keep encryption pending if there is no confirmation.
+- [x] Audit reception in the interval between the failure and the resumption of traffic. Check `uf-gpon ingress` in QEMU and the equivalent readings in LuCI. Validate v1, v2 and v3 recovery files on the PC.
+- [x] Cross-check the lease readings against the same WAN interface before, during and after each failure in the v4 format. Require blocking of the residual IPv4 and verify the pause before reopening VLAN 600 in the new generation.
+- [x] Check the data descriptor balance in the four failures. Show the counters in `uf-gpon data` and in LuCI. Verify on the PC that the pending items were discarded before resumption, with support for the earlier reports.
+- [x] Measure in QEMU the round-trip time of identified datagrams and the TCP transfer in both directions. Verify the loss of the route and the interruption of traffic after an isolation failure with connections open.
+- [ ] Confirm the service VLAN and the access method. Measure real traffic in both directions, MTU, loss, latency and throughput with an authorized test destination.
+- [ ] Test the service's addressing, route and DNS without depending on another interface of the PC. Confirm that the administration network remains isolated.
+- [ ] Repeat with power cuts, loss of signal, saturation and service change. Check for the absence of packets from the previous session and for LAN recovery.
+- [ ] If Wi-Fi is part of the delivery, test AP association, DHCP, traffic and recovery. Validate repeater operation only in the mode used on the bench.
+- [ ] Consolidate the results, limitations and recovery instructions. Permanent installation is a separate decision and is not part of the RAM test.
 
-## Registro de bancada
+## Bench record
 
-| Data e CRC32 | Etapa | Equipamento e revisão | Resultado observado | Próxima ação |
+| Date and CRC32 | Stage | Equipment and revision | Observed result | Next action |
 | --- | --- | --- | --- | --- |
 | | | | | |

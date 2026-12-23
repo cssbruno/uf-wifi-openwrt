@@ -1,26 +1,26 @@
-# UF-WIFI rev. A · Proteção do transceptor e aplicação do perfil
+# UF-WIFI rev. A · Transceiver protection and profile application
 
-**RAM e1e151e9 · 22 de dezembro de 2026** · [Backlog](../../BACKLOG.md) · [Roteiro](../../ROADMAP.md) · [Matrizes de preparação](../../PREPARO.md)
+**RAM e1e151e9 · 22 December 2026** · [Backlog](../../BACKLOG.md) · [Roadmap](../../ROADMAP.md) · [Readiness matrices](../../PREPARO.md)
 
-O controlador verifica o cliente I²C antes de solicitar energia, reserva o segmento durante a leitura dos indicadores e exige a contagem de bytes de cada etapa da aplicação do perfil. Os testes usaram o PC, MIPS emulado e um kernel x86 em uma máquina virtual sem rede externa. **Os dois mestres I²C permanecem desativados no DTB. Mantenha a fibra desconectada.**
+The controller checks the I²C client before requesting power, reserves the segment while reading the indicators and requires the byte count of each step of the profile application. The tests used the PC, emulated MIPS and an x86 kernel in a virtual machine without an external network. **The two I²C masters remain disabled in the DTB. Keep the fiber disconnected.**
 
-A última imagem instalada conhecida é `9c457380`. O ensaio físico registrado para `fc70664e` encontrou a via óptica desligada. Não houve acesso à placa, à serial física, à flash ou a uma OLT nesta rodada. Faltam a identificação elétrica da revisão, a tradução dos blocos para o componente, os sinais de proteção independentes, o controle físico da via e a integração das filas e interrupções com o hardware.
+The last known installed image is `9c457380`. The physical test recorded for `fc70664e` found the optical lane off. There was no access to the board, the physical serial port, the flash or an OLT in this round. Still missing are the electrical identification of the revision, the translation of the blocks to the component, the independent protection signals, physical control of the lane and the integration of the queues and interrupts with the hardware.
 
-## O que mudou nas etapas 09 a 11
+## What changed in steps 09 to 11
 
-| Ponto de verificação | Comportamento implementado | Evidência desta rodada |
+| Checkpoint | Implemented behavior | Evidence from this round |
 | --- | --- | --- |
-| Antes de pedir energia | O [controlador](../gpon/rtl9607c_controller.c) obtém referências para o cliente registrado e o adaptador correspondente. Confere endereço, capacidade de leitura e disponibilidade do segmento sem transferir dados. | O [adaptador virtual](../gpon/vm/fixture.c) recusou endereço incorreto, cliente removido, referência de barramento fornecida pelo chamador e adaptador sem a operação exigida. Nenhum desses casos pediu energia. |
-| Rota da placa | O [código MIPS](../gpon/rtl8290_profile.h) exige o mestre e o canal presentes, habilitados e ligados entre si. Se o cliente tiver um nó na árvore, confere o vínculo, o endereço e a disponibilidade. | O [teste de rota](../gpon/test_optical_route.c) executou a condição da compilação MIPS no PC e no emulador. Cada ambiente rejeitou 30 alterações em dispositivos e propriedades sintéticos. Essa verificação não identifica a peça montada. |
-| Leituras de estado | Em cada grupo, o controlador reserva o segmento sem esperar, lê os dois indicadores e repete em ordem inversa. Verifica inibição, alimentação e prazo antes de cada byte. Libera o segmento em cada saída. | Sete disputas em pontos diferentes, incluindo a verificação inicial, e 24 conclusões SMBus positivas inválidas interromperam as tentativas. O teste conferiu referências, bloqueios e ausência de nova sessão. |
-| Aplicação de A0, A2, A4 e APC | O retorno de `stage` deve ser 256, 256, 125 ou 3 bytes lógicos conforme o bloco. Uma contagem errada interrompe a sequência e invalida o estado parcial. A releitura independente percorre os blocos nos dois sentidos. | No [teste compartilhado](../gpon/test_profile.c), cada arquitetura rejeitou 640 contagens inferiores e quatro superiores. O QEMU interrompeu uma aplicação parcial em cada bloco antes de iniciar a releitura. |
-| Encerramento | A [parada](../gpon/rtl9607c_rxtx.c) libera as referências do cliente e do adaptador mesmo se a remoção de energia ficar inconclusiva. Uma falha de encerramento persistente impede nova associação. | A última consulta no convidado permaneceu em `guard=blocked last=shutdown phase=0 trips=192`. O contador inclui os ensaios anteriores da mesma inicialização. |
+| Before requesting power | The [controller](../gpon/rtl9607c_controller.c) obtains references to the registered client and the corresponding adapter. It checks the address, read capability and availability of the segment without transferring data. | The [virtual adapter](../gpon/vm/fixture.c) rejected a wrong address, a removed client, a bus reference supplied by the caller and an adapter without the required operation. None of these cases requested power. |
+| Board route | The [MIPS code](../gpon/rtl8290_profile.h) requires the master and the channel to be present, enabled and connected to each other. If the client has a node in the tree, it checks the binding, the address and the availability. | The [route test](../gpon/test_optical_route.c) ran the MIPS build condition on the PC and in the emulator. Each environment rejected 30 changes in synthetic devices and properties. This check does not identify the fitted part. |
+| State reads | In each group, the controller reserves the segment without waiting, reads the two indicators and repeats in reverse order. It checks the inhibit, power and deadline before each byte. It releases the segment on every exit. | Seven contentions at different points, including the initial check, and 24 invalid positive SMBus completions stopped the attempts. The test checked references, locks and the absence of a new session. |
+| Application of A0, A2, A4 and APC | The return of `stage` must be 256, 256, 125 or 3 logical bytes depending on the block. A wrong count stops the sequence and invalidates the partial state. The independent readback goes through the blocks in both directions. | In the [shared test](../gpon/test_profile.c), each architecture rejected 640 lower counts and four higher ones. QEMU stopped a partial application in each block before starting the readback. |
+| Shutdown | The [stop](../gpon/rtl9607c_rxtx.c) releases the client and adapter references even if power removal is inconclusive. A persistent shutdown failure prevents a new association. | The last query in the guest stayed at `guard=blocked last=shutdown phase=0 trips=192`. The counter includes the earlier tests of the same boot. |
 
-O proprietário da placa continua responsável por impedir a remoção do dispositivo durante o uso. As referências mantêm os objetos vivos. O prazo das operações precisa incluir as tentativas internas do adaptador. O caminho protegido exige que os sinais de inibição e de alimentação funcionem sem depender do mesmo barramento. A [compilação](../build.sh) verifica as dependências I²C dos objetos e a direção, o endereço e os comandos da única operação SMBus prevista.
+The board owner remains responsible for preventing removal of the device during use. The references keep the objects alive. The operation deadline must include the adapter's internal retries. The protected path requires the inhibit and power signals to work without depending on the same bus. The [build](../build.sh) checks the I²C dependencies of the objects and the direction, address and commands of the only planned SMBus operation.
 
-### Comparação de registros locais
+### Comparison of local records
 
-O [comparador](../measurements.py) recebeu quatro tentativas fictícias com 30 eventos. A opção `--protecao` verifica o histórico de `guard`, o retorno da alimentação, a inibição contínua declarada e a ordem dos eventos. Usa a incerteza declarada para os dois extremos de cada intervalo. Identifica tempos ausentes, intervalos ambíguos, contador saturado e falhas inconsistentes. Os limites do exemplo são inventados e não têm validade elétrica.
+The [comparator](../measurements.py) received four fictitious attempts with 30 events. The `--protecao` option checks the `guard` history, the power feedback, the declared continuous inhibit and the order of events. It uses the declared uncertainty for both ends of each interval. It identifies missing times, ambiguous intervals, a saturated counter and inconsistent failures. The example limits are invented and have no electrical validity.
 
 ```sh
 python3 -B openwrt/offline.py --protecao openwrt/gpon/exemplo-protecao.json --json
@@ -28,114 +28,114 @@ python3 -B openwrt/offline.py --trafego openwrt/gpon/exemplo-trafego.json --seri
 python3 -B scripts/check_backlog.py --artefatos
 ```
 
-## Validação local
+## Local validation
 
-| Ambiente | Resultado |
+| Environment | Result |
 | --- | --- |
-| Imagem | Compilação local e duas reconferências idênticas. Kernel MIPS de 9.265.664 bytes, 459 entradas no initramfs e DTB de 9.511 bytes. Continua o aviso herdado `unit_address_vs_reg` em `/soc`. |
-| PC | 244 testes na suíte completa e 222 na rápida. As duas incluem casos em comum. Os seis novos testes do comparador exercitam os 30 eventos, os limites, o histórico e a interface de linha de comando. |
-| PC e MIPS emulado | O [teste compartilhado](../gpon/test_shared.py) verificou o perfil óptico, a rota, os anéis e as filas. Testou 97 bits relevantes, 16.384 pares de SIDs, 4.096 IDs de VLAN e 19 casos de retirada em cada arquitetura. |
-| OMCI | As sequências de 13 e 42 solicitações foram conferidas nas duas arquiteturas. O teste maior leu as dez linhas da MIB básica e as onze da estendida. O teste também verificou 12 ordens de operação, 20 recusas previstas e as repetições. |
-| MIPS e bridge isolada | Os 38 testes passaram. As interfaces virtuais entregaram 480 quadros sequenciais e 1.920 nas duas matrizes simultâneas. O par Ethernet usado no lugar do rádio mede o caminho da bridge. |
-| QEMU | A execução completa terminou com `UF_ONU_VM_OK`. Foram 39 novos casos de rejeição na proteção óptica, 51 entradas automáticas em O5, 45 casos de falha no canal de gerenciamento, 45 no estado GEM e 76 nas filas de dados. São contagens de eventos distintos no modelo. |
-| Kit | As duas gerações do ZIP foram idênticas. A conferência após extração validou os 63 arquivos e repetiu as comparações dos exemplos. |
+| Image | Local build and two identical rechecks. MIPS kernel of 9,265,664 bytes, 459 entries in the initramfs and DTB of 9,511 bytes. The inherited `unit_address_vs_reg` warning on `/soc` persists. |
+| PC | 244 tests in the full suite and 222 in the fast one. Both include cases in common. The six new comparator tests exercise the 30 events, the limits, the history and the command line interface. |
+| PC and emulated MIPS | The [shared test](../gpon/test_shared.py) verified the optical profile, the route, the rings and the queues. It tested 97 relevant bits, 16,384 SID pairs, 4,096 VLAN IDs and 19 withdrawal cases on each architecture. |
+| OMCI | The sequences of 13 and 42 requests were checked on both architectures. The larger test read the ten rows of the baseline MIB and the eleven of the extended one. The test also verified 12 operation orders, 20 expected rejections and the repetitions. |
+| MIPS and isolated bridge | The 38 tests passed. The virtual interfaces delivered 480 sequential frames and 1,920 in the two simultaneous matrices. The Ethernet pair used in place of the radio measures the bridge path. |
+| QEMU | The full run ended with `UF_ONU_VM_OK`. There were 39 new rejection cases in the optical protection, 51 automatic entries into O5, 45 failure cases in the management channel, 45 in the GEM state and 76 in the data queues. These are counts of distinct events in the model. |
+| Kit | The two generations of the ZIP were identical. The check after extraction validated the 63 files and repeated the example comparisons. |
 
-A primeira tentativa parou na conferência do histórico da proteção. Os casos novos haviam deixado `profile` como última falha, enquanto o roteiro conferia a falha de interrupção ao final do grupo. A ordem dos blocos foi ajustada para manter a checagem de interrupção. O teste completo foi repetido desde a inicialização. Os tempos e o ZIP abaixo pertencem somente à execução concluída.
+The first attempt stopped at the protection history check. The new cases had left `profile` as the last failure, while the script checked for the interrupt failure at the end of the group. The order of the blocks was adjusted to keep the interrupt check. The full test was repeated from boot. The times and the ZIP below belong only to the completed run.
 
-### Retenção do anel de gerenciamento
+### Retention of the management ring
 
-O [teste do anel RX](../gpon/test_omcc_ring.c) executou as funções de publicação, releitura e retirada do controlador com memória local. As duas arquiteturas percorreram os nove tamanhos de anel aceitos pelo modelo, de 8 a 2.048 posições. Em cada posição, uma conclusão simulada entre as duas leituras do bit de posse foi detectada. Foram 4.088 conclusões tardias por arquitetura. O teste também recusou cada uma das 128 alterações de um bit na configuração e a omissão de cada um dos quatro campos, inclusive quando se esperava zero.
+The [RX ring test](../gpon/test_omcc_ring.c) ran the controller's publish, readback and withdrawal functions with local memory. Both architectures went through the nine ring sizes accepted by the model, from 8 to 2,048 slots. In each slot, a simulated completion between the two reads of the ownership bit was detected. There were 4,088 late completions per architecture. The test also rejected each of the 128 one-bit changes in the configuration and the omission of each of the four fields, including when zero was expected.
 
-Após falha de publicação, falha de leitura e publicação bem-sucedida, o teste tentou retirar o anel com outro proprietário, com o processamento de recepção ainda associado e com a parada sem confirmação. Nos nove casos os bytes dos descritores e dos buffers permaneceram iguais e a reutilização foi recusada. O teste verificou a limpeza após a confirmação da parada. Esse modelo exercita a ordem das chamadas. A coerência de memória e o comportamento do motor DMA real continuam pendentes.
+After a publish failure, a read failure and a successful publish, the test tried to withdraw the ring with another owner, with receive processing still attached and with the stop unconfirmed. In the nine cases the bytes of the descriptors and buffers stayed the same and reuse was rejected. The test verified the cleanup after the stop was confirmed. This model exercises the order of the calls. Memory coherence and the behavior of the real DMA engine are still pending.
 
-O Clang executou seis testes em C com AddressSanitizer e UndefinedBehaviorSanitizer no PC sem apontar erros. O ambiente inicial impediu a conferência de vazamentos. Uma nova execução dos seis testes dentro de um Bubblewrap com rede isolada e fontes somente para leitura passou com o LeakSanitizer ativo.
+Clang ran six C tests with AddressSanitizer and UndefinedBehaviorSanitizer on the PC without reporting errors. The initial environment prevented the leak check. A new run of the six tests inside a Bubblewrap with isolated network and read-only sources passed with LeakSanitizer active.
 
-### Tráfego no convidado
+### Traffic in the guest
 
-As 11 rodadas entregaram 352 de 352 ecos UDP de 1.024 bytes, com 14 consultas DNS e oito concessões DHCP na VLAN 600. O teste IPv4 confirmou MTU de 1.500 bytes, entrega de 1.472 bytes úteis UDP e recusa local de 1.473 com fragmentação proibida. O teste TCP sequencial transferiu 32.768 bytes por sentido em cada rodada. No simultâneo, cada sentido transferiu 26.624 bytes UDP e 131.072 bytes TCP.
+The 11 rounds delivered 352 of 352 UDP echoes of 1,024 bytes, with 14 DNS queries and eight DHCP leases on VLAN 600. The IPv4 test confirmed an MTU of 1,500 bytes, delivery of 1,472 UDP payload bytes and local rejection of 1,473 with fragmentation prohibited. The sequential TCP test transferred 32,768 bytes per direction in each round. In the simultaneous one, each direction transferred 26,624 UDP bytes and 131,072 TCP bytes.
 
-| Rodada | Interface | Sessão / geração | DNS | Eco p50 em ms | Eco p95 em ms | UDP simultâneo por sentido em Mbit/s | TCP simultâneo por sentido em Mbit/s |
+| Round | Interface | Session / generation | DNS | Echo p50 in ms | Echo p95 in ms | Simultaneous UDP per direction in Mbit/s | Simultaneous TCP per direction in Mbit/s |
 | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | `pon0` | 2 / 9 | 1 | 0,047 | 0,102 | 15,685 | 99,167 |
-| 2 | `pon0.600` | 2 / 9 | 4 | 0,048 | 0,111 | 16,183 | 92,428 |
-| 3 | `pon0.303` | 2 / 9 | 1 | 0,050 | 0,128 | 19,364 | 82,936 |
-| 4 | `pon0.600` | 2 / 10 | 1 | 0,053 | 0,140 | 67,417 | 99,316 |
-| 5 | `pon0` | 2 / 10 | 1 | 0,047 | 0,126 | 88,926 | 141,055 |
-| 6 | `pon0.600` | 108 / 11 | 1 | 0,049 | 0,148 | 9,004 | 127,482 |
-| 7 | `pon0.600` | 109 / 12 | 1 | 0,049 | 0,120 | 9,369 | 122,850 |
-| 8 | `pon0.600` | 109 / 151 | 1 | 0,048 | 0,130 | 16,307 | 91,936 |
-| 9 | `pon0.600` | 110 / 152 | 1 | 0,046 | 0,112 | 10,515 | 136,820 |
-| 10 | `pon0.600` | 111 / 153 | 1 | 0,049 | 0,095 | 32,522 | 95,752 |
-| 11 | `pon0.600` | 112 / 154 | 1 | 0,095 | 0,438 | 14,066 | 75,717 |
+| 1 | `pon0` | 2 / 9 | 1 | 0.047 | 0.102 | 15.685 | 99.167 |
+| 2 | `pon0.600` | 2 / 9 | 4 | 0.048 | 0.111 | 16.183 | 92.428 |
+| 3 | `pon0.303` | 2 / 9 | 1 | 0.050 | 0.128 | 19.364 | 82.936 |
+| 4 | `pon0.600` | 2 / 10 | 1 | 0.053 | 0.140 | 67.417 | 99.316 |
+| 5 | `pon0` | 2 / 10 | 1 | 0.047 | 0.126 | 88.926 | 141.055 |
+| 6 | `pon0.600` | 108 / 11 | 1 | 0.049 | 0.148 | 9.004 | 127.482 |
+| 7 | `pon0.600` | 109 / 12 | 1 | 0.049 | 0.120 | 9.369 | 122.850 |
+| 8 | `pon0.600` | 109 / 151 | 1 | 0.048 | 0.130 | 16.307 | 91.936 |
+| 9 | `pon0.600` | 110 / 152 | 1 | 0.046 | 0.112 | 10.515 | 136.820 |
+| 10 | `pon0.600` | 111 / 153 | 1 | 0.049 | 0.095 | 32.522 | 95.752 |
+| 11 | `pon0.600` | 112 / 154 | 1 | 0.095 | 0.438 | 14.066 | 75.717 |
 
-Esses tempos incluem a execução emulada e a resposta do par virtual. Não estimam a latência nem a capacidade da fibra.
+These times include the emulated execution and the response of the virtual peer. They do not estimate the latency or the capacity of the fiber.
 
-### Retomadas verificadas
+### Verified resumptions
 
-| Falha simulada | Rodadas | Sessão | Geração | Fechamento em ms | Retomada em s |
+| Simulated failure | Rounds | Session | Generation | Closing in ms | Resumption in s |
 | --- | --- | --- | --- | ---: | ---: |
-| Sinal | 6 → 7 | 108 → 109 | 11 → 12 | 2,518 | 9,884 |
-| Alimentação | 8 → 9 | 109 → 110 | 151 → 152 | 2,605 | 9,872 |
-| Isolamento | 9 → 10 | 110 → 111 | 152 → 153 | 2,008 | 10,497 |
-| Prazo de supervisão | 10 → 11 | 111 → 112 | 153 → 154 | 1,859 | 10,487 |
+| Signal | 6 → 7 | 108 → 109 | 11 → 12 | 2.518 | 9.884 |
+| Power | 8 → 9 | 109 → 110 | 151 → 152 | 2.605 | 9.872 |
+| Isolation | 9 → 10 | 110 → 111 | 152 → 153 | 2.008 | 10.497 |
+| Supervision deadline | 10 → 11 | 111 → 112 | 153 → 154 | 1.859 | 10.487 |
 
-Os dois intervalos começam no pedido de falha. O primeiro termina com a interface inativa e o segundo com a troca UDP de 1.472 bytes após o retorno. Em cada falha havia um descritor TX pendente, um quadro descartado sem serviço e um endereço IPv4 ainda presente. A nova geração exige a retirada do endereço anterior. As quatro leituras individuais coincidiram com a série. O comparador aceitou os pares originais de `bd2e7550` e `e1e151e9` e rejeitou os dois cruzamentos entre as versões.
+Both intervals start at the failure request. The first ends with the interface down and the second with the 1,472-byte UDP exchange after the return. In each failure there was one pending TX descriptor, one frame discarded without service and one IPv4 address still present. The new generation requires removal of the previous address. The four individual reads matched the series. The comparator accepted the original pairs of `bd2e7550` and `e1e151e9` and rejected the two crossings between the versions.
 
-### Retomada da bridge virtual
+### Virtual bridge resumption
 
-| Interface | Encaminhamento em ms | DHCP em ms | Troca simultânea em ms |
+| Interface | Forwarding in ms | DHCP in ms | Simultaneous exchange in ms |
 | --- | ---: | ---: | ---: |
-| lan1 | 4,894 | 27,471 | 27,567 |
-| lan2 | 5,393 | 24,256 | 24,366 |
-| lan3 | 5,552 | 27,234 | 27,298 |
-| lan4 | 5,801 | 22,260 | 22,378 |
-| ap0 | 5,571 | 28,395 | 28,511 |
+| lan1 | 4.894 | 27.471 | 27.567 |
+| lan2 | 5.393 | 24.256 | 24.366 |
+| lan3 | 5.552 | 27.234 | 27.298 |
+| lan4 | 5.801 | 22.260 | 22.378 |
+| ap0 | 5.571 | 28.395 | 28.511 |
 
-## Artefatos
+## Artifacts
 
-| Arquivo | Bytes | SHA-256 |
+| File | Bytes | SHA-256 |
 | --- | ---: | --- |
-| `openwrt/UF-WIFI-RAM.uImage` no kit desta versão | 4134375 | `782ec694c18104b319afbc10c5d98ddf653e1c2f3a28ad468bebefafd358a1fa` |
-| `openwrt/UF-WIFI.dtb` no kit desta versão | 9511 | `165a7f1f481afd0eafda51b4c2d3cef7c5157bd3b8fd56f674b59fbac6335b9c` |
+| `openwrt/UF-WIFI-RAM.uImage` in this version's kit | 4134375 | `782ec694c18104b319afbc10c5d98ddf653e1c2f3a28ad468bebefafd358a1fa` |
+| `openwrt/UF-WIFI.dtb` in this version's kit | 9511 | `165a7f1f481afd0eafda51b4c2d3cef7c5157bd3b8fd56f674b59fbac6335b9c` |
 | `artifacts/UF-WIFI-RAM-e1e151e9.zip` | 4270860 | `123282b9820818c9fdacd7132602b614ea6228396bad3effb37b913ba64f47ac` |
 | `artifacts/QEMU-e1e151e9.zip` | 10966 | `05daf354e8c9b633ca35e30d8798e7af4c029841a8a6a660f9ce3ca1e92bc9c6` |
 | [gpon/exemplo-trafego.json](../gpon/exemplo-trafego.json) | 19605 | `225a4da558ed196d3d09415cdd25cc3e7b755cfdcfaaae511f900151571e26ca` |
 | [gpon/exemplo-protecao.json](../gpon/exemplo-protecao.json) | 3931 | `c5ed7597fc0d8e5fb8fb2dce02bd9bb747d37dfee640a35ee7de2c0207051119` |
 
-O SHA-256 das notas do kernel é `edc373e1c04c89e0546e4a0f4192587eb7c0e20701c0c6dfc6f1048a1a9d3f9d`. O kit contém o registro de tráfego. O ZIP de recuperação é separado para conferir se os arquivos pertencem à mesma execução.
+The SHA-256 of the kernel notes is `edc373e1c04c89e0546e4a0f4192587eb7c0e20701c0c6dfc6f1048a1a9d3f9d`. The kit contains the traffic record. The recovery ZIP is separate so as to check whether the files belong to the same run.
 
-## Cobertura por item
+## Coverage by item
 
-Cada linha resume a evidência de software disponível. Os critérios físicos permanecem abertos no [backlog](../../BACKLOG.md).
+Each line summarizes the available software evidence. The physical criteria remain open in the [backlog](../../BACKLOG.md).
 
-| ID | Resultado |
+| ID | Result |
 | --- | --- |
-| [GPON-01](../../BACKLOG.md#gpon-01) | PC · Diagnóstico com adaptador simulado distinguiu permissão negada, porta ocupada e ferramenta ausente. Nenhuma porta real foi consultada. |
-| [GPON-02](../../BACKLOG.md#gpon-02) | PC · O leitor manteve o aviso de byte inválido e o prompt em dados de teste. |
-| [GPON-03](../../BACKLOG.md#gpon-03) | PC · Reconstrução idêntica e CRC do carregamento em RAM conferido por simulação. |
-| [GPON-04](../../BACKLOG.md#gpon-04) | PC · 23 regiões de registradores, rota do GMAC0 até a CPU 9, GPIO, rádio e configuração sem MTD conferidos na imagem. |
-| [GPON-05](../../BACKLOG.md#gpon-05) | PC e MIPS emulado · Três leituras simuladas, oito combinações dos seletores e textos do LuCI conferidos. Troca de inicialização recusada. |
-| [GPON-06](../../BACKLOG.md#gpon-06) | LAN virtual · Quatro LANs e um par Ethernet para o AP recuperaram DHCP e tráfego. A bridge entregou 480 quadros sequenciais e 1.920 nas duas matrizes simultâneas. |
-| [GPON-07](../../BACKLOG.md#gpon-07) | PC · Registros fictícios antes, em RAM e depois do retorno comparados. Nenhum reinício físico. |
-| [GPON-08](../../BACKLOG.md#gpon-08) | Código local · Parâmetros do script arquivado identificados em check_init.py. A revisão física segue desconhecida. |
-| [GPON-09](../../BACKLOG.md#gpon-09) | PC e QEMU · O comparador verificou 30 eventos fictícios de proteção. O controlador virtual bloqueou nova partida após desligamento incerto. |
-| [GPON-10](../../BACKLOG.md#gpon-10) | PC e MIPS emulado · 30 combinações inválidas de dispositivos e propriedades recusadas. QEMU · Quatro vínculos I²C inválidos, sete disputas pelo segmento e 24 conclusões SMBus inválidas recusadas. |
-| [GPON-11](../../BACKLOG.md#gpon-11) | PC e MIPS emulado · 644 contagens de aplicação inválidas recusadas em cada arquitetura. QEMU · Quatro aplicações parciais interrompidas antes da releitura. |
-| [GPON-12](../../BACKLOG.md#gpon-12) | PC · Potências fictícias com erro máximo de 0,3 dB em RX e 0,2 dB em TX. Limites e LOS conferidos. |
-| [GPON-13](../../BACKLOG.md#gpon-13) | QEMU · 24 falhas após reset recusadas antes de O2. Referência física pendente. |
-| [GPON-14](../../BACKLOG.md#gpon-14) | Simulação em CPU · Sequência de clock e reset com controles artificiais conferida. |
-| [GPON-15](../../BACKLOG.md#gpon-15) | QEMU · Alarmes LOS, LOF e LOM e cinco falhas de rota de interrupção exercitados. |
-| [GPON-16](../../BACKLOG.md#gpon-16) | PC e MIPS emulado · As 97 alterações de bits cobertas pelas máscaras foram detectadas. QEMU exercitou tráfego misto, metadados OMCI e RX de 1.980 bytes. |
-| [GPON-17](../../BACKLOG.md#gpon-17) | PC e MIPS emulado · 4.088 conclusões tardias, 128 alterações de configuração e nove casos de retenção por arquitetura. QEMU · IRQ simultânea, NAPI e parada simulada. |
-| [GPON-18](../../BACKLOG.md#gpon-18) | QEMU · Quatro ofertas fora do perfil, 76 falhas de leitura das filas e três reservas incorretas recusadas. PC e MIPS emulado · 19 casos de retirada por arquitetura. |
-| [GPON-19](../../BACKLOG.md#gpon-19) | PC · As três rotas fictícias do arquivo de filas coincidiram com a tabela em C do convidado. Perfil real da OLT pendente. |
-| [GPON-20](../../BACKLOG.md#gpon-20) | PC · Formato de registro testado com atenuação e capacidade de medir rajadas declaradas em dados fictícios. |
-| [GPON-21](../../BACKLOG.md#gpon-21) | QEMU · 51 entradas em O5, incluindo 45 ensaios de falha do canal de gerenciamento. |
-| [GPON-22](../../BACKLOG.md#gpon-22) | PC · Solicitação simulada em O5, falha do provedor e tratamento sem repetição testados. Método real indefinido. |
-| [GPON-23](../../BACKLOG.md#gpon-23) | PC e MIPS emulado · Os 13 e os 42 pedidos OMCI coincidiram com o código C. As 12 ordens de criação e retirada e as 20 recusas previstas foram conferidas por arquitetura. |
-| [GPON-24](../../BACKLOG.md#gpon-24) | PC e QEMU · Correspondência de filas por geração, 45 falhas de leitura do GEM recusadas e oito observações virtuais em modo claro conferidas. |
-| [GPON-25](../../BACKLOG.md#gpon-25) | QEMU · 352 de 352 ecos UDP e MTU IPv4 de 1.500 bytes. Nas 11 rodadas, cada sentido transferiu 32.768 bytes TCP em sequência e 131.072 no teste simultâneo. |
-| [GPON-26](../../BACKLOG.md#gpon-26) | QEMU e MIPS emulado · Oito concessões na VLAN 600 e 14 consultas DNS com origem e interface de retorno confirmadas. IPv4 antigo bloqueado em pon0 e cinco VLANs. |
-| [GPON-27](../../BACKLOG.md#gpon-27) | QEMU · Quatro retiradas e retomadas cronometradas. Vínculos, WAN e contadores das rodadas coincidiram com a série de recuperação. O ZIP da execução anterior foi recusado. |
-| [GPON-28](../../BACKLOG.md#gpon-28) | Bridge isolada · O par Ethernet do AP participou de 192 quadros sequenciais e 768 nas matrizes simultâneas. DHCP e tráfego voltaram após a queda. Rádio sem ensaio físico. |
-| [GPON-29](../../BACKLOG.md#gpon-29) | PC · Kit de 63 arquivos reproduzido e conferido. A conferência local cruzou seis artefatos. Os 29 critérios físicos continuam abertos. |
+| [GPON-01](../../BACKLOG.md#gpon-01) | PC · Diagnostic with a simulated adapter distinguished permission denied, port busy and missing tool. No real port was queried. |
+| [GPON-02](../../BACKLOG.md#gpon-02) | PC · The reader kept the invalid byte warning and the prompt in test data. |
+| [GPON-03](../../BACKLOG.md#gpon-03) | PC · Identical rebuild and CRC of the RAM load checked by simulation. |
+| [GPON-04](../../BACKLOG.md#gpon-04) | PC · 23 register regions, GMAC0 route to CPU 9, GPIO, radio and configuration without MTD checked in the image. |
+| [GPON-05](../../BACKLOG.md#gpon-05) | PC and emulated MIPS · Three simulated reads, eight selector combinations and LuCI texts checked. Boot change rejected. |
+| [GPON-06](../../BACKLOG.md#gpon-06) | Virtual LAN · Four LANs and one Ethernet pair for the AP recovered DHCP and traffic. The bridge delivered 480 sequential frames and 1,920 in the two simultaneous matrices. |
+| [GPON-07](../../BACKLOG.md#gpon-07) | PC · Fictitious records before, in RAM and after the return compared. No physical reboot. |
+| [GPON-08](../../BACKLOG.md#gpon-08) | Local code · Parameters of the archived script identified in check_init.py. The physical revision remains unknown. |
+| [GPON-09](../../BACKLOG.md#gpon-09) | PC and QEMU · The comparator checked 30 fictitious protection events. The virtual controller blocked a new startup after uncertain shutdown. |
+| [GPON-10](../../BACKLOG.md#gpon-10) | PC and emulated MIPS · 30 invalid combinations of devices and properties rejected. QEMU · Four invalid I²C bindings, seven contentions for the segment and 24 invalid SMBus completions rejected. |
+| [GPON-11](../../BACKLOG.md#gpon-11) | PC and emulated MIPS · 644 invalid application counts rejected on each architecture. QEMU · Four partial applications stopped before the reread. |
+| [GPON-12](../../BACKLOG.md#gpon-12) | PC · Fictitious power levels with a maximum error of 0.3 dB in RX and 0.2 dB in TX. Limits and LOS checked. |
+| [GPON-13](../../BACKLOG.md#gpon-13) | QEMU · 24 failures after reset rejected before O2. Physical reference pending. |
+| [GPON-14](../../BACKLOG.md#gpon-14) | CPU simulation · Clock and reset sequence with artificial controls checked. |
+| [GPON-15](../../BACKLOG.md#gpon-15) | QEMU · LOS, LOF and LOM alarms and five interrupt route failures exercised. |
+| [GPON-16](../../BACKLOG.md#gpon-16) | PC and emulated MIPS · The 97 bit changes covered by the masks were detected. QEMU exercised mixed traffic, OMCI metadata and 1,980-byte RX. |
+| [GPON-17](../../BACKLOG.md#gpon-17) | PC and emulated MIPS · 4,088 late completions, 128 configuration changes and nine retention cases per architecture. QEMU · Simultaneous IRQ, NAPI and simulated stop. |
+| [GPON-18](../../BACKLOG.md#gpon-18) | QEMU · Four offers outside the profile, 76 queue read failures and three incorrect reservations rejected. PC and emulated MIPS · 19 withdrawal cases per architecture. |
+| [GPON-19](../../BACKLOG.md#gpon-19) | PC · The three fictitious routes in the queue file matched the table in the guest's C code. Real OLT profile pending. |
+| [GPON-20](../../BACKLOG.md#gpon-20) | PC · Record format tested with attenuation and the ability to measure bursts declared in fictitious data. |
+| [GPON-21](../../BACKLOG.md#gpon-21) | QEMU · 51 entries into O5, including 45 management channel failure tests. |
+| [GPON-22](../../BACKLOG.md#gpon-22) | PC · Simulated request in O5, provider failure and handling without repetition tested. Real method undefined. |
+| [GPON-23](../../BACKLOG.md#gpon-23) | PC and emulated MIPS · The 13 and the 42 OMCI requests matched the C code. The 12 creation and withdrawal orders and the 20 expected rejections were checked per architecture. |
+| [GPON-24](../../BACKLOG.md#gpon-24) | PC and QEMU · Queue matching by generation, 45 GEM read failures rejected and eight virtual observations in clear mode checked. |
+| [GPON-25](../../BACKLOG.md#gpon-25) | QEMU · 352 of 352 UDP echoes and IPv4 MTU of 1,500 bytes. In the 11 rounds, each direction transferred 32,768 TCP bytes in sequence and 131,072 in the simultaneous test. |
+| [GPON-26](../../BACKLOG.md#gpon-26) | QEMU and emulated MIPS · Eight leases on VLAN 600 and 14 DNS queries with confirmed source and return interface. Old IPv4 blocked on pon0 and five VLANs. |
+| [GPON-27](../../BACKLOG.md#gpon-27) | QEMU · Four timed withdrawals and resumptions. Bindings, WAN and counters of the rounds matched the recovery series. The ZIP from the previous run was rejected. |
+| [GPON-28](../../BACKLOG.md#gpon-28) | Isolated bridge · The AP's Ethernet pair took part in 192 sequential frames and 768 in the simultaneous matrices. DHCP and traffic came back after the drop. Radio without physical testing. |
+| [GPON-29](../../BACKLOG.md#gpon-29) | PC · Kit of 63 files reproduced and checked. The local check cross-checked six artifacts. The 29 physical criteria remain open. |

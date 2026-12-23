@@ -1,29 +1,29 @@
-# UF-WIFI rev. A · Recuperação da unidade de bancada
+# UF-WIFI rev. A · Recovery of the bench unit
 
-A placa tem uma única imagem inicializável. O U-Boot carrega o OpenWrt com LuCI do banco 0. O banco 1 não contém firmware de resgate. A área reservada no fim de R1 ainda guarda os registros de identidade. Não altere os seletores para o banco 1.
+The board has a single bootable image. U-Boot loads OpenWrt with LuCI from bank 0. Bank 1 contains no rescue firmware. The reserved area at the end of R1 still holds the identity records. Do not change the selectors to bank 1.
 
-## Acesso ao LuCI
+## Accessing LuCI
 
-Conecte um cabo direto à LAN, com IPv4 automático, e abra [o LuCI](https://192.168.58.1/). Em caso de falha do DHCP, teste `192.168.58.2/24` sem gateway. A senha está no PC que gerou a imagem, em `private/UF-WIFI-LuCI.txt`, dentro do projeto. O certificado é autossinado e muda a cada reinício. Confira a impressão digital SHA-256 com `sha256sum /tmp/uf-luci/cert` na UART.
+Connect a direct cable to the LAN, with automatic IPv4, and open [LuCI](https://192.168.58.1/). If DHCP fails, try `192.168.58.2/24` with no gateway. The password is on the PC that generated the image, in `private/UF-WIFI-LuCI.txt`, inside the project. The certificate is self-signed and changes on every reboot. Check the SHA-256 fingerprint with `sha256sum /tmp/uf-luci/cert` on the UART.
 
-## Se o sistema não iniciar
+## If the system does not boot
 
-Mantenha a fibra desligada. Use a UART da bancada a 115200 8N1, sem controle de fluxo, e a alimentação original do UF-WIFI. Não alimente a unidade pela UART. Durante a partida, interrompa a contagem do U-Boot. Confira os seguintes valores sem gravar a flash.
+Keep the fiber disconnected. Use the bench UART at 115200 8N1, without flow control, and the UF-WIFI's original power supply. Do not power the unit through the UART. During startup, interrupt the U-Boot countdown. Check the following values without writing to flash.
 
 ```text
 printenv sw_active sw_commit sw_tryactive img0_kernel img1_kernel
 iminfo 94080000
 ```
 
-Na configuração instalada, os três seletores são 0, 0 e 2. Os endereços são `94080000` e `95030000`. Um checksum inválido ou outra disposição exige diagnóstico antes de qualquer gravação.
+In the installed configuration, the three selectors are 0, 0 and 2. The addresses are `94080000` and `95030000`. An invalid checksum or a different layout requires diagnosis before any write.
 
-Se o U-Boot ainda estiver disponível, o [procedimento de RAM](README.md) permite carregar a imagem local verificada por YMODEM. Ele não reinstala o firmware na flash. Não use sysupgrade, atualização pelo painel nem arquivos de outra revisão.
+If U-Boot is still available, the [RAM procedure](README.md) lets you load the verified local image over YMODEM. It does not reinstall the firmware to flash. Do not use sysupgrade, an update through the web panel or files from another revision.
 
-## Backups do PC
+## PC backups
 
-O diretório privado ao lado do projeto contém duas cópias de 32 MiB, cada uma com seu próprio `SHA256SUMS`.
+The private directory next to the project contains two 32 MiB copies, each with its own `SHA256SUMS`.
 
-- `stock-v4.0.4` contém a NOR da unidade com o software original.
-- `antes-do-LuCI` contém a NOR imediatamente anterior à instalação do LuCI. A cópia foi reconstruída com os blocos inalterados do backup, a imagem dessa etapa, o perfil e as páginas atualizadas da placa. Os 128 blocos de 256 KiB foram conferidos contra a NOR.
+- `stock-v4.0.4` contains the unit's NOR with the original software.
+- `antes-do-LuCI` contains the NOR immediately before the LuCI installation. The copy was rebuilt from the unchanged blocks of the backup, the image from that stage, the profile and the board's updated pages. The 128 blocks of 256 KiB were checked against the NOR.
 
-Use `sha256sum -c SHA256SUMS` na pasta correspondente para conferir os arquivos. Eles contêm dados privados desta unidade. Não os distribua nem os use em outra placa. A restauração integral com gravador externo não foi testada.
+Use `sha256sum -c SHA256SUMS` in the corresponding folder to check the files. They contain private data from this unit. Do not distribute them or use them on another board. A full restore with an external programmer has not been tested.

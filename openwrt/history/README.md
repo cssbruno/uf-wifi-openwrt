@@ -10,25 +10,25 @@ The local `artifacts/` directory holds older RAM kits and QEMU recovery archives
 
 | RAM CRC32 | Main check |
 | --- | --- |
-| [a45748e5](RELATORIO-a45748e5.md) | Estabilização e corte da alimentação óptica |
-| [24c774b8](RELATORIO-24c774b8.md) | Drenagem das filas e confirmação do serviço |
-| [5f7b69aa](RELATORIO-5f7b69aa.md) | Memória e configuração da recepção OMCI |
-| [630fff48](RELATORIO-630fff48.md) | Conferência das filas antes de liberar o tráfego |
-| [b7b0a20e](RELATORIO-b7b0a20e.md) | Prazos de reset, leituras do controlador e recuperação da LAN |
-| [3b14c203](RELATORIO-3b14c203.md) | Partida do DMA e desligamento óptico |
-| [24b6e91e](RELATORIO-24b6e91e.md) | Devolução de descritores TX e respostas OMCI |
-| [6a1be235](RELATORIO-6a1be235.md) | Confirmação do estado da fila de gerenciamento |
-| [e1e151e9](RELATORIO-e1e151e9.md) | Proteção do transceptor e aplicação do perfil |
-| [bd2e7550](RELATORIO-bd2e7550.md) | Filas de dados, tráfego e recuperação |
-| [0ab3345a](RELATORIO-0ab3345a.md) | Anéis do GMAC e recuperação do serviço |
-| [5ea9a3a5](RELATORIO-5ea9a3a5.md) | Verificação de serviço e recuperação |
-| [b936d0e2](RELATORIO-b936d0e2.md) | Abertura do canal de gerenciamento GPON |
-| [d07e6f0b](RELATORIO-d07e6f0b.md) | Verificação após reset e perda de supervisão |
-| [74855386](RELATORIO-74855386.md) | Troca de serviço e renovação DHCP |
-| [b36d6d9e](RELATORIO-b36d6d9e.md) | Ensaio offline da WAN na imagem b36d6d9e |
-| [9bdd34fa](RELATORIO-9bdd34fa.md) | Ensaio offline da imagem 9bdd34fa |
-| [2dbadb40](RELATORIO-2dbadb40.md) | Ensaio offline da imagem 2dbadb40 |
-| [c79d0149](RELATORIO-c79d0149.md) | Ensaio offline da imagem c79d0149 |
+| [a45748e5](RELATORIO-a45748e5.md) | Settling and cutoff of the optical power |
+| [24c774b8](RELATORIO-24c774b8.md) | Queue draining and service confirmation |
+| [5f7b69aa](RELATORIO-5f7b69aa.md) | OMCI reception memory and configuration |
+| [630fff48](RELATORIO-630fff48.md) | Queue check before releasing traffic |
+| [b7b0a20e](RELATORIO-b7b0a20e.md) | Reset deadlines, controller reads and LAN recovery |
+| [3b14c203](RELATORIO-3b14c203.md) | DMA startup and optical shutdown |
+| [24b6e91e](RELATORIO-24b6e91e.md) | Return of TX descriptors and OMCI responses |
+| [6a1be235](RELATORIO-6a1be235.md) | Management queue state confirmation |
+| [e1e151e9](RELATORIO-e1e151e9.md) | Transceiver protection and profile application |
+| [bd2e7550](RELATORIO-bd2e7550.md) | Data queues, traffic and recovery |
+| [0ab3345a](RELATORIO-0ab3345a.md) | GMAC rings and service recovery |
+| [5ea9a3a5](RELATORIO-5ea9a3a5.md) | Service check and recovery |
+| [b936d0e2](RELATORIO-b936d0e2.md) | Opening of the GPON management channel |
+| [d07e6f0b](RELATORIO-d07e6f0b.md) | Check after reset and loss of supervision |
+| [74855386](RELATORIO-74855386.md) | Service change and DHCP renewal |
+| [b36d6d9e](RELATORIO-b36d6d9e.md) | Offline WAN test on image b36d6d9e |
+| [9bdd34fa](RELATORIO-9bdd34fa.md) | Offline test of image 9bdd34fa |
+| [2dbadb40](RELATORIO-2dbadb40.md) | Offline test of image 2dbadb40 |
+| [c79d0149](RELATORIO-c79d0149.md) | Offline test of image c79d0149 |
 
 ## Earlier results
 
@@ -70,7 +70,7 @@ The [validation report](RELATORIO-e1e151e9.md) covers the driver's pre-power che
 
 ### Bidirectional traffic on bd2e7550
 
-The [11 measured runs for that build](RELATORIO-bd2e7550.md#medições-de-tráfego-no-convidado) and four withdrawals (`artifacts/QEMU-bd2e7550.zip`) share one guest lifetime. Both stacks transferred the full 131,072-byte TCP payload in each direction during the simultaneous test. Each run also covered 32 paired UDP datagrams per side, 32 echoes, the IPv4 MTU boundary and a fresh routed DNS query. The DHCP timer test added three DNS exchanges. The [offline checker](../offline.py) correlates session, interface, withdrawal and DMA counters. The [bridge test](../test_bridge.py) measured separate link recovery for all four virtual LANs and one Ethernet peer representing the AP. Neither test involved an optical signal or radio.
+The [11 measured runs for that build](RELATORIO-bd2e7550.md#traffic-measurements-in-the-guest) and four withdrawals (`artifacts/QEMU-bd2e7550.zip`) share one guest lifetime. Both stacks transferred the full 131,072-byte TCP payload in each direction during the simultaneous test. Each run also covered 32 paired UDP datagrams per side, 32 echoes, the IPv4 MTU boundary and a fresh routed DNS query. The DHCP timer test added three DNS exchanges. The [offline checker](../offline.py) correlates session, interface, withdrawal and DMA counters. The [bridge test](../test_bridge.py) measured separate link recovery for all four virtual LANs and one Ethernet peer representing the AP. Neither test involved an optical signal or radio.
 
 ### Queue selection and release on bd2e7550
 

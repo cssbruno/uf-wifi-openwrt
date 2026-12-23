@@ -1,63 +1,63 @@
-# UF-WIFI rev. A · Ensaio offline da imagem c79d0149
+# UF-WIFI rev. A · Offline test of image c79d0149
 
-**Resultado em 22 de dezembro de 2026** — a imagem de RAM passou pelos ensaios no PC e no QEMU. A placa ficou fora do ensaio. Não houve acesso à serial física, à flash, à fibra ou à OLT. A última versão instalada conhecida é `9c457380`.
+**Result on 22 December 2026** — the RAM image passed the tests on the PC and in QEMU. The board was left out of the test. There was no access to the physical serial port, the flash, the fiber or the OLT. The last known installed version is `9c457380`.
 
-## Artefatos conferidos
+## Checked artifacts
 
-| Artefato | Bytes | SHA-256 |
+| Artifact | Bytes | SHA-256 |
 | --- | ---: | --- |
-| Imagem de RAM no kit histórico (`artifacts/UF-WIFI-RAM-c79d0149.zip`) | 4.128.007 | `9777658348aa8e47e65c00be2e1920d755713e3cec5b7ad7caf38e4a58f308c5` |
-| `openwrt/UF-WIFI.dtb` no kit desta versão | 9.511 | `165a7f1f481afd0eafda51b4c2d3cef7c5157bd3b8fd56f674b59fbac6335b9c` |
-| Kit de RAM (`artifacts/UF-WIFI-RAM-c79d0149.zip`) | 4.220.229 | `2007816d4caebff514936e7205eb2e8317196af372116d62dc026ce7a0268a3c` |
+| RAM image in the historical kit (`artifacts/UF-WIFI-RAM-c79d0149.zip`) | 4,128,007 | `9777658348aa8e47e65c00be2e1920d755713e3cec5b7ad7caf38e4a58f308c5` |
+| `openwrt/UF-WIFI.dtb` in this version's kit | 9,511 | `165a7f1f481afd0eafda51b4c2d3cef7c5157bd3b8fd56f674b59fbac6335b9c` |
+| RAM kit (`artifacts/UF-WIFI-RAM-c79d0149.zip`) | 4,220,229 | `2007816d4caebff514936e7205eb2e8317196af372116d62dc026ce7a0268a3c` |
 
-A recompilação produziu a mesma imagem e a mesma árvore de dispositivos. O compilador da árvore manteve o aviso já existente de que o nó `/soc` tem propriedade `reg` ou `ranges` sem endereço no nome. Duas gerações do ZIP produziram arquivos idênticos. O manifesto da cópia extraída foi conferido. Uma cópia da imagem com um bit alterado foi rejeitada.
+The rebuild produced the same image and the same device tree. The tree compiler kept the already existing warning that the `/soc` node has a `reg` or `ranges` property without an address in its name. Two generations of the ZIP produced identical files. The manifest of the extracted copy was checked. A copy of the image with one bit altered was rejected.
 
-## Cobertura de software
+## Software coverage
 
-| Ensaio | Evidência |
+| Test | Evidence |
 | --- | --- |
-| PC | 187 testes na suíte completa. A suíte rápida passou em 165 testes que também cobrem parte dos mesmos casos. |
-| MIPS e rede local | 38 testes MIPS. Em uma rede isolada, DHCP, queda e retorno de quatro enlaces virtuais, cliente do AP e separação da PON passaram. |
-| Tabela de VLANs | 4.096 entradas examinadas. Cinco condições de porta e 20 falhas de acesso injetadas. Remoção das entradas próprias sem apagar a alteração de outro proprietário. |
-| Ativação virtual | Cinco entradas automáticas em O5, nove expirações de TO1, três eventos tratados pelo monitor e cinco falhas de interrupção. |
-| DMA de gerenciamento | 47 pedidos admitidos na fila e 35 respostas com conclusão confirmada. Dois descritores aguardaram vaga. Houve nove descartes por revisão antiga, duas recuperações sem interrupção e dois prazos vencidos. |
-| Serviço | Sete capturas de serviço e onze leituras de proteção verificadas. Criptografia sem confirmação nas capturas de recuperação. |
+| PC | 187 tests in the full suite. The fast suite passed 165 tests that also cover part of the same cases. |
+| MIPS and local network | 38 MIPS tests. On an isolated network, DHCP, drop and return of four virtual links, the AP client and PON separation passed. |
+| VLAN table | 4,096 entries examined. Five port conditions and 20 access failures injected. Removal of own entries without erasing another owner's change. |
+| Virtual activation | Five automatic entries into O5, nine TO1 expiries, three events handled by the monitor and five interrupt failures. |
+| Management DMA | 47 requests admitted to the queue and 35 responses with confirmed completion. Two descriptors waited for a free slot. There were nine discards due to an old revision, two recoveries without an interrupt and two expired deadlines. |
+| Service | Seven service captures and eleven protection reads verified. Encryption unconfirmed in the recovery captures. |
 
-## Recuperação com as conexões abertas
+## Recovery with connections open
 
-| Falha simulada em O5 | Durante a falha | Depois da nova ativação |
+| Failure simulated in O5 | During the failure | After the new activation |
 | --- | --- | --- |
-| Perda de sinal com DMA pendente | VLAN 600 desativada, tráfego interrompido e rota retirada | Novo provisionamento OMCI e rejeição das conclusões antigas |
-| Perda da confirmação de alimentação do transceptor | Serviço indisponível e proteção acionada sem alarme GPON | Nova geração, filas de gerenciamento em atividade e tráfego restabelecido |
-| Porta 5 na VLAN reservada 4084 | Serviço retirado. O controlador preservou a entrada alheia e recusou a verificação inicial | O responsável virtual removeu a entrada. Uma nova concessão permitiu reabrir a VLAN 600 |
+| Loss of signal with DMA pending | VLAN 600 deactivated, traffic stopped and route withdrawn | New OMCI provisioning and rejection of the old completions |
+| Loss of transceiver power confirmation | Service unavailable and protection tripped without a GPON alarm | New generation, management queues active and traffic restored |
+| Port 5 on reserved VLAN 4084 | Service withdrawn. The controller preserved the foreign entry and rejected the initial check | The virtual owner removed the entry. A new grant allowed VLAN 600 to be reopened |
 
-Em cada caso, as pilhas Linux bloquearam a entrega UDP nos dois sentidos e um novo socket ficou sem rota. A aplicação encerrou as conexões de teste e reutilizou as portas na nova sessão. A VLAN ficou desativada até a abertura explícita.
+In each case, the Linux stacks blocked UDP delivery in both directions and a new socket was left without a route. The application closed the test connections and reused the ports in the new session. The VLAN stayed deactivated until explicitly opened.
 
-## Medições dentro do QEMU
+## Measurements inside QEMU
 
-As dez rodadas usaram duas pilhas Linux isoladas. Foram duas em `pon0`, uma em `pon0.303` e sete em `pon0.600`. Todas verificaram MTU, rota temporária, DNS local e separação da rede de administração.
+The ten rounds used two isolated Linux stacks. Two were on `pon0`, one on `pon0.303` and seven on `pon0.600`. All of them verified MTU, temporary route, local DNS and separation from the administration network.
 
-| Medida | Resultado desta execução |
+| Measurement | Result of this run |
 | --- | --- |
-| UDP de 1.024 bytes | 320 respostas em 320 envios, com conferência do conteúdo |
-| Tempo de ida e volta por rodada | Mediana de 0,035 a 0,043 ms. Percentil 95 de 0,085 a 0,198 ms |
-| TCP | 327.680 bytes por sentido. Taxa útil agregada de 76,12 Mbit/s de saída e 224,59 Mbit/s de entrada |
+| 1,024-byte UDP | 320 responses to 320 transmissions, with content check |
+| Round-trip time per round | Median of 0.035 to 0.043 ms. 95th percentile of 0.085 to 0.198 ms |
+| TCP | 327,680 bytes per direction. Aggregate goodput of 76.12 Mbit/s outbound and 224.59 Mbit/s inbound |
 
-Os tempos incluem o escalonamento da máquina virtual e a execução das duas pilhas. A amostra é curta e não permite estimar vazão ou latência da placa, da fibra ou do Wi-Fi.
+The times include the virtual machine's scheduling and the execution of the two stacks. The sample is short and does not allow estimating the throughput or latency of the board, the fiber or the Wi-Fi.
 
-## Como conferir o kit sem USB
+## How to check the kit without USB
 
-Na pasta extraída, execute
+In the extracted folder, run
 
 ```sh
 sha256sum -c SHA256SUMS
 sh onu-id offline --recuperacao openwrt/gpon/exemplo-recuperacao.json --json
 ```
 
-O exemplo usa dados fictícios. O [guia](../gpon/BANCADA.md) explica o formato. As três comparações com as leituras do QEMU sinalizaram a criptografia sem confirmação em ambas as pontas do intervalo. Nenhuma delas comprova negociação com uma OLT.
+The example uses fictitious data. The [guide](../gpon/BANCADA.md) explains the format. The three comparisons with the QEMU reads flagged unconfirmed encryption at both ends of the interval. None of them proves negotiation with an OLT.
 
-## Limites e retorno
+## Limits and return
 
-As [29 verificações de bancada](../../ROADMAP.md) continuam abertas. Faltam medições do transceptor e da via, o agendador de rajadas, a validação do GMAC e do switch, o inventário e o registro na OLT autorizada e o tráfego real. Mantenha a fibra desconectada.
+The [29 bench checks](../../ROADMAP.md) are still open. Still missing are measurements of the transceiver and the lane, the burst scheduler, validation of the GMAC and the switch, inventory and registration on the authorized OLT, and real traffic. Keep the fiber disconnected.
 
-Não há alteração na placa a desfazer neste ensaio. Após um futuro teste em RAM, confira no reinício a versão instalada, o perfil e a LAN. Esse retorno ainda não foi comprovado para esta imagem.
+There is no change on the board to undo in this test. After a future RAM test, check the installed version, the profile and the LAN on reboot. That return has not yet been proven for this image.

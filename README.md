@@ -6,7 +6,7 @@ This experimental port targets the **UFiber WiFi rev. 1.0 with a Realtek RTL9607
 
 [Build and run](openwrt/README.md) · [Roteiro e checklist](ROADMAP.md) · [Bench results](openwrt/BENCH.md) · [GPON driver](openwrt/gpon/README.md) · [Device tree](openwrt/uf-wifi.dts)
 
-[Backlog das 29 pendências GPON](BACKLOG.md) · [CSV para acompanhamento](BACKLOG.csv) · [Modelo de tentativas](TENTATIVAS.csv)
+[Backlog of the 29 open GPON items](BACKLOG.md) · [CSV for tracking](BACKLOG.csv) · [Attempt template](TENTATIVAS.csv)
 
 ## Find a build or test
 
@@ -83,7 +83,7 @@ The board has no verified management interrupt register binding. Only the virtua
 
 ### VLANs and IP service
 
-LuCI and `uf-gpon wan` show authorization, link state, IPv4 count and the block on reopening VLAN 600 with leftover addresses after a change of service. The [guest DHCP test](openwrt/gpon/vm/guest_dhcp.h) exercises the image's MIPS client across eight grants and a [timed renewal](openwrt/gpon/vm/guest_lease_timer.h) within a single grant. The WAN stays disabled on boot. The [offline checker](openwrt/gpon/BANCADA.md#wan-na-vlan-600) can correlate a local WAN capture with the active grant and the OLT record.
+LuCI and `uf-gpon wan` show authorization, link state, IPv4 count and the block on reopening VLAN 600 with leftover addresses after a change of service. The [guest DHCP test](openwrt/gpon/vm/guest_dhcp.h) exercises the image's MIPS client across eight grants and a [timed renewal](openwrt/gpon/vm/guest_lease_timer.h) within a single grant. The WAN stays disabled on boot. The [offline checker](openwrt/gpon/BANCADA.md#wan-on-vlan-600) can correlate a local WAN capture with the active grant and the OLT record.
 
 The [DSA integration](openwrt/gpon/vlan.patch) tracks the active Ethernet grant while the switch updates LAN membership. The controller checks the grant before publishing the data stream and removes only entries it can verify on withdrawal. The guest models the switch table and tests recovery after an unexpected PON membership on a bridge-reserved VLAN.
 

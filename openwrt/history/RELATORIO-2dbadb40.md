@@ -1,74 +1,74 @@
-# UF-WIFI rev. A · Ensaio offline da imagem 2dbadb40
+# UF-WIFI rev. A · Offline test of image 2dbadb40
 
-**Resultado de 22 de dezembro de 2026** — o GMAC virtual impediu que uma nova sessão reutilizasse o mesmo fluxo e a mesma VLAN com um envio antigo pendente. A imagem foi compilada para MIPS. O teste de DMA rodou em um kernel Linux x86-64 no QEMU com o código comum do driver e um dispositivo simulado. A placa, a serial física, a flash, a fibra e a OLT ficaram fora do ensaio.
+**Result of 22 December 2026** — the virtual GMAC prevented a new session from reusing the same flow and the same VLAN with an old transmission pending. The image was compiled for MIPS. The DMA test ran on a Linux x86-64 kernel in QEMU with the driver's common code and a simulated device. The board, the physical serial, the flash, the fiber and the OLT were left out of the test.
 
-## O que mudou nas etapas 16 a 18, 24 e 27
+## What changed in stages 16 to 18, 24 and 27
 
-O driver de `pon0` entrega os quadros da PON diretamente ao produtor de DMA do GMAC após validar a sessão e preparar o quadro. A fila inferior da LAN não retém esses pacotes. A geração fica na memória da CPU, fora do quadro enviado. A fila de cobre continua separada e o GMAC preserva espaço para oito respostas OMCI.
+The `pon0` driver delivers PON frames directly to the GMAC DMA producer after validating the session and preparing the frame. The lower LAN queue does not retain these packets. The generation stays in CPU memory, outside the transmitted frame. The copper queue remains separate and the GMAC preserves space for eight OMCI responses.
 
-A cada troca de serviço, o driver revoga a geração antiga. Se o DMA ainda detiver um buffer, a nova reserva aguarda antes de alterar as tabelas de fluxo e VLAN. O esgotamento das tentativas invalida a oferta. O prazo fornecido pelo agendador limita a espera por uma conclusão válida. Mesmo após esse prazo, o driver só libera o buffer com a devolução do descritor ou após a parada confirmada do motor.
+On every service change, the driver revokes the old generation. If the DMA still holds a buffer, the new reservation waits before changing the flow and VLAN tables. Exhaustion of the attempts invalidates the offer. The deadline supplied by the scheduler limits the wait for a valid completion. Even after this deadline, the driver only frees the buffer when the descriptor is returned or after the engine is confirmed stopped.
 
-## Artefatos
+## Artifacts
 
-| Arquivo | Bytes | SHA-256 |
+| File | Bytes | SHA-256 |
 | --- | ---: | --- |
-| Imagem de RAM no kit histórico (`artifacts/UF-WIFI-RAM-2dbadb40.zip`) | 4.128.695 | `1afe8e1e443e47a4704cb8d5522dd7005fb243a185558f986fc34c164ab0973a` |
-| `openwrt/UF-WIFI.dtb` no kit desta versão | 9.511 | `165a7f1f481afd0eafda51b4c2d3cef7c5157bd3b8fd56f674b59fbac6335b9c` |
-| Kit de RAM (`artifacts/UF-WIFI-RAM-2dbadb40.zip`) | 4.222.636 | `6d42150d4b6db28a4c5435d075cd2d11eec79ccb45f4311b2784753fb15347b2` |
+| RAM image in the historical kit (`artifacts/UF-WIFI-RAM-2dbadb40.zip`) | 4,128,695 | `1afe8e1e443e47a4704cb8d5522dd7005fb243a185558f986fc34c164ab0973a` |
+| `openwrt/UF-WIFI.dtb` in this version's kit | 9,511 | `165a7f1f481afd0eafda51b4c2d3cef7c5157bd3b8fd56f674b59fbac6335b9c` |
+| RAM kit (`artifacts/UF-WIFI-RAM-2dbadb40.zip`) | 4,222,636 | `6d42150d4b6db28a4c5435d075cd2d11eec79ccb45f4311b2784753fb15347b2` |
 
-A recompilação produziu a mesma imagem, a mesma árvore de dispositivos e o mesmo manifesto. Permanece o aviso do compilador sobre o nó `/soc`, que tem a propriedade `reg` ou `ranges` sem endereço no nome. Duas gerações do kit produziram ZIPs idênticos. A conferência dos 48 arquivos extraídos passou. O verificador recusou uma cópia da imagem com um bit alterado.
+The rebuild produced the same image, the same device tree and the same manifest. The compiler warning remains about the `/soc` node, which has the `reg` or `ranges` property without an address in its name. Two generations of the kit produced identical ZIPs. The check of the 48 extracted files passed. The verifier rejected a copy of the image with one bit altered.
 
-## Cobertura
+## Coverage
 
-| Ensaio | Resultado |
+| Test | Result |
 | --- | --- |
-| PC | 190 testes completos e 168 na suíte rápida, com sobreposição. Os testes C de núcleo, ativação, canal e armazenamento também passaram com verificações de memória e comportamento indefinido. |
-| MIPS e bridge | 38 testes MIPS, inclusive o LuCI. O ensaio separado de DHCP, queda e retorno de quatro enlaces virtuais, par do AP e isolamento da PON passou. |
-| Admissão de dados | 128 SIDs, 256 máscaras de destino, 64 alterações de um bit na etiqueta, 4.096 IDs de VLAN e limites de tamanho. |
-| Ativação virtual | Cinco entradas automáticas em O5, nove expirações de TO1, 3 eventos tratados pelo monitor e cinco falhas de interrupção. |
-| DMA de gerenciamento | 49 pedidos admitidos e 37 conclusões confirmadas. Duas esperas por espaço, nove descartes por revisão, duas recuperações sem IRQ e dois prazos vencidos. |
-| DMA de dados | 894 publicações, 886 conclusões válidas, oito descartes, nenhuma pendência antes da retirada final. Uma tentativa com fila cheia e quatro falhas injetadas. |
-| Serviço | Sete leituras do vínculo e onze da proteção. As três sequências de recuperação indicaram criptografia sem confirmação antes e depois da falha. |
+| PC | 190 full tests and 168 in the quick suite, with overlap. The C tests for core, activation, channel and storage also passed with memory and undefined behavior checks. |
+| MIPS and bridge | 38 MIPS tests, including LuCI. The separate test of DHCP, drop and return of four virtual links, AP pair and PON isolation passed. |
+| Data admission | 128 SIDs, 256 destination masks, 64 one-bit alterations in the tag, 4,096 VLAN IDs and size limits. |
+| Virtual activation | Five automatic entries into O5, nine TO1 expirations, 3 events handled by the monitor and five interrupt failures. |
+| Management DMA | 49 requests admitted and 37 completions confirmed. Two waits for space, nine discards due to revision, two recoveries without IRQ and two expired deadlines. |
+| Data DMA | 894 publications, 886 valid completions, eight discards, nothing pending before the final withdrawal. One attempt with a full queue and four injected failures. |
+| Service | Seven readings of the binding and eleven of the protection. The three recovery sequences indicated encryption without confirmation before and after the failure. |
 
-### Por que houve oito descartes
+### Why there were eight discards
 
-No teste com SID 87 e VLAN 600, sete quadros ocuparam todas as vagas de Ethernet do anel de 16 posições. A resposta OMCI ainda entrou na fila. O teste provocou cinco descartes de dados, um por troca de geração, um por falha do comando de envio, um por mudança de endereço e dois por prazo vencido. O monitor detectou um dos prazos atrás de um quadro da LAN. O driver detectou o outro ao recuperar o descritor.
+In the test with SID 87 and VLAN 600, seven frames occupied all the Ethernet slots of the 16-position ring. The OMCI response still entered the queue. The test caused five data discards, one from a generation change, one from a transmit command failure, one from an address change and two from expired deadlines. The monitor detected one of the deadlines behind a LAN frame. The driver detected the other when recovering the descriptor.
 
-As outras três ocorrências vieram das falhas abaixo. Cada amostra durante a interrupção tinha exatamente um descritor de dados pendente. Na reativação, o contador de descarte aumentou em um, sem avanço de publicações ou conclusões durante a pausa.
+The other three occurrences came from the failures below. Each sample during the interruption had exactly one data descriptor pending. On reactivation, the discard counter increased by one, with no advance in publications or completions during the pause.
 
-| Falha em O5 | Durante a interrupção | Antes de retomar o tráfego |
+| Failure in O5 | During the interruption | Before resuming traffic |
 | --- | --- | --- |
-| Perda de sinal | Serviço retirado com dados e OMCI pendentes | Devolução tardia rejeitada e novo provisionamento |
-| Perda da confirmação da alimentação | Proteção acionada sem alarme GPON | Cancelamento após parada confirmada do motor virtual |
-| Porta 5 na VLAN reservada 4084 | Auditoria retirou o serviço e preservou a entrada de outro proprietário | Proprietário virtual corrigiu a tabela e o controlador descartou o envio antigo |
+| Loss of signal | Service withdrawn with data and OMCI pending | Late return rejected and new provisioning |
+| Loss of power confirmation | Protection triggered without a GPON alarm | Cancellation after the virtual engine was confirmed stopped |
+| Port 5 on reserved VLAN 4084 | Audit withdrew the service and preserved another owner's entry | Virtual owner fixed the table and the controller discarded the old transmission |
 
-Em cada falha, a VLAN 600 foi desativada, a rota saiu da tabela e a entrega UDP parou nos dois sentidos. As pilhas virtuais reutilizaram as portas de teste após o novo registro e a reabertura da VLAN.
+In each failure, VLAN 600 was disabled, the route left the table and UDP delivery stopped in both directions. The virtual stacks reused the test ports after the new registration and the reopening of the VLAN.
 
-## Medições no QEMU
+## Measurements in QEMU
 
-As dez rodadas usaram duas pilhas Linux isoladas, duas vezes em `pon0`, uma em `pon0.303` e sete em `pon0.600`. Cada rodada conferiu MTU, rota temporária, DNS local e isolamento da administração.
+The ten rounds used two isolated Linux stacks, twice on `pon0`, once on `pon0.303` and seven times on `pon0.600`. Each round checked MTU, temporary route, local DNS and administration isolation.
 
-| Medida | Resultado desta execução |
+| Measurement | Result of this run |
 | --- | --- |
-| UDP de 1.024 bytes | 320 respostas em 320 envios, com conferência do conteúdo |
-| Tempo de ida e volta por rodada | Mediana de 0,040 a 0,054 ms. Percentil 95 de 0,094 a 0,164 ms |
-| TCP | 327.680 bytes por sentido. Taxa útil agregada de 44,07 Mbit/s de saída e 181,17 Mbit/s de entrada |
+| 1,024-byte UDP | 320 responses to 320 transmissions, with content check |
+| Round-trip time per round | Median of 0.040 to 0.054 ms. 95th percentile of 0.094 to 0.164 ms |
+| TCP | 327,680 bytes per direction. Aggregate goodput of 44.07 Mbit/s outbound and 181.17 Mbit/s inbound |
 
-As medições incluem o escalonamento da máquina virtual. A amostra não permite estimar o desempenho da placa, da fibra ou do rádio.
+The measurements include virtual machine scheduling. The sample does not allow estimating the performance of the board, the fiber or the radio.
 
-## Conferência sem USB
+## Check without USB
 
-Execute os comandos na pasta extraída do kit.
+Run the commands in the folder extracted from the kit.
 
 ```sh
 sha256sum -c SHA256SUMS
 sh onu-id offline --recuperacao openwrt/gpon/exemplo-recuperacao.json --json
 ```
 
-O [guia](../gpon/BANCADA.md) descreve o exemplo fictício e as leituras de `uf-gpon data`. O formato v2 detectou uma pendência preservada indevidamente em cada cenário adulterado. A leitura do formato anterior v1 continua disponível sem essa verificação.
+The [guide](../gpon/BANCADA.md) describes the fictitious example and the `uf-gpon data` readings. The v2 format detected an improperly preserved pending item in each tampered scenario. Reading the previous v1 format remains available without this check.
 
-## Limites e retorno
+## Limits and return
 
-As [29 verificações de bancada](../../ROADMAP.md) continuam abertas. Faltam a identificação e o controle elétrico do transceptor, a calibração, a via física, a integração do agendador de rajadas e das interrupções, a validação do GMAC e do switch e o registro na OLT autorizada. Os prazos físicos exigem medições. O controle de transmissão e os contadores virtuais não comprovam potência, recepção óptica nem negociação da criptografia. Mantenha a fibra desconectada.
+The [29 bench checks](../../ROADMAP.md) remain open. Still missing are the identification and electrical control of the transceiver, calibration, the physical optical path, integration of the burst scheduler and interrupts, validation of the GMAC and switch, and registration on the authorized OLT. The physical deadlines require measurements. Transmission control and virtual counters do not prove power, optical reception or encryption negotiation. Keep the fiber disconnected.
 
-A última versão instalada conhecida é `9c457380`. A placa não sofreu nenhuma alteração neste ensaio. Após um futuro teste em RAM, ainda será preciso verificar o retorno à versão instalada e conferir o perfil e a LAN.
+The last known installed version is `9c457380`. The board underwent no change in this test. After a future test in RAM, it will still be necessary to verify the return to the installed version and check the profile and the LAN.
