@@ -1,4 +1,4 @@
-"""Build and check the separate RAM-only MAC wake test. Never produce a bank image."""
+"""Build and check the separate RAM-only board tests. Never produce a bank image."""
 import argparse
 from contextlib import contextmanager
 from pathlib import Path
@@ -6,56 +6,69 @@ from pathlib import Path
 import image
 from verify import check
 
-ROOT = image.HERE.parent/'work/uf-wifi-build/wake'
-FILENAME = 'UF-WIFI-WAKE-RAM.uImage'
-NAME = b'UF-WIFI MAC WAKE RAM ONLY'
-TOKEN = b'wake-fiber-disconnected\n'
+WORK = image.HERE.parent/'work/uf-wifi-build'
+# Image name and strings that must be present in the kernel.
+PROFILES = {
+    'wake': (b'UF-WIFI MAC WAKE RAM ONLY', b'uf_wake\0', b'wake-fiber-disconnected\n',
+             b'UF-WIFI MAC wake test available, one attempt per boot'),
+    'pins': (b'UF-WIFI PIN READ RAM ONLY', b'uf_pins\0', b'read-pins-fiber-disconnected\n',
+             b'UF-WIFI pin level test available, inputs only'),
+    'chip': (b'UF-WIFI CHIP ID RAM ONLY', b'uf_chip\0', b'enable-chip-fiber-disconnected\n',
+             b'UF-WIFI GPIO30 chip test available, one attempt per boot'),
+}
+
+
+def filename(profile):
+    return f'UF-WIFI-{profile.upper()}-RAM.uImage'
 
 
 @contextmanager
-def wake_profile():
+def identity(profile):
     """Run the recorded image's full checks under this profile's own identity."""
     saved = image.NAME, image.IMAGE
-    image.NAME, image.IMAGE = NAME, image.HERE/FILENAME
+    image.NAME, image.IMAGE = PROFILES[profile][0], image.HERE/filename(profile)
     try:
         yield
     finally:
         image.NAME, image.IMAGE = saved
 
 
-def verified_image(folder=ROOT):
-    blob, tree = (folder/FILENAME).read_bytes(), (folder/image.TREE.name).read_bytes()
-    expected = f'{image.sha(blob)}  {FILENAME}\n{image.sha(tree)}  {image.TREE.name}\n'
-    check((folder/'SHA256SUMS').read_bytes() == expected.encode(), 'Wake image SHA256 mismatch')
-    with wake_profile():
+def verified_image(profile='wake', folder=None):
+    folder, name = folder or WORK/profile, filename(profile)
+    blob, tree = (folder/name).read_bytes(), (folder/image.TREE.name).read_bytes()
+    expected = f'{image.sha(blob)}  {name}\n{image.sha(tree)}  {image.TREE.name}\n'
+    check((folder/'SHA256SUMS').read_bytes() == expected.encode(), 'Test image SHA256 mismatch')
+    with identity(profile):
         kernel = image.check_image(blob, tree)
-    check(b'uf_wake\0' in kernel and TOKEN in kernel and
-          b'UF-WIFI MAC wake test available, one attempt per boot' in kernel, 'Missing wake test')
+    check(all(text in kernel for text in PROFILES[profile][1:]), f'Missing {profile} test')
+    check(not any(PROFILES[other][2] in kernel for other in PROFILES if other != profile),
+          'Another board test is present')
     return blob
 
 
-def boot(folder=ROOT):
+def boot(profile='wake', folder=None):
     """Transfer the image from an idle U-Boot prompt. Never starts the test."""
     from gpon import monitor
-    blob = verified_image(folder)
-    monitor.FILE = folder/FILENAME
+    blob = verified_image(profile, folder)
+    monitor.FILE = (folder or WORK/profile)/filename(profile)
     monitor.load(blob)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('folder', nargs='?', type=Path, default=ROOT)
+    parser.add_argument('folder', nargs='?', type=Path)
+    parser.add_argument('--profile', choices=PROFILES, default='wake')
     action = parser.add_mutually_exclusive_group()
     action.add_argument('--build', type=Path, nargs=2, metavar=('LINUX', 'DTB'))
     action.add_argument('--boot-ram', action='store_true', help='Load over YMODEM from an idle U-Boot prompt')
     args = parser.parse_args()
     if args.boot_ram:
-        boot(args.folder)
+        boot(args.profile, args.folder)
     else:
         if args.build:
-            if args.folder.resolve() == image.HERE.resolve():
+            if not args.folder or args.folder.resolve() == image.HERE.resolve():
                 parser.error('Choose a separate output directory')
-            with wake_profile():
+            with identity(args.profile):
                 image.build(*args.build, args.folder)
-        verified_image(args.folder)
-        print('Verified the RAM-only wake image in', args.folder)
+        verified_image(args.profile, args.folder)
+        print(f'Verified the RAM-only {args.profile} image in', args.folder or WORK/args.profile)

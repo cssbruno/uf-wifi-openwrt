@@ -17,6 +17,8 @@ Start with [build and run](../openwrt/README.md) to produce an image, or [projec
 | --- | --- |
 | [Bench guide](bench/BENCH-GUIDE.md) | Follow the bench procedures. The recovery kit ships it as its README |
 | [Preparation](bench/PREPARATION.md) | Prepare each GPON test before connecting the board |
+| [MAC wake test](bench/WAKE-TEST.md) | Run the RAM-only GPON MAC wake test and read its report |
+| [Laser control pins](bench/LASER-PINS.md) | Measure TXDIS and TXPWR with a multimeter before any optical work |
 | [Results](bench/RESULTS.md) | See what was measured, on hardware and in emulation |
 | [Recovery](bench/RECOVERY.md) | Get back into a unit that does not boot |
 

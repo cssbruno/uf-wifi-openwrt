@@ -38,6 +38,20 @@ class TestImage(unittest.TestCase):
                             HERE/'test_wake.c','-o',binary],check=True)
             subprocess.run([binary],check=True)
 
+    def test_pins(self):
+        self.check_board_test('test_pins.c')
+
+    def test_chip(self):
+        self.check_board_test('test_chip.c')
+
+    def check_board_test(self, source):
+        with tempfile.TemporaryDirectory() as folder:
+            binary = Path(folder)/'test'
+            subprocess.run(['cc','-std=c11','-pedantic','-Wall','-Wextra','-Werror','-O2',
+                            '-fsanitize=undefined','-fsanitize-undefined-trap-on-error',
+                            HERE/source,'-o',binary],check=True)
+            subprocess.run([binary],check=True)
+
     def test_held_startup(self):
         with tempfile.TemporaryDirectory() as folder:
             binary = Path(folder)/'test'

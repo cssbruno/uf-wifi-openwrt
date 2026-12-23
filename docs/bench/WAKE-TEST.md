@@ -13,7 +13,7 @@ It leaves the burst override selected with value 0. It does not write the optica
 
 Before the first write, the driver requires the idle values recorded on this board. It rechecks the transmitter fields, clock word and interrupt masks before the reset, after completion and after restoring the lane. A mismatch ends the test and turns the lane off.
 
-**The burst override does not prove that the laser is off.** The TX disable and TX power wiring is still unverified. Do not look into the optical port or connect anything to it.
+**The burst override does not prove that the laser is off.** The TX disable and TX power wiring is [still unverified](LASER-PINS.md). Do not look into the optical port or connect anything to it.
 
 ## Build and check
 
