@@ -15,10 +15,19 @@ static unsigned long long tcp_boundary(int client, int peer, struct tcp_info pai
 		b = uf_tcp_observe(peer, &pair[1]);
 		CHECK((!a || a == -EAGAIN) && (!b || b == -EAGAIN));
 		if (!a && !b) {
+			/* The final ACK can leave the client between these
+			 * two reads. Bracket the peer sample with unchanged
+			 * segment counters before accepting this boundary. */
+			struct tcp_info again;
+			int rc = uf_tcp_observe(client, &again);
 			unsigned long long end = clock_ns();
 
-			CHECK(end < limit);
-			return end;
+			CHECK(!rc || rc == -EAGAIN);
+			if (!rc && pair[0].tcpi_segs_out == again.tcpi_segs_out &&
+			    pair[0].tcpi_segs_in == again.tcpi_segs_in) {
+				CHECK(end < limit);
+				return end;
+			}
 		}
 		usleep(2000);
 	} while (clock_ns() < limit);
@@ -32,8 +41,21 @@ static void tcp_account(const char *name, const struct tcp_info reads[3][2],
 	struct uf_tcp_counts phases[2][2];
 	unsigned int i, j;
 
-	CHECK(!uf_tcp_measure(reads[0], reads[1], 32768, phases[0]));
-	CHECK(!uf_tcp_measure(reads[1], reads[2], 131072, phases[1]));
+	for (i = 0; i < 2; i++) {
+		int rc = uf_tcp_measure(reads[i], reads[i + 1], i ? 131072 : 32768, phases[i]);
+
+		if (rc) {
+			for (j = 0; j < 2; j++) {
+				const struct tcp_info *a = &reads[i][j], *b = &reads[i + 1][j];
+
+				fprintf(stderr, "TCP %s phase=%u end=%u out=%u..%u in=%u..%u retrans=%u..%u\n",
+					name, i, j, a->tcpi_segs_out, b->tcpi_segs_out, a->tcpi_segs_in,
+					b->tcpi_segs_in, a->tcpi_total_retrans, b->tcpi_total_retrans);
+			}
+			errno = -rc;
+			CHECK(!rc);
+		}
+	}
 	printf("tcpacct=v1 %s index=%u begin=%llu split=%llu end=%llu",
 	       name, if_nametoindex(name), times[0], times[1], times[2]);
 	for (i = 0; i < 2; i++) {

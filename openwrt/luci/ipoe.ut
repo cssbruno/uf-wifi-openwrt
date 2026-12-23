@@ -1,0 +1,56 @@
+{%
+ const state = require('luci.controller.ufipoe').status();
+ const url = dispatcher.build_url('admin/network/ipoe/apply');
+ include('themes/bootstrap/header');
+%}
+<main id="maincontent" class="container uf">
+<div class="uf-title"><h2>Internet na ONU</h2><a class="btn" href="/cgi-bin/luci/admin/network/ipoe">Atualizar</a></div>
+{% if (feedback): %}
+<div role="status" class="alert-message {{ feedback[0] ? 'success' : 'error' }}">{{ entityencode(feedback[1]) }}</div>
+{% endif %}
+<div class="alert-message warning">Imagem de bancada em RAM. Mantenha a fibra desconectada.</div>
+<section class="cbi-section">
+<h3>IPoE por DHCPv4</h3>
+<dl>
+<dt>Cliente DHCP</dt><dd>{{ !state.service ? 'Gerenciador indisponível' :
+ state.service.running ? (state.service.mode == 'watch' ? 'Com reconexão' : 'Sessão única') :
+ state.busy ? 'Interface em uso' : 'Parado' }}</dd>
+{% if (state.service?.running): %}
+<dt>Serviço selecionado</dt><dd>{{ state.service.selected == 'untagged' ? 'Sem tag' : 'VLAN ' + state.service.selected }}</dd>
+{% endif %}
+{% if (state.grant): %}
+{% for (let item in state.grant.services): %}
+<dt>{{ item.title }}</dt><dd>{{ item.status }}</dd>
+{% endfor %}
+{% else %}
+<dt>Serviço GPON</dt><dd>Aguardando autorização em O5</dd>
+{% endif %}
+</dl>
+<p class="uf-note">O IPv4 pertence à ONU. A LAN e o Wi-Fi continuam isolados da PON.</p>
+{% if (state.service?.running): %}
+<form action="{{ url }}" method="post">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<button class="btn cbi-button-remove" name="action" value="stop">Parar DHCP</button>
+</form>
+{% elif (state.service && !state.busy && state.grant): %}
+<form action="{{ url }}" method="post">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<input type="hidden" name="generation" value="{{ state.grant.generation }}">
+<div class="uf-pair">
+<div><label for="service">Serviço de internet</label><select name="service" id="service" required>
+<option value="">Selecione o serviço da operadora</option>
+{% for (let item in state.grant.services): %}
+{% if (item.ready): %}<option value="{{ item.key }}">{{ item.title }}</option>{% endif %}
+{% endfor %}
+</select></div>
+<div><label for="mode">Após uma interrupção</label><select name="mode" id="mode">
+<option value="run">Encerrar a sessão</option>
+<option value="watch">Reconectar com nova autorização</option>
+</select></div>
+</div>
+<button class="btn cbi-button-apply" name="action" value="start">Iniciar DHCP</button>
+</form>
+{% endif %}
+</section>
+<a href="/cgi-bin/luci/admin/network/gpon">Ver diagnóstico e configurações GPON</a>
+</main></body></html>

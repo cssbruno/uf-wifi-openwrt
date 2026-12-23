@@ -19,8 +19,15 @@ class IpoeTests(unittest.TestCase):
             return (f'wan=v2 vid=600 ifindex=7 generation={generation} allowed={int(bool(generation))} '
                     f'up={active} carrier={active} ipv4={active} stale=0')
 
-        rows = ['IPoE idle ' + wan(), 'uf-ipoe: Requires a live O5 service with known encryption and VLAN 600.',
+        rows = ['IPoE idle ' + wan(),
+                'uf-ipoe: Requires a live O5 service with known encryption and an unambiguous authorized handoff (600).',
                 'IPoE stopped ' + wan()]
+        for dev, index in [('pon0', 6), ('pon0.303', 12)]:
+            rows.extend([f'Handoff begin {dev} parent=6',
+                         f'Handoff active {dev} index={index}',
+                         f'fib=v1 active {dev} stamp_ns=5 index={index} peer=direct dns=gateway mgmt=separate lookups=8',
+                         f'Path DNS {dev} stamp_ns=5 source=ok ifindex={index} management=unreachable',
+                         f'Handoff verified {dev} DHCP DNS TCP cleanup'])
         template = (test_vm.HERE/'exemplo-onu.txt').read_text().strip()
         for generation, cause in enumerate(('los', 'supply', 'isolation', 'watchdog'), 11):
             binding = template.replace('generation=9', f'generation={generation}')
@@ -69,6 +76,16 @@ class IpoeTests(unittest.TestCase):
                              (b'lease cleared', b'lease left')):
                 with self.subTest(old=old), self.assertRaises(ValueError):
                     test_vm.check_ipoe(data.replace(old, new, 1))
+
+    def test_handoffs(self):
+        trace = self.trace()
+        for old, new in ((b'Handoff begin pon0.303 parent=6', b'Handoff begin pon0.303 parent=8'),
+                         (b'Handoff active pon0 index=6', b'Handoff active pon0 index=7'),
+                         (b'Path DNS pon0.303', b'Path DNS pon0.600'), (b'ifindex=12', b'ifindex=6'),
+                         (b'index=12', b'index=6'), (b'DHCP DNS TCP cleanup', b'DHCP only'),
+                         (b'Handoff verified pon0 ', b'missing ')):
+            with self.subTest(old=old), redirect_stdout(StringIO()), self.assertRaises(ValueError):
+                test_vm.check_ipoe(trace.replace(old, new))
 
     def test_reconnect(self):
         trace = self.trace()

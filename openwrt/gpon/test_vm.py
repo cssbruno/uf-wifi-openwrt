@@ -545,7 +545,7 @@ def guest_console(lab, crc, capture=None):
 
 
 def run_guest(lab, *, gmac=None, scheduler=None, endpoints=None, omci=None, descriptors=None,
-              signal_record=None, gem_record=None, capture=None, ipoe=False):
+              signal_record=None, gem_record=None, capture=None, ipoe=False, native_tools=False):
     crc = None if ipoe else offline.report()['crc32']
     kernel = os.environ.get('UF_GUEST_KERNEL', os.uname().release)
     if not re.fullmatch(r'[A-Za-z0-9._+-]+', kernel):
@@ -573,6 +573,8 @@ def run_guest(lab, *, gmac=None, scheduler=None, endpoints=None, omci=None, desc
                    'vm/guest_shared.h', 'vm/guest_gpio.h', 'rtl9607c_supply_gpio.h'):
         shutil.copy(HERE/source, module)
     run('patch', '--batch', '--fuzz=0', module/'rtl9607c_onu.c', input=(HERE/'onu-management.patch').read_bytes())
+    if ipoe:
+        run('patch', '--batch', '--fuzz=0', module/'rtl9607c_onu.c', input=(HERE/'onu-ipoe.patch').read_bytes())
     with (module/'rtl9607c_onu.c').open('a') as source:
         source.write('\n#include "guest_management.h"\n')
     # Synthetic inputs only. Test the actual kernel zlib/CRC32 path too.
@@ -603,27 +605,35 @@ def run_guest(lab, *, gmac=None, scheduler=None, endpoints=None, omci=None, desc
     # QEMU user mode cannot translate the nested VLAN netlink attributes
     # between a big-endian MIPS ip applet and a little-endian guest kernel.
     # Use a native cat for the many sysfs reads in the worker as well.
-    for name in ('ip', 'cat'):
+    utilities = ['ip', 'cat']
+    # A fresh nested MIPS emulator per helper can consume an entire
+    # simulated lease on slow hosts. Keep ash, sh and udhcpc on MIPS.
+    helpers = ['tr', 'awk', 'grep', 'mkdir', 'mv', 'rm']
+    if ipoe:
+        helpers.extend(('sleep', 'rmdir', 'ln', 'readlink', 'mktemp'))
+    if native_tools:
+        utilities.extend(helpers)
+        print('Using native guest utilities with the packaged MIPS shell and udhcpc.', flush=True)
+    for name in utilities:
         path = shutil.which(name)
         if not path:
             raise RuntimeError(f'Missing guest utility: {name}')
         shutil.copy(path, root/'bin'/name)
-    libs = run('ldd', root/'init', root/'ip-test', root/'bin/ip', root/'bin/cat',
+    libs = run('ldd', root/'init', root/'ip-test', *(root/'bin'/name for name in utilities),
                stdout=subprocess.PIPE, text=True).stdout
-    for name in re.findall(r'(/[^\s]+) \(0x', libs):
+    for name in dict.fromkeys(re.findall(r'(/[^\s]+) \(0x', libs)):
         dest = root/name.lstrip('/')
         dest.parent.mkdir(exist_ok=True, parents=True)
         shutil.copy(name, dest)
     (root/'bin/cat').rename(root/'bin/real-cat')
-    for tool in ('cat', 'ash', 'tr', 'awk', 'grep', 'mkdir', 'mv', 'rm', 'udhcpc'):
+    for tool in ['cat', 'ash', 'udhcpc'] + ([] if native_tools else helpers):
         (root/'bin'/tool).symlink_to('/init')
     guest_link_modules(root, kernel)
     extract_tools(root/'mips', web=True, candidate=ipoe)
     (root/'www').mkdir()
     (root/'mips/index.html').rename(root/'www/index.html')
     if ipoe:
-        for tool in ('sh', 'sleep', 'rmdir', 'ln', 'readlink', 'mktemp'):
-            (root/'bin'/tool).symlink_to('/init')
+        (root/'bin/sh').symlink_to('/init')
         (root/'usr/bin').mkdir(parents=True)
         (root/'mips/uf-ipoe').rename(root/'usr/bin/uf-ipoe')
         (root/'tmp/resolv.conf.d').mkdir()
@@ -632,8 +642,12 @@ def run_guest(lab, *, gmac=None, scheduler=None, endpoints=None, omci=None, desc
         (root/'etc').mkdir()
         (root/'etc/resolv.conf').symlink_to('/tmp/resolv.conf')
     shutil.copy(os.environ['UF_QEMU_MIPS'], root/'qemu')
-    for path in (module/'onu_lab.ko', HERE/'vm/verify.sh', HERE/'uf-gpon', HERE.parent/'luci/vlans'):
+    for path in (module/'onu_lab.ko', HERE/'vm/verify.sh', HERE/'uf-gpon'):
         shutil.copy(path, root)
+    if ipoe:
+        (root/'mips/uf-vlans').rename(root/'vlans')
+    else:
+        shutil.copy(HERE.parent/'luci/vlans', root)
 
     archive = lab/'initramfs.cpio'
     entries = ''.join(str(f.relative_to(root))+'\n' for f in root.rglob('*'))
@@ -741,15 +755,15 @@ def validated_exports(output, crc, *, gmac=None, scheduler=None, endpoints=None,
     return trials, traffic, queues
 
 
-def check_ipoe_dns(lines, ifindex):
+def check_ipoe_dns(lines, ifindex, dev=b'pon0.600'):
     """Match the source address check to the simultaneous kernel route lookups."""
     paths = [row for row in lines if row.startswith(b'Path DNS ')]
     routes = [row for row in lines if row.startswith(b'fib=v1 active ')]
-    dns = re.fullmatch(rb'Path DNS pon0\.600 stamp_ns=([1-9][0-9]{0,18}) source=ok '
+    dns = re.fullmatch(rb'Path DNS ' + re.escape(dev) + rb' stamp_ns=([1-9][0-9]{0,18}) source=ok '
                        rb'ifindex=([1-9][0-9]*) management=unreachable',
                        paths[0] if len(paths) == 1 else b'')
     if not dns or int(dns[2]) != ifindex or routes != [
-            b'fib=v1 active pon0.600 stamp_ns=' + dns[1] + b' index=' + dns[2] +
+            b'fib=v1 active ' + dev + b' stamp_ns=' + dns[1] + b' index=' + dns[2] +
             b' peer=direct dns=gateway mgmt=separate lookups=8']:
         raise ValueError('IPoE DNS did not use the active route')
     return int(dns[1])
@@ -825,9 +839,24 @@ def check_ipoe(output):
     idle = offline.parse_wan(start.removeprefix(b'IPoE idle '))
     if (not start.startswith(b'IPoE idle ') or not idle['ifindex']
             or any(value != 0 for key, value in idle.items() if key != 'ifindex')
-            or rejected != b'uf-ipoe: Requires a live O5 service with known encryption and VLAN 600.'
+            or rejected != b'uf-ipoe: Requires a live O5 service with known encryption and an unambiguous authorized handoff (600).'
             or stopped != start.replace(b'IPoE idle ', b'IPoE stopped ')):
         raise ValueError('IPoE did not refuse the inactive VLAN')
+    alt = [i for i, row in enumerate(lines) if row.startswith(b'Handoff ')]
+    if len(alt) != 6 or not events[2] < alt[0] < alt[-1] < events[3]:
+        raise ValueError('Incomplete alternative IPoE handoff sequence')
+    parent = None
+    for dev, (begin, active, done) in ((b'pon0', alt[:3]), (b'pon0.303', alt[3:])):
+        start = re.fullmatch(rb'Handoff begin ' + re.escape(dev) + rb' parent=([1-9][0-9]*)', lines[begin])
+        live = re.fullmatch(rb'Handoff active ' + re.escape(dev) + rb' index=([1-9][0-9]*)', lines[active])
+        if (not start or not live or (parent is not None and parent != start[1])
+                or (start[1] == live[1]) != (dev == b'pon0')
+                or idle['ifindex'] in (int(start[1]), int(live[1]))
+                or lines[done] != b'Handoff verified ' + dev + b' DHCP DNS TCP cleanup'):
+            raise ValueError('Inconsistent IPoE handoff or interface')
+        parent = start[1]
+        check_ipoe_dns(lines[active:done], int(live[1]), dev)
+    print('Verified DHCP, DNS, TCP and cleanup on native pon0 and a temporary VLAN 303.')
     generation = 0
     for n, cause in enumerate((b'los', b'supply', b'isolation', b'watchdog')):
         window = events[3 + n*8:11 + n*8]
@@ -1256,6 +1285,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--ipoe', action='store_true',
                         help='Test the RAM candidate DHCP supervisor against the virtual ONU driver only')
+    parser.add_argument('--native-tools', action='store_true',
+                        help='With --ipoe, use native file and text utilities inside the guest on slow hosts')
     parser.add_argument('--recoveries', type=Path, metavar='ZIP',
                         help='Save the four checked QEMU recovery records in a new ZIP')
     parser.add_argument('--traffic', type=Path, metavar='JSON',
@@ -1287,11 +1318,13 @@ if __name__ == '__main__':
     paths = [p for p in (args.recoveries, args.traffic, args.queues, args.gmac, args.scheduler,
                          args.endpoints, args.omci, args.descriptors, args.signal, args.gem, args.capture)
              if p is not None]
+    if args.native_tools and not args.ipoe:
+        parser.error('--native-tools requires --ipoe')
     if args.ipoe:
         if paths or args.replay or args.verify_exports:
             parser.error('--ipoe cannot be combined with baseline captures, replay or exports')
         with tempfile.TemporaryDirectory() as directory:
-            run_guest(Path(directory), ipoe=True)
+            run_guest(Path(directory), ipoe=True, native_tools=args.native_tools)
         raise SystemExit(0)
     if args.verify_exports:
         if not args.replay or not paths:

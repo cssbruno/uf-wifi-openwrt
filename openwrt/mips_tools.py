@@ -18,9 +18,10 @@ def extract_tools(root, *, web=False, candidate=False):
     (root / 'modules').mkdir()
     for name, (mode, body, _) in files.items():
         path = Path(name)
-        if candidate and name in ('usr/bin/uf-ap', 'usr/bin/uf-recover', 'usr/bin/uf-ipoe'):
+        if candidate and name in ('usr/bin/uf-ap', 'usr/bin/uf-recover', 'usr/bin/uf-ipoe',
+                                  'usr/libexec/uf-vlans'):
             if not stat.S_ISREG(mode) or not mode & 0o111:
-                raise ValueError('Expected executable radio controller')
+                raise ValueError('Expected executable candidate utility')
             dest = root / path.name
         elif web and name in ('usr/sbin/px5g', 'usr/sbin/uhttpd', 'www/index.html'):
             if not stat.S_ISREG(mode):

@@ -11,7 +11,7 @@ static int guest_snapshot_path(const char *path)
 	static const char prefix[] = "/sys/class/net/pon0/onu_";
 	static const char *const names[] = {
 		"binding", "guard", "gtc", "dma", "data", "ingress", "wan",
-		"vlans", "service"
+		"vlans", "service", "handoffs"
 	};
 
 	if (strncmp(path, prefix, sizeof(prefix) - 1))

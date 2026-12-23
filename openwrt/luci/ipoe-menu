@@ -1,0 +1,9 @@
+{
+  "admin/network/ipoe": {
+    "title": "Internet na ONU", "order": 5,
+    "action": {"type": "template", "path": "ipoe"}
+  },
+  "admin/network/ipoe/apply": {
+    "action": {"type": "function", "module": "luci.controller.ufipoe", "function": "apply", "post": true}
+  }
+}

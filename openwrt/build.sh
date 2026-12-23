@@ -149,6 +149,7 @@ if [[ ${1:-} == --candidate ]]; then
     # The IPoE candidate uses the same IPv4/ARP management isolation as
     # the diskless guest. The reference build keeps its original object.
     cp "$dsa/test_onu_management.c" "$dsa/rtl9607c_onu.c"
+    patch --batch --fuzz=0 "$dsa/rtl9607c_onu.c" < "$here/gpon/onu-ipoe.patch"
 fi
 cp "$here"/gpon/{rtl9607c_qmap.h,test_qmap.c,test_qmap_bus.h,rtl9607c_gem.h,test_gem.c,rtl9607c_data_feedback.h} "$dsa/"
 cp "$here"/gpon/rtl9607c_irq.c "$dsa/"
@@ -426,8 +427,7 @@ scripts/dtc/dtc -I dts -O dtb -o "$ROOT/uf.dtb" "$ROOT/uf.dts"
 if [[ ${1:-} == --candidate ]]; then
     # Verify a complete set before touching existing outputs. A recheck
     # compares the staged files and never replaces the candidate.
-    python3 -B "$here/image.py" "$tree" "$ROOT/uf.dtb" "$tlsbuild/next"
-    python3 -B "$here/candidate.py" "$tlsbuild/next"
+    python3 -B "$here/candidate.py" --build "$tree" "$ROOT/uf.dtb" "$tlsbuild/next"
     if [[ ${2:-} == --recheck ]]; then
         for file in UF-WIFI-RAM.uImage UF-WIFI.dtb SHA256SUMS; do
             cmp "$tlsbuild/next/$file" "$ROOT/next/$file"

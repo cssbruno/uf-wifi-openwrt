@@ -73,13 +73,16 @@ add('etc/config/wireless', (wifi/'wireless').read_text(), 0o600)
 files['usr/share/uf-wifi/wireless'] = files['etc/config/wireless']
 add('usr/bin/uf-ap', (wifi/'uf-ap').read_text(), 0o755)
 if sys.argv[1:] == ['--candidate']:
-    from candidate import recovery_script, PX5G_SHA256
+    from candidate import recovery_script, vlan_worker, PX5G_SHA256, IPOE_LUCI
     generator = (root/'px5g-ip').read_bytes()
     if hashlib.sha256(generator).hexdigest() != PX5G_SHA256:
         raise ValueError('Unexpected MIPS px5g build')
     files['usr/sbin/px5g'] = ('file', generator, 0o755)
     add('usr/bin/uf-recover', recovery_script(), 0o755)
     add('usr/bin/uf-ipoe', (wifi.parent/'gpon/uf-ipoe').read_text(), 0o755)
+    add('usr/libexec/uf-vlans', vlan_worker(), 0o755)
+    for path, source in IPOE_LUCI.items():
+        add(path, (wifi.parent/'luci'/source).read_text())
     # The client terminates on this ONU. Never forward management clients
     # onto the WAN. This small initramfs has no firewall or NAT stack.
     defaults = 'etc/sysctl.d/10-default.conf'

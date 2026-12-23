@@ -252,6 +252,7 @@ echo 'Guest kept PON VLANs outside the bridge and rejected reserved and stacked 
 # Use the guest's copper path for both the management route and HTTPS.
 ip addr add 192.168.58.1/24 dev ufpeer0
 if [ -x /usr/bin/uf-ipoe ]; then
+    [ "$(cat "$p/onu_handoffs")" = handoffs=unavailable ]
     /ip-test ipoe-idle
 fi
 umask 077
@@ -306,6 +307,14 @@ echo 'Guest verified supply feedback, guarded lane initialization and seven star
 cat /sys/module/onu_lab/parameters/lane_guard
 echo 'Guest verified startup deadline, idle supply and inhibit loss and pre-IRQ retirement.'
 echo 'Guest verified two distinct serial templates, 13 FIFO messages and registration batch.'
+if [ -x /usr/bin/uf-ipoe ]; then
+    /ip-test handoff untagged
+    ip link set dev ufwan0 up
+    ip link add link ufwan0 name ufwan0.303 type vlan id 303
+    /ip-test handoff 303
+    ip link del dev ufwan0.303
+    vlans_down 600 101 202
+fi
 /ip-test
 # Exercise the stand-alone utility on a real guest FIB. The native
 # address remains configured after the first IP test. No traffic is sent.

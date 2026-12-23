@@ -1,6 +1,7 @@
 """Run the actual MIPS LuCI dispatcher, CGI, ubusd and rpcd in the private test namespace."""
 import os
 import http.client
+import json
 import socket
 import ssl
 from pathlib import Path
@@ -131,6 +132,135 @@ class LuCI(unittest.TestCase):
             server.terminate()
             server.wait(5)
 
+    def check_ipoe(self, token, binding):
+        """Use the real CGI and ubus transport, with a service recorder in place of PID 1."""
+        page = '/admin/network/ipoe'
+        apply = page+'/apply'
+        self.assertIn('Gerenciador indisponível', self.request(page))
+        record = self.root/'tmp/ipoe-instance'
+        mock = self.root/'tmp/ipoe-service.uc'
+        mock.write_text(r'''
+const loop = require('uloop');
+const fs = require('fs');
+loop.init();
+const conn = require('ubus').connect();
+const file = '/tmp/ipoe-instance';
+let state = {};
+const handle = conn.publish('service', {
+    list: {
+        args: { name: '', verbose: true },
+        call: function(req) {
+            if (req.args.name != 'uf-ipoe') return 2;
+            if (fs.stat(file + '.exited') && state['uf-ipoe'])
+                state['uf-ipoe'].instances.wan.running = false;
+            return state;
+        }
+    },
+    set: {
+        args: { name: '', instances: {} },
+        call: function(req) {
+            if (req.args.name != 'uf-ipoe' || fs.stat(file)) return 2;
+            fs.writefile(file, sprintf('%J', req.args));
+            req.args.instances.wan.running = true;
+            state['uf-ipoe'] = { instances: req.args.instances };
+            return {};
+        }
+    },
+    'delete': {
+        args: { name: '', instance: '' },
+        call: function(req) {
+            if (req.args.name != 'uf-ipoe' || req.args.instance != 'wan') return 2;
+            fs.unlink(file);
+            if (fs.stat(file + '.exited')) fs.unlink(file + '.exited');
+            state = {};
+            return {};
+        }
+    }
+});
+if (!handle) exit(1);
+fs.writefile('/tmp/ipoe-ready', 'ready');
+loop.run();
+''')
+        proc = sp.Popen([*self.runner, '/usr/bin/ucode', '/tmp/ipoe-service.uc'], preexec_fn=self.enter)
+        self.addCleanup(proc.wait, 5)
+        self.addCleanup(proc.terminate)
+        for _ in range(100):
+            self.assertIsNone(proc.poll())
+            if (self.root/'tmp/ipoe-ready').exists():
+                break
+            time.sleep(.05)
+        self.assertTrue((self.root/'tmp/ipoe-ready').exists())
+        guard = self.pon/'onu_guard'
+        self.assertFalse(guard.exists())
+        guard.write_text('guard=running last=none phase=0 trips=0\n')
+        devices = self.pon/'onu_handoffs'
+        current = ('handoffs=v1 generation=9 0:6:1:1:0:0 202:8:0:0:0:0 303:0:0:0:0:0 '
+                   '600:7:1:1:1:0 4083:10:0:0:0:0\n')
+        devices.write_text(current)
+        self.assertIn('Internet na ONU', self.request('/'))
+        view = self.request(page)
+        self.assertIn('Iniciar DHCP', view)
+        self.assertIn('value="untagged"', view)
+        self.assertIn('value="303"', view)
+        self.assertNotIn('value="600"', view)
+        form = dict(token=token, action='start', mode='watch', service='303', generation='9')
+        self.assertIn('405', self.request(apply))
+        self.assertIn('403', self.request(apply, dict(form, token='bad')))
+        for change in (dict(service='303 600'), dict(service='600'), dict(service='4084'),
+                       dict(mode='other'), dict(generation='8'), dict(action='other')):
+            self.assertNotIn('Início solicitado', self.request(apply, dict(form, **change)))
+            self.assertFalse(record.exists())
+        for bad in (current.replace('generation=9', 'generation=8'), current.replace('303:', '302:'),
+                    current.replace('303:0:0:0:0:0', '303:11:0:0:1:1'), current+'UNTRUSTED'):
+            devices.write_text(bad)
+            reply = self.request(apply, form)
+            self.assertNotIn('UNTRUSTED', reply)
+            self.assertFalse(record.exists())
+        devices.write_text(current)
+        grant = self.pon/'onu_binding'
+        grant.write_text(binding.replace('criptografado=0', 'criptografado=?'))
+        self.assertNotIn('Início solicitado', self.request(apply, form))
+        self.assertFalse(record.exists())
+        grant.write_text(binding)
+        lock = self.root/'tmp/uf-ipoe'
+        lock.mkdir()
+        self.assertNotIn('Iniciar DHCP', self.request(page))
+        self.assertIn('já está em uso', self.request(apply, form))
+        self.assertIn('Nenhuma sessão', self.request(apply, dict(token=token, action='stop')))
+        self.assertFalse(record.exists())
+        lock.rmdir()
+        # A stopped procd instance must be retired before the next request.
+        # Also exercise a tagged-only and a native-only binding.
+        prefix = binding.split('sem_tag=')[0]
+        grant.write_text(prefix+'sem_tag=0 vlans=600\n')
+        devices.write_text('handoffs=v1 generation=9 600:7:0:0:0:0\n')
+        self.assertNotIn('value="untagged"', self.request(page))
+        self.assertIn('Início solicitado', self.request(apply, dict(form, service='600')))
+        self.assertEqual(json.loads(record.read_text())['instances']['wan']['command'][-1], '600')
+        record.with_suffix('.exited').touch()
+        grant.write_text(binding)
+        devices.write_text(current)
+        for selection, mode in (('303', 'watch'), ('untagged', 'run')):
+            if selection == 'untagged':
+                grant.write_text(prefix+'sem_tag=1 vlans=-\n')
+                devices.write_text('handoffs=v1 generation=9 0:6:1:1:0:0\n')
+                self.assertNotIn('value="303"', self.request(page))
+            reply = self.request(apply, dict(form, service=selection, mode=mode))
+            self.assertIn('Início solicitado', reply)
+            self.assertIn('Parar DHCP', reply)
+            self.assertEqual(json.loads(record.read_text()), {
+                'name': 'uf-ipoe', 'instances': {'wan': {
+                    'command': ['/usr/bin/uf-ipoe', mode, selection], 'term_timeout': 15,
+                    'env': {'UF_IPOE_GENERATION': '9'}}}})
+            self.assertIn('já está em uso', self.request(apply, form))
+            grant.write_text('binding=unavailable')
+            self.assertIn('Parada solicitada', self.request(apply, dict(token=token, action='stop')))
+            self.assertFalse(record.exists())
+            grant.write_text(binding)
+        devices.unlink()
+        guard.unlink()
+        print('LuCI IPoE verified protected forms, grant selection, start and stop with a virtual service manager.')
+
     def test_browser(self):
         script = (self.root/'usr/libexec/uf-luci').read_text().replace(chr(92)+'\n',' ')
         command = next(x for x in script.splitlines() if 'px5g selfsigned' in x)
@@ -144,6 +274,8 @@ class LuCI(unittest.TestCase):
         args = shlex.split(next(x for x in init.splitlines() if 'command /usr/sbin/dnsmasq' in x))
         sp.run(['/qemu',*args[2:],'--test'],preexec_fn=self.enter,check=True)
         self.assertIn('Acesso ao LuCI', self.request('/'))
+        if self.candidate:
+            self.assertIn('Acesso ao LuCI', self.request('/admin/network/ipoe'))
         self.assertIn('Acesso ao LuCI', self.request())
         self.assertIn('incorretos', self.request(data=dict(luci_username='admin', luci_password='wrong')))
         self.assertIn('403', self.request(QUERY_STRING='luci_password=invalid'))
@@ -305,6 +437,8 @@ class LuCI(unittest.TestCase):
         wan.write_text(row)
         sample = self.request()
         self.assertIn('Endereços IPv4 na interface · 1', sample)
+        if self.candidate:
+            self.check_ipoe(re.search(r'name="token" value="(\w+)"', sample)[1], capture)
         for label in ('ONU-ID 42 · GEM de gerência 427 · GEM de dados 1724',
                       'T-CONT 32769 · Alloc-ID 1451', 'Envio 32770 · Recepção 35',
                       'Última alteração do serviço</dt><dd>OMCI básico',

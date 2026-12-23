@@ -1,13 +1,21 @@
 """Check the separate passive RAM candidate without replacing the recorded build."""
 import argparse
+from contextlib import contextmanager
 from pathlib import Path
 import posixpath
 import stat
+from tempfile import TemporaryDirectory
 import image
+from luci.package import LOCAL
 from verify import check, get_initramfs, read_cpio
 
 ROOT = image.HERE.parent/'work/uf-wifi-build/next'
 PX5G_SHA256 = 'dae32f4634dea2627f3bcb3619a3767c036e263f327f437d9f54a9f2b972e34d'
+IPOE_LUCI = {
+    'usr/share/luci/menu.d/uf-ipoe.json': 'ipoe-menu',
+    'usr/share/ucode/luci/controller/ufipoe.uc': 'ufipoe.uc',
+    'usr/share/ucode/luci/template/ipoe.ut': 'ipoe.ut',
+}
 
 
 def recovery_script():
@@ -18,6 +26,31 @@ def recovery_script():
     if 'stop_radio() {' not in common or 'finish() {' not in common or 'start_radio() {' not in start:
         raise ValueError('Unexpected uf-ap structure')
     return common + (image.WIFI/'recover.sh').read_text()
+
+
+def vlan_worker():
+    # The candidate may be waiting for a new grant on an auto-learned
+    # VLAN. Keep just that managed device until the supervisor exits.
+    worker = (image.HERE/'luci/vlans').read_text()
+    marker = '*) if ! owned "$v" ||'
+    if worker.count(marker) != 1:
+        raise ValueError('Unexpected VLAN retirement path')
+    return worker.replace(marker, '*) if [ -f "/tmp/uf-ipoe/hold.$entry" ] || ! owned "$v" ||')
+
+
+@contextmanager
+def candidate_sources():
+    """Give the common byte-for-byte checker this profile's exact LuCI sources."""
+    worker = 'usr/libexec/uf-vlans'
+    check(LOCAL.get(worker) == 'vlans', 'Unexpected base VLAN worker')
+    with TemporaryDirectory() as folder:
+        source = Path(folder).resolve()/'vlans'
+        source.write_text(vlan_worker())
+        LOCAL[worker] = source
+        try:
+            yield
+        finally:
+            LOCAL[worker] = 'vlans'
 
 
 def check_ipoe_runtime(files):
@@ -41,13 +74,22 @@ def verified_files(folder=ROOT):
     tree = (folder/image.TREE.name).read_bytes()
     expected = f'{image.sha(blob)}  {image.IMAGE.name}\n{image.sha(tree)}  {image.TREE.name}\n'
     check((folder/'SHA256SUMS').read_bytes() == expected.encode(), 'Candidate SHA256 mismatch')
-    files = read_cpio(get_initramfs(image.check_image(blob, tree)))
+    with candidate_sources():
+        kernel = image.check_image(blob, tree)
+    check(b'onu_handoffs\0' in kernel and b'handoffs=v1 generation=%u\0' in kernel,
+          'Missing authorized IPoE handoffs')
+    files = read_cpio(get_initramfs(kernel))
     for name, digest in (('usr/sbin/px5g', PX5G_SHA256),
                          ('usr/bin/uf-ipoe', image.sha((image.HERE/'gpon/uf-ipoe').read_bytes())),
+                         ('usr/libexec/uf-vlans', image.sha(vlan_worker().encode())),
                          ('usr/bin/uf-recover', image.sha(recovery_script().encode()))):
         mode, raw, _ = files[name]
         check(mode == stat.S_IFREG | 0o755 and image.sha(raw) == digest, 'Unexpected candidate '+name)
     check_ipoe_runtime(files)
+    for name, source in IPOE_LUCI.items():
+        mode, body, _ = files[name]
+        check(mode == stat.S_IFREG | 0o644 and body == (image.HERE/'luci'/source).read_bytes(),
+              'Unexpected IPoE LuCI file '+name)
     policy = files['etc/sysctl.d/10-default.conf'][1].splitlines()
     for key in (b'net.ipv4.ip_forward', b'net.ipv6.conf.default.forwarding', b'net.ipv6.conf.all.forwarding'):
         check([line for line in policy if line.startswith(key+b'=')] == [key+b'=0'], 'Forwarding enabled')
@@ -57,6 +99,12 @@ def verified_files(folder=ROOT):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('folder', nargs='?', type=Path, default=ROOT, help='candidate output directory')
+    parser.add_argument('--build', type=Path, nargs=2, metavar=('LINUX', 'DTB'))
     args = parser.parse_args()
+    if args.build:
+        if args.folder.resolve() == image.HERE.resolve():
+            parser.error('Choose a separate candidate output directory')
+        with candidate_sources():
+            image.build(*args.build, args.folder)
     verified_files(args.folder)
     print('Verified IPoE, forwarding policy, certificate generator and Wi-Fi recovery in', args.folder)

@@ -1,5 +1,5 @@
 """Isolated candidate test. The O5 and grant attributes are simulated.
-Two disposable Linux networks exchange tagged DHCP, DNS and HTTP packets.
+Two disposable Linux networks exchange tagged and native DHCP, DNS and HTTP packets.
 """
 import http.client
 import http.server
@@ -50,23 +50,27 @@ class Endpoint(http.server.BaseHTTPRequestHandler):
 
 def upstream():
     isolated(sys.argv[2])
+    vid = sys.argv[3]
     print('isolated', flush=True)
     assert sys.stdin.readline() == 'configure\n'
     ip('link', 'set', 'lo', 'up')
     # The receiving raw DHCP socket needs an already completed checksum.
     sp.run(['ethtool', '-K', 'olt0', 'tx', 'off'], check=True, stdout=sp.DEVNULL)
     ip('link', 'set', 'olt0', 'up')
-    ip('link', 'add', 'link', 'olt0', 'name', 'olt0.600', 'type', 'vlan', 'id', '600')
-    ip('link', 'set', 'olt0.600', 'up')
-    ip('addr', 'add', '198.51.100.1/24', 'dev', 'olt0.600')
+    dev = 'olt0'
+    if vid != 'untagged':
+        dev = 'olt0.'+vid
+        ip('link', 'add', 'link', 'olt0', 'name', dev, 'type', 'vlan', 'id', vid)
+        ip('link', 'set', dev, 'up')
+    ip('addr', 'add', '198.51.100.1/24', 'dev', dev)
     for address in ('198.51.100.3', '203.0.113.53', '203.0.113.54', '203.0.113.7'):
-        ip('addr', 'add', address+'/32', 'dev', 'olt0.600')
+        ip('addr', 'add', address+'/32', 'dev', dev)
     OPTIONS.write_text(DEFAULTS)
     command = ['dnsmasq', '--no-daemon', '--no-hosts', '--no-resolv', '--conf-file=/dev/null',
-               '--no-ping', '--interface=olt0.600', '--except-interface=lo', '--bind-interfaces',
+               '--no-ping', '--interface='+dev, '--except-interface=lo', '--bind-interfaces',
                '--dhcp-range=198.51.100.20,198.51.100.20,255.255.255.0,2m',
                '--dhcp-optsfile='+str(OPTIONS),
-               '--dhcp-leasefile=/tmp/lab.leases', '--address=/'+NAME+'/203.0.113.7']
+               '--dhcp-leasefile=/tmp/lab-'+vid+'.leases', '--address=/'+NAME+'/203.0.113.7']
     with sp.Popen(command, stdout=sp.DEVNULL) as dns, http.server.HTTPServer(('203.0.113.7', 80), Endpoint) as server:
         try:
             time.sleep(.25)
@@ -77,36 +81,58 @@ def upstream():
             dns.terminate()
 
 
-def prepare():
-    LAB.mkdir()
-    extract_tools(LAB, candidate=True)
-    for folder in ('pon0', IFACE):
-        (LAB/folder).mkdir()
+def handoffs():
+    if (LAB/'override').exists():
+        print((LAB/'override').read_text().strip())
+        return
+    generation = (LAB/'generation').read_text().strip()
+    if generation == '0':
+        print('handoffs=unavailable')
+        return
+    links = {row['ifname']:row for row in info('link', 'show')}
+    counts = {row['ifname']:len(row['addr_info']) for row in info('-4', 'addr', 'show')}
+    fields = ['handoffs=v1', 'generation='+generation]
+    for vid in (LAB/'services').read_text().split():
+        dev = 'pon0' if vid == '0' else 'pon0.'+vid
+        link = links.get(dev, {})
+        flags = link.get('flags', [])
+        fields.append(':'.join(map(str, (vid, link.get('ifindex', 0), int('UP' in flags),
+                                         int('LOWER_UP' in flags), counts.get(dev, 0), 0))))
+    print(*fields)
+
+
+def prepare(vid):
+    if not LAB.exists():
+        LAB.mkdir()
+        extract_tools(LAB, candidate=True)
+        Path('/tmp/resolv.conf.d').mkdir()
+        Path('/tmp/resolv.conf.d/resolv.conf.auto').touch()
+        Path('/tmp/resolv.conf').symlink_to('/tmp/resolv.conf.d/resolv.conf.auto')
     ip('link', 'set', 'pon0', 'up')
-    ip('link', 'add', 'link', 'pon0', 'name', IFACE, 'type', 'vlan', 'id', '600')
-    for folder in ('pon0', IFACE):
-        (LAB/folder/'ifindex').write_text(str(socket.if_nametoindex(folder)))
-    (LAB/IFACE/'iflink').write_text(str(socket.if_nametoindex('pon0')))
-    (LAB/'vlans').write_text('pon0.600 | 600 | pon0\n')
+    (LAB/'vlans').write_text('')
+    for tag in dict.fromkeys(['600', vid]):
+        if tag == 'untagged':
+            continue
+        dev = 'pon0.'+tag
+        ip('link', 'add', 'link', 'pon0', 'name', dev, 'type', 'vlan', 'id', tag)
+        (LAB/dev).mkdir(exist_ok=True)
+        (LAB/dev/'ifindex').write_text(str(socket.if_nametoindex(dev)))
+        (LAB/dev/'iflink').write_text(str(socket.if_nametoindex('pon0')))
+        with (LAB/'vlans').open('a') as table:
+            print(f'{dev} | {tag} | pon0', file=table)
+    (LAB/'pon0').mkdir(exist_ok=True)
+    (LAB/'pon0/ifindex').write_text(str(socket.if_nametoindex('pon0')))
+    (LAB/'services').write_text('0 202 303 600 4083')
     (LAB/'mounts').write_text('tmpfs / tmpfs rw 0 0\n')
     (LAB/'forward').write_text('0\n')
     (LAB/'generation').write_text('9\n')
     (LAB/'pon0/onu_guard').write_text('guard=running last=none phase=0 trips=0\n')
-    Path('/tmp/resolv.conf.d').mkdir()
-    Path('/tmp/resolv.conf.d/resolv.conf.auto').touch()
-    Path('/tmp/resolv.conf').symlink_to('/tmp/resolv.conf.d/resolv.conf.auto')
     # The virtual kernel has no ONU attributes. Model only the grant,
     # sampling real Linux link state and address counts on every read.
     shim = r'''
 cat() {
-    if [ "$1" != "$pon/onu_wan" ]; then /usr/bin/cat "$@"; return; fi
-    up=0
-    if /usr/bin/ip -o link show dev pon0.600 | grep -q 'LOWER_UP'; then up=1; fi
-    n=$(/usr/bin/ip -o -4 addr show dev pon0.600 | wc -l)
-    generation=$(/usr/bin/cat /tmp/ipoe-test/generation)
-    allowed=1
-    if [ "$generation" = 0 ]; then allowed=0; fi
-    echo "wan=v2 vid=600 ifindex=$idx generation=$generation allowed=$allowed up=$up carrier=$up ipv4=$n stale=0"
+    if [ "$1" != "$pon/onu_handoffs" ]; then /usr/bin/cat "$@"; return; fi
+    /usr/bin/python3 -B /src/test_ipoe.py handoffs
 }
 '''
     program = (LAB/'uf-ipoe').read_text()
@@ -145,6 +171,7 @@ def stopped(waiting=False):
 def offers(env):
     folder = Path('/tmp/uf-ipoe/session.12345678')
     folder.mkdir(parents=True)
+    (folder/'device').write_text(IFACE+'\n')
     event = folder/'event'
     args = dict(env, UF_IPOE_RUN=str(folder), interface=IFACE, ip='198.51.100.20',
                 subnet='255.255.255.0', lease='100', router='198.51.100.1', dns='203.0.113.53 203.0.113.54')
@@ -153,6 +180,12 @@ def offers(env):
         expiry, data = event.read_text().strip().split(' ', 1)
         assert int(expiry) > time.clock_gettime(time.CLOCK_BOOTTIME)
         assert data == '198.51.100.20/24 198.51.100.1 203.0.113.53 203.0.113.54'
+    saved = event.read_bytes()
+    for action in ('renew', 'deconfig'):
+        for other in ('pon0', 'pon0.303'):
+            wrong = sp.run([LAB/'callback', action], env=dict(args, interface=other),
+                           capture_output=True, timeout=5)
+            assert wrong.returncode == 1 and event.read_bytes() == saved
     for key, value in (('ip', '127.0.0.1'), ('ip', '198.51.100.0'), ('ip', '198.51.100.255'),
                        ('ip', '192.168.58.2'), ('ip', '198.51.100.999'), ('lease', '0'),
                        ('subnet', '255.0.255.0'), ('subnet', '0.0.0.0'), ('router', '198.51.100.20'),
@@ -163,9 +196,10 @@ def offers(env):
     sp.run([LAB/'callback', 'deconfig'], env=args, check=True, timeout=5)
     assert event.read_text() == 'clear\n'
     event.unlink()
+    (folder/'device').unlink()
     folder.rmdir()
     folder.parent.rmdir()
-    print('Validated bound, renew, deconfig and 13 invalid lease options.')
+    print('Validated bound, renew, deconfig, four wrong-interface callbacks and 13 invalid lease options.')
 
 
 def probe(env):
@@ -315,8 +349,7 @@ def watch_test(env, good, server):
           'lock, stop and conflict checks passed.')
 
 
-def client(server):
-    env = prepare()
+def client(env, server):
     offers(env)
     cmd = [LAB/'callback', 'run', '600']
     binding = LAB/'pon0/onu_binding'
@@ -422,10 +455,112 @@ def client(server):
     watch_test(env, good, server)
 
 
-def main():
-    isolated(os.environ.get('UF_PARENT_NET'))
-    assert os.environ.get('UF_CANDIDATE') == '1'
-    with sp.Popen(['unshare', '--net', sys.executable, '-B', __file__, 'upstream', os.readlink('/proc/self/ns/net')],
+def reconcile_learned(env, dev, index, waiting):
+    """Run the packaged worker once, after an auto-learned VLAN disappeared from the sample."""
+    assert not info('-4', 'addr', 'show', 'dev', dev)
+    run = LAB/'worker'
+    if waiting:
+        run.mkdir()
+        (run/'managed').write_text(f'303:{index}\n')
+    for link in (dev, IFACE):
+        assert 'UP' not in info('link', 'show', 'dev', link)[0]['flags']
+        (LAB/link/'flags').write_text('0x1002\n')
+    (LAB/'pon0/onu_vlans').write_text('live=0 untagged=0 other=0\n')
+    worker = (LAB/'uf-vlans').read_text().replace('/sys/class/net', str(LAB))
+    worker = worker.replace('/proc/net/vlan/config', str(LAB/'vlans')).replace('/tmp/uf-luci', str(run))
+    sp.run(['/qemu-mips-static', '-L', LAB, LAB/'busybox', 'ash', '-c', worker, 'uf-vlans', 'once'],
+           check=True, env=env, timeout=8)
+    assert (run/'managed').read_text().strip() == (f'303:{index}' if waiting else '')
+    assert (dev in dict(socket.if_nameindex()).values()) == waiting
+    if waiting:
+        assert not (run/'active').exists()
+    else:
+        assert (run/'active').read_text().strip() == '600'
+
+
+def alternate(env, vid):
+    dev = 'pon0' if vid == 'untagged' else 'pon0.'+vid
+    binding = LAB/'pon0/onu_binding'
+    good = Path('gpon/exemplo-onu.txt').read_text()
+    single = good.split('sem_tag=')[0] + ('sem_tag=1 vlans=-\n' if vid == 'untagged'
+                                         else f'sem_tag=0 vlans={vid}\n')
+    service = '0' if vid == 'untagged' else vid
+    original = socket.if_nametoindex(dev)
+
+    def refused(request):
+        result = sp.run([LAB/'callback', 'run', request], env=env, capture_output=True, timeout=8)
+        assert result.returncode == 1 and not (LAB/'sessions').read_text(), (request, result)
+        stopped()
+
+    (LAB/'sessions').write_text('')
+    binding.write_text(good)
+    wrong = sp.run([LAB/'callback', 'run', vid], env=dict(env, UF_IPOE_GENERATION='8'),
+                   capture_output=True, timeout=8)
+    assert wrong.returncode == 1 and b'generation changed before startup' in wrong.stderr
+    assert not (LAB/'sessions').read_text()
+    for request in ('auto', '0', '-1', '0303', '4084', '4094', '4095', '1.1', '601', '303 600'):
+        refused(request)
+    binding.write_text(single)
+    (LAB/'services').write_text(service)
+    refused('600')
+    refused('303' if vid == 'untagged' else 'untagged')
+    state = f'handoffs=v1 generation=9 {service}:{original}:'
+    for invalid in ('handoffs=unavailable', state+'0:0:0:1', state+'1:1:1:0',
+                    state+'0:0:0:0 600:0:0:0:0:0', state.replace('generation=9', 'generation=8')+'0:0:0:0'):
+        (LAB/'override').write_text(invalid)
+        refused(vid)
+    (LAB/'override').unlink()
+    for request in (vid, 'auto'):
+        explicit = request == vid
+        (LAB/'generation').write_text('9\n')
+        binding.write_text(good if explicit else single)
+        (LAB/'services').write_text('0 202 303 600 4083' if explicit else service)
+        pinned = dict(env, UF_IPOE_GENERATION='9')
+        with sp.Popen([LAB/'callback', 'watch', request], env=pinned, stdout=sp.PIPE, stderr=sp.PIPE, text=True) as owner:
+            try:
+                assert select.select([owner.stdout], [], [], 20)[0]
+                installed = owner.stdout.readline().strip()
+                assert installed.endswith('installed on '+dev+'.'), (request, installed, owner.poll())
+                route, = info('-4', 'route', 'get', '203.0.113.7')
+                assert (route['dev'], route['gateway'], route['prefsrc']) == (dev, '198.51.100.1', '198.51.100.20')
+                assert 'UP' not in info('link', 'show', 'dev', IFACE)[0]['flags']
+                probe(env)
+                if explicit:
+                    if vid == '303':
+                        binding.write_text('binding=unavailable\n')
+                        assert select.select([owner.stdout], [], [], 15)[0]
+                        assert owner.stdout.readline().strip().endswith('Waiting for a newer GPON grant.')
+                        reconcile_learned(env, dev, original, waiting=True)
+                        (LAB/'generation').write_text('10\n')
+                        binding.write_text(good.replace('generation=9', 'generation=10'))
+                        assert select.select([owner.stdout], [], [], 20)[0]
+                        assert owner.stdout.readline().strip().endswith('installed on '+dev+'.')
+                        assert socket.if_nametoindex(dev) == original
+                        probe(env)
+                    owner.terminate()
+                    assert owner.wait(timeout=8) == 0
+                else:
+                    # Replacing an unambiguous grant with a different one
+                    # must never transfer the running client to that service.
+                    binding.write_text(good.replace('generation=9', 'generation=10').split('sem_tag=')[0]+
+                                       'sem_tag=0 vlans=600\n')
+                    assert owner.wait(timeout=8) == 1
+                    assert 'GPON handoff changed.' in owner.stderr.read()
+            finally:
+                if owner.poll() is None:
+                    owner.terminate()
+        stopped()
+        assert socket.if_nametoindex(dev) == original and not info('-4', 'addr', 'show', 'dev', dev)
+        assert 'UP' in info('link', 'show', 'dev', 'pon0')[0]['flags']
+    if vid == '303':
+        reconcile_learned(env, dev, original, waiting=False)
+        print('Learned VLAN retained through withdrawal, reauthorized, then retired after shutdown.')
+    assert len((LAB/'sessions').read_text().splitlines()) == (3 if vid == '303' else 2)
+    print(f'MIPS {dev}: explicit and automatic selection, DNS, HTTP, cleanup and refusal to switch verified.')
+
+
+def network(vid):
+    with sp.Popen(['unshare', '--net', sys.executable, '-B', __file__, 'upstream', os.readlink('/proc/self/ns/net'), vid],
                   stdin=sp.PIPE, stdout=sp.PIPE, text=True, start_new_session=True) as peer:
         try:
             assert peer.stdout.readline() == 'isolated\n'
@@ -435,14 +570,31 @@ def main():
             peer.stdin.flush()
             status, server = peer.stdout.readline().split()
             assert status == 'ready' and int(server) > 1
-            client(int(server))
+            env = prepare(vid)
+            if vid == '600':
+                client(env, int(server))
+            else:
+                alternate(env, vid)
         finally:
             if peer.poll() is None:
                 os.killpg(peer.pid, 15)
+                peer.wait(timeout=5)
+            # Destruction of the peer namespace deletes both veth ends
+            # asynchronously. Do not race that deletion with a second one.
+            for _ in range(100):
+                if socket.if_nameindex() == [(1, 'lo')]:
+                    break
+                time.sleep(.05)
+            assert socket.if_nameindex() == [(1, 'lo')]
 
 
 if __name__ == '__main__':
-    if len(sys.argv) == 3 and sys.argv[1] == 'upstream':
+    if len(sys.argv) == 4 and sys.argv[1] == 'upstream':
         upstream()
+    elif sys.argv[1:] == ['handoffs']:
+        handoffs()
     else:
-        main()
+        assert os.environ.get('UF_CANDIDATE') == '1'
+        for vid in ('303', '4083', 'untagged', '600'):
+            isolated(os.environ.get('UF_PARENT_NET'))
+            network(vid)

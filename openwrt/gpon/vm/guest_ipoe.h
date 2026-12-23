@@ -8,7 +8,7 @@
 #define IPOE_LEASE "uf-ipoe: IPv4 lease, default route and DNS installed on pon0.600.\n"
 #define IPOE_WAIT "uf-ipoe: Waiting for a newer GPON grant.\n"
 
-static pid_t ipoe_start(FILE **ready, int watch)
+static pid_t ipoe_start(FILE **ready, int watch, const char *service)
 {
 	static const char *const mounts[] = { "/dev", "/proc", "/sys" };
 	static const char *const paths[] = {
@@ -52,7 +52,7 @@ static pid_t ipoe_start(FILE **ready, int watch)
 		CHECK(!symlink(target, paths[i] + 1));
 	}
 	CHECK(!chroot(".") && !chdir("/"));
-	execl("/usr/bin/uf-ipoe", "uf-ipoe", watch ? "watch" : "run", "600", NULL);
+	execl("/usr/bin/uf-ipoe", "uf-ipoe", watch ? "watch" : "run", service, NULL);
 	_exit(127);
 }
 
@@ -78,7 +78,7 @@ static int ipoe_idle(void)
 {
 	CHECK(!mkdir("/ram", 0755));
 	CHECK(!wan_read(0, 0, 0, "IPoE idle"));
-	ipoe_stopped(ipoe_start(NULL, 0), 0);
+	ipoe_stopped(ipoe_start(NULL, 0, "600"), 0);
 	return 0;
 }
 
@@ -121,6 +121,63 @@ static void ipoe_discover_wait(struct pollfd wait[2])
 	else if (count > 0 && (count != 1 || wait[0].revents != POLLIN))
 		errno = EPIPE;
 	CHECK(count == 1 && wait[0].revents == POLLIN);
+}
+
+/* The multi-service grant has native traffic and several VIDs. The client
+ * must keep the parent up, create VID 303 itself, and leave boot VID 600
+ * untouched. The dedicated peer only offers DHCP on the selected path. */
+static void ipoe_handoff(int base, int remote, int dhcp, struct sockaddr_in server,
+			 const char *name, const char *service)
+{
+	struct guest_lease offer = make_offer(103, 53, 180);
+	struct sockaddr_in client = { .sin_family = AF_INET, .sin_addr = offer.ip };
+	struct ifreq req = { .ifr_name = "pon0" };
+	struct pollfd wait[] = { { .fd = dhcp, .events = POLLIN }, { .events = POLLIN } };
+	unsigned int parent = if_nametoindex("pon0"), index, native = !strcmp(name, "pon0");
+	char line[1024], expected[160];
+	struct in_addr host;
+	int fd, status;
+	FILE *ready;
+	pid_t child;
+
+	alarm(240);
+	CHECK(parent && (native || !if_nametoindex(name)));
+	CHECK(wan_read(1, 0, 0, NULL) == 9);
+	fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	CHECK(fd >= 0 && !ioctl(fd, SIOCGIFHWADDR, &req));
+	require_no_route(offer.router);
+	require_no_route(offer.dns);
+	printf("Handoff begin %s parent=%u\n", name, parent);
+	child = ipoe_start(&ready, 0, service);
+	wait[1].fd = fileno(ready);
+	ipoe_discover_wait(wait);
+	discover(dhcp, &offer, req.ifr_hwaddr.sa_data);
+	snprintf(expected, sizeof(expected),
+		 "uf-ipoe: IPv4 lease, default route and DNS installed on %s.\n", name);
+	CHECK(fgets(line, sizeof(line), ready) && !strcmp(line, expected));
+	index = if_nametoindex(name);
+	CHECK(index && (index == parent) == native && wan_read(1, 0, 0, NULL) == 9);
+	read_attribute("/sys/class/net/pon0/onu_handoffs", line, sizeof(line));
+	snprintf(expected, sizeof(expected), " %u:%u:1:1:1:0 ", native ? 0 : 303, index);
+	CHECK(strstr(line, expected));
+	read_attribute("/etc/resolv.conf", line, sizeof(line));
+	CHECK(!strcmp(line, "nameserver 198.18.0.53\n"));
+	printf("Handoff active %s index=%u\n", name, index);
+	host = routed_dns(base, remote, name, client, server, &offer, USE_DEFAULT);
+	ipoe_tcp(base, remote, host, offer.ip, 0);
+	CHECK(!kill(child, SIGTERM));
+	CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
+	CHECK(fgetc(ready) == EOF && !ferror(ready) && !fclose(ready));
+	CHECK(access("/tmp/uf-ipoe", F_OK) && errno == ENOENT);
+	ipoe_restored();
+	require_no_route(offer.router);
+	require_no_route(offer.dns);
+	require_no_route(host);
+	CHECK(wan_read(1, 0, 0, NULL) == 9);
+	CHECK(if_nametoindex("pon0") == parent && (native || !if_nametoindex(name)));
+	CHECK(!ioctl(fd, SIOCGIFFLAGS, &req) && (req.ifr_flags & IFF_UP));
+	close(fd);
+	printf("Handoff verified %s DHCP DNS TCP cleanup\n", name);
 }
 
 /* The old UDP probe leaves neighbor state in the peer namespace. Waiting
@@ -203,7 +260,7 @@ static void ipoe_session(int base, int remote, int peer, int dhcp, struct sockad
 	require_no_route(offer.router);
 	require_no_route(offer.dns);
 	path_snapshot(base, remote, WAN_NAME, "before");
-	child = ipoe_start(&ready, watch);
+	child = ipoe_start(&ready, watch, watch ? "auto" : "600");
 	wait[1].fd = fileno(ready);
 	ipoe_discover_wait(wait);
 	discover(dhcp, &offer, req.ifr_hwaddr.sa_data);

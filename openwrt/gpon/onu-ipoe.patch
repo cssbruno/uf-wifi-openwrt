@@ -1,0 +1,134 @@
+--- a/rtl9607c_onu.c
++++ b/rtl9607c_onu.c
+@@ -508,44 +508,99 @@
+ static DEVICE_ATTR(onu_binding, 0400, onu_binding_show, NULL);
+ 
+-/* Observe the boot VLAN even after a grant is revoked. Closing a VLAN
+- * can leave IPv4 addresses behind. Never expose their values or assume
+- * the addresses came from DHCP. RTNL pins the devices and address list. */
++/* With RTNL held, take the same Linux address and link snapshot for the
++ * boot VLAN and any other customer handoff. VID zero here means the
++ * native parent, never an 802.1Q priority-tagged upper. */
++struct uf_wan_state {
++	unsigned int index, ipv4;
++	bool up, carrier, stale;
++};
++
++static struct uf_wan_state uf_wan_state(struct net_device *ndev, u16 vid)
++{
++	struct uf_onu *onu = netdev_priv(ndev);
++	struct uf_wan_state state = {};
++	struct net_device *upper = ndev;
++	struct in_device *in_dev;
++	struct in_ifaddr *ifa;
++
++	ASSERT_RTNL();
++	if (vid) {
++		rcu_read_lock();
++		upper = __vlan_find_dev_deep_rcu(ndev, htons(ETH_P_8021Q), vid);
++		rcu_read_unlock();
++		if (!upper || vlan_dev_priv(upper)->real_dev != ndev ||
++		    !net_eq(dev_net(upper), dev_net(ndev)))
++			return state;
++	}
++	state.index = upper->ifindex;
++	state.stale = vid ? test_bit(vid, onu->residual_vlans) : onu->residual_native;
++	state.up = netif_running(upper);
++	state.carrier = state.up && netif_carrier_ok(upper);
++	in_dev = __in_dev_get_rtnl(upper);
++	if (in_dev)
++		in_dev_for_each_ifa_rtnl(ifa, in_dev)
++			state.ipv4++;
++	return state;
++}
++
++/* Keep the boot VLAN ABI, including the view after withdrawal. */
+ static ssize_t onu_wan_show(struct device *dev, struct device_attribute *attr, char *buf)
+ {
+-	struct net_device *ndev = to_net_dev(dev), *upper;
+-	struct uf_onu *onu = netdev_priv(ndev);
+-	unsigned int index = 0, ipv4 = 0, generation = 0;
+-	bool up = false, carrier = false, allowed = false, stale = false;
+-	const u16 vid = UF_WAN_VID;
++	struct net_device *ndev = to_net_dev(dev);
++	struct uf_onu *onu = netdev_priv(ndev);
++	struct uf_wan_state state;
++	unsigned int generation = 0;
++	bool allowed = false;
+ 	int n = uf_onu_lock(ndev);
+ 
+ 	if (n)
+ 		return n;
+-	rcu_read_lock();
+-	upper = __vlan_find_dev_deep_rcu(ndev, htons(ETH_P_8021Q), vid);
+-	rcu_read_unlock();
+-	if (upper && vlan_dev_priv(upper)->real_dev == ndev &&
+-	    net_eq(dev_net(upper), dev_net(ndev))) {
+-		struct in_device *in_dev = __in_dev_get_rtnl(upper);
+-		struct in_ifaddr *ifa;
+-
+-		index = upper->ifindex;
+-		stale = test_bit(vid, onu->residual_vlans);
+-		up = netif_running(upper);
+-		carrier = up && netif_carrier_ok(upper);
+-		if (in_dev)
+-			in_dev_for_each_ifa_rtnl(ifa, in_dev)
+-				ipv4++;
+-	}
++	state = uf_wan_state(ndev, UF_WAN_VID);
+ 	if (uf_binding_current(ndev) && uf_service_live(ndev)) {
+ 		generation = onu->service.generation;
+-		allowed = uf_vlan_permitted(&onu->service.vlans, vid);
++		allowed = uf_vlan_permitted(&onu->service.vlans, UF_WAN_VID);
+ 	}
+ 	rtnl_unlock();
+ 	return sysfs_emit(buf, "wan=v2 vid=%u ifindex=%u generation=%u allowed=%u "
+ 			  "up=%u carrier=%u ipv4=%u stale=%u\n",
+-			  vid, index, generation, allowed, up, carrier, ipv4, stale);
++			  UF_WAN_VID, state.index, generation, allowed, state.up,
++			  state.carrier, state.ipv4, state.stale);
+ }
+ static DEVICE_ATTR(onu_wan, 0400, onu_wan_show, NULL);
++
++/* One bounded, read-only snapshot. No selector writes or subscriber data.
++ * Only the current grant can supply VIDs. Missing links have index zero. */
++static ssize_t onu_handoffs_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	struct net_device *ndev = to_net_dev(dev);
++	struct uf_onu *onu = netdev_priv(ndev);
++	const struct uf_service_vlans *v = &onu->service.vlans;
++	unsigned int i;
++	int n = uf_onu_lock(ndev);
++
++	if (n)
++		return n;
++	if (!uf_binding_current(ndev) || !uf_vlans_valid(v))
++		goto unavailable;
++	n = sysfs_emit(buf, "handoffs=v1 generation=%u", onu->service.generation);
++	for (i = 0; i < v->native + v->count; i++) {
++		u16 vid = i < v->native ? 0 : v->vid[i - v->native];
++		struct uf_wan_state state = uf_wan_state(ndev, vid);
++
++		n += sysfs_emit_at(buf, n, " %u:%u:%u:%u:%u:%u", vid, state.index,
++				   state.up, state.carrier, state.ipv4, state.stale);
++	}
++	/* The interrupt path may retire a binding without taking RTNL. */
++	if (!uf_service_live(ndev))
++		goto unavailable;
++	n += sysfs_emit_at(buf, n, "\n");
++	rtnl_unlock();
++	return n;
++
++unavailable:
++	rtnl_unlock();
++	return sysfs_emit(buf, "handoffs=unavailable\n");
++}
++static DEVICE_ATTR(onu_handoffs, 0400, onu_handoffs_show, NULL);
+ 
+ /* Exercise the provisioned serial with a synthetic grant and assignment
+@@ -739,4 +794,5 @@
+ 	&dev_attr_onu_binding.attr,
+ 	&dev_attr_onu_wan.attr,
++	&dev_attr_onu_handoffs.attr,
+ 	NULL
+ };

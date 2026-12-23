@@ -390,7 +390,7 @@ int main(int argc, char **argv)
 	int base, remote, udp, peer, tcp, listener, accepted;
 	struct guest_lease lease;
 	unsigned int round = 0, generation = 0;
-	int dhcp = -1, lost = 0;
+	int dhcp = -1, lost = 0, handoff = 0;
 	unsigned long long up, down;
 	struct tcp_info reads[3][2];
 	unsigned long long boundaries[3];
@@ -403,7 +403,17 @@ int main(int argc, char **argv)
 		return lan_exchange();
 	if (argc == 2 && strcmp(argv[1], "303"))
 		return lease_event(argv[1]);
-	if (argc == 4 && !strcmp(argv[1], "600")) {
+	if (argc == 3 && !strcmp(argv[1], "handoff")) {
+		CHECK(!access("/usr/bin/uf-ipoe", X_OK));
+		handoff = 1;
+		if (!strcmp(argv[2], "303")) {
+			local = "pon0.303";
+			wan = "ufwan0.303";
+		} else {
+			CHECK(!strcmp(argv[2], "untagged"));
+		}
+		b = "198.51.100.2";
+	} else if (argc == 4 && !strcmp(argv[1], "600")) {
 		CHECK(strlen(argv[2]) == 1 && argv[2][0] >= '1' && argv[2][0] <= '8');
 		round = argv[2][0] - '0';
 		lost = strcmp(argv[3], "normal") && strcmp(argv[3], "keep");
@@ -429,10 +439,13 @@ int main(int argc, char **argv)
 	CHECK(!if_nametoindex(wan));
 	CHECK(!setns(remote, CLONE_NEWNET) && !if_nametoindex("pon0"));
 	peer = endpoint(wan, &server, SOCK_DGRAM);
-	if (lost && !access("/usr/bin/uf-ipoe", X_OK)) {
+	if (handoff || (lost && !access("/usr/bin/uf-ipoe", X_OK))) {
 		dhcp = dhcp_server(wan);
 		CHECK(!setns(base, CLONE_NEWNET));
-		ipoe_session(base, remote, peer, dhcp, server, argv[3]);
+		if (handoff)
+			ipoe_handoff(base, remote, dhcp, server, local, argv[2]);
+		else
+			ipoe_session(base, remote, peer, dhcp, server, argv[3]);
 		CHECK(!setns(remote, CLONE_NEWNET));
 		move_peer(wan, base);
 		return 0;
