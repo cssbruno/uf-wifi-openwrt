@@ -29,9 +29,9 @@ Connect a single computer directly to the LAN using DHCP. Open [LuCI](https://19
 | --- | --- |
 | Installed `9c457380` | Bank 0 on the bench unit. See [hardware observations](openwrt/BENCH.md#hardware-observations). |
 | Recorded RAM build `21d1b9a1` | [Reproducible local build](openwrt/BENCH.md#current-build) with [virtual GPON tests](openwrt/RELATORIO-21d1b9a1.md). |
-| RAM candidate `fca46fb5` | [IPoE reconnection, LuCI IPv4 and Wi-Fi recovery](openwrt/BENCH.md#ram-candidate). Tested locally under MIPS emulation. |
+| RAM candidate `314fb1ab` | [IPoE service selection, reconnection and LuCI controls](openwrt/BENCH.md#ram-candidate). Tested locally under MIPS emulation. |
 
-The candidate can obtain a DHCPv4 lease on the UF-WIFI itself and [reconnect automatically](openwrt/README.md#dhcpv4-on-the-gpon-interface) after a newer GPON grant. Both modes require an active service at startup. The lab supplies a simulated O5 grant on VLAN 600 and a private upstream network. Real service still requires the board's transceiver wiring and calibration, a working hardware controller and DMA path, OLT registration and confirmation of the provider's service VLAN. LAN and Wi-Fi clients have no internet forwarding in this build.
+The candidate can obtain a DHCPv4 lease on the UF-WIFI itself and [reconnect automatically](openwrt/README.md#dhcpv4-on-the-gpon-interface) after a newer GPON grant. In LuCI, **Internet na ONU** lists the untagged service and customer VLANs authorized by a live grant. The CLI can select the service automatically when there is only one. The lab uses simulated O5 and private upstream networks. Real service still requires the board's transceiver wiring and calibration, a working hardware controller and DMA path, OLT registration and confirmation of the provider's handoff. LAN and Wi-Fi clients have no internet forwarding in this build.
 
 ### Hardware results
 

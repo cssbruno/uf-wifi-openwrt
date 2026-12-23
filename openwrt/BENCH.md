@@ -24,7 +24,27 @@ The [current report](RELATORIO-21d1b9a1.md) covers the shared GMAC layout and th
 
 ## RAM candidate
 
-The separate [candidate build](README.md#ram-candidate) produced a 4,145,223-byte RAM image with CRC32 `fca46fb5` and 461 initramfs entries in this workspace. Its rebuild matched byte for byte. The device tree matched the recorded build. Each workspace uses its own local LuCI password hash, which can change the image checksum.
+The separate [candidate build](README.md#ram-candidate) produced a 4,147,959-byte RAM image with CRC32 `314fb1ab` and 464 initramfs entries in this workspace. Its rebuild matched byte for byte. The device tree matched the recorded build. Each workspace uses its own local LuCI password hash, which can change the image checksum.
+
+### Service selection
+
+On the isolated provider network, the MIPS client obtained IPv4, resolved a local name and retrieved the expected HTTP response directly on `pon0` and on VIDs 303, 4083 and 600. Tests of the first three paths covered explicit selection and automatic selection from a single-service grant. The client refused an ambiguous grant, an unauthorized switch to a different service and a request for a generation that had already changed.
+
+On VLAN 303, the packaged VLAN worker retained a learned interface while the supervisor waited for a newer grant. The same interface index carried a fresh lease, DNS and HTTP after recovery. The worker removed the idle link after the supervisor exited. On VLAN 600, six single-grant sessions, renewal, automatic recovery and a direct grant change passed. BusyBox `ip` still emitted netlink length warnings under QEMU. The host independently checked the interface, source address and routes. An earlier run exited with status 137 before the last checks. The full repeat passed.
+
+The [LuCI test](test_luci.py) ran the packaged MIPS CGI, dispatcher and ubus transport. A simulated service manager recorded the requested procd commands for VLANs 303 and 600 and untagged traffic. Login, request tokens, permitted form values, generation changes, duplicate starts, replacement of an exited client and stopping after withdrawal were checked. The panel left a simulated command-line session alone. Launch by the board's actual PID 1 remains untested. The virtual bridge passed all 20 directed paths and stayed separate from the PON.
+
+The diskless guest ran `314fb1ab` with `--ipoe --native-tools`. The packaged MIPS shell and `udhcpc` used the virtual ONU driver's live handoff list. Direct DHCP on `pon0` and DHCP on a temporary `pon0.303` both passed routed DNS and bidirectional TCP checks. After each stop the parent stayed up, VLAN 600 stayed down, and the lease, default route and temporary DNS settings were gone. The temporary VLAN also disappeared.
+
+In four subsequent intervals on VLAN 600, the Linux interface counts and virtual DMA counts agreed on 216 TX and 244 RX frames. Signal loss, supply loss, isolation and a watchdog trip each removed the WAN configuration and preserved LAN management. During watchdog recovery the accepted frame count stayed at 1,795 and the stale count rose from 63 to 64. On generation 257, `watch auto` obtained a new address and DNS server, resolved a new query and exchanged 32,768 bytes of TCP payload each way before an explicit stop.
+
+A separate `314fb1ab` run with the default MIPS file and text utilities completed the native and temporary VLAN trials. The signal and supply loss intervals passed their interface and DMA checks independently. The isolation trial reached the 240-second guest alarm before reporting an installed lease. The trace does not establish the cause. The checker rejected the incomplete run. The 216 TX and 244 RX totals above are exclusively from the complete `--native-tools` run. Neither run used physical optics, a provider OLT or a public endpoint.
+
+An earlier guest run of `1fe72a13` completed DHCP, routed DNS, TCP and cleanup on untagged `pon0` and temporary `pon0.303`. A later sequential TCP counter check on `pon0` failed. The trace did not isolate the cause. The guest now checks that the first endpoint's segment counters stay unchanged across the second endpoint's sample and reports per-endpoint counters on a mismatch. The original payload, counter comparisons and one-second sampling deadline still apply.
+
+### Earlier VLAN 600 tests
+
+The previous candidate `fca46fb5` had 461 initramfs entries and occupied 4,145,223 bytes. The following measurements refer to that build.
 
 The [IPoE test](README.md#dhcpv4-on-the-gpon-interface) used the packaged MIPS client with simulated O5 attributes. Six `run` sessions obtained DHCP leases on VLAN 600 and reached the isolated HTTP endpoint by name. The client renewed a lease and stopped on a grant change, a competing default route, a replacement gateway with the same metric, changed resolver contents, a different IPv4 address and a stop request. It preserved the competing route and the replacement address. The supervisor refused nine startup states, including a missing guard, forwarding enabled and an incorrect VLAN parent. It also rejected 13 invalid lease inputs.
 
