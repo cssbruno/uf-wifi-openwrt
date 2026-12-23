@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from zipfile import ZipFile, ZIP_DEFLATED
 
-from check_backlog import (ROOT, ATTEMPT_FIELDS, check_attempts, check_links, read_rows, report_attempts,
+from check_backlog import (ROOT, PLANNING, REPORTS, ATTEMPT_FIELDS, check_attempts, check_links, read_rows, report_attempts,
                            validate, verify_gmac_record, verify_history, verify_kernel_notes, write_attempts,
                            verify_kit, verify_protection_table, verify_qemu_tables, verify_queue_window, verify_table,
                            show_item, verify_inconclusive, verify_scheduler_record, verify_omci_record,
@@ -21,13 +21,13 @@ from check_backlog import (ROOT, ATTEMPT_FIELDS, check_attempts, check_links, re
 class Evidence(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        with (ROOT/'BACKLOG.csv').open(encoding='utf-8', newline='') as src:
+        with (PLANNING/'BACKLOG.csv').open(encoding='utf-8', newline='') as src:
             cls.rows = read_rows(src)
-        cls.roadmap = (ROOT/'ROADMAP.md').read_text(encoding='utf-8').splitlines()
-        cls.md = (ROOT/'BACKLOG.md').read_text(encoding='utf-8')
+        cls.roadmap = (PLANNING/'ROADMAP.md').read_text(encoding='utf-8').splitlines()
+        cls.md = (PLANNING/'BACKLOG.md').read_text(encoding='utf-8')
 
     def test_archived_reports(self):
-        history = ROOT/'openwrt/history'
+        history = REPORTS/'history'
         index = (history/'README.md').read_text(encoding='utf-8')
         reports = {p.name for p in history.glob('REPORT-*.md')}
         self.assertTrue(reports)
@@ -43,7 +43,7 @@ class Evidence(unittest.TestCase):
                 with self.subTest(page=page.name, link=link):
                     path = (history/link).resolve()
                     self.assertTrue(path.is_relative_to(ROOT) and path.is_file())
-                    self.assertNotIn(path, (history.parent/'UF-WIFI-RAM.uImage', history.parent/'UF-WIFI.dtb'))
+                    self.assertNotIn(path, (ROOT/'openwrt/UF-WIFI-RAM.uImage', ROOT/'openwrt/UF-WIFI.dtb'))
         for log in history.glob('ATTEMPTS-*.csv'):
             crc = log.stem.split('-')[1]
             self.assertIn(f'REPORT-{crc}.md', reports)
@@ -53,7 +53,7 @@ class Evidence(unittest.TestCase):
     def test_wifi_record(self):
         base = ROOT/'openwrt'
         crc = '21d1b9a1'
-        report = (base/f'REPORT-{crc}.md').read_text().splitlines()
+        report = (REPORTS/f'REPORT-{crc}.md').read_text().splitlines()
         raw = (base/'gpon/exemplo-wifi.json').read_bytes()
         verify_wifi_record(report, raw, crc)
         for before, after in [(b'simulacao', b'bancada'), (b'5000', b'6000'),
@@ -69,7 +69,7 @@ class Evidence(unittest.TestCase):
     def test_blank_wiring_template(self):
         base = ROOT/'openwrt'
         crc = '21d1b9a1'
-        report = (base/f'REPORT-{crc}.md').read_text(encoding='utf-8').splitlines()
+        report = (REPORTS/f'REPORT-{crc}.md').read_text(encoding='utf-8').splitlines()
         tree = (base/'UF-WIFI.dtb').read_bytes()
         template = (base/'gpon/mapa-transceptor.json').read_bytes()
         verify_wiring_template(report, crc, template, tree)
@@ -91,7 +91,7 @@ class Evidence(unittest.TestCase):
     def test_olt_plan_and_observations(self):
         base = ROOT/'openwrt'
         crc = '21d1b9a1'
-        report = (base/f'REPORT-{crc}.md').read_text(encoding='utf-8').splitlines()
+        report = (REPORTS/f'REPORT-{crc}.md').read_text(encoding='utf-8').splitlines()
         docs = [(base/'gpon'/file).read_bytes() for file in
                 ('perfil-olt.json', 'exemplo-perfil-olt.json', 'vm/queue-profile.json')]
         files = {}
@@ -110,7 +110,7 @@ class Evidence(unittest.TestCase):
 
     def test_guest_gem(self):
         base, crc = ROOT/'openwrt', '21d1b9a1'
-        report = (base/f'REPORT-{crc}.md').read_text(encoding='utf-8').splitlines()
+        report = (REPORTS/f'REPORT-{crc}.md').read_text(encoding='utf-8').splitlines()
         files = ['gpon/exemplo-perfil-olt.json', 'gpon/vm/queue-profile.json',
                  f'GEM-{crc}.json', f'GEM-TRAFEGO-{crc}.json', f'GEM-RETOMADAS-{crc}.zip',
                  'gpon/exemplo-serie-servico.json']
@@ -134,7 +134,7 @@ class Evidence(unittest.TestCase):
 
     def test_guest_management(self):
         base, crc = ROOT/'openwrt', '21d1b9a1'
-        report = (base/f'REPORT-{crc}.md').read_text(encoding='utf-8').splitlines()
+        report = (REPORTS/f'REPORT-{crc}.md').read_text(encoding='utf-8').splitlines()
         files = [f'{name}-{crc}.{ext}' for name, ext in
                  (('PONTAS', 'txt'), ('TRAFEGO', 'json'), ('RETOMADAS', 'zip'))]
         raw = [(base/('HTTPS-'+name)).read_bytes() for name in files]
@@ -155,7 +155,7 @@ class Evidence(unittest.TestCase):
 
     def test_guest_tcp(self):
         base, crc = ROOT/'openwrt', '21d1b9a1'
-        report = (base/f'REPORT-{crc}.md').read_text(encoding='utf-8').splitlines()
+        report = (REPORTS/f'REPORT-{crc}.md').read_text(encoding='utf-8').splitlines()
         raw = [(base/f'TCP-{label}-{crc}.{ext}').read_bytes() for label, ext in
                (('PONTAS', 'txt'), ('TRAFEGO', 'json'), ('RETOMADAS', 'zip'), ('MEDICOES', 'csv'))]
         verify_tcp_record(report, crc, *raw)
@@ -176,7 +176,7 @@ class Evidence(unittest.TestCase):
     def test_guest_signal(self):
         base = ROOT/'openwrt'
         crc = '21d1b9a1'
-        report = (base/f'REPORT-{crc}.md').read_text(encoding='utf-8').splitlines()
+        report = (REPORTS/f'REPORT-{crc}.md').read_text(encoding='utf-8').splitlines()
         files = [f'SINAL-{crc}.json', f'SINAL-TRAFEGO-{crc}.json', f'SINAL-RETOMADAS-{crc}.zip',
                  'gpon/exemplo-serie-onu.json', 'gpon/exemplo-serie-medidor.json',
                  'gpon/instrumento.json', 'gpon/exemplo-instrumento.json']
@@ -198,7 +198,7 @@ class Evidence(unittest.TestCase):
 
     def test_guest_descriptors(self):
         raw = (ROOT/'openwrt/DESCRITORES-21d1b9a1.json').read_bytes()
-        report = (ROOT/'openwrt/REPORT-21d1b9a1.md').read_text(encoding='utf-8').splitlines()
+        report = (REPORTS/'REPORT-21d1b9a1.md').read_text(encoding='utf-8').splitlines()
         start = next(i for i, line in enumerate(report) if line.startswith('| OMCI ring |'))
         table = report[start:start+6]
         verify_descriptor_record(table, raw, '21d1b9a1', 180)
@@ -217,7 +217,7 @@ class Evidence(unittest.TestCase):
 
     def test_omci_history(self):
         raw = (ROOT/'openwrt/OMCI-21d1b9a1.csv').read_bytes()
-        report = (ROOT/'openwrt/REPORT-21d1b9a1.md').read_text(encoding='utf-8').splitlines()
+        report = (REPORTS/'REPORT-21d1b9a1.md').read_text(encoding='utf-8').splitlines()
         start = next(i for i, line in enumerate(report) if line.startswith('| OMCI requests |'))
         table = report[start:start+9]
         verify_omci_record(table, raw, '21d1b9a1')
@@ -372,7 +372,7 @@ class Evidence(unittest.TestCase):
         crc = '21d1b9a1'
         base = ROOT/'openwrt'
         data = (base/f'AGENDADOR-OMCC-{crc}.txt').read_bytes()
-        report = (base/f'REPORT-{crc}.md').read_text().splitlines()
+        report = (REPORTS/f'REPORT-{crc}.md').read_text().splitlines()
         verify_scheduler_record(report, data, crc, sid_gate=True)
         old = (base/f'AGENDADOR-{crc}.txt').read_bytes()
         for bad in (old, data.replace(b'queues=v2', b'queues=v1'), data.replace(b'sidgate=v2', b'sidgate=v1'),
@@ -390,7 +390,7 @@ class Evidence(unittest.TestCase):
         crc = '21d1b9a1'
         base = ROOT/'openwrt'
         raw = (base/f'AGENDADOR-DADOS-{crc}.txt').read_bytes()
-        report = (base/f'REPORT-{crc}.md').read_text().splitlines()
+        report = (REPORTS/f'REPORT-{crc}.md').read_text().splitlines()
         verify_scheduler_record(report, raw, crc, data=True)
         old = (base/f'AGENDADOR-OMCC-{crc}.txt').read_bytes()
         for bad in (old, raw.replace(b'queues=v3', b'queues=v2'), raw.replace(b'gem=48', b'gem=16'),
@@ -409,7 +409,7 @@ class Evidence(unittest.TestCase):
         crc = '21d1b9a1'
         base = ROOT/'openwrt'
         raw = (base/f'AGENDADOR-PARADA-{crc}.txt').read_bytes()
-        report = (base/f'REPORT-{crc}.md').read_text().splitlines()
+        report = (REPORTS/f'REPORT-{crc}.md').read_text().splitlines()
         verify_scheduler_record(report, raw, crc, drain=True)
         old = (base/f'AGENDADOR-DADOS-{crc}.txt').read_bytes()
         marker = raw.splitlines(keepends=True)[-1]
@@ -429,7 +429,7 @@ class Evidence(unittest.TestCase):
         base = ROOT/'openwrt'
         data = (base/f'GMAC-RETORNO-{crc}.txt').read_bytes()
         old = (base/f'GMAC-IRQ-{crc}.txt').read_bytes()
-        report = (base/f'REPORT-{crc}.md').read_text().splitlines()
+        report = (REPORTS/f'REPORT-{crc}.md').read_text().splitlines()
         verify_gmac_record(report, data, crc, feedback=True)
         for raw in (old, data.replace(b'gmac=v6', b'gmac=v5'), data.replace(b'refused=8', b'refused=7'),
                     data.replace(b'retained=20', b'retained=19'), data.replace(b'busy=', b'busy=1'),
@@ -446,7 +446,7 @@ class Evidence(unittest.TestCase):
         base = ROOT/'openwrt'
         data = (base/f'GMAC-TX-{crc}.txt').read_bytes()
         old = (base/f'GMAC-RETORNO-{crc}.txt').read_bytes()
-        report = (base/f'REPORT-{crc}.md').read_text().splitlines()
+        report = (REPORTS/f'REPORT-{crc}.md').read_text().splitlines()
         verify_gmac_record(report, data, crc, tx=True)
         rows = data.splitlines(keepends=True)
         for raw in (old, data.replace(b'gmac=v7', b'gmac=v6'), data.replace(b'aliases=2', b'aliases=1'),
@@ -465,7 +465,7 @@ class Evidence(unittest.TestCase):
         base = ROOT/'openwrt'
         data = (base/f'GMAC-PARADA-{crc}.txt').read_bytes()
         old = (base/f'GMAC-TX-{crc}.txt').read_bytes()
-        report = (base/f'REPORT-{crc}.md').read_text().splitlines()
+        report = (REPORTS/f'REPORT-{crc}.md').read_text().splitlines()
         verify_gmac_record(report, data, crc, stop=True)
         marker = data.splitlines(keepends=True)[-1]
         head = data[:-len(marker)]
@@ -540,7 +540,7 @@ class Evidence(unittest.TestCase):
         crc = '21d1b9a1'
         base = ROOT/'openwrt'
         raw = (base/f'GMAC-OMCC-{crc}.txt').read_bytes()
-        lines = (base/f'REPORT-{crc}.md').read_text(encoding='utf-8').splitlines()
+        lines = (REPORTS/f'REPORT-{crc}.md').read_text(encoding='utf-8').splitlines()
         verify_gmac_record(lines, raw, crc, integrated=True)
         rows = raw.splitlines(keepends=True)
         self.assertEqual(len(rows), 9)
@@ -565,7 +565,7 @@ class Evidence(unittest.TestCase):
         crc = '21d1b9a1'
         base = ROOT/'openwrt'
         raw = (base/f'GMAC-IRQ-{crc}.txt').read_bytes()
-        lines = (base/f'REPORT-{crc}.md').read_text(encoding='utf-8').splitlines()
+        lines = (REPORTS/f'REPORT-{crc}.md').read_text(encoding='utf-8').splitlines()
         verify_gmac_record(lines, raw, crc, registration=True)
         start = lines.index('| GMAC after IRQ reopening | Total |')
         for n in range(start, start+41):
@@ -615,7 +615,7 @@ class Evidence(unittest.TestCase):
         totals, missing = check_attempts(self.rows, StringIO(data))
         self.assertEqual(missing, [task['ID'] for task in self.rows])
         self.assertFalse(any(sum(d.values()) for d in totals.values()))
-        self.assertEqual(data, (ROOT/'ATTEMPTS.csv').read_text(encoding='utf-8'))
+        self.assertEqual(data, (PLANNING/'ATTEMPTS.csv').read_text(encoding='utf-8'))
 
     def test_attempt_history_keeps_environments_and_outcomes_separate(self):
         log = self.attempts((9, {'Resultado': 'falhou', 'Próxima ação': 'rever o limite'}),
@@ -656,7 +656,7 @@ class Evidence(unittest.TestCase):
         lines = ['The [history of this round](ATTEMPTS-1234abcd.csv) contains 3 records for the 2 items.',
                  '| Test environment | Passed | Failed | Inconclusive | Not applicable |',
                  '| --- | ---: | ---: | ---: | ---: |', '| PC | 3 | 0 | 0 | 0 |']
-        link = '[RAM history for 1234abcd](openwrt/ATTEMPTS-1234abcd.csv) records 3 checks of the 2 items on PC'
+        link = '[RAM history for 1234abcd](../reports/ATTEMPTS-1234abcd.csv) records 3 checks of the 2 items on PC'
 
         def check(day, backlog):
             records = self.attempts((1, {'Data': day}), (1, {'Tentativa': '2', 'Data': '2026-12-18'}), (2, {}))
@@ -757,7 +757,7 @@ class Evidence(unittest.TestCase):
 
     def test_local_links(self):
         for link in ('#inexistente', 'ROADMAP.md#L1', 'ROADMAP.md#L99999',
-                     'BACKLOG.csv.ausente', 'PREPARATION.md#inexistente'):
+                     'BACKLOG.csv.ausente', '../bench/PREPARATION.md#inexistente'):
             with self.subTest(link=link), self.assertRaises(ValueError):
                 check_links(f'[destino]({link})', self.roadmap)
         with self.assertRaises(ValueError):
@@ -792,7 +792,7 @@ class Evidence(unittest.TestCase):
 
     def test_table_requires_unique_matching_content_and_size(self):
         digest = sha256(b'original').hexdigest()
-        line = f'| [kit.zip](kit.zip) | 8 | `{digest}` |'
+        line = f'| [kit.zip](../../openwrt/kit.zip) | 8 | `{digest}` |'
         verify_table([line], {'kit.zip': b'original'})
         for lines, raw in (([], b'original'), ([line, line], b'original'),
                            ([line], b'modified'), ([line.replace(' 8 ', ' 9 ')], b'original')):

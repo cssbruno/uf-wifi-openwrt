@@ -6,6 +6,7 @@ from graphlib import TopologicalSorter
 from hashlib import sha256
 from io import BytesIO, StringIO
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -13,6 +14,8 @@ import zipfile
 import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
+PLANNING = ROOT/'docs/planning'
+REPORTS = ROOT/'docs/reports'
 FIELDS = ('ID', 'Título', 'Etapa', 'Prioridade sugerida', 'Situação', 'Tipo',
           'IDs que fornecem insumos', 'Recursos ou dados necessários', 'Evidência atual',
           'Preparo sem serial', 'Trabalho pendente', 'Critério de aceite', 'Evidência a guardar',
@@ -237,7 +240,7 @@ def check_links(backlog, roadmap):
             continue
         if path.startswith(('https://', 'http://')):
             continue
-        target = (ROOT/path).resolve()
+        target = (PLANNING/path).resolve()
         require(target.is_relative_to(ROOT) and target.is_file(), 'Backlog', f'Arquivo ausente · {link}')
         if not anchor:
             continue
@@ -284,7 +287,9 @@ def validate(rows, roadmap, backlog):
                            ('Evidência a guardar', 'Evidence')):
             prefix = f'- **{label}** — ' if label else ''
             require(row[col] and prefix + row[col] in body, key, col)
-        local = [s for s in re.findall(r'\]\(([^)#]+)\)', block) if not s.startswith(('https://', 'http://'))]
+        # Links are relative to the backlog; the CSV lists paths from the root.
+        local = [os.path.relpath(PLANNING/s, ROOT) for s in re.findall(r'\]\(([^)#]+)\)', block)
+                 if not s.startswith(('https://', 'http://'))]
         require(local == row['Fontes locais'].split(' | '), key, 'Fontes divergentes')
         deps = inputs_of(row)
         require(len(deps) == len(set(deps)) and all(dep in ids for dep in deps),
@@ -300,13 +305,13 @@ def validate(rows, roadmap, backlog):
             continue
         require(result and ref and when and date.fromisoformat(when).isoformat() == when,
                 key, 'Registro de tentativa incompleto')
-        if ref.startswith('openwrt/REPORT-') or ref.endswith('#coverage-by-item'):
+        if ref.startswith('docs/reports/REPORT-') or ref.endswith('#coverage-by-item'):
             name, _, section = ref.partition('#')
-            require(re.fullmatch(r'openwrt/REPORT-[a-f0-9]{8}\.md', name)
+            require(re.fullmatch(r'docs/reports/REPORT-[a-f0-9]{8}\.md', name)
                     and section == 'coverage-by-item', key, 'Relatório inválido')
             if name not in reports:
                 reports[name] = (ROOT/name).read_text(encoding='utf-8').splitlines()
-            prefix = f'| [{key}](../BACKLOG.md#{key.lower()}) | '
+            prefix = f'| [{key}](../planning/BACKLOG.md#{key.lower()}) | '
             require('## Coverage by item' in reports[name] and
                     [line for line in reports[name] if line.startswith(prefix)] == [prefix + result + ' |'],
                     key, 'Evidência diferente do relatório')
@@ -329,10 +334,14 @@ def verify_kit(raw, name, files):
                     name, f'Arquivo ausente ou diferente da árvore local · {path}')
 
 
+# Reports link the image, the kit and the raw records from docs/reports.
+ARTIFACTS = '../../openwrt'
+
+
 def verify_table(lines, artifacts):
     for path, raw in artifacts.items():
         digest = sha256(raw).hexdigest()
-        row = f'| [{path}]({path}) | {len(raw)} | `{digest}` |'
+        row = f'| [{path}]({ARTIFACTS}/{path}) | {len(raw)} | `{digest}` |'
         require(lines.count(row) == 1, path, 'Tamanho ou SHA-256 não confere com o relatório')
 
 
@@ -395,7 +404,7 @@ def verify_history(lines, rows, src, crc, *, backlog=None):
         require(latest[task['ID']] == task['Data da última tentativa'],
                 task['ID'], 'A data no backlog diverge da tentativa mais recente')
     if backlog is not None:
-        label = (f'[RAM history for {crc}](openwrt/ATTEMPTS-{crc}.csv) '
+        label = (f'[RAM history for {crc}](../reports/ATTEMPTS-{crc}.csv) '
                  f'records {count} checks of the {len(rows)} items ')
         require(backlog.count(label) == 1, 'Histórico', 'Versão ou total de tentativas divergente no backlog')
         verify_inconclusive(backlog, rows, groups)
@@ -863,14 +872,14 @@ def check_artifacts(backlog, rows):
         sys.path.pop(0)
     crc = image['crc32']
     report = f'REPORT-{crc}.md'
-    require(f'(openwrt/{report})' in backlog, report, 'A RAM atual não consta no backlog')
-    lines = (base/report).read_text(encoding='utf-8').splitlines()
+    require(f'(../reports/{report})' in backlog, report, 'A RAM atual não consta no backlog')
+    lines = (REPORTS/report).read_text(encoding='utf-8').splitlines()
     verify_kernel_notes(lines, image['kernel_notes_sha256'])
-    with (base/f'ATTEMPTS-{crc}.csv').open(encoding='utf-8', newline='') as src:
+    with (REPORTS/f'ATTEMPTS-{crc}.csv').open(encoding='utf-8', newline='') as src:
         groups = verify_history(lines, rows, src, crc, backlog=backlog)
     matrix = StringIO()
     write_matrix(rows, groups, matrix)
-    require((base/f'MATRIX-{crc}.csv').read_bytes() == matrix.getvalue().encode('utf-8'),
+    require((REPORTS/f'MATRIX-{crc}.csv').read_bytes() == matrix.getvalue().encode('utf-8'),
             'Histórico', 'Matriz por item, ambiente ou versão divergente')
     name, files = kit_files()
     require(name == f'UF-WIFI-RAM-{crc}', name, 'A imagem mudou durante a conferência')
@@ -1050,10 +1059,10 @@ def main():
     mode.add_argument('--matriz-tentativas', type=Path, metavar='CSV',
                       help='Gerar CSV por item, ambiente e versão, preservando falhas e itens sem tentativa')
     args = parser.parse_args()
-    with (ROOT/'BACKLOG.csv').open(encoding='utf-8', newline='') as src:
+    with (PLANNING/'BACKLOG.csv').open(encoding='utf-8', newline='') as src:
         rows = read_rows(src)
-    roadmap = (ROOT/'ROADMAP.md').read_text(encoding='utf-8').splitlines()
-    backlog = (ROOT/'BACKLOG.md').read_text(encoding='utf-8')
+    roadmap = (PLANNING/'ROADMAP.md').read_text(encoding='utf-8').splitlines()
+    backlog = (PLANNING/'BACKLOG.md').read_text(encoding='utf-8')
     count = validate(rows, roadmap, backlog)
     if args.pendencias:
         print(pending_table(rows))

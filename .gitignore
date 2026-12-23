@@ -6,6 +6,7 @@ UF-OLT*/
 .env.*
 *.log
 *.txt
+!LICENSES/MIT.txt
 *.json
 !openwrt/gpon/exemplo-servico.json
 !openwrt/gpon/exemplo-recuperacao.json

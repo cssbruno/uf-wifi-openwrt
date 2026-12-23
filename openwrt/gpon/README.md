@@ -58,7 +58,7 @@ The [LuCI controller](../luci/ufgpon.uc) accepts up to eight optional VLAN IDs i
 
 The worker records the interface index of each device it creates in RAM. On removal it compares the index, the parent, the VLAN table entry and the interface flags. An interface that has been replaced under the old name with a different index is left alone. Index checks and the final `ip link del` command are separate operations. Avoid concurrent edits to managed interfaces.
 
-Under RTNL the driver records IPv4 left on each direct 802.1Q upper of a retiring grant, including a closed interface and VID 0 for native service. A later grant cannot reopen a marked upper. The last address deletion or registration of an empty replacement clears the corresponding mark. Residual IPv4 on the parent blocks a new native grant before queue reservation. Tagged service can continue on clean VLANs. The driver does not delete addresses or keep a copy of their values. An administrative down/up within the same grant leaves static configuration usable. See `stale` in the [WAN reading](BENCH-GUIDE.md#wan-on-vlan-600). The WAN diagnostic reports only VID 600. The residual address check covers IPv4.
+Under RTNL the driver records IPv4 left on each direct 802.1Q upper of a retiring grant, including a closed interface and VID 0 for native service. A later grant cannot reopen a marked upper. The last address deletion or registration of an empty replacement clears the corresponding mark. Residual IPv4 on the parent blocks a new native grant before queue reservation. Tagged service can continue on clean VLANs. The driver does not delete addresses or keep a copy of their values. An administrative down/up within the same grant leaves static configuration usable. See `stale` in the [WAN reading](../../docs/bench/BENCH-GUIDE.md#wan-on-vlan-600). The WAN diagnostic reports only VID 600. The residual address check covers IPv4.
 
 The network profile assigns `gpon_wan` to `pon0.600` with no layer 3 protocol or automatic activation. The boot script creates the 802.1Q device without opening the lower link. It never joins the LAN bridge. The [driver](rtl9607c_onu.c) counts tags in the receive path after checking the data stream, service lifetime, switch framing and VLAN grant. Loopback and transmitted packets do not enter the detector. It keeps up to eight distinct VIDs and saturating counters for one binding. Allowed untagged or priority-only frames count separately. Additional permitted VIDs count as `other`. Rejected frames never reach the detector. Detaching the service hides old observations and each new binding starts empty.
 
@@ -103,7 +103,7 @@ For one snapshot on the RAM console, run `cat /sys/class/net/pon0/onu_channel`. 
 
 ## Test RX and TX
 
-**Local loopback on the board** requires the [RX/TX image](../BENCH.md#current-build) with the fiber disconnected. From the PC run `python3 -B openwrt/gpon/native_id.py rx-tx` with the serial terminal closed. Alternatively, use `cat /sys/class/net/pon0/onu_loopback` at the RAM console. Leave the interface down. Neither command needs a configured serial or a changed MAC.
+**Local loopback on the board** requires the [RX/TX image](../../docs/bench/RESULTS.md#current-build) with the fiber disconnected. From the PC run `python3 -B openwrt/gpon/native_id.py rx-tx` with the serial terminal closed. Alternatively, use `cat /sys/class/net/pon0/onu_loopback` at the RAM console. Leave the interface down. Neither command needs a configured serial or a changed MAC.
 
 The driver checks the idle state before and after processing three Ethernet frames, including a VLAN frame. It checks each outbound switch tag, substitutes an independent inbound tag, rejects a different stream and compares the recovered frame with the original. A pass reports three TX and three RX frames totaling 3,092 bytes each way. These counts are local to the test. It never queues the frames to a physical device or increments the interface's packet counters. The `optical_tx=0` field counts optical submissions by this test. It does not measure laser output.
 
@@ -332,7 +332,7 @@ elapsed time, switch ownership and CAM entries at every sample. Its
 The board still needs its own qualified profile and five device methods.
 
 [queue_profile.py](queue_profile.py) compares a local profile, a v3 queue
-cycle and a service binding. Run the [offline example](../../PREPARATION.md)
+cycle and a service binding. Run the [offline example](../../docs/bench/PREPARATION.md)
 before reviewing the board-specific values. The [synthetic table](vm/queue-profile.json)
 repeats each route with its active and parked selectors. The
 [shared tests](test_shared.py) compile the guest declarations for PC and
@@ -342,7 +342,7 @@ these records programs the device.
 
 [olt_profile.py](olt_profile.py) checks a [sanitized plan](perfil-olt.json)
 against the OMCI sequence, the scheduler and optional OLT, ONU and WAN
-observations. Follow the [offline steps](../../PREPARATION.md) to compare
+observations. Follow the [offline steps](../../docs/bench/PREPARATION.md) to compare
 the [fictional service](exemplo-perfil-olt.json) with its first DHCPv4
 grant. The checker reports partial MIB uploads and rejects a different
 route even if both endpoints agree. It computes thresholds from the
@@ -990,9 +990,9 @@ The reader checks the gated or live queues on both sides of two observations. Be
 
 The RX2 owner can call `uf_rx2_measure_gem` under RTNL for a fresh measurement while a reservation is published. The result carries the observed engine state and four CLOCK_BOOTTIME timestamps in ns. A failure leaves the caller's buffer unchanged. A known state that disagrees with policy remains visible to the caller for comparison. The operation grants no access. The passive image has no board-specific engine reader. Reading `onu_binding` makes no hardware request.
 
-The optional `--gem FILE` argument to `test_vm.py` exports the three timed readbacks after supply, isolation and supervision failures. The [checker](gem_history.py) matches each measurement to the recovered grant and to the interval from route withdrawal to the next IP readiness report. These comparisons use a guest that never suspends. Older captures can still be replayed without this export. See the [service series example](exemplo-serie-servico.json) and [comparison guide](../../PREPARATION.md) for a separate test of aligned OLT and ONU records.
+The optional `--gem FILE` argument to `test_vm.py` exports the three timed readbacks after supply, isolation and supervision failures. The [checker](gem_history.py) matches each measurement to the recovered grant and to the interval from route withdrawal to the next IP readiness report. These comparisons use a guest that never suspends. Older captures can still be replayed without this export. See the [service series example](exemplo-serie-servico.json) and [comparison guide](../../docs/bench/PREPARATION.md) for a separate test of aligned OLT and ONU records.
 
-The [guest](vm/fixture.c) injects 15 distinct readback faults in each of four phases and rejects the retired generations. It separately checks an absent reader, an active indication and a change in the simulated engine during service. The [virtual status source](vm/tables.h) additionally exercises 24 failed queue reads, eight direct read errors or changes and six invalid timestamps on a live path. The host requires the resulting `gemstatus=v1` line at the corresponding checkpoint before exporting data. Its five-second allowance is specific to emulation. These checks do not exercise a physical encryption engine. The [profile comparison](../omci_profile.py) checks request structure against ten classes and a declared inventory. See the [bench guide](BENCH-GUIDE.md#omci-profile-before-the-bench) for its scope.
+The [guest](vm/fixture.c) injects 15 distinct readback faults in each of four phases and rejects the retired generations. It separately checks an absent reader, an active indication and a change in the simulated engine during service. The [virtual status source](vm/tables.h) additionally exercises 24 failed queue reads, eight direct read errors or changes and six invalid timestamps on a live path. The host requires the resulting `gemstatus=v1` line at the corresponding checkpoint before exporting data. Its five-second allowance is specific to emulation. These checks do not exercise a physical encryption engine. The [profile comparison](../omci_profile.py) checks request structure against ten classes and a declared inventory. See the [bench guide](../../docs/bench/BENCH-GUIDE.md#omci-profile-before-the-bench) for its scope.
 
 LuCI reads `/sys/class/net/pon0/onu_service` for the phase, management state, MIB counter, queue occupancy and data binding. Inconsistent snapshots show no reading. These tests do not establish optical power, authentication, traffic encryption, a complete service model for a particular operator or interoperability with a physical OLT.
 
@@ -1124,7 +1124,7 @@ This command includes the digital checks. The host records three samples, runs t
 
 The [ubus service](ufiber.uc) ships in the same RAM image. It starts only on request and publishes `ufiber.status` locally without a network listener or ONU identifier. Use `--ubus load` once to verify its checksum, start it and compare its response to the last direct reading. Use `--ubus check` if it is already running. No service code is copied over the serial connection.
 
-The [bench readings](../BENCH.md) showed `RST_DONE=0` and `SOFT_RST=0`. No software reset was requested and completion was unconfirmed. The reader stopped before accessing downstream optical fields. The cause remains unknown.
+The [bench readings](../../docs/bench/RESULTS.md) showed `RST_DONE=0` and `SOFT_RST=0`. No software reset was requested and completion was unconfirmed. The reader stopped before accessing downstream optical fields. The cause remains unknown.
 
 ## Initialization research
 
@@ -1479,7 +1479,7 @@ The controller stops at SerDes poll 1,000 even on a first positive reading. The 
 
 ### Remaining bench work
 
-The six earlier [digital samples](../BENCH.md#clock-and-transmitter-readings) and the three samples on the [native ONU build](../BENCH.md#native-onu-identity) show lane 0 off, with both MAC reset flags clear. The two GPIO routes were clear even though both bank data bits were high. Both the 125 MHz override and burst override were selected. The monitor has no validated GPON PLL lock indication. Keep the subscriber fiber on the provider modem. Before connecting the initialization code to hardware, establish the following on a suitable bench.
+The six earlier [digital samples](../../docs/bench/RESULTS.md#clock-and-transmitter-readings) and the three samples on the [native ONU build](../../docs/bench/RESULTS.md#native-onu-identity) show lane 0 off, with both MAC reset flags clear. The two GPIO routes were clear even though both bank data bits were high. Both the 125 MHz override and burst override were selected. The monitor has no validated GPON PLL lock indication. Keep the subscriber fiber on the provider modem. Before connecting the initialization code to hardware, establish the following on a suitable bench.
 
 1. Verify the revision-specific transmitter power and disable circuit. Independently confirm transmitter inhibition throughout startup. An unplugged fiber and reserved GPIOs cannot establish this.
 2. Validate the reference clock, lane preparation, timing and shared switch dependencies. Establish how to recover safely from an interrupted reset. The mode selector alone cannot confirm any of these.
