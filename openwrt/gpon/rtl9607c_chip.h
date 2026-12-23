@@ -271,6 +271,10 @@ static inline int uf_chip_steps(void *ctx, const struct uf_chip_ops *ops, struct
 		err = uf_chip_ask(ctx, ops, &r->phase[UF_CHIP_DRIVEN]);
 	if (!err && uf_chip_known(&r->phase[UF_CHIP_DRIVEN]))
 		err = uf_chip_look(ctx, ops, &r->status);
+#ifdef UF_CHIP_EXTRA
+	if (!err)
+		err = UF_CHIP_EXTRA(ctx, ops, r);
+#endif
 	if (err)
 		return err;
 	err = uf_chip_bank(ctx, ops, 0, 0);

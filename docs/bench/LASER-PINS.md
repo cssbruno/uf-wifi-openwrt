@@ -71,7 +71,7 @@ It never drives GPIO 2 or GPIO 4 and never writes an RTL8290 register. It checks
 
 ### TX_DIS as seen by the chip
 
-Run once on December 23, 2026 with image CRC32 `a3aabd9e`. This `--chip` image adds one read-only step while GPIO 30 is high. It reads the registers used by the factory check `_rtl8290_is_tx_disabled`, plus the transmitter signal and ready flags, twice each. Both passes matched.
+Run once on December 23, 2026 with image CRC32 `a3aabd9e` (commit `6ffe4b1`). Later builds contain the same test code with a different CRC. This `--chip` image adds one read-only step while GPIO 30 is high. It reads the registers used by the factory check `_rtl8290_is_tx_disabled`, plus the transmitter signal and ready flags, twice each. Both passes matched.
 
 | Register | Value | Reading |
 | --- | --- | --- |
@@ -91,7 +91,40 @@ Run once on December 23, 2026 with image CRC32 `a3aabd9e`. This `--chip` image a
 | `tx_dis_input=allowed` | The input does not ask for a stop although GPIO 2 rests high. The track may be open or inverted, or the default polarity may differ |
 | `tx_dis_input=ignored` | The chip is set to ignore the pin |
 
-Only a later test that changes GPIO 2 can prove the connection. None of these values shows whether light leaves the port.
+The test below proves the connection. None of these values shows whether light leaves the port.
+
+## GPIO 2 reaches the chip
+
+Run once on December 23, 2026 with image CRC32 `3127e202`, fiber disconnected and port capped.
+
+| GPIO 2 | TX_DIS seen by the chip | `0x383` | Laser driver enables (`0x254`) | Transmitter signal |
+| --- | --- | --- | --- | --- |
+| Driven high | High, blocked | `d8` | Off | No |
+| Driven low | **Low, not blocked** | `d0` | Off | No |
+| Driven high again | High, blocked | `d8` | Off | No |
+| Released | High, blocked | `d8` | Off | No |
+
+**Result: `gpio2_link=connected`.** The chip's TX_DIS input follows GPIO 2 without inversion: high blocks, low allows. The released pin returns to the blocked level. The test finished without errors and restored every setting.
+
+This proves that the command reaches the chip. It does not prove that the command stops light, because the laser driver was off throughout. That needs an optical power meter. What GPIO 4 controls is still unknown.
+
+### Procedure
+
+`openwrt/build.sh --txdis` builds the separate RAM image. It repeats the chip test and adds one step while GPIO 30 is high:
+
+1. Continue only if the chip reports TX_DIS high, active high and obeyed, both laser driver enables off and no transmitter signal.
+2. Drive GPIO 2 high and read the chip.
+3. Drive GPIO 2 low for four short I2C readings, a few milliseconds, then high again. Read the chip at each level.
+4. Release GPIO 2, read the chip once more, then finish the chip test as before.
+
+**This test lifts one of the two blocks.** While GPIO 2 is low, only the laser driver enables keep the chip from transmitting. The test reads them first and last at each level. If an enable turns on, the transmitter signal appears, GPIO 4 stops reading high or a reading fails, it raises GPIO 2 and stops. A stuck I2C transfer can hold GPIO 2 low for about 30 ms before the test gives up on it. GPIO 4 is never driven and no chip register is written. Keep the port capped and the fiber disconnected.
+
+| `gpio2_link` | Meaning |
+| --- | --- |
+| `connected` | The chip's TX_DIS level follows GPIO 2, without inversion |
+| `not-seen` | The chip's level stays high while GPIO 2 is low. GPIO 2 cannot be used to stop the laser |
+| `refused` | A condition in step 1 failed. GPIO 2 was not driven |
+| `unclear`, `unknown` | The readings do not fit either case, or the test stopped early |
 
 ## What to measure
 

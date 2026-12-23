@@ -44,6 +44,9 @@ class TestImage(unittest.TestCase):
     def test_chip(self):
         self.check_board_test('test_chip.c')
 
+    def test_txdis(self):
+        self.check_board_test('test_txdis.c')
+
     def check_board_test(self, source):
         with tempfile.TemporaryDirectory() as folder:
             binary = Path(folder)/'test'

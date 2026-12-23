@@ -15,6 +15,8 @@ PROFILES = {
              b'UF-WIFI pin level test available, inputs only'),
     'chip': (b'UF-WIFI CHIP ID RAM ONLY', b'uf_chip\0', b'enable-chip-fiber-disconnected\n',
              b'UF-WIFI GPIO30 chip status test available, one attempt per boot'),
+    'txdis': (b'UF-WIFI TXDIS TEST RAM ONLY', b'uf_txdis\0', b'pulse-gpio2-fiber-disconnected\n',
+              b'UF-WIFI GPIO2 TX_DIS test available, one attempt per boot'),
 }
 
 

@@ -17,6 +17,9 @@ struct model {
 	unsigned int route, dir, latch, pads, mode, config, cmd, adr, rd, lane, reset, force;
 	unsigned int ops, fail, ignore, drop, polls, transfers, driven_ms, id2;
 	unsigned char bank2[2], bank3, status;	/* 0x254, 0x25e, others, 0x383 */
+	/* For test_txdis.c: pins the test may drive, and how the chip reacts. */
+	unsigned int allow, low_ops, low_transfers;
+	int linked, wakes, lights;
 	int chip, violation, driven_low;
 };
 
@@ -37,14 +40,20 @@ static unsigned int level(const struct model *m)
 
 static void watch(struct model *m)
 {
-	if (m->dir & LASER)
+	if (m->dir & LASER & ~m->allow)
 		m->violation = 1;
 	if ((m->dir & PIN) && !(m->latch & PIN))
 		m->driven_low = 1;
 }
 
+static int low(const struct model *m)
+{
+	return (m->dir & m->allow & 4) && !(m->latch & 4);
+}
+
 static int step(struct model *m)
 {
+	m->low_ops += low(m);
 	return ++m->ops == m->fail ? -EIO : 0;
 }
 
@@ -80,6 +89,7 @@ static void transfer(struct model *m)
 	unsigned int at = ((m->config >> 14 & 0x7f) << 8) | m->adr;
 
 	m->transfers++;
+	m->low_transfers += low(m);
 	if ((m->config & UF_I2C_FIELDS & ~(0x7fU << 14)) != (UF_I2C_SETUP & ~(0x7fU << 14)) ||
 	    !(m->mode & UF_I2C_MUX) || m->adr > 0xff)
 		m->violation = 1;
@@ -93,10 +103,11 @@ static void transfer(struct model *m)
 		case 0x5590: m->rd = m->chip == WRONG ? 0x11 : 0x82; break;
 		case 0x5591: m->rd = 0x90; break;
 		case 0x5594: m->rd = m->id2; break;
-		case 0x5583: m->rd = m->status; break;
+		case 0x5583: m->rd = m->linked ? (m->status & ~8U) | (level(m) & 4) << 1 : m->status; break;
 		case 0x545e: m->rd = m->bank2[1]; break;
-		case 0x5454: m->rd = m->bank2[0]; break;
-		case 0x5455: case 0x559b: case 0x55c2: case 0x5501: m->rd = m->bank3; break;
+		case 0x5454: m->rd = m->bank2[0] | (m->wakes && low(m) ? 8 : 0); break;
+		case 0x55c2: m->rd = m->bank3 | (m->lights && low(m) ? 0x10 : 0); break;
+		case 0x5455: case 0x559b: case 0x5501: m->rd = m->bank3; break;
 		default: m->violation = 1;
 		}
 	m->rd |= 0xabcd00;
@@ -110,7 +121,7 @@ static int up(void *ctx, unsigned int reg, unsigned int mask, unsigned int value
 	unsigned int *word = NULL;
 	int err = step(m);
 
-	if (reg == UF_PIN_ROUTE && mask == PIN)
+	if (reg == UF_PIN_ROUTE && (mask == PIN || (mask == 4 && (m->allow & 4))))
 		word = &m->route;
 	else if (reg == UF_IO_MODE && mask == UF_I2C_MUX)
 		word = &m->mode;

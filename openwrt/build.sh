@@ -40,8 +40,8 @@ fetch() {
 }
 profile=${1:-}
 case "$#:${1:-}:${2:-}" in
-    0::|1:--recheck:|1:--candidate:|1:--router:|1:--wake:|1:--pins:|1:--chip:) ;;
-    2:--wake:--recheck|2:--pins:--recheck|2:--chip:--recheck)
+    0::|1:--recheck:|1:--candidate:|1:--router:|1:--wake:|1:--pins:|1:--chip:|1:--txdis:) ;;
+    2:--wake:--recheck|2:--pins:--recheck|2:--chip:--recheck|2:--txdis:--recheck)
         python3 -B "$here/wake.py" --profile "${1#--}"
         ;;
     2:--router:--recheck)
@@ -50,7 +50,7 @@ case "$#:${1:-}:${2:-}" in
     2:--candidate:--recheck)
         python3 -B "$here/candidate.py"
         ;;
-    1:--download:|2:--candidate:--download|2:--router:--download|2:--wake:--download|2:--pins:--download|2:--chip:--download)
+    1:--download:|2:--candidate:--download|2:--router:--download|2:--wake:--download|2:--pins:--download|2:--chip:--download|2:--txdis:--download)
         if [[ $1 == --candidate || $1 == --router ]]; then
             fetch "$tls.tar.bz2" "https://github.com/Mbed-TLS/mbedtls/releases/download/$tls/$tls.tar.bz2"
         fi
@@ -60,7 +60,7 @@ case "$#:${1:-}:${2:-}" in
         fetch toolchain.tar.zst "$base/realtek/rtl838x/$sdk.tar.zst"
         fetch userspace.tar.gz "$base/malta/be/openwrt-25.12.6-malta-be-default-rootfs.tar.gz"
         ;;
-    *) echo 'Usage: bash openwrt/build.sh [--download|--recheck|{--candidate|--router|--wake|--pins|--chip} [--download|--recheck]]' >&2; exit 2 ;;
+    *) echo 'Usage: bash openwrt/build.sh [--download|--recheck|{--candidate|--router|--wake|--pins|--chip|--txdis} [--download|--recheck]]' >&2; exit 2 ;;
 esac
 sha256sum --check "$here/sources.sha256"
 if [[ ! -d $SRC ]]; then tar -xf openwrt-source.tar.gz; fi
@@ -139,13 +139,13 @@ patch --batch --fuzz=0 "$tree/$dsa/rtl960x_vlan.c" < "$here/gpon/vlan.patch"
 cp "$here"/gpon/{rtl9607c_gpon.c,rtl9607c_gpon.h,rtl9607c_onu.c,rtl9607c_data.h,rtl9607c_ploam.h,rtl9607c_channel.h,onu_identity.h,onu_activation.c,onu_activation.h,reset_flow.h,reset_writer.c,reset_writer.h} "$dsa/"
 # Link each board test only into its own RAM image. Every build starts
 # from the unpatched monitor and removes the object left by a test build.
-sed -i '/rtl9607c_\(wake\|pins\|chip\)\.o/d' "$dsa/Makefile"
+sed -i '/rtl9607c_\(wake\|pins\|chip\|txdis\)\.o/d' "$dsa/Makefile"
 lab='' lab_object=()
-if [[ $profile == --wake || $profile == --pins || $profile == --chip ]]; then
+if [[ $profile == --wake || $profile == --pins || $profile == --chip || $profile == --txdis ]]; then
     lab=${profile#--}
     cp "$here/gpon/rtl9607c_$lab.c" "$here/gpon/rtl9607c_$lab.h" "$dsa/"
-    # The chip test shares the pin checks.
-    cp "$here/gpon/rtl9607c_pins.h" "$dsa/"
+    # The chip test shares the pin checks, and the TX_DIS test shares both.
+    cp "$here"/gpon/rtl9607c_{pins,chip}.h "$dsa/"
     patch --batch --fuzz=0 "$dsa/rtl9607c_gpon.c" < "$here/gpon/$lab.patch"
     echo "rtl960x-\$(CONFIG_RTL9607C_GPON_MONITOR) += rtl9607c_$lab.o" >> "$dsa/Makefile"
     lab_object=("$dsa/rtl9607c_$lab.o")
@@ -358,14 +358,14 @@ if [[ -n $lab ]]; then
     "${CROSS_COMPILE}nm" -u "${lab_object[0]}" > "$ROOT/$lab-imports.txt"
     if [[ $(awk '$NF ~ /regmap_/ {print $NF}' "$ROOT/$lab-imports.txt" | sort) != $'regmap_read\nregmap_update_bits_base' ]] ||
        grep -Eq 'gpiod_|i2c_|writel|clk_|mtd_|spi_' "$ROOT/$lab-imports.txt" ||
-       [[ $lab != chip && $(grep -c iowrite "$ROOT/$lab-imports.txt") != 0 ]] ||
+       [[ $lab != chip && $lab != txdis && $(grep -c iowrite "$ROOT/$lab-imports.txt") != 0 ]] ||
        [[ $lab == wake && $(grep -c ioremap "$ROOT/$lab-imports.txt") != 0 ]]; then
         echo 'Unexpected board test imports' >&2
         exit 1
     fi
 fi
-for other in wake pins chip; do
-    if [[ $other != "$lab" ]] && grep -Eq " (rtl9607c_${other}_|uf_${other}_(fops|write|run|board)\\b)" System.map; then
+for other in wake pins chip txdis; do
+    if [[ $other != "$lab" ]] && grep -Eq " (rtl9607c_${other}_|uf_${other}_(fops|write|board)\\b)" System.map; then
         echo "Unexpected $other test in kernel" >&2
         exit 1
     fi
