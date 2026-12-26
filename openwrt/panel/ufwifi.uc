@@ -97,6 +97,7 @@ function status() {
         on ? busy ? [ 'busy', _('Starting') ] : [ 'bad', _('Not working') ] : [ 'idle', _('Off') ];
     return {
         level: state[0], headline: state[1], on, radio: !!radio, ready: !!fs.stat(started),
+        short: !!home?.key && length(home.key) < 12,
         name: home?.ssid ?? '', security: home ? security(home) : 'open', protection: protection(home), guest: guests(now.guest, on, busy, asleep),
         asleep, skipped: rest[0] === 'skip' && rest[1] === times, hours: lan.hours(times), clock: !!fs.stat('/tmp/uf-clock'),
         channel: radio?.channel ?? 'auto'

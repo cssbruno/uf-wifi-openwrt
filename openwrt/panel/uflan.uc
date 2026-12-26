@@ -9,10 +9,14 @@ const worker = '/usr/libexec/uf-lan';
 const home = '192.168.58.';
 // The kind of a device, in the language of the page: [name, icon].
 const type_of = (key) => seen.types[key] ? [_(seen.types[key][0]), seen.types[key][1]] : null;
+// Name, addresses, and what they do besides answering.
 const servers = {
     cloudflare: ['Cloudflare', '1.1.1.1', '1.0.0.1'],
     google: ['Google', '8.8.8.8', '8.8.4.4'],
-    quad9: ['Quad9', '9.9.9.9', '149.112.112.112']
+    quad9: ['Quad9', '9.9.9.9', '149.112.112.112', () => _('blocks malware')],
+    safe: ['Cloudflare', '1.1.1.2', '1.0.0.2', () => _('blocks malware')],
+    family: ['Cloudflare', '1.1.1.3', '1.0.0.3', () => _('blocks malware and adult content')],
+    adguard: ['AdGuard', '94.140.14.14', '94.140.15.15', () => _('blocks ads and trackers')]
 };
 const silent = () => _('Router memory not responding. Nothing was changed.');
 
@@ -41,11 +45,13 @@ function kept(name) {
 }
 
 // Only checked values get here, and uf-settings checks them again.
-function store(name, text, done) {
-    if (!saved.save({ [name]: text })) return [false, _('Could not save. The previous settings were kept.')];
+function store_all(fields, done) {
+    if (!saved.save(fields)) return [false, _('Could not save. The previous settings were kept.')];
     snapshot = null;
     return [true, system([worker]) ? require('luci.controller.ufrestart').later(done + ' ' + _('It applies after a restart.')) : done];
 }
+
+const store = (name, text, done) => store_all({ [name]: text }, done);
 
 const field = (name) => {
     let text = http.formvalue(name) ?? '';
@@ -89,6 +95,22 @@ function own_devices() {
 
 const packed = (list) => join(',', map(list, d => join(':', [d.mac, d.host, hexenc(d.name), d.paused, d.times, ...(d.type ? [d.type] : [])])));
 
+// Who may use the internet while the owner wants to be asked, see uf-guard.
+// Devices with an entry of their own are allowed too.
+const most = 64;
+const asks = () => index(kept('guard') ?? '', 'a') >= 0;
+
+function allowed() {
+    let text = kept('known');
+    return text == null ? null : text === '' ? [] : split(text, ',');
+}
+
+// The list with these too, or null if it has no room for them.
+function allowing(list, ...macs) {
+    let next = [ ...list, ...filter(macs, (mac, i) => index(list, mac) < 0 && index(macs, mac) === i) ];
+    return length(next) > most ? null : join(',', next);
+}
+
 // How well the router hears each Wi-Fi device that is connected right now.
 function signals() {
     let heard = {};
@@ -106,7 +128,7 @@ function signals() {
 
 // Every device that has a name, a lease or used the network since power-on.
 function devices() {
-    let list = own_devices(), all = {};
+    let list = own_devices(), all = {}, asking = asks(), may = asking ? allowed() : null;
     for (let d in list ?? []) all[d.mac] = { ...d, own: true };
     let look = seen.look(all), connected = false;
     for (let mac, old in look.seen) all[mac] = { last: old.last, first: old.first, says: old.says, ...(all[mac] ?? {}) };
@@ -116,6 +138,8 @@ function devices() {
         all[mac].port = here.port;
         delete all[mac][here.guest ? 'now' : 'guest'];
     }
+    // Also the ones that are away, so that the owner can take the permission back.
+    for (let mac in may) all[mac] ??= {};
     if (connected) {
         for (let mac, text in signals()) if (all[mac]?.port) all[mac].signal = text;
     }
@@ -124,6 +148,8 @@ function devices() {
     for (let d in rows) {
         d.guess = seen.guess(d.name, d.says);
         d.kind = type_of(d.type || d.guess);
+        d.allowed = index(may ?? [], d.mac) >= 0;
+        d.waits = list != null && may != null && !d.own && !d.allowed && !(d.guest && !d.now);
         d.fresh = list != null && !d.own && !look.known[d.mac];
         if (d.fresh) fresh++;
         if (d.times) scheduled = true;
@@ -133,9 +159,15 @@ function devices() {
     // The connected ones first, then in the order of their addresses.
     return {
         now: look.now, broken: list == null, own: length(list ?? []), clock: !!fs.stat('/tmp/uf-clock'),
-        fresh, scheduled,
+        fresh, scheduled, waiting: length(filter(rows, d => d.waits)), asks: asking,
         list: sort(rows, (a, b) => a.place - b.place || (a.mac < b.mac ? -1 : 1))
     };
+}
+
+// Everyone who is not a guest, for the moment when the owner wants to be asked
+// from then on. The ones that are connected come first.
+function everyone() {
+    return join(',', slice(map(filter(devices().list, d => !d.guest || d.now), d => d.mac), 0, most));
 }
 
 // The daily hours without internet: two hex digits with a bit for each day,
@@ -190,7 +222,11 @@ function save_device(list, entry) {
     list = replaced(list, { ...entry, name: hexdec(name) ?? '', host, times, type: kind });
     if (length(list) > 16) return [false, full()];
     if (length(filter(list, d => d.times)) > 8) return [false, _('Up to 8 devices can have daily hours.')];
-    return store('devices', packed(list), moved ? _('Device saved. It gets the new address when it connects again.') : _('Device saved.'));
+    let fields = { devices: packed(list) };
+    // A device with a name is allowed, and stays so without it.
+    let known = asks() ? allowing(allowed() ?? [], entry.mac) : null;
+    if (known != null) fields.known = known;
+    return store_all(fields, moved ? _('Device saved. It gets the new address when it connects again.') : _('Device saved.'));
 }
 
 // "provider", the key of a known pair, or "own".
@@ -225,6 +261,14 @@ function save_servers() {
     return store('dns', text, _('Name servers saved. Each device uses them when it connects again.'));
 }
 
+function allow(...macs) {
+    let list = allowed(), next = list == null ? null : allowing(list, ...macs);
+    if (list == null) return [false, silent()];
+    if (next == null) return [false, sprintf(_('The list is full. It takes %d devices. Open one that you do not use anymore and forget it.'), most)];
+    seen.know(...macs);
+    return store('known', next, _('Allowed. The internet works there within a few seconds.'));
+}
+
 function update_devices() {
     let action = field('action');
     if (action === 'dns') return { feedback: save_servers() };
@@ -232,6 +276,7 @@ function update_devices() {
         seen.know(...map(filter(devices().list, d => d.fresh), d => d.mac));
         return { feedback: [true, _('The mark “New” now waits for the next device.')] };
     }
+    if (action === 'allow-all') return { feedback: allow(...map(filter(devices().list, d => d.waits), d => d.mac)) };
     let mac = hardware(field('mac')), list = own_devices();
     if (!mac) return { feedback: [false, _('Use a MAC address like 02:11:22:33:44:55.')] };
     if (list == null) return { feedback: [false, silent()] };
@@ -239,6 +284,7 @@ function update_devices() {
     // Whoever opens a device has met it.
     seen.know(mac);
     if (action === 'edit') return { edit: mac };
+    if (action === 'allow') return { feedback: allow(mac) };
     if (action === 'device') {
         let feedback = save_device(list, entry);
         return { feedback, edit: feedback[0] ? null : mac };
@@ -250,8 +296,12 @@ function update_devices() {
             _('Internet paused for this device. It stops within a few seconds and still reaches the devices at home.') :
             _('Internet is back for this device.') + (entry.times ? ' ' + _('Its daily hours still apply.') : '')) };
     }
-    if (action === 'forget')
-        return { feedback: store('devices', packed(filter(list, d => d.mac !== mac)), _('Everything saved for this device is forgotten.')) };
+    if (action === 'forget') {
+        let fields = { devices: packed(filter(list, d => d.mac !== mac)) }, may = asks() ? allowed() : null;
+        if (may) fields.known = join(',', filter(may, m => m !== mac));
+        return { feedback: store_all(fields, _('Everything saved for this device is forgotten.') +
+            (may ? ' ' + _('It has no internet until you allow it again.') : '')) };
+    }
     return { feedback: [false, _('Invalid option.')] };
 }
 
@@ -266,6 +316,21 @@ function forwards() {
             key: part[0] + part[1]
         };
     });
+}
+
+// The ports that devices opened for themselves with UPnP, as uf-upnp wrote them
+// and by the rules of uf-lists. A list that is just being written is none.
+function lent() {
+    let lines = split(fs.readfile('/tmp/uf-router/upnp', 4096) ?? '', '\n'), own = forwards() ?? [], list = [];
+    if (!match(kept('guard') ?? '', /u/) || length(lines) < 3 || lines[length(lines) - 2] !== 'end ' + lines[0]) return [];
+    for (let line in slice(lines, 1, length(lines) - 2)) {
+        let x = match(line, /^(tcp|udp) ([1-9][0-9]{3,4}) ([1-9][0-9]{0,2}) ([1-9][0-9]{3,4})$/);
+        if (!x) return [];
+        let kind = substr(x[1], 0, 1), port = +x[2];
+        if (!filter(own, r => (r.protocol === kind || r.protocol === 'b') && port >= +r.from && port <= +r.to)[0])
+            push(list, { protocol: kind, port: x[2], host: x[3], inside: x[4] });
+    }
+    return list;
 }
 
 const span = (from, to) => from === to ? from : from + '-' + to;
@@ -338,7 +403,7 @@ function outside() {
 }
 
 return {
-    kept, devices, types: seen.types, type_of, days, hours, chosen_hours, name_servers, servers, forwards, protocols, span, outside, colons, home,
+    kept, devices, everyone, store: store_all, types: seen.types, type_of, days, hours, chosen_hours, name_servers, servers, forwards, lent, protocols, span, outside, colons, home,
     apply_devices: function() { include('devices', update_devices()); },
     apply_forwards: function() { include('forwards', update_forwards()); }
 };

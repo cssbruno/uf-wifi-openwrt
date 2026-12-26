@@ -30,7 +30,7 @@ ALLOWED = {'POST', ':scope ul a, :scope > li > a:not(.menu)', 'ArrowDown', 'Arro
            'Gbit/s', 'Mbit/s', 'uf-eye ic i-eye', 'UF-WIFI settings 1', 'uf-settings get all 2>/dev/null', 'uf-settings get slid-raw',
            'uf-settings get lan',
            'GET / HTTP/1.1rnHost:', 'WIFI:T:', 'SAE', 'WPA', 'H:true;',
-           'UF_FROM', 'REMOTE_ADDR', 'IPv6',
+           'UF_FROM', 'REMOTE_ADDR', 'IPv6', 'WPA3', 'WPA2 / WPA3', 'AdGuard', 'TFTP', 'UPnP', 'nft list counters 2>/dev/null',
            'sysauth_https=; Max-Age=0; Secure; HttpOnly; SameSite=Strict; Path=',
            'Available', 'Has IPv4', 'IPv4 from the previous session', 'IPv4 without link', 'Untagged · pon0'}
 HEADERS = ('Content-', 'X-', 'Cache-', 'Referrer-', 'Set-Cookie')

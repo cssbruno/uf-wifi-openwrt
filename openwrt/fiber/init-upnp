@@ -1,0 +1,16 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-only
+# uf-lan starts and stops this with the owner's choice. The program has no
+# rights: it can only write its list, which uf-lists checks line by line.
+USE_PROCD=1
+
+start_service() {
+    rm -f /tmp/uf-router/upnp
+    : > /tmp/uf-router/upnp && chown nobody /tmp/uf-router/upnp && chmod 644 /tmp/uf-router/upnp || return 1
+    procd_open_instance
+    procd_set_param command /usr/libexec/uf-upnp br-lan 192.168.58.1 /tmp/uf-router
+    procd_set_param user nobody
+    procd_set_param no_new_privs 1
+    procd_set_param respawn 300 5 0
+    procd_close_instance
+}

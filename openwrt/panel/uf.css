@@ -87,7 +87,7 @@ footer a:hover { text-decoration:underline }
 .cbi-input-password + button::before { margin:0 }
 #topmenu [href$="/overview"] { --n:0 }
 #topmenu [href$="/routes"] { --n:1 }
-#topmenu [href$="/nftables"] { --n:2 }
+#topmenu [href$="/nftables"],#topmenu [href$="/security"] { --n:2 }
 #topmenu [href$="/logs"] { --n:3 }
 #topmenu [href$="/processes"] { --n:4 }
 #topmenu [href$="/channel_analysis"] { --n:5 }
@@ -343,6 +343,9 @@ section[data-part] { scroll-margin-top:100vh }
 .uf form > small + .uf-pair { margin-top:16px }
 .uf p + form,.uf .alert-message + form { margin-top:16px }
 .uf .uf-check { margin:14px 0 18px }
+.uf-check small strong { display:block }
+.uf-caught { display:flex; gap:12px; align-items:center; justify-content:space-between; margin:0; padding:10px 0; border-top:1px solid var(--line) }
+.uf-caught small { display:block }
 .uf input[type=file] { padding:0; border:0; background:none }
 ::file-selector-button { height:36px; margin-right:12px; padding:0 14px; border:1px solid var(--field); border-radius:3px; background:var(--card); color:var(--text); font:inherit; font-weight:500; cursor:pointer }
 .uf-eye { position:absolute; top:-10px; right:-8px; padding:10px 8px; background:none; border-radius:6px; color:var(--link); font-size:12px; font-weight:500; line-height:20px }
@@ -385,7 +388,7 @@ section[data-part] { scroll-margin-top:100vh }
 .uf-wait > p { flex:1 1 20rem; margin:0 }
 @media (min-width:601px) { .alert-message.uf-wait:not(.modal)::before { top:calc(50% - 8px) } }
 .uf td > .ic::before { margin-right:8px; vertical-align:-3px; color:var(--muted) }
-.uf-new { padding:1px 6px; border-radius:2px; background:var(--tint); color:var(--on-tint); font-size:12px; font-weight:600 }
+.uf-new { white-space:nowrap; padding:1px 6px; border-radius:2px; background:var(--tint); color:var(--on-tint); font-size:12px; font-weight:600 }
 .uf-note { margin:0 0 16px; color:var(--muted) }
 .uf-danger { margin-top:16px; padding-top:16px; border-top:1px solid var(--line) }
 .uf details { margin-top:28px }

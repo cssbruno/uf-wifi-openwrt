@@ -44,6 +44,8 @@ enum {
 	F_RESTART,				/* Planned restart, "DDhhmm", see uf_restart_ok() */
 	F_GUIDE,				/* "off" once the owner hid the first steps */
 	F_SIX,					/* "on" for IPv6 on the LAN */
+	F_GUARD,				/* Protections, see uf_guard_ok(). Unset for the usual ones */
+	F_KNOWN,				/* Devices that may use the internet, see uf_known_ok() */
 	F_SAVED,				/* When this record was saved, in seconds since 1970 */
 #endif
 	F_COUNT
@@ -53,7 +55,7 @@ static const char *const uf_names[F_COUNT] = {
 	"serial", "mac", "slid", "user", "secret", "vlan",
 #ifdef UF_FILES
 	"wireless", "system", "luci", "packages", "panel", "priority", "label", "vlans",
-	"devices", "forwards", "dns", "restart", "guide", "six", "saved",
+	"devices", "forwards", "dns", "restart", "guide", "six", "guard", "known", "saved",
 #endif
 };
 
@@ -265,6 +267,48 @@ static inline int uf_devices_ok(const char *s)
 	return !s[-1];
 }
 
+/* "none", or letters in the order of the alphabet, see uf-guard. */
+static inline int uf_guard_ok(const char *s)
+{
+	const char *next = "abdfgilpstux";
+
+	if (!strcmp(s, "none"))
+		return 1;
+	for (; *s; s++) {
+		next = strchr(next, *s);
+		if (!next)
+			return 0;
+		next++;
+	}
+	return 1;
+}
+
+#define UF_KNOWN 64U
+
+/* Up to sixty-four MACs of twelve digits, with commas between them. */
+static inline int uf_known_ok(const char *s)
+{
+	const char *first = s;
+	unsigned int count = 0, i, any;
+
+	do {
+		if (count++ == UF_KNOWN)
+			return 0;
+		for (i = 0, any = 0; i < 12; i++) {
+			if (!uf_hex(s[i]) || (s[i] >= 'A' && s[i] <= 'F'))
+				return 0;
+			any |= s[i] != '0';
+		}
+		if (!any || !strchr("02468ace", s[1]))
+			return 0;
+		for (const char *old = first; old < s; old += 13)
+			if (!memcmp(old, s, 12))
+				return 0;
+		s += 12;
+	} while (*s++ == ',');
+	return !s[-1];
+}
+
 #define UF_FORWARDS 16U
 
 /* Up to sixteen of "PROTOCOL:FIRST:LAST:HOST:INSIDE:NAME", with commas between
@@ -405,6 +449,10 @@ static inline int uf_field_ok(int field, const char *s)
 		return !strcmp(s, "off");
 	case F_SIX:
 		return !strcmp(s, "on");
+	case F_GUARD:
+		return uf_guard_ok(s);
+	case F_KNOWN:
+		return uf_known_ok(s);
 	case F_SAVED:
 		for (i = 0; i < n; i++)
 			if (s[i] < '0' || s[i] > '9')
@@ -466,8 +514,8 @@ static inline int uf_parse(const char *text, size_t n, struct uf_fields *f)
 }
 
 #ifdef UF_FILES
-/* The longest fields together: four files, 16 devices, 16 rules and the rest. */
-_Static_assert(4 * UF_WIDTH + UF_DEVICES * 196 + UF_FORWARDS * 192 + 9 * 176 + 1024 < UF_TEXT, "Record too small");
+/* The longest fields together: four files, 16 devices, 16 rules, 64 known devices and the rest. */
+_Static_assert(4 * UF_WIDTH + UF_DEVICES * 196 + UF_FORWARDS * 192 + UF_KNOWN * 13 + 9 * 176 + 1024 < UF_TEXT, "Record too small");
 #endif
 
 static inline unsigned int uf_encode(const struct uf_fields *f, uint32_t generation, unsigned char *out)

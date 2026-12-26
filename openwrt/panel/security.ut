@@ -1,0 +1,61 @@
+{#
+ SPDX-License-Identifier: GPL-2.0-only
+-#}
+{%
+const guard = require('luci.controller.ufguard');
+const state = guard.status();
+// After a refused form the fields keep what was chosen.
+let let_through = 0;
+const again = feedback && !feedback[0];
+const ticked = (c) => again ? http.formvalue('guard-' + c.key) === '1' : c.on;
+include('header');
+%}
+<div class="uf" data-page-url="{{ dispatcher.build_url('admin/network/security') }}">
+<div class="uf-title"><h2>{{ _('Security') }}</h2></div>
+{% if (feedback): %}
+<div role="status" class="alert-message {{ feedback[0] ? 'success' : 'error' }}">{{ entityencode(feedback[1]) }}</div>
+{% endif %}
+{% if (state.failed): %}
+<div role="status" class="alert-message error">{{ _('The protections below are not working now. Save them again, or restart the router.') }}</div>
+{% endif %}
+<section class="cbi-section">
+<h3>{{ _('Your network now') }}</h3>
+<ul class="uf-steps">
+{% for (let item in guard.checkup(state)): %}
+<li class="{{ item.level }}"><i class="ic i-{{ item.level === 'good' ? 'done' : 'todo' }}" aria-hidden="true"></i><strong>{% if (item.path): %}<a href="{{ dispatcher.build_url('admin/' + item.path) }}">{{ item.title }}</a>{% else %}{{ item.title }}{% endif %}</strong><span>{{ item.text }}</span></li>
+{% endfor %}
+</ul>
+</section>
+{% const caught = guard.blocked(); if (length(caught)): %}
+<section class="cbi-section">
+<h3>{{ _('Caught now') }}</h3>
+{% for (let i, x in caught): if (i < 40): %}
+<form class="uf-caught" action="{{ dispatcher.build_url('admin/network/security/apply') }}" method="post">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}"><input type="hidden" name="who" value="{{ `${x.kind}/${x.who}/${x.port}` }}">
+<div><strong>{{ entityencode(x.title) }}</strong> <small>{{ x.text }} {{ sprintf(_('Leaves the list in %d min.'), x.minutes) }}</small></div>
+<button class="btn" name="action" value="release">{{ _('Release') }}</button>
+</form>
+{% endif; endfor %}
+</section>
+{% endif %}
+<section class="cbi-section">
+<h3>{{ _('Protections') }}</h3>
+{% if (state.broken): %}
+<p>{{ _('Router memory not responding.') }}</p>
+{% else %}
+<form action="{{ dispatcher.build_url('admin/network/security/apply') }}" method="post">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+{% for (let c in state.list): if (c.opens && !(let_through++)): %}
+<h4>{{ _('Let through') }}</h4>
+{% endif %}
+<div class="uf-check"><label><input type="checkbox" name="guard-{{ c.key }}" value="1"{{ ticked(c) ? ' checked' : '' }}> {{ c.title }}</label>
+<small>{{ c.text }}{% if (c.more): %} {{ c.more }}{% endif %}{% if (c.waits): %} <strong>{{ _('Not in use, because the name servers are the ones from the provider.') }}</strong>{% elif (c.on && c.count): %} <strong>{{ sprintf(c.key === 'd' ? _('Sent there so far: %d.') : _('Stopped so far: %d.'), c.count) }}</strong>{% endif %}</small></div>
+{% endfor %}
+<div class="uf-buttons"><button class="btn cbi-button-apply important" name="action" value="guard">{{ _('Save') }}</button>
+<small>{{ _('A change applies within a few seconds and does not interrupt the internet.') }}</small></div>
+</form>
+{% endif %}
+</section>
+</div>
+<script src="{{ resource }}/uf-page.js?v={{ pkgs_update_time }}"></script>
+{% include('footer') %}

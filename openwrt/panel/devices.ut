@@ -51,7 +51,7 @@ include('header');
 <small>{{ _('Leave both times empty for none. If the end comes before the start, it is on the next day. The hours only count after the router got the time from the internet. Up to 8 devices.') }}</small>
 <div class="uf-buttons">
 <button class="btn cbi-button-apply important" name="action" value="device">{{ _('Save') }}</button>
-{% if (one.own): %}<button class="btn cbi-button-remove" name="action" value="forget" formnovalidate>{{ _('Forget') }}</button>{% endif %}
+{% if (one.own || one.allowed): %}<button class="btn cbi-button-remove" name="action" value="forget" formnovalidate>{{ _('Forget') }}</button>{% endif %}
 <a class="btn" href="{{ page }}">{{ _('Cancel') }}</a></div>
 </form>
 </section>
@@ -63,18 +63,23 @@ include('header');
 <tr class="tr table-titles"><th class="th">{{ _('Name') }}</th><th class="th">{{ _('Address') }}</th><th class="th">MAC</th><th class="th">{{ _('Connection') }}</th><th class="th"></th></tr>
 {% for (let d in state.list): %}
 <tr class="tr">
-<td class="td" data-title="{{ _('Name') }}"><strong class="ic i-{{ d.kind?.[1] ?? 'unknown' }}">{{ entityencode(d.name || d.says || _('No name')) }}</strong>{% if (d.fresh): %} <b class="uf-new">{{ _('New') }}</b>{% endif %}{% if (d.kind): %}<small>{{ d.kind[0] }}</small>{% endif %}</td>
+<td class="td" data-title="{{ _('Name') }}"><strong class="ic i-{{ d.kind?.[1] ?? 'unknown' }}">{{ entityencode(d.name || d.says || _('No name')) }}</strong>{% if (d.waits): %} <b class="uf-new">{{ _('Waits for you') }}</b>{% elif (d.fresh): %} <b class="uf-new">{{ _('New') }}</b>{% endif %}{% if (d.kind): %}<small>{{ d.kind[0] }}</small>{% endif %}</td>
 <td class="td" data-title="{{ _('Address') }}">{{ d.guest && !d.now ? d.guest : d.now || d.host ? lan.home + (d.now ?? d.host) : _('None now') }}{{ d.host && !(d.guest && !d.now) ? d.now && d.now !== d.host ? sprintf(_(', then %s'), lan.home + d.host) : ' ' + _('(fixed)') : '' }}</td>
 <td class="td" data-title="MAC">{{ lan.colons(d.mac) }}</td>
 <td class="td" data-title="{{ _('Connection') }}">{{ d.port ? d.port + ' · ' + _('Online now') : d.ago != null ? sprintf(_('Last seen %s ago'), conn.lasting(d.ago)) : _('Not seen since power-on') }}{% if (d.paused == '1'): %} · <strong>{{ _('Internet paused') }}</strong>{% endif %}{% if (d.signal): %}<small>{{ d.signal }}</small>{% endif %}{% if (d.times): %}<small>{{ sprintf(_('No internet from %s'), lan.hours(d.times).text) }}</small>{% endif %}</td>
 <td class="td cbi-section-actions"><form action="{{ url }}" method="post"><input type="hidden" name="token" value="{{ ctx.authtoken }}"><input type="hidden" name="mac" value="{{ d.mac }}">
 <button class="btn cbi-button-edit" name="action" value="edit">{{ _('Edit') }}</button>
-{% if (d.paused == '1'): %}<button class="btn cbi-button-positive" name="action" value="resume">{{ _('Resume') }}</button>
+{% if (d.waits): %}<button class="btn cbi-button-positive" name="action" value="allow">{{ _('Allow') }}</button>
+{% elif (d.paused == '1'): %}<button class="btn cbi-button-positive" name="action" value="resume">{{ _('Resume') }}</button>
 {% else %}<button class="btn ic i-pause" name="action" value="pause">{{ _('Pause') }}</button>{% endif %}</form></td>
 </tr>
 {% endfor %}
 </table>
-{% if (state.fresh): %}
+{% if (state.waiting): %}
+<form action="{{ url }}" method="post" class="uf-action"><input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<button class="btn" name="action" value="allow-all">{{ _('Allow all that wait') }}</button>
+<small>{{ sprintf(_('These devices have no internet yet, because you want to be asked first. You can change that under <a href="%s">Security</a>.'), dispatcher.build_url('admin/network/security')) }}</small></form>
+{% elif (state.fresh): %}
 <form action="{{ url }}" method="post" class="uf-action"><input type="hidden" name="token" value="{{ ctx.authtoken }}">
 <button class="btn" name="action" value="known">{{ _('I know them all') }}</button>
 <small>{{ _('“New” marks a device without a name that you have not opened yet. The router forgets this without power, so give the ones you know a name.') }}</small></form>
@@ -100,12 +105,12 @@ include('header');
 {% if (dns.broken): %}
 <p>{{ _('Router memory not responding.') }}</p>
 {% else %}
-<p>{{ _('They turn names like example.com into addresses. The router only tells the devices which ones to use.') }}</p>
+<p>{{ sprintf(_('They turn names like example.com into addresses. The router tells the devices which ones to use. Under <a href="%s">Security</a> you can make every device use them.'), dispatcher.build_url('admin/network/security')) }}</p>
 <form action="{{ url }}" method="post" autocomplete="off">
 <input type="hidden" name="token" value="{{ ctx.authtoken }}">
 <div class="uf-pair"><div><label for="access">{{ _('Servers') }}</label><select name="servers" id="access" required>
 <option value="provider">{{ _('From the provider') }}</option>
-{% for (let key, pair in lan.servers): %}<option value="{{ key }}"{{ dns.choice == key ? ' selected' : '' }}>{{ pair[0] }} · {{ pair[1] }}</option>
+{% for (let key, pair in lan.servers): %}<option value="{{ key }}"{{ dns.choice == key ? ' selected' : '' }}>{{ pair[0] }} · {{ pair[3] ? pair[3]() : pair[1] }}</option>
 {% endfor %}
 <option value="own"{{ dns.choice == 'own' ? ' selected' : '' }}>{{ _('Others') }}</option>
 </select></div></div>

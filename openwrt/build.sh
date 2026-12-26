@@ -164,6 +164,7 @@ if [[ $family == --candidate || $family == --router ]]; then
     fi
     if [[ $profile == --fiber-bank ]]; then
         "${CROSS_COMPILE}gcc" -std=gnu11 -Os -Wall -Wextra -Werror "${owner_name[@]}" -s -o uf-image "$here/fiber/uf-image.c"
+        "${CROSS_COMPILE}gcc" -std=gnu11 -Os -Wall -Wextra -Werror -s -o uf-upnp "$here/fiber/uf-upnp.c"
     fi
     python3 -B "$here/ramfs.py" "$profile"
 else
@@ -374,6 +375,9 @@ if [[ $profile == --fiber-bank ]]; then
         -e JFFS2_LZMA -e JFFS2_RTIME -d JFFS2_ZLIB -d JFFS2_LZO -d JFFS2_RUBIN -e JFFS2_CMODE_PRIORITY
     # IPv6 for the LAN, see fiber/uf-six.
     scripts/config -e NF_TABLES_IPV6
+    # Limits, and a look at the frames of the LAN, see fiber/uf-guard.
+    scripts/config -e NFT_LIMIT -e NF_TABLES_BRIDGE \
+        -e NF_CONNTRACK_FTP -e NF_CONNTRACK_TFTP -e NF_CONNTRACK_PPTP
 fi
 make olddefconfig
 if [[ $family == --router ]]; then

@@ -337,6 +337,8 @@ static const struct { int field; const char *value, *line; } own[] = {
 	{ F_RESTART, "7f0400", "restart=7f0400\n" },
 	{ F_GUIDE, "off", "guide=off\n" },
 	{ F_SIX, "on", "six=on\n" },
+	{ F_GUARD, "adglsux", "guard=adglsux\n" },
+	{ F_KNOWN, "02000000000a,02000000000b", "known=02000000000a,02000000000b\n" },
 #endif
 };
 

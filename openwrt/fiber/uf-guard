@@ -1,0 +1,213 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# What protects the home besides closed ports. The rules live in tables of
+# their own from the start-up on, with or without a session. They only refuse:
+# what they let through still meets the rules of uf-router and uf-six.
+#
+# uf-lan starts this after each change of the owner. The choices are letters,
+# and without a saved choice they are "fgilps":
+#   a  a new device has no internet until the owner allows it
+#   b  networks that belong to criminals are out of reach, see uf-drop
+#   d  only the chosen name servers answer
+#   f  limits against floods, from a device or from outside
+#   g  PPTP, whose data has no ports, gets through the address translation
+#   i  a device that calls address after address, like a virus that spreads,
+#      loses the port it uses for that
+#   l  nobody on the LAN can pretend to be the router
+#   p  ports that viruses and spam use towards the internet stay closed
+#   s  who tries closed ports from outside loses the forwarded ones for an hour
+#   t  TFTP and  x  FTP may open the port that they agree on with the server
+#   u  devices may ask for a port themselves, see uf-upnp.c
+#
+# The counters, and what the limits remember, survive a change.
+set -uf
+umask 022
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+state=/tmp/uf-router/guard
+
+choices=$(uf-settings get guard 2>/dev/null) || choices=fgilps
+wanted() { case "$choices" in *"$1"*) ;; *) return 1 ;; esac; }
+
+# Whoever has a name on the Devices page is allowed too.
+known=$({ uf-settings get known; uf-settings get devices; } 2>/dev/null | awk -F, '{
+    for (i=1; i<=NF; i++) {
+        split($i, d, ":"); mac=d[1]
+        if (length(mac)!=12 || mac in seen) continue
+        seen[mac]; gsub(/../, "&:", mac); sub(/:$/, "", mac)
+        printf "%s%s", n++ ? ", " : "", mac
+    }
+}')
+servers=$(uf-settings get dns 2>/dev/null) || servers=
+[ -n "$servers" ] || choices=$(echo "$choices" | tr -d d)
+
+# What both families refuse on its way out. $1 is "ip" or "ip6".
+leaving() {
+    if wanted a; then
+        [ -z "$known" ] || echo "add element $1 uf_guard known { $known }"
+        echo "add rule $1 uf_guard leaving iifname br-lan ether saddr != @known counter name strangers drop"
+    fi
+    if wanted p; then
+        echo "add rule $1 uf_guard leaving tcp dport { 23, 25, 135-139, 445, 2323 } counter name ports drop"
+        echo "add rule $1 uf_guard leaving udp dport { 135-139, 445 } counter name ports drop"
+    fi
+    # DNS over TLS and over QUIC would go around the choice. No server of the
+    # owner has an IPv6 address, so a device has to ask over IPv4.
+    if wanted d; then
+        [ "$1" = ip ] && closed=853 || closed='{ 53, 853 }'
+        echo "add rule $1 uf_guard leaving meta l4proto { tcp, udp } th dport $closed counter name names drop"
+    fi
+    ! wanted b || echo "add rule $1 uf_guard leaving $1 daddr @bad counter name bad drop"
+    # Who calls many different addresses at the same port looks for victims. A
+    # browser or a download uses many addresses too, but not that many at one
+    # port. The block is only for that port, and ends 10 minutes after the last try.
+    if wanted i; then
+        cat <<EOF
+add rule $1 uf_guard leaving ct state new meta l4proto tcp goto spreading
+add rule $1 uf_guard spreading ether saddr . tcp dport @shut update @shut { ether saddr . tcp dport } counter name spread drop
+add rule $1 uf_guard spreading ether saddr . $1 daddr . tcp dport @reached goto calm
+add rule $1 uf_guard spreading add @reached { ether saddr . $1 daddr . tcp dport }
+add rule $1 uf_guard spreading tcp dport { 80, 443 } update @pace { ether saddr . tcp dport limit rate over 300/minute burst 1000 packets } update @shut { ether saddr . tcp dport } counter name spread drop
+add rule $1 uf_guard spreading tcp dport != { 80, 443 } update @pace { ether saddr . tcp dport limit rate over 60/minute burst 100 packets } update @shut { ether saddr . tcp dport } counter name spread drop
+add rule $1 uf_guard spreading goto calm
+EOF
+    fi
+    ! wanted f ||
+        echo "add rule $1 uf_guard calm ct state new update @busy { ether saddr limit rate over 100/second burst 500 packets } counter name flood drop"
+}
+
+# A flood against the router itself. $1 is "ip" or "ip6", $2 its ping.
+inside() {
+    ! wanted f || cat <<EOF
+add rule $1 uf_guard inside $2 type echo-request update @pings { ether saddr limit rate over 20/second burst 50 packets } counter name flood drop
+add rule $1 uf_guard inside ct state new meta l4proto { tcp, udp } update @near { ether saddr limit rate over 50/second burst 300 packets } counter name flood drop
+EOF
+}
+
+# The kernel reads along on the control connection of these protocols, and lets
+# in the one that both ends agreed on. Only the LAN gets this.
+helper() {
+    ! wanted "$1" || cat <<EOF
+add ct helper ip uf_guard $2 { type "$2" protocol $3; }
+add rule ip uf_guard aid iifname br-lan ct state new $3 dport $4 ct helper set "$2"
+EOF
+}
+
+tables() {
+    for family in ip ip6; do
+        echo "add table $family uf_guard"
+        for name in strangers ports names flood bad spread; do echo "add counter $family uf_guard $name"; done
+        echo "add set $family uf_guard known { type ether_addr; }"
+        echo "add set $family uf_guard busy { type ether_addr; size 512; flags dynamic,timeout; timeout 1m; }"
+        for name in near pings; do
+            echo "add set $family uf_guard $name { type ether_addr; size 512; flags dynamic,timeout; timeout 1m; }"
+        done
+        [ "$family" = ip ] && kind=ipv4_addr || kind=ipv6_addr
+        echo "add set $family uf_guard bad { type $kind; flags interval; auto-merge; }"
+        echo "add set $family uf_guard reached { type ether_addr . $kind . inet_service; size 16384; flags dynamic,timeout; timeout 1m; }"
+        echo "add set $family uf_guard pace { type ether_addr . inet_service; size 1024; flags dynamic,timeout; timeout 2m; }"
+        echo "add set $family uf_guard shut { type ether_addr . inet_service; size 1024; flags dynamic,timeout; timeout 10m; }"
+        for name in calm spreading; do echo "add chain $family uf_guard $name"; done
+        echo "add chain $family uf_guard leaving"
+        echo "add chain $family uf_guard inside"
+        echo "add chain $family uf_guard entry { type filter hook input priority filter - 15; policy accept; }"
+        echo "add chain $family uf_guard route { type filter hook forward priority filter - 5; policy accept; }"
+        echo "flush table $family uf_guard"
+        echo "flush set $family uf_guard known"
+        echo "add rule $family uf_guard route iifname { br-lan, br-guest } goto leaving"
+        echo "add rule $family uf_guard entry iifname { br-lan, br-guest } goto inside"
+        # And nobody from there gets to an open port.
+        ! wanted b || echo "add rule $family uf_guard route iifname != { br-lan, br-guest } $family saddr @bad counter name bad drop"
+        wanted b || echo "flush set $family uf_guard bad"
+        leaving "$family"
+        echo "add rule $family uf_guard leaving goto calm"
+        [ "$family" = ip ] && inside ip icmp || inside ip6 icmpv6
+    done
+    # Only counts, before the rules that refuse.
+    cat <<'EOF'
+add counter ip uf_guard refused
+add counter ip uf_guard knocks
+add counter ip uf_guard scans
+add set ip uf_guard knock { type ipv4_addr; size 4096; flags dynamic,timeout; timeout 10m; }
+add set ip uf_guard touched { type ipv4_addr . inet_service; size 8192; flags dynamic,timeout; timeout 2m; }
+add set ip uf_guard tries { type ipv4_addr; size 4096; flags dynamic,timeout; timeout 2m; }
+add set ip uf_guard scanners { type ipv4_addr; size 4096; flags dynamic,timeout; timeout 1h; }
+add chain ip uf_guard outside
+add chain ip uf_guard aid { type filter hook prerouting priority filter; policy accept; }
+add rule ip uf_guard entry iifname "pon0*" goto outside
+add rule ip uf_guard entry iifname "ppp-wan" goto outside
+add rule ip uf_guard outside udp dport 68 return
+add rule ip uf_guard outside ct state { new, invalid } counter name refused
+add chain ip uf_guard names { type nat hook prerouting priority dstnat - 5; policy accept; }
+add rule ip uf_guard route ct state new ct status dnat tcp flags & (fin | syn | rst | ack) != syn counter name refused drop
+EOF
+    # Ten different ports make a scanner. A friend whose game calls the same
+    # closed port again and again is none.
+    ! wanted s || cat <<'EOF'
+add rule ip uf_guard outside ct state != new return
+add rule ip uf_guard outside meta l4proto != { tcp, udp } return
+add rule ip uf_guard outside ip saddr . th dport @touched return
+add rule ip uf_guard outside add @touched { ip saddr . th dport } update @tries { ip saddr limit rate over 5/minute burst 10 packets } update @scanners { ip saddr }
+add rule ip uf_guard route ct state new ct status dnat ip saddr @scanners counter name scans drop
+EOF
+    # Only a forwarded port brings a new connection from outside this far. The
+    # second limit is for all together, because a flood invents its addresses.
+    ! wanted f || cat <<'EOF'
+add rule ip uf_guard route ct state new ct status dnat update @knock { ip saddr limit rate over 1/second burst 60 packets } counter name knocks drop
+add rule ip uf_guard route ct state new ct status dnat limit rate over 50/second burst 300 packets counter name knocks drop
+EOF
+    helper g pptp tcp 1723
+    helper t tftp udp 69
+    helper x ftp tcp 21
+    # What was agreed on before the owner took the choice back ends too, and
+    # nobody can agree on a port where a device keeps its own services.
+    case "$choices" in
+        *[gtx]*) echo 'add rule ip uf_guard route iifname != { br-lan, br-guest } ct status expected meta l4proto { tcp, udp } th dport < 1024 counter name refused drop' ;;
+        *) echo 'add rule ip uf_guard route ct status expected drop' ;;
+    esac
+    ! wanted d || for proto in udp tcp; do
+        echo "add rule ip uf_guard names iifname { br-lan, br-guest } ip daddr != { 192.168.58.1, 192.168.59.1, $servers }" \
+             "$proto dport 53 counter name names dnat to ${servers%%,*}"
+    done
+    # The answers of a DHCP server, the router's address and the news of an
+    # IPv6 router only ever come from the router itself. Two devices on the
+    # same Wi-Fi talk through the radio, and their frames never get here.
+    echo 'add table bridge uf_guard'
+    if wanted l || wanted i; then
+        cat <<'EOF'
+add counter bridge uf_guard posing
+add set bridge uf_guard asked { type ether_addr . ipv4_addr; size 4096; flags dynamic,timeout; timeout 2m; }
+add set bridge uf_guard looks { type ether_addr; size 512; flags dynamic,timeout; timeout 2m; }
+add set bridge uf_guard snoops { type ether_addr; size 512; flags dynamic,timeout; timeout 1h; }
+add chain bridge uf_guard entry { type filter hook prerouting priority filter; policy accept; }
+flush table bridge uf_guard
+EOF
+        ! wanted l || cat <<'EOF'
+add rule bridge uf_guard entry arp saddr ip { 192.168.58.1, 192.168.59.1 } counter name posing drop
+add rule bridge uf_guard entry ip protocol udp udp sport 67 udp dport 68 counter name posing drop
+add rule bridge uf_guard entry icmpv6 type { nd-router-advert, nd-redirect } counter name posing drop
+add rule bridge uf_guard entry ip6 nexthdr udp udp sport 547 udp dport 546 counter name posing drop
+EOF
+        # Who asks for most addresses of the home looks for its devices. A
+        # program for that does it too, so the page only tells the owner.
+        ! wanted i || cat <<'EOF'
+add rule bridge uf_guard entry arp operation request arp daddr ip 192.168.58.0/23 ether saddr . arp daddr ip != @asked add @asked { ether saddr . arp daddr ip } update @looks { ether saddr limit rate over 20/minute burst 60 packets } update @snoops { ether saddr }
+EOF
+    else
+        echo 'delete table bridge uf_guard'
+    fi
+}
+
+if ! tables | nft -f -; then
+    logger -t uf-guard -p daemon.err 'The protections of the home network could not be changed.'
+    exit 1
+fi
+# The list is long, so it only loads if it is not there yet.
+if wanted b; then
+    one=$(sed -n '2s,/.*,,p' /etc/uf-drop/4 2>/dev/null)
+    [ -n "$one" ] && nft get element ip uf_guard bad "{ $one }" > /dev/null 2>&1 || /usr/libexec/uf-drop load ||
+        logger -t uf-guard -p daemon.err 'The list of dangerous networks could not be used.'
+fi
+# A connection in the fast path does not meet these rules. Who owns the path
+# looks at this line, and empties it when the line changes.
+line=$(echo "$known/$servers" | md5sum)
+printf '%s\n' "$choices-${line%% *}" > "$state.new" && chmod 644 "$state.new" && mv -f "$state.new" "$state"

@@ -1248,8 +1248,8 @@ msgstr "Para um aparelho que está desligado agora. O roteador guarda até 16 ap
 msgid "Name servers (DNS)"
 msgstr "Servidores de nomes (DNS)"
 
-msgid "They turn names like example.com into addresses. The router only tells the devices which ones to use."
-msgstr "Eles transformam nomes como example.com em endereços. O roteador só diz aos aparelhos quais usar."
+msgid "They turn names like example.com into addresses. The router tells the devices which ones to use. Under <a href=\"%s\">Security</a> you can make every device use them."
+msgstr "Eles transformam nomes como example.com em endereços. O roteador diz aos aparelhos quais usar. Em <a href=\"%s\">Segurança</a> você pode obrigar todos os aparelhos a usá-los."
 
 msgid "Servers"
 msgstr "Servidores"
@@ -2945,3 +2945,225 @@ msgstr "WPA2 e WPA3 · aparelhos novos usam WPA3"
 
 msgid "WPA3 only · the strongest"
 msgstr "Só WPA3 · a mais forte"
+
+msgid "Security"
+msgstr "Segurança"
+
+msgid "Your network now"
+msgstr "A sua rede agora"
+
+msgid "Protections"
+msgstr "Proteções"
+
+msgid "Allowed devices"
+msgstr "Aparelhos liberados"
+
+msgid "The protections below are not working now. Save them again, or restart the router."
+msgstr "As proteções abaixo não estão funcionando agora. Salve de novo ou reinicie o roteador."
+
+msgid "Ask before a new device gets internet"
+msgstr "Perguntar antes de dar internet a um aparelho novo"
+
+msgid "Everything that is on your network now stays allowed. A new device joins the Wi-Fi, but has no internet until you allow it under Devices. It still reaches the devices at home."
+msgstr "Tudo o que está na sua rede agora continua liberado. Um aparelho novo entra no Wi-Fi, mas fica sem internet até você liberar em Aparelhos. Ele ainda alcança os aparelhos da casa."
+
+msgid "Only the chosen name servers"
+msgstr "Só os servidores de nomes escolhidos"
+
+msgid "Questions to other name servers go to the ones chosen under Devices / Name servers, for guests too. With a choice that blocks malware, no device gets around it by accident. A browser with its own encrypted DNS still can."
+msgstr "As consultas a outros servidores vão para os escolhidos em Aparelhos / Servidores de nomes, também para visitantes. Se a escolha bloqueia vírus, nenhum aparelho escapa dela por acaso. Um navegador com DNS criptografado próprio ainda consegue."
+
+msgid "Limit floods"
+msgstr "Limitar ataques de inundação"
+
+msgid "Holds back too many new connections (SYN and UDP floods) and pings, from a device at home and from the internet to an open port. A flood that fills the fiber itself can only be stopped by the provider."
+msgstr "Segura o excesso de conexões novas (SYN flood e UDP flood) e de pings, vindo de um aparelho da casa ou da internet para uma porta aberta. Um ataque que lota a própria fibra só o provedor consegue parar."
+
+msgid "Shut out port scanners"
+msgstr "Bloquear quem procura portas abertas"
+
+msgid "Whoever tries ten closed ports from the internet cannot reach your open ports for an hour."
+msgstr "Quem testa dez portas fechadas pela internet fica uma hora sem acesso às suas portas abertas."
+
+msgid "Let through"
+msgstr "Deixar passar"
+
+msgid "PPTP VPN"
+msgstr "VPN PPTP"
+
+msgid "PPTP passthrough, for old company VPNs, also with several devices at once. WireGuard, OpenVPN, IPsec and L2TP work without it."
+msgstr "PPTP passthrough, para VPNs antigas de empresas, até com vários aparelhos ao mesmo tempo. WireGuard, OpenVPN, IPsec e L2TP funcionam sem isso."
+
+msgid "FTP in active mode"
+msgstr "FTP no modo ativo"
+
+msgid "The FTP helper (ALG). Only for old programs that cannot use the passive mode. The server may open the agreed port of the device."
+msgstr "O auxiliar de FTP (ALG). Só para programas antigos que não usam o modo passivo. O servidor pode abrir a porta combinada com o aparelho."
+
+msgid "The TFTP helper (ALG), for equipment that loads its software from a server on the internet. At home TFTP works without it."
+msgstr "O auxiliar de TFTP (ALG), para equipamentos que baixam o próprio sistema de um servidor na internet. Dentro de casa o TFTP funciona sem isso."
+
+msgid "Consoles, games and calls open the port that they need by themselves. A virus on a device can do that too, so turn it on only if something asks for it. Ports below 1024 stay closed, a device gets ports only for itself, and guests get none."
+msgstr "Consoles, jogos e chamadas abrem sozinhos a porta de que precisam. Um vírus em um aparelho também consegue, então ligue só se algo pedir. Portas abaixo de 1024 continuam fechadas, cada aparelho só abre portas para si mesmo e os convidados não abrem nenhuma."
+
+msgid "Not all of it is working"
+msgstr "Uma parte não está funcionando"
+
+msgid "On (SPI). Only answers and your open ports get in"
+msgstr "Ligado (SPI). Só entram respostas e o que vai para as portas abertas"
+
+msgid "Opened by devices: %d"
+msgstr "Abertas por aparelhos: %d"
+
+msgid "Opened by devices"
+msgstr "Abertas pelos aparelhos"
+
+msgid "These devices asked for a port with UPnP. It closes when they no longer need it. Turn this off under <a href=\"%s\">Security</a>."
+msgstr "Estes aparelhos pediram uma porta por UPnP. Ela fecha quando eles não precisam mais. Desligue isso em <a href=\"%s\">Segurança</a>."
+
+msgid "Nobody can pretend to be the router"
+msgstr "Ninguém pode se passar pelo roteador"
+
+msgid "Stops devices that give out false addresses to read what others send. Two devices on the same Wi-Fi talk through the radio, so between them it does not help."
+msgstr "Barra aparelhos que distribuem endereços falsos para ler o que os outros enviam. Dois aparelhos no mesmo Wi-Fi conversam pelo rádio, então entre eles isso não ajuda."
+
+msgid "Close the ways out that viruses use"
+msgstr "Fechar as saídas que os vírus usam"
+
+msgid "Windows file sharing, Telnet and direct mail delivery do not reach the internet. At home they go on working."
+msgstr "Compartilhamento de arquivos do Windows, Telnet e entrega direta de e-mail não chegam à internet. Dentro de casa continuam funcionando."
+
+msgid "Your own"
+msgstr "Escolhida por você"
+
+msgid "Still the first one. Choose your own"
+msgstr "Ainda é a primeira. Escolha a sua"
+
+msgid "Wrong attempts: %d"
+msgstr "Tentativas erradas: %d"
+
+msgid "Without a password. Anyone nearby can join"
+msgstr "Sem senha. Qualquer pessoa por perto pode entrar"
+
+msgid "Short password. Use 12 characters or more"
+msgstr "Senha curta. Use 12 caracteres ou mais"
+
+msgid "WPA2. WPA3 is stronger, if your devices know it"
+msgstr "WPA2. O WPA3 é mais forte, se os seus aparelhos aceitarem"
+
+msgid "Apart from your network"
+msgstr "Separado da sua rede"
+
+msgid "%d. Remove the ones that you do not use"
+msgstr "%d. Remova as que você não usa"
+
+msgid "Waiting for your permission: %d"
+msgstr "Esperando você liberar: %d"
+
+msgid "New: %d"
+msgstr "Novos: %d"
+
+msgid "From the internet"
+msgstr "Da internet"
+
+msgid "Uninvited connections refused since the router started: %d"
+msgstr "Conexões sem convite recusadas desde que o roteador ligou: %d"
+
+msgid "Choose the name servers under Devices first. The ones from the provider can change."
+msgstr "Escolha antes os servidores de nomes em Aparelhos. Os do provedor podem mudar."
+
+msgid "Protections saved."
+msgstr "Proteções salvas."
+
+msgid "Your devices stay allowed. The next new one has to wait for you."
+msgstr "Os seus aparelhos continuam liberados. O próximo novo tem de esperar por você."
+
+msgid "Not in use, because the name servers are the ones from the provider."
+msgstr "Sem efeito, porque os servidores de nomes são os do provedor."
+
+msgid "Sent there so far: %d."
+msgstr "Enviadas para lá até agora: %d."
+
+msgid "Stopped so far: %d."
+msgstr "Barradas até agora: %d."
+
+msgid "A change applies within a few seconds and does not interrupt the internet."
+msgstr "Uma mudança vale em poucos segundos e não interrompe a internet."
+
+msgid "blocks malware"
+msgstr "bloqueia vírus"
+
+msgid "blocks malware and adult content"
+msgstr "bloqueia vírus e conteúdo adulto"
+
+msgid "blocks ads and trackers"
+msgstr "bloqueia anúncios e rastreadores"
+
+msgid "It has no internet until you allow it again."
+msgstr "Ele fica sem internet até você liberar de novo."
+
+msgid "The list is full. It takes %d devices. Open one that you do not use anymore and forget it."
+msgstr "A lista está cheia. Cabem %d aparelhos. Abra um que você não usa mais e esqueça-o."
+
+msgid "Allowed. The internet works there within a few seconds."
+msgstr "Liberado. A internet funciona nele em poucos segundos."
+
+msgid "Waits for you"
+msgstr "Espera você"
+
+msgid "Allow"
+msgstr "Liberar"
+
+msgid "Allow all that wait"
+msgstr "Liberar todos que esperam"
+
+msgid "These devices have no internet yet, because you want to be asked first. You can change that under <a href=\"%s\">Security</a>."
+msgstr "Estes aparelhos ainda não têm internet, porque você quer ser perguntado antes. Você pode mudar isso em <a href=\"%s\">Segurança</a>."
+
+msgid "security protection firewall virus malware infected attack allow approve permission new device spoofing dns"
+msgstr "segurança proteção firewall vírus malware infectado ataque liberar aprovar permissão aparelho novo falso dns"
+
+msgid "Stop a device that attacks others"
+msgstr "Parar um aparelho que ataca outros"
+
+msgid "A virus that spreads calls hundreds of addresses at the same port. The device then loses that port for ten minutes, and goes on with everything else."
+msgstr "Um vírus que se espalha chama centenas de endereços na mesma porta. O aparelho então perde essa porta por dez minutos e continua com todo o resto."
+
+msgid "Block dangerous networks"
+msgstr "Bloquear redes perigosas"
+
+msgid "No device reaches the networks that belong to criminals, and they do not reach your open ports. Uses the free DROP list of The Spamhaus Project, which the router fetches once a day."
+msgstr "Nenhum aparelho alcança as redes que pertencem a criminosos, e elas não alcançam suas portas abertas. Usa a lista gratuita DROP do The Spamhaus Project, que o roteador baixa uma vez por dia."
+
+msgid "No list yet. The router fetches it a few minutes after the internet works."
+msgstr "Ainda sem lista. O roteador baixa alguns minutos depois que a internet funciona."
+
+msgid "%d networks, list of %s."
+msgstr "%d redes, lista de %s."
+
+msgid "Called too many addresses at port %d. It may have a virus."
+msgstr "Chamou endereços demais na porta %d. Pode estar com vírus."
+
+msgid "Looked for all devices at home. Nothing was blocked. An app that finds devices does this too."
+msgstr "Procurou todos os aparelhos da casa. Nada foi bloqueado. Um aplicativo que encontra aparelhos também faz isso."
+
+msgid "From the internet. Tried ten closed ports."
+msgstr "Da internet. Tentou dez portas fechadas."
+
+msgid "Released. If it does the same again, it comes back to the list."
+msgstr "Liberado. Se fizer o mesmo de novo, volta para a lista."
+
+msgid "Suspicious devices"
+msgstr "Aparelhos suspeitos"
+
+msgid "%d. See the list below"
+msgstr "%d. Veja a lista abaixo"
+
+msgid "Caught now"
+msgstr "Pegos agora"
+
+msgid "Leaves the list in %d min."
+msgstr "Sai da lista em %d min."
+
+msgid "Release"
+msgstr "Liberar"

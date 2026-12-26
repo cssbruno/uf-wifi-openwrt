@@ -17,6 +17,7 @@ six=/proc/sys/net/ipv6/conf
 dir=/tmp/uf-six
 ipoe=/tmp/uf-ipoe/state
 still=/tmp/uf-router/still
+guard=/tmp/uf-router/guard
 seen=/etc/uf-six
 
 # Nothing from outside enters without an answer from inside, and nobody but the
@@ -159,7 +160,10 @@ EOF
 hush() {
     quiet=
     { read -r quiet || :; } 2>/dev/null < "$still" && [ -e "$still" ] || return 1
-    [ "$quiet" != "$hushed" ] || return 0
+    # Another choice in uf-guard also has to empty the fast path.
+    rule=
+    read -r rule 2>/dev/null < "$guard" || :
+    [ "$quiet/$rule" != "$hushed" ] || return 0
     case "$quiet" in *[!0-9a-f:,\ ]*) return 1 ;; esac
     more=
     [ -z "$quiet" ] || more="add element ip6 uf_six still { $quiet }"
@@ -168,7 +172,7 @@ flush set ip6 uf_six still
 flush set ip6 uf_six mute
 $more
 EOF
-    hushed=$quiet
+    hushed=$quiet/$rule
     fast
 }
 

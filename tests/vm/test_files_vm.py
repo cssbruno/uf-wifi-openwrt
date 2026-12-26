@@ -30,17 +30,23 @@ class Board:
     def start(self):
         return Guest(self.image, self.flash)
 
-    def newer(self):
-        """Another image, which brings another banner and lacks a program."""
+    def changed(self, name, change):
+        """Another image with other files."""
         def files():
             found = contents()
+            change(found)
+            return found
+        folder = self.folder/name
+        folder.mkdir()
+        return board.archive(folder, files)
+
+    def newer(self):
+        """The next image, which brings another banner and lacks a program."""
+        def change(found):
             for path, body in ('etc/uf-image', b'NEXT IMAGE 1\n'), ('etc/banner', b'next\n'):
                 found[path] = found[path][0], body, None
             del found['usr/bin/uf-check']
-            return found
-        folder = self.folder/'next'
-        folder.mkdir()
-        self.image = board.archive(folder, files)
+        self.image = self.changed('next', change)
 
     def data(self):
         return self.flash.read_bytes()[DATA:END]
@@ -173,12 +179,14 @@ def erasing(board):
         guest.close()
     before = board.data()
     assert any(before[at:at+4096].count(0xff) < 100 for at in range(0, len(before), 4096))
-    # The power goes while it erases.
-    for moment in 2, 2.6, 3.2, 3.8:
+    # The power goes just before the first block is erased, then while it erases.
+    held = board.changed('held', lambda files: files.update({'usr/libexec/uf-root': (
+        files['usr/libexec/uf-root'][0], files['usr/libexec/uf-root'][1].replace(b'uf-settings wipe &&', b'sleep 1000 &&'), None)}))
+    for image, moment in (held, 12), *((board.image, moment) for moment in (2, 2.6, 3.2, 3.8)):
         vm = Guest.__new__(Guest)
         vm.wait = lambda *rest: (time.sleep(moment), (_ for _ in ()).throw(InterruptedError))
         try:
-            vm.__init__(board.image, board.flash)
+            vm.__init__(image, board.flash)
         except InterruptedError:
             pass
     guest = board.start()

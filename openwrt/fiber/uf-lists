@@ -5,13 +5,13 @@
 # cannot be read or applied never closes the session.
 # SPDX-License-Identifier: GPL-2.0-only
 
-# uf-lan writes the file. The first line changes with every change. One line
+# uf-lan writes the first file. The first line changes with every change. One line
 # that does not belong there means a damaged file, and then none of it counts.
 router_read() {
-    router_dns= router_aim= router_openings= router_quiet= router_times= router_look=0
+    router_dns= router_aim= router_openings= router_ranges= router_quiet= router_times= router_look=0 router_asked=
     router_seen=none
     router_parse 2>/dev/null < "$router_opts/lan" && return
-    router_dns= router_aim= router_openings= router_quiet= router_times=
+    router_dns= router_aim= router_openings= router_ranges= router_quiet= router_times=
 }
 
 router_parse() {
@@ -26,6 +26,8 @@ router_parse() {
 " ;;
             tcp|udp)
                 [ "$router_c" -ge 2 ] && [ "$router_c" -le 254 ] || return 1
+                router_ranges="$router_ranges$router_kind $router_a $router_b
+"
                 router_c=192.168.58.$router_c router_to=
                 [ "$router_a" = "$router_b" ] || router_a=$router_a-$router_b
                 if [ "${router_a%-*}" = "$router_d" ]; then router_d=$router_a; else router_to=:$router_d; fi
@@ -35,6 +37,51 @@ add rule ip uf_ipoe aim $router_kind dport $router_a dnat to $router_c$router_to
             *) return 1 ;;
         esac
     done
+}
+
+# The ports that devices asked for, see uf-upnp.c. Its program writes the file
+# in place and can be cut off, so the last line repeats the first one. An
+# opening of the owner's comes first. "router_asked" is empty after a change.
+router_lend() {
+    router_new=none
+    read -r router_new 2>/dev/null < "$router_opts/upnp" || :
+    [ "$router_new" != "$router_asked" ] || return 0
+    router_lent= router_lead=
+    if [ "$router_new" != none ] && ! router_borrow 2>/dev/null < "$router_opts/upnp"; then
+        # Look again at the next renewal.
+        router_lent= router_lead= router_new=none
+    fi
+    router_asked=$router_new
+}
+
+router_borrow() {
+    router_count=0
+    read -r router_new || return 1
+    while read -r router_kind router_a router_c router_d router_rest; do
+        [ -z "$router_rest" ] || return 1
+        [ "$router_kind $router_a$router_c$router_d" != "end $router_new" ] || return 0
+        case "$router_kind" in tcp|udp) ;; *) return 1 ;; esac
+        for router_b in "$router_a" "$router_c" "$router_d"; do
+            case "$router_b" in ''|0*|*[!0-9]*|??????*) return 1 ;; esac
+        done
+        [ "$router_a" -ge 1024 ] && [ "$router_a" -le 65535 ] && [ "$router_c" -ge 2 ] && [ "$router_c" -le 254 ] &&
+            [ "$router_d" -ge 1024 ] && [ "$router_d" -le 65535 ] && [ "$router_count" -lt 32 ] || return 1
+        router_count=$((router_count + 1))
+        router_taken "$router_kind" "$router_a" && continue
+        router_lead="$router_lead
+add rule ip uf_ipoe aim $router_kind dport $router_a dnat to 192.168.58.$router_c:$router_d"
+        router_lent="$router_lent${router_lent:+, }$router_kind . $router_a . 192.168.58.$router_c . $router_d"
+    done
+    return 1
+}
+
+router_taken() {
+    while read -r router_rest router_b router_to; do
+        [ "$router_rest" = "$1" ] && [ "$2" -ge "$router_b" ] && [ "$2" -le "$router_to" ] && return 0
+    done <<EOF
+$router_ranges
+EOF
+    return 1
 }
 
 # The devices without internet at this moment. The hours only count once the
@@ -107,6 +154,12 @@ router_tell() {
     mv -f "$router_opts/still.new" "$router_opts/still" && router_told=$router_still
 }
 
+# The choices in uf-guard at this moment. The line changes with them.
+router_guarded() {
+    router_rule=
+    read -r router_rule 2>/dev/null < "$router_opts/guard" || :
+}
+
 # After each renewal of the permission.
 router_lists() {
     router_tag=none
@@ -127,7 +180,9 @@ router_lists() {
         router_look=$((router_now + 30))
     fi
     [ "$router_still" = "$router_told" ] || router_tell 2>/dev/null || :
-    [ "$router_openings/$router_still/$router_guest$router_aim" = "$router_applied" ] || router_apply || return 1
+    router_guarded
+    router_lend
+    [ "$router_rule/$router_lent/$router_openings/$router_still/$router_guest$router_aim" = "$router_applied" ] || router_apply || return 1
     [ -z "$router_guest" ] || is "$router_conf/br-guest/forwarding" 1 ||
         { echo 1 > "$router_conf/br-guest/forwarding"; } 2>/dev/null
 }
@@ -141,11 +196,13 @@ router_apply() {
 flush set ip uf_ipoe open
 flush set ip uf_ipoe quiet
 flush set ip uf_ipoe still
-flush set ip uf_ipoe guests$router_aim"
+flush set ip uf_ipoe guests$router_aim$router_lead"
     [ -z "$router_guest" ] || router_lines="$router_lines
 add element ip uf_ipoe guests { $router_guest }"
     [ -z "$router_openings" ] || router_lines="$router_lines
 add element ip uf_ipoe open { $router_openings }"
+    [ -z "$router_lent" ] || router_lines="$router_lines
+add element ip uf_ipoe open { $router_lent }"
     [ -z "$router_still" ] || router_lines="$router_lines
 add element ip uf_ipoe quiet { $router_still }"
     if nft -f - <<EOF || nft -f - <<EOF2
@@ -160,11 +217,12 @@ destroy flowtable ip uf_ipoe fast
 $router_lines
 EOF2
     then
-        router_applied=$router_openings/$router_still/$router_guest$router_aim router_tries=0
+        router_applied=$router_rule/$router_lent/$router_openings/$router_still/$router_guest$router_aim router_tries=0
         return
     fi
     # Try again with the next renewal. Then rather no list than an old one.
     router_tries=$((router_tries + 1))
+    [ "$router_tries" -lt 2 ] || router_lent= router_lead=
     [ "$router_tries" -lt 3 ] || router_openings= router_aim=
     [ "$router_tries" -lt 6 ] || router_quiet= router_times= router_still=
     return 1

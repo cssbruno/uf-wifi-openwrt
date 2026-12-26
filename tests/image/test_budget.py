@@ -201,7 +201,7 @@ def bad_references(files):
             names = re.findall(r'(?<![\w$}"./*>-])/((?:usr|lib|etc|sbin|bin)/[\w./-]*\w)(?![\w*/$%{.-])', body.decode())
             found += [f'{path} names {name}' for name in sorted(set(names)) if not follow(files, name) and 'XXXX' not in name
                       and name not in ('etc/crontabs', 'etc/crontabs/root', 'etc/uf-files', 'etc/uf-six')	# uf-keep, uf-root and uf-six make them
-                      and not name.startswith(('etc/uf-keep', 'etc/uf-packages'))]	# In flash
+                      and not name.startswith(('etc/uf-drop', 'etc/uf-keep', 'etc/uf-packages'))]	# In flash
     return found
 
 
@@ -371,7 +371,7 @@ class Tuning(unittest.TestCase):
     def test_programs(self, name, blob, dtb, kernel, files):
         """No program for another processor, and none in the compact MIPS16 instructions."""
         # Compiled by build.sh, with the compiler from the same sources.
-        ours = {'usr/sbin/px5g', 'usr/libexec/uf-priority', *(f'usr/bin/{name}' for name in ('uf-lease', 'uf-settings', 'uf-image', 'uf-reset-test', 'phy-status'))}
+        ours = {'usr/sbin/px5g', 'usr/libexec/uf-priority', 'usr/libexec/uf-upnp', *(f'usr/bin/{name}' for name in ('uf-lease', 'uf-settings', 'uf-image', 'uf-reset-test', 'phy-status'))}
         programs = {path: body for path, body in regular(files).items() if body.startswith(b'\x7fELF')}
         flags = {path: struct.unpack('>I', body[36:40])[0] for path, body in programs.items()}
         self.assertEqual([path for path, value in flags.items() if value >> 28 != 7], [], 'Not MIPS32r2')

@@ -28,12 +28,13 @@ ROOT = router.ROOT.parent/'fiber-bank'
 FILENAME = 'UF-WIFI-FIBER-BANK1.uImage'
 NAME = bank.FIBER
 TREE = '80e87e7f335d69df0c4d5f77638ff1d7ba4c7fd4d9082bbc697bf0ac43d825cf'
-CONFIG = 'e0fefd9c5a5dbfbc812024becccfc58c702e61f01d2850848727537100a3f716'
+CONFIG = '46dcd5067041a090cca3580afb4d22d5ae7831fe85d5cff6ef805d55e32efe7c'
 # The owner's programs and files, up to the blank block before the unit's records.
 DATA = 0x1a30000, 0x560000
 # The programs that only this image has, as openwrt/build.sh makes them.
-TOOLS = {'usr/bin/uf-settings': '6ae3784c1aa48df653b8af2713c8b676a9f2e5b9d30f930a32c3678fc9c64eaf',
+TOOLS = {'usr/bin/uf-settings': 'd2781909d9b708f152296b85b97d069bb3b19b7bd5842061172063511cf2fc0c',
          'usr/bin/uf-image': '1cc8f2f6d911665cd1206bea7cd04995424c1cc171d50fa2d33eec891cbb1336',
+         'usr/libexec/uf-upnp': '61cbf7b517645f3ad6b6930d6d0b6a72065e9418a21ecc093bc75434731cc47c',
          'usr/libexec/uf-priority': 'c6d31af555cfb9aecbb5e0473fabf0bdc8e569471c3e11a60d724000a091fcb3'}
 LUCI = fiber.LUCI
 # The panel has one menu. The bench page's controller stays as a library.
@@ -45,6 +46,19 @@ LINKS = {'etc/rc.d/S19uf-mac': '../init.d/uf-mac', 'etc/rc.d/S94uf-saved': '../i
          'etc/rc.d/S99uf-root': '../init.d/uf-root', 'etc/rc.d/K10uf-root': '../init.d/uf-root'}
 BANNER = '\nUF-WIFI | Router on the fiber | Laser on at power-on | Settings and programs kept in flash\n' \
          'uf-check / uf-id status / uf-ap status / uf-gpon diagnose / uf-settings status\n\n'
+
+# A sender cannot choose the way of a packet, the router tells nobody to take
+# another one, and programs learn no addresses inside the kernel. A connection
+# that nobody completes is forgotten soon.
+CAREFUL = '''net.ipv4.conf.all.accept_source_route=0
+net.ipv4.conf.default.accept_source_route=0
+net.ipv4.conf.all.send_redirects=0
+net.ipv4.conf.default.send_redirects=0
+net.ipv4.tcp_rfc1337=1
+net.netfilter.nf_conntrack_tcp_timeout_syn_sent=30
+net.netfilter.nf_conntrack_tcp_timeout_syn_recv=30
+kernel.kptr_restrict=2
+'''
 
 # The driver writes the priority of the internet VLAN itself. The second line
 # of the list has the others. One look at a device is enough, unless it changes.
@@ -126,7 +140,9 @@ HISTORY = (
 )
 
 
-# A forwarded port only leads where the list of this moment says, in both
+# A connection that a protocol in uf-guard agreed on is expected, and needs no
+# opening. Everything else needs one:
+# a forwarded port only leads where the list of this moment says, in both
 # directions and also for a connection that is already open. "still" has the
 # addresses that paused devices used, against what still arrives for them.
 # "guests" has the bridge of the guest network while it may reach the internet.
@@ -147,6 +163,7 @@ add rule ip uf_ipoe route iif @live ip daddr @still drop
 $router_clamp
 '''
 FORWARDS = f'''add rule ip uf_ipoe route iif @live oif $router_lan ip saddr != 192.168.58.0/24 ip daddr 192.168.58.2-192.168.58.254 ct status dnat goto down
+add rule ip uf_ipoe down ct status expected ct state established,related accept
 add rule ip uf_ipoe down {OPENING}
 add rule ip uf_ipoe down ct state new,established,related accept
 add chain ip uf_ipoe target {{ type nat hook prerouting priority dstnat; policy accept; }}
@@ -162,11 +179,12 @@ def lists(script, more):
                   ('6,$dns1${dns2:+,$dns2}"', '6,${router_dns:-$dns1${dns2:+,$dns2}}"'),
                   ('$router_clamp\n', LISTS),
                   ('add rule ip uf_ipoe up ct state established jump quick\n',
-                   f'add rule ip uf_ipoe up ct status dnat {OPENING}\n'
+                   'add rule ip uf_ipoe up ct direction reply ct status expected ct state established,related accept\n'
+                   f'add rule ip uf_ipoe up ct direction reply ct status dnat {OPENING}\n'
                    'add rule ip uf_ipoe up ct state established jump quick\n'),
                   ('add chain ip uf_ipoe translate ', FORWARDS),
                   ('    router_again=\n    # One interrupt',
-                   '    router_again= router_applied=// router_still= router_told=none router_tries=0 router_guest=\n    router_read\n    # One interrupt'),
+                   '    router_guarded\n    router_again= router_applied=$router_rule//// router_lent= router_lead= router_still= router_told=none router_tries=0 router_guest=\n    router_read\n    # One interrupt'),
                   ('    router_options "$1" &&\n    printf', '    router_options "$1" &&\n    { router_inform || :; } &&\n    printf'),
                   ('router_conf=/proc/sys/net/ipv4/conf\n', 'router_conf=/proc/sys/net/ipv4/conf\nrouter_six=/proc/sys/net/ipv6/conf\n'),
                   ('ip saddr 192.168.58.2-192.168.58.254 masquerade\n',
@@ -191,7 +209,8 @@ def check_tree(dtb):
 def check_config(data):
     lines = data.splitlines()
     wan.check_flash(lines)
-    for option in ('NF_TABLES_IPV6', 'JFFS2_FS', 'JFFS2_SUMMARY', 'JFFS2_FS_XATTR', 'JFFS2_LZMA', 'JFFS2_RTIME', 'OVERLAY_FS'):
+    for option in ('NF_TABLES_IPV6', 'NF_TABLES_BRIDGE', 'NFT_LIMIT', 'SYN_COOKIES', 'NF_CONNTRACK_FTP', 'NF_NAT_FTP', 'NF_CONNTRACK_TFTP', 'NF_NAT_TFTP',
+                   'NF_CONNTRACK_PPTP', 'NF_NAT_PPTP', 'NF_CT_PROTO_GRE', 'JFFS2_FS', 'JFFS2_SUMMARY', 'JFFS2_FS_XATTR', 'JFFS2_LZMA', 'JFFS2_RTIME', 'OVERLAY_FS'):
         check(f'CONFIG_{option}=y'.encode() in lines, option)
     check(not any(line.startswith((b'CONFIG_JFFS2_ZLIB=', b'CONFIG_JFFS2_FS_WRITEBUFFER=')) for line in lines), 'File system in flash')
     check(image.sha(data) == CONFIG, 'Kernel configuration differs from the pinned one: ' + image.sha(data))
@@ -268,6 +287,8 @@ def overlay():
              "        /usr/libexec/uf-lan || complain 'Devices, ports and name servers not restored.'\n"),
             *MOMENTS)),
         'usr/libexec/uf-lan': (0o755, text('fiber/uf-lan')),
+        'usr/libexec/uf-guard': (0o755, text('fiber/uf-guard')),
+        'etc/sysctl.d/20-uf-guard.conf': (0o644, CAREFUL.encode()),
         'usr/libexec/uf-router': (0o644, lists(base['usr/libexec/uf-router'][1].decode(), text('fiber/uf-lists'))),
         **panel.overlay(),
         'etc/banner': (0o644, BANNER.encode()),
@@ -286,6 +307,9 @@ def overlay():
         'usr/libexec/uf-update': (0o755, text('fiber/uf-update')),
         'etc/init.d/uf-start': (0o755, text('fiber/init-start')),
         'etc/init.d/uf-wifi': (0o755, text('fiber/init-wifi')),
+        'etc/init.d/uf-upnp': (0o755, text('fiber/init-upnp')),
+        'etc/init.d/uf-drop': (0o755, text('fiber/init-drop')),
+        'usr/libexec/uf-drop': (0o755, text('fiber/uf-drop')),
         'usr/libexec/uf-wifi': (0o755, text('fiber/uf-wifi')),
         'etc/config/network': (0o644, text('network') + text('fiber/network')),
         'etc/init.d/uf-ipoe': (0o755, text('fiber/init-ipoe')),

@@ -3,7 +3,7 @@
 -#}
 {%
 const lan = require('luci.controller.uflan');
-const list = lan.forwards(), known = lan.devices().list, wan = lan.outside();
+const list = lan.forwards(), lent = lan.lent(), known = lan.devices().list, wan = lan.outside();
 const url = dispatcher.build_url('admin/network/forwards/apply');
 const page = dispatcher.build_url('admin/network/forwards');
 const one = edit ? filter(list ?? [], r => r.key === edit)[0] : null;
@@ -49,6 +49,17 @@ include('header');
 <button class="btn cbi-button-edit" name="action" value="edit">{{ _('Edit') }}</button>
 <button class="btn cbi-button-remove" name="action" value="remove">{{ _('Remove') }}</button></form></td>
 </tr>
+{% endfor %}
+</table>
+{% endif %}
+{% if (length(lent)): %}
+<h4>{{ _('Opened by devices') }}</h4>
+<p>{{ sprintf(_('These devices asked for a port with UPnP. It closes when they no longer need it. Turn this off under <a href="%s">Security</a>.'), dispatcher.build_url('admin/network/security')) }}</p>
+<table class="table">
+<tr class="tr table-titles"><th class="th">{{ _('Outside port') }}</th><th class="th">{{ _('Goes to') }}</th></tr>
+{% for (let r in lent): const d = named(r.host); %}
+<tr class="tr"><td class="td" data-title="{{ _('Outside port') }}">{{ r.port }} · {{ lan.protocols()[r.protocol] }}</td>
+<td class="td" data-title="{{ _('Goes to') }}">{{ lan.home + r.host }}{{ sprintf(_(', port %s'), r.inside) }}{{ d?.name ? ' (' + entityencode(d.name) + ')' : '' }}</td></tr>
 {% endfor %}
 </table>
 {% endif %}

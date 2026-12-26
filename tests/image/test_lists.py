@@ -193,17 +193,24 @@ class Lab:
         assert text.count('/tmp/uf-clock') == 1
         script.write_text(text.replace('/tmp/uf-clock', str(folder/'clock')))
         # The settings program, for uf-lan. "date" is the clock on the wall.
-        snapshot = f'''[ "$*" = "get lan" ] && [ ! -e {folder}/broken ] || exit 1
+        snapshot = f'''[ ! -e {folder}/broken ] || exit 1
+[ "$*" = "get lan" ] || exec cat "{folder}/kept.$2"
 for name in devices forwards dns; do cat {folder}/kept.$name 2>/dev/null || echo; done'''
         for name, body in (('uf-settings', snapshot),
                            ('date', f'exec cat {folder}/date')):
             (folder/name).write_text(f'#!/bin/sh\n{body}\n')
             (folder/name).chmod(0o755)
-        lan = FILES['usr/libexec/uf-lan'][1].decode()
-        for old, new in (('/tmp/uf-router', str(folder)), ('PATH=/usr/sbin', f'PATH={folder}:/usr/sbin')):
-            assert old in lan
-            lan = lan.replace(old, new)
-        (folder/'uf-lan').write_text(lan)
+        (folder/'logger').write_text(f'#!/bin/sh\necho "$*" >> {folder}/said\n')
+        (folder/'net').mkdir()
+        for name in ('uf-lan', 'uf-guard', 'uf-drop'):
+            text = FILES[f'usr/libexec/{name}'][1].decode()
+            for old, new in (('/tmp/uf-router', str(folder)), ('/usr/libexec/uf-guard', folder/'uf-guard'), ('/usr/libexec/uf-drop', folder/'uf-drop'),
+                             ('/etc/uf-drop', folder/'drop-home'), ('/tmp/uf-clock', folder/'drop-clock'), ('PATH=/usr/sbin', f"PATH={folder/'net' if name == 'uf-drop' else folder}:/usr/sbin")):
+                assert old in text or name != 'uf-lan' or 'drop' in old or 'clock' in old, old
+                text = text.replace(old, str(new))
+            (folder/name).write_text(text)
+            (folder/name).chmod(0o755)
+        (folder/'logger').chmod(0o755)
         self.router = Router(folder, script, ('lan1', 'lan2'))
         self.run = self.router.run
 
@@ -463,14 +470,15 @@ def addresses(lab, desk, tv):
         assert 'bad' not in said and 'cannot' not in said, said
 
 
-def main():
+def home(script=__file__):
+    """The router's network with two devices and the provider."""
     assert socket.if_nameindex() == [(1, 'lo')], 'Expected a private network'
     ip('link', 'set', 'lo', 'up')
     sysctl('ipv4/ip_forward', 0)
     ip('link', 'add', 'br-lan', 'type', 'bridge', 'forward_delay', '0')
     ip('addr', 'add', LAN+'/24', 'dev', 'br-lan')
     ip('link', 'set', 'br-lan', 'up')
-    desk, tv, provider = (Peer(name, links, __file__) for name, links in (
+    desk, tv, provider = (Peer(name, links, script) for name, links in (
         ('desk', ('lan1', 'port')), ('tv', ('lan2', 'port')), ('provider', ('pon0', 'olt0'))))
     for port in ('lan1', 'lan2'):
         ip('link', 'set', port, 'master', 'br-lan')
@@ -478,6 +486,11 @@ def main():
     ip('link', 'set', DEV, 'up')
     for box in (desk, tv):
         box.route(to=f'default via {LAN}')
+    return desk, tv, provider
+
+
+def main():
+    desk, tv, provider = home()
     with TemporaryDirectory() as folder:
         lab = Lab(Path(folder))
         lab.router.address(WAN)
@@ -486,21 +499,25 @@ def main():
         addresses(lab, desk, tv)
 
 
-if __name__ == '__main__':
+def start(main, script, kind=Box):
     role = sys.argv[1] if len(sys.argv) > 1 else ''
     if role in ('desk', 'tv', 'provider'):
         assert sys.stdin.readline() == 'go\n'
         if role == 'provider':
             ip('link', 'set', 'olt0', 'up')
             ip('link', 'add', 'link', 'olt0', 'name', 'olt0.600', 'type', 'vlan', 'id', '600')
-            Box(role, 'olt0.600', [GATE+'/24', PEER+'/32']).serve()
+            kind(role, 'olt0.600', [GATE+'/24', PEER+'/32']).serve()
         else:
-            Box(role, 'port', [(DESK if role == 'desk' else TV)+'/24'], MACS[role]).serve()
+            kind(role, 'port', [(DESK if role == 'desk' else TV)+'/24'], MACS[role]).serve()
     elif role == 'private':
         main()
     else:
         for tool in ('nft', 'ip', 'unshare'):
             if not shutil.which(tool):
-                raise SystemExit(f'The test of the lists needs {tool}')
+                raise SystemExit(f'This test needs {tool}')
         raise SystemExit(sp.call(['unshare', '--user', '--map-root-user', '--net', '--mount', '--pid', '--fork',
-                                  '--kill-child', '--mount-proc', sys.executable, '-B', __file__, 'private']))
+                                  '--kill-child', '--mount-proc', sys.executable, '-B', script, 'private']))
+
+
+if __name__ == '__main__':
+    start(main, __file__)

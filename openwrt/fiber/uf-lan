@@ -1,7 +1,8 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
 # Hand the owner's choices for the LAN to who applies them: fixed addresses to
-# dnsmasq, and the rest to the owner of the internet session, see uf-lists.
+# dnsmasq, protections to uf-guard, and the rest to the owner of the internet
+# session, see uf-lists.
 # uf-settings has checked every value. Names stay in flash.
 set -uf
 umask 077
@@ -39,8 +40,21 @@ read -r now _ < /proc/uptime
     END { if (NR!=4 || !done) exit 1 }' > "$dir/lan.new" || exit 1
 chmod 644 "$dir/hosts.new" "$dir/lan.new" &&
 mv -f "$dir/hosts.new" "$dir/hosts" && mv -f "$dir/lan.new" "$dir/lan" || exit 1
+result=0
+/usr/libexec/uf-guard || result=1
+# The programs for UPnP and for the list of dangerous networks only run while the owner wants them.
+choices=$(uf-settings get guard 2>/dev/null) || choices=
+for pair in u:uf-upnp b:uf-drop; do
+    service=/etc/init.d/${pair#*:}
+    [ -x "$service" ] || continue
+    case "$choices" in
+        *"${pair%:*}"*) pidof "${pair#*:}" > /dev/null || "$service" start || result=1 ;;
+        *) ! pidof "${pair#*:}" > /dev/null || "$service" stop || result=1 ;;
+    esac
+done
+case "$choices" in *u*) ;; *) rm -f "$dir/upnp" ;; esac
 # dnsmasq reads the addresses again. If it is not running, it does so when it starts.
-read -r pid 2>/dev/null < "$dir/dnsmasq.pid" || exit 0
-case "$pid" in ''|0*|1|*[!0-9]*) exit 0 ;; esac
+read -r pid 2>/dev/null < "$dir/dnsmasq.pid" || exit "$result"
+case "$pid" in ''|0*|1|*[!0-9]*) exit "$result" ;; esac
 read -r name 2>/dev/null < "/proc/$pid/comm" && [ "$name" = dnsmasq ] && kill -HUP "$pid"
-exit 0
+exit "$result"

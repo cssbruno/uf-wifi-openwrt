@@ -1,0 +1,142 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Networks that belong to criminals, for the rules of uf-guard: the DROP list
+# of The Spamhaus Project, https://www.spamhaus.org/drop/. It is free, and may
+# not be fetched more than once an hour. This does it once a day, and only while
+# the owner wants it. The last good list stays in flash, for the next power-on.
+#
+#   uf-drop load     hand the list that is here to the rules
+#   uf-drop keep     renew it, as a service
+#   uf-drop check N  read a list for IPv4 or 6, and write ours
+set -uf
+umask 022
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+day=86400
+
+# Reads one JSON object per line, and answers a line with the date, one network
+# per line, and a last line. One wrong line, a missing one, or a network that
+# nobody can own on the internet, and none of it counts.
+checked() {
+    awk -F'"' -v kind="$1" '
+        function bad() { wrong=1; exit 1 }
+        BEGIN {
+            # First address and the one after the last, of what is private, local or reserved.
+            most=split("0 16777216 167772160 184549376 1681915904 1686110208 2130706432 2147483648 " \
+                       "2851995648 2852061184 2886729728 2887778304 3232235520 3232301056 3758096384 4294967296", own, " ")
+        }
+        done { bad() }
+        kind==4 && /^\{"cidr":"[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\/[0-9]+",/ {
+            split($4, p, /[.\/]/)
+            for (i=1; i<5; i++) if (length(p[i])>3 || p[i]+0>255) bad()
+            if (length(p[5])>2 || p[5]+0<8 || p[5]+0>32) bad()
+            first=((p[1]*256+p[2])*256+p[3])*256+p[4]; size=2^(32-p[5])
+            if (first % size) bad()
+            for (i=1; i<most; i+=2) if (first<own[i+1]+0 && first+size>own[i]+0) bad()
+            list[++n]=$4; next
+        }
+        kind==6 && /^\{"cidr":"[23][0-9a-f][0-9a-f][0-9a-f]:[0-9a-f:]*\/[0-9]+",/ {
+            split($4, p, "/")
+            if (length(p[1])>39 || length(p[2])>3 || p[2]+0<19 || p[2]+0>128) bad()
+            list[++n]=$4; next
+        }
+        /^\{"type":"metadata",.*\}$/ {
+            if (!match($0, /"timestamp":[0-9]+/)) bad()
+            date=substr($0, RSTART+12, RLENGTH-12)
+            if (length(date)>11 || !match($0, /"records":[0-9]+/) || substr($0, RSTART+10, RLENGTH-10)+0 != n) bad()
+            done=1; next
+        }
+        { bad() }
+        END {
+            if (wrong || !done || n<1 || n>8000) exit 1
+            print "# (c) The Spamhaus Project, https://www.spamhaus.org/drop/terms/", date
+            for (i=1; i<=n; i++) print list[i]
+            print "# end"
+        }'
+}
+
+# A time in seconds, or 0.
+moment() {
+    at=0
+    read -r at 2>/dev/null < "$1"
+    case "$at" in ''|0?*|*[!0-9]*|????????????*) at=0 ;; esac
+}
+
+# A list that does not load leaves the other rules alone.
+load() {
+    moment /etc/uf-drop/at
+    count4=0 count6=0 date=0 result=0
+    # Networks change hands. A list that nobody could renew for a month blocks the wrong ones.
+    if [ ! -e /tmp/uf-clock ] || [ $(($(date +%s) - at)) -lt $((30 * day)) ]; then
+        for kind in 4 6; do
+            list=/etc/uf-drop/$kind family=ip
+            [ "$kind" = 4 ] || family=ip6
+            # Half a file has no last line.
+            [ "$(tail -n 1 "$list" 2>/dev/null)" = '# end' ] || continue
+            awk -v family="$family" '
+                BEGIN { print "flush set " family " uf_guard bad" }
+                /^#/ { next }
+                { printf "%s%s", n++ ? ", " : "add element " family " uf_guard bad { ", $0 }
+                END { print " }" }' "$list" | nft -f - || { result=1; continue; }
+            count=$(($(wc -l < "$list") - 2))
+            if [ "$kind" = 4 ]; then count4=$count date=$(sed -n '1s/.* //p' "$list"); else count6=$count; fi
+        done
+    else
+        nft 'flush set ip uf_guard bad; flush set ip6 uf_guard bad' || result=1
+    fi
+    echo "$count4 $count6 $date" > /tmp/uf-router/drop.new && mv -f /tmp/uf-router/drop.new /tmp/uf-router/drop
+    return "$result"
+}
+
+# "answer" is 0 for a new list, 1 for one that is none, and 2 for silence.
+fetch() {
+    answer=2
+    mkdir -p /etc/uf-drop || return
+    for kind in 4 6; do
+        [ "$kind" = 4 ] || sleep 5
+        wget -q -T 20 --ca-certificate=/etc/ssl/certs/uf-wifi.crt \
+            -O - "https://www.spamhaus.org/drop/drop_v$kind.json" 2>/dev/null | head -c 1000000 > /tmp/uf-router/drop.raw
+        [ ! -s /tmp/uf-router/drop.raw ] || answer=1
+        checked "$kind" < /tmp/uf-router/drop.raw > "/tmp/uf-router/drop.$kind"
+        code=$?
+        : > /tmp/uf-router/drop.raw
+        [ "$code" = 0 ] || return
+    done
+    # First whole in flash, then in place of the old one.
+    for kind in 4 6; do
+        cat "/tmp/uf-router/drop.$kind" > /etc/uf-drop/new && mv -f /etc/uf-drop/new "/etc/uf-drop/$kind" || return
+        : > "/tmp/uf-router/drop.$kind"
+    done
+    date +%s > /etc/uf-drop/new && mv -f /etc/uf-drop/new /etc/uf-drop/at || return
+    answer=0
+}
+
+keep() {
+    while :; do
+        until [ -e /tmp/uf-clock ]; do sleep 10; done
+        now=$(date +%s)
+        # A clock that was wrong must not stop this for years.
+        moment /etc/uf-drop/at; [ "$at" -le "$now" ] || at=0
+        due=$((at + day))
+        moment /tmp/uf-router/drop.next; [ "$at" -le $((now + 3700)) ] || at=0
+        if [ "$now" -ge "$due" ] && [ "$now" -ge "$at" ]; then
+            fetch
+            case "$answer" in
+                0) logger -t uf-drop 'New list of dangerous networks.' ;;
+                1) logger -t uf-drop -p daemon.warn 'The list of dangerous networks came damaged. The last one stays.' ;;
+            esac
+            # Never twice in an hour. Silence did not cost the server anything.
+            wait=3700
+            [ "$answer" != 2 ] || wait=300
+            echo $((now + wait)) > /tmp/uf-router/drop.next
+            load || logger -t uf-drop -p daemon.err 'The list of dangerous networks could not be used.'
+        fi
+        sleep 60
+    done
+}
+
+case "${1:-}" in
+    load) load ;;
+    keep) keep ;;
+    check) checked "${2:-4}" ;;
+    *) echo 'Usage: uf-drop {load|keep|check 4|check 6}' >&2; exit 2 ;;
+esac

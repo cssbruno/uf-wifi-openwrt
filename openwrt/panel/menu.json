@@ -119,12 +119,18 @@
     "title": "Wireless (advanced)", "order": 5, "action": {"type": "view", "path": "network/wireless"},
     "depends": {"acl": ["uf-wireless"]}
   },
+  "admin/network/security": {
+    "title": "Security", "order": 7, "action": {"type": "template", "path": "security"}
+  },
+  "admin/network/security/apply": {
+    "action": {"type": "function", "module": "luci.controller.ufguard", "function": "apply", "post": true}
+  },
   "admin/network/network": {
-    "title": "Interfaces", "order": 7, "action": {"type": "view", "path": "network/interfaces"},
+    "title": "Interfaces", "order": 8, "action": {"type": "view", "path": "network/interfaces"},
     "depends": {"acl": ["uf-network"]}
   },
   "admin/network/diagnostics": {
-    "title": "Diagnostics", "order": 8, "action": {"type": "view", "path": "network/diagnostics"},
+    "title": "Diagnostics", "order": 9, "action": {"type": "view", "path": "network/diagnostics"},
     "depends": {"acl": ["uf-diagnostics"]}
   },
 

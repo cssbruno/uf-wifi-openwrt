@@ -54,7 +54,7 @@ class Scripts(unittest.TestCase):
         text = (HERE/'fiber'/name).read_text()
         for old, new in (('/tmp/', f'{self.lab}/'), ('/sys/class/net/pon0/', f'{self.lab}/'), ('/etc/uf-field/', f'{self.lab}/'),
                          ('/etc/config/', f'{self.lab}/'), ('/usr/share/uf-wifi/', f'{self.lab}/original-'),
-                         ('/etc/init.d/uf-luci', 'restart_page'), ('. /usr/libexec/uf-note', ':'), ('/usr/libexec/uf-saved', 'uf_saved'),
+                         ('/etc/init.d/uf-luci', 'restart_page'), ('. /usr/libexec/uf-note', ':'), ('/usr/libexec/uf-guard', ':'), ('/usr/libexec/uf-saved', 'uf_saved'),
                          ('PATH=/usr/sbin:/usr/bin:/sbin:/bin', 'PATH=/usr/bin:/bin')):
             text = text.replace(old, new)
         (self.lab/'script').write_text(fakes + text)
@@ -99,7 +99,7 @@ uf-settings() {{
             return [(folder/name).read_text() for name in ('hosts', 'lan')]
 
         self.assertEqual(refresh('02000000000a:50::0:\nt:80:80:50:8080:\n1.1.1.1\n'), 0)
-        self.assertEqual(calls.read_text(), 'get lan\n')
+        self.assertEqual(calls.read_text(), 'get lan\nget guard\n')
         before = active()
         self.assertEqual(before[0], '02:00:00:00:00:0a,192.168.58.50\n')
         self.assertEqual(before[1].splitlines()[1:], ['tcp 80 80 50 8080', 'dns 1.1.1.1 '])
@@ -351,7 +351,7 @@ class Panel(unittest.TestCase):
         style = (HERE/'panel/uf.css').read_text()
         known = set(re.findall(r'\.i-([a-z]+) \{ --n:[0-9]+ \}', style))
         used = set()
-        for name in ('net.ut', 'gpon.ut', 'connection.ut', 'access.ut', 'devices.ut', 'forwards.ut', 'backup.ut', 'wifi.ut', 'restart.ut', 'update.ut', 'guide.ut', '05_internet.js', 'uf-page.js'):
+        for name in ('net.ut', 'gpon.ut', 'connection.ut', 'access.ut', 'devices.ut', 'forwards.ut', 'security.ut', 'backup.ut', 'wifi.ut', 'restart.ut', 'update.ut', 'guide.ut', '05_internet.js', 'uf-page.js'):
             text = (HERE/'panel'/name).read_text()
             used.update(re.findall(r'\bi-([a-z]+)', text))
             for names in re.findall(r"const icons = \[(.*?)\];|, '([a-z]+)', now\.steps", text):
@@ -369,14 +369,14 @@ class Panel(unittest.TestCase):
         words = dict(re.findall(r"^\t\t'([a-z_/]+)': '([a-z -]+)',?$", text, re.M))
         self.assertEqual({'admin/'+path for path in words},
                          {path for path, entry in self.menu.items() if 'title' in entry and path.count('/') == 2})
-        for word, path in (('password', 'system/admin'), ('dmz', 'network/forwards'), ('speed', 'status/connection'), ('reboot', 'system/reboot')):
+        for word, path in (('password', 'system/admin'), ('dmz', 'network/forwards'), ('virus', 'network/security'), ('speed', 'status/connection'), ('reboot', 'system/reboot')):
             self.assertIn(word, (words[path] + ' ' + self.menu['admin/'+path]['title'].lower()).split())
 
     def test_addresses_follow_the_contents(self):
         """A browser keeps scripts and styles by address, so an update must change it."""
         header = panel.overlay()[panel.HEADER][1].decode()
         self.assertIn(f"pkgs_update_time = '{panel.version()}';", header)
-        for name in ('header.ut', 'net.ut', 'gpon.ut', 'access.ut', 'devices.ut', 'forwards.ut', 'backup.ut', 'wifi.ut', 'restart.ut'):
+        for name in ('header.ut', 'net.ut', 'gpon.ut', 'access.ut', 'devices.ut', 'forwards.ut', 'security.ut', 'backup.ut', 'wifi.ut', 'restart.ut'):
             for address in re.findall(r'uf(?:\.css|-(?:page|file|menu|wifi)\.js)[^"]*', (HERE/'panel'/name).read_text()):
                 self.assertTrue(address.endswith('?v={{ pkgs_update_time }}'), (name, address))
         before = panel.version()

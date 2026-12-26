@@ -67,8 +67,7 @@ open() {
     attach || { echo other; return; }
     if [ ! -e "$flash/image" ] && [ -e "$flash/upper" ]; then
         say 'Erasing programs and files, as ordered'
-        rm -rf "$flash/upper" "$flash/work"
-        sync
+        # "upper" keeps the order alive until the erasure has a mark of its own.
         umount "$flash" && uf-settings wipe && attach || { echo none; return; }
     fi
     tries=

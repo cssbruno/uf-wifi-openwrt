@@ -16,6 +16,7 @@
 		'network/gpon': 'gpon fiber onu ont olt serial slid mac optical power signal vlan voice tv',
 		'network/devices': 'devices computer phone printer camera name fixed ip address block pause hours children parental dns name servers online',
 		'network/forwards': 'forwarding dmz nat open port game server camera remote',
+		'network/security': 'security protection firewall virus malware infected attack allow approve permission new device spoofing dns',
 		'network/wifi': 'wi-fi wifi wireless name ssid password key guest guests qr code print hours channel scan',
 		'network/wireless': 'wireless advanced wi-fi wifi name ssid password key channel signal speed',
 		'network/network': 'interfaces lan bridge ethernet cable ip address',

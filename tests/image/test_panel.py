@@ -248,6 +248,7 @@ class Panel(unittest.TestCase):
         for name, value in fields.items():
             (flash/name).write_text(value)
         write('usr/bin/uf-settings', STORE, 0o755)
+        write('usr/sbin/nft', '#!/bin/sh\ncase "$1" in\n-j) exec cat "/tmp/flash/set.$4.$6" ;;\ndelete*) echo "$1" >> /tmp/flash/deleted; exit 0 ;;\nesac\n[ "$1" = -f ] || exec cat /tmp/flash/counters\ncat > /tmp/flash/rules\n[ ! -e /tmp/flash/no-rules ]\n', 0o755)
         write('usr/sbin/ip', '#!/bin/sh\n[ "$*" != "-4 addr show" ] || cat /tmp/addresses\n', 0o755)
         write('tmp/addresses', '')
         write('proc/uptime', '100.00 100.00\n')
@@ -714,9 +715,9 @@ class PanelPages(Panel):
     def test_two_languages(self):
         """Every page in both languages, the sign-in too. Only the owner's choice changes the language."""
         paths = ('status/overview', 'status/connection', 'network/wan', 'network/gpon', 'network/devices', 'network/forwards',
-                 'network/wifi', 'system/admin', 'system/backup', 'system/reboot', 'network/network', 'system/system')
+                 'network/security', 'network/wifi', 'system/admin', 'system/backup', 'system/reboot', 'network/network', 'system/system')
         asked = {f'/admin/{path}': None for path in paths} | {'/admin/nothing': None}
-        for path in ('network/wan', 'network/gpon', 'network/devices', 'network/forwards', 'network/wifi', 'system/admin', 'system/backup',
+        for path in ('network/wan', 'network/gpon', 'network/devices', 'network/forwards', 'network/security', 'network/wifi', 'system/admin', 'system/backup',
                      'system/reboot', 'status/connection'):
             asked[f'/admin/{path}/apply'] = {'action': 'nonsense', 'token': re.search('name="token" value="([^"]*)"', self.page('/admin/network/wan'))[1]}
         def visit(cookie=None):
@@ -1095,6 +1096,157 @@ class PanelPages(Panel):
         seen = json.loads((folder/'seen').read_text())
         self.assertEqual((len(seen), min(when['last'] for when in seen.values())), (64, 9000-63))
 
+    def test_permission_for_new_devices(self):
+        """Who asks to be asked keeps everyone who is here, and lets the next ones in one by one."""
+        flash, page = self.store(devices='02000000000d::4f6c64:0:'), '/admin/network/devices'
+        guard = '/admin/network/security'
+        kept = lambda name: (flash/name).read_text() if (flash/name).exists() else ''
+        waiting = lambda: re.findall(r'>([^<]*)</strong> <b class="uf-new">Waits', self.page(page))
+        self.assertNotIn('value="allow"', self.page(page))
+        done, text, body = self.post(guard, action='guard', **{f'guard-{key}': '1' for key in 'aflp'})
+        self.assertEqual((done, text), (True, 'Protections saved. Your devices stay allowed. The next new one has to wait for you.'))
+        self.assertEqual(kept('guard'), 'aflp')
+        self.assertEqual(sorted(kept('known').split(',')), ['02000000000a', '02000000000b', '02000000000c', '02000000000d'])
+        self.assertIn('add rule ip uf_guard leaving iifname br-lan ether saddr != @known counter name strangers drop\n', kept('rules'))
+        self.assertIn('add element ip uf_guard known { 02:00:00:00:00:0a', kept('rules'))
+        self.assertEqual(waiting(), [])
+
+        write('tmp/dhcp.leases', ''.join(f'1 02:00:00:00:00:{i:02x} 192.168.58.{i} {name} *\n' for i, name in ((10, 'tv'), (32, 'visitor'), (33, 'camera'), (34, 'plug'))))
+        self.assertEqual(waiting(), ['visitor', 'camera', 'plug'])
+        self.assertIn('Waiting for your permission: 3', self.page(guard))
+        # To look at one does not let it in. To name it does, and it stays in without the name.
+        self.post(page, action='edit', mac='020000000020')
+        self.assertEqual(len(waiting()), 3)
+        self.assertEqual(self.post(page, action='allow', mac='020000000020')[1], 'Allowed. The internet works there within a few seconds.')
+        self.assertIn('02:00:00:00:00:20', kept('rules'))
+        self.assertTrue(self.post(page, action='device', mac='020000000021', name='Door', address='')[0])
+        self.assertTrue(self.post(page, action='device', mac='020000000021', name='', address='')[0])
+        self.assertEqual(waiting(), ['plug'])
+        self.assertTrue(self.post(page, action='allow-all')[0])
+        self.assertEqual((waiting(), kept('known').count(',')), ([], 6))
+        # Someone who is away can lose the permission too.
+        self.assertIn('02:00:00:00:00:0C', self.page(page).upper())
+        self.assertIn('until you allow it again', self.post(page, action='forget', mac='02000000000c')[1])
+        self.assertNotIn('02000000000c', kept('known'))
+        # Another choice does not take everyone in again, and without the question nothing is kept.
+        write('tmp/dhcp.leases', '1 02:00:00:00:00:30 192.168.58.30 late *\n')
+        self.assertTrue(self.post(guard, action='guard', **{'guard-a': '1'})[0])
+        self.assertEqual((kept('guard'), waiting()), ('a', ['late']))
+        (flash/'known').write_text(','.join(f'0200000001{i:02x}' for i in range(64)))
+        self.assertIn('It takes 64 devices.', self.post(page, action='allow', mac='020000000030')[1])
+        self.assertTrue(self.post(guard, action='guard')[0])
+        self.assertEqual((kept('guard'), kept('known'), waiting()), ('none', '', []))
+
+    def test_security(self):
+        """What the page says about the network, and the choices that it keeps."""
+        flash, page = self.store(), '/admin/network/security'
+        (GUEST/'tmp/uf-luci/gate').unlink(missing_ok=True)	# Other tests also guess
+        state = lambda: {title: (level, html.unescape(text)) for level, title, text in
+                         re.findall(r'<li class="([a-z]*)">.*?<strong>(?:<a [^>]*>)?([^<]*)(?:</a>)?</strong><span>([^<]*)</span>', self.page(page))}
+        ticked = lambda body: ''.join(re.findall('name="guard-([a-z])" value="1" checked', body))
+        self.assertIn('are not working now', self.page(page))
+        tables = lambda *names: ''.join(f'table {name} uf_guard {{\n\tcounter ports {{\n\t\tpackets 4 bytes 9\n\t}}\n\tcounter refused {{\n\t\tpackets 7 bytes 9\n\t}}\n}}\n' for name in names)
+        (flash/'counters').write_text('table ip other {\n\tcounter ports {\n\t\tpackets 99 bytes 9\n\t}\n}\n' + tables('ip'))
+        self.assertIn('are not working now', self.page(page))
+        (flash/'counters').write_text(tables('ip', 'ip6', 'bridge'))
+        body = self.page(page)
+        self.assertNotIn('are not working now', body)
+        self.assertEqual((ticked(body), re.findall('Stopped so far: ([0-9]+)', body)), ('fsilpg', ['12']))
+        now = state()
+        self.assertEqual(now['Panel password'], ('busy', 'Still the first one. Choose your own'))
+        self.assertEqual(now['Open ports'], ('good', 'None'))
+        self.assertEqual(now['From the internet'], ('good', 'Uninvited connections refused since the router started: 21'))
+        (flash/'panel').write_text('$6$x')
+        (flash/'forwards').write_text('t:8080:8080:20:80:')
+        self.assertEqual((state()['Panel password'], state()['Open ports'][0]), (('good', 'Your own'), 'busy'))
+
+        # Only fixed name servers can be the only ones.
+        done, text, body = self.post(page, action='guard', **{'guard-d': '1', 'guard-p': '1'})
+        self.assertEqual((done, ticked(body)), (False, 'dp'))
+        self.assertFalse((flash/'guard').exists())
+        self.assertTrue(self.post('/admin/network/devices', action='dns', servers='safe')[0])
+        self.assertEqual((flash/'dns').read_text(), '1.1.1.2,1.0.0.2')
+        self.assertEqual(self.post(page, action='guard', **{'guard-d': '1', 'guard-p': '1'})[:2], (True, 'Protections saved.'))
+        self.assertEqual((flash/'guard').read_text(), 'dp')
+        self.assertIn('udp dport 53 counter name names dnat to 1.1.1.2\n', (flash/'rules').read_text())
+        self.assertIn('delete table bridge uf_guard\n', (flash/'rules').read_text())
+        self.assertTrue(self.post('/admin/network/devices', action='dns', servers='provider')[0])
+        self.assertIn('Not in use, because', self.page(page))
+        self.assertNotIn('dnat to', (flash/'rules').read_text())
+        # The usual choices need no place in flash.
+        self.assertTrue(self.post(page, action='guard', **{f'guard-{key}': '1' for key in 'fgilps'})[0])
+        self.assertEqual((flash/'guard').read_text(), '')
+        self.assertFalse(self.post(page, action='nonsense')[0])
+        # Rules that the kernel does not take are no protection, and the page says so.
+        waiting = GUEST/'tmp/uf-restart.needed'
+        self.addCleanup(waiting.unlink, True)
+        (flash/'no-rules').touch()
+        self.assertIn('It applies after a restart.', self.post(page, action='guard')[1])
+        (flash/'silent').touch()
+        self.assertIn('Router memory not responding.', self.page(page))
+        self.assertFalse(self.post(page, action='guard')[0])
+
+    def test_caught(self):
+        """Who is shut out at this moment, by name, and the button that lets one go."""
+        flash, page = self.store(), '/admin/network/security'
+        self.assertNotIn('Caught now', self.page(page))
+        entry = lambda value, left: {'elem': {'val': value, 'timeout': 600, 'expires': left}}
+        for name, elements in (('ip.shut', [entry({'concat': ['02:00:00:00:00:0a', 22]}, 119)]), ('ip6.shut', []),
+                               ('bridge.snoops', [entry('02:00:00:00:00:0b', 3599)]), ('ip.scanners', [entry('203.0.113.9', 5)])):
+            (flash/f'set.{name}').write_text(json.dumps({'nftables': [{'metainfo': {}}, {'set': {'name': 'x', **({'elem': elements} if elements else {})}}]}))
+        (flash/'devices').write_text('02000000000a::54563c623e:0:')
+        body = self.page(page)
+        rows = re.findall(r'name="who" value="([^"]*)">\s*<div><strong>([^<]*)</strong> <small>([^<]*)</small>', body)
+        self.assertEqual([row[:2] for row in rows], [('shut/02:00:00:00:00:0a/22', 'TV&#60;b&#62;'), ('snoops/02:00:00:00:00:0b/', '&#60;b&#62;x'),
+                                                    ('scanners/203.0.113.9/', '203.0.113.9')])
+        self.assertIn('at port 22. It may have a virus. Leaves the list in 2 min.', rows[0][2])
+        self.assertIn('2. See the list below', body)
+        for who, _, _ in rows:
+            self.assertTrue(self.post(page, action='release', who=who)[0])
+        self.assertEqual((flash/'deleted').read_text().splitlines(), [f'delete element {what} }}' for what in (
+            'ip uf_guard shut { 02:00:00:00:00:0a . 22', 'ip uf_guard pace { 02:00:00:00:00:0a . 22', 'ip6 uf_guard shut { 02:00:00:00:00:0a . 22',
+            'ip6 uf_guard pace { 02:00:00:00:00:0a . 22', 'bridge uf_guard snoops { 02:00:00:00:00:0b', 'bridge uf_guard looks { 02:00:00:00:00:0b',
+            'ip uf_guard scanners { 203.0.113.9', 'ip uf_guard tries { 203.0.113.9')])
+        (flash/'deleted').unlink()
+        for who in ('', 'shut/02:00:00:00:00:0a/', "shut/02:00:00:00:00:0a/22 }'; reboot; '", 'shut/203.0.113.9/22', "scanners/1.1.1.1'$(id)/", 'scanners/02:00:00:00:00:0b/',
+                    'known/02:00:00:00:00:0b/', 'snoops/02:00:00:00:00:0b }/'):
+            self.assertEqual(self.post(page, action='release', who=who)[:2], (False, 'Invalid option.'), who)
+        self.assertFalse((flash/'deleted').exists())
+        # The list of dangerous networks says how old it is.
+        self.assertTrue(self.post(page, action='guard', **{'guard-b': '1'})[0])
+        self.assertIn('No list yet.', self.page(page))
+        state = GUEST/'tmp/uf-router/drop'
+        state.parent.mkdir(exist_ok=True)
+        self.addCleanup(state.unlink, True)
+        state.write_text('1769 80 1797953204\n')
+        self.assertIn('1849 networks, list of 2026-12-22.', self.page(page))
+
+    def test_what_gets_through(self):
+        """UPnP and the helpers are the owner's wish, and the ports that devices opened are in view."""
+        flash, page, ports = self.store(), '/admin/network/security', '/admin/network/forwards'
+        wish = GUEST/'tmp/uf-router/upnp'
+        wish.parent.mkdir(exist_ok=True)
+        self.addCleanup(wish.unlink, True)
+        wish.write_text('7\ntcp 4000 50 4100\nudp 4000 51 4000\nend 7\n')
+        # Without the choice nothing is open, whatever an old file says.
+        self.assertNotIn('Opened by devices', self.page(page) + self.page(ports))
+        self.assertTrue(self.post(page, action='guard', **{f'guard-{key}': '1' for key in 'fgilpstux'})[0])
+        self.assertEqual((flash/'guard').read_text(), 'fgilpstux')
+        rules = (flash/'rules').read_text()
+        for name, port in (('pptp', 'tcp dport 1723'), ('tftp', 'udp dport 69'), ('ftp', 'tcp dport 21')):
+            self.assertIn(f'add rule ip uf_guard aid iifname br-lan ct state new {port} ct helper set "{name}"\n', rules)
+        self.assertIn('Opened by devices: 2', self.page(page))
+        listed = lambda: re.findall(r'data-title="Outside port">([0-9]+) · ([A-Z]+)</td>\s*<td class="td" data-title="Goes to">([0-9.]+), port ([0-9]+)', self.page(ports))
+        self.assertEqual(listed(), [('4000', 'TCP', '192.168.58.50', '4100'), ('4000', 'UDP', '192.168.58.51', '4000')])
+        (flash/'forwards').write_text('t:3999:4001:20:3999:')
+        self.assertEqual(listed(), [('4000', 'UDP', '192.168.58.51', '4000')])
+        self.assertIn('1. Remove the ones that you do not use · Opened by devices: 1', self.page(page))
+        for broken in ('', '7\n', '7\ntcp 4000 50 4100\n', '7\ntcp 4000 50 4100\nend 8\n', '7\nudp 4000 50 <b>\nend 7\n'):
+            wish.write_text(broken)
+            self.assertNotIn('Opened by devices', self.page(page) + self.page(ports))
+        self.assertTrue(self.post(page, action='guard')[0])
+        self.assertNotIn('ct helper', (flash/'rules').read_text())
+
     def test_type_of_a_device(self):
         flash, page = self.store(), '/admin/network/devices'
         names = {'Lab-iPhone': 'phone', 'Galaxy-S24': 'phone', 'android-0a1b': 'phone', 'moto-g': 'phone', 'iPad': 'phone',
@@ -1326,7 +1478,7 @@ class PanelPages(Panel):
         self.assertEqual((waiting.exists(), ran()), (True, ['uf-lan']))
         waiting.unlink()
         # The lists are in use at once.
-        for changes, programs in (('devices,forwards,+dns', ['uf-lan']), ('restart', ['uf-restart']), ('guide,label', [])):
+        for changes, programs in (('devices,forwards,+dns', ['uf-lan']), ('guard,-known', ['uf-lan']), ('restart', ['uf-restart']), ('guide,label', [])):
             older(changes, 'saved=none before=none')
             self.assertIn('before the last save. This is what changes', self.page(page))
             self.assertEqual(self.post(page, action='undo', sure='yes', seen='7')[1], 'The settings from before the last save are back.')
@@ -1339,7 +1491,7 @@ class PanelPages(Panel):
                 older(sign + name)
                 self.assertNotIn(f'<strong>{name}<', self.page(page))
                 self.assertTrue(self.post(page, action='undo', sure='yes', seen='7')[0])
-                self.assertEqual(waiting.exists(), name not in ('devices', 'forwards', 'dns', 'restart', 'guide', 'label') and sign + name != 'vlans', sign + name)
+                self.assertEqual(waiting.exists(), name not in ('devices', 'forwards', 'dns', 'guard', 'known', 'restart', 'guide', 'label') and sign + name != 'vlans', sign + name)
                 waiting.unlink(missing_ok=True)
 
     def test_restart_waits_for_update(self):

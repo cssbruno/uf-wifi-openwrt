@@ -552,6 +552,9 @@ static void longest(void)
 	strcpy(f.v[F_RESTART], "7f2359");
 	strcpy(f.v[F_GUIDE], "off");
 	strcpy(f.v[F_SIX], "on");
+	strcpy(f.v[F_GUARD], "adflp");
+	for (int i = 0; i < 64; i++)
+		sprintf(f.v[F_KNOWN] + strlen(f.v[F_KNOWN]), "%s0200000000%02x", i ? "," : "", i);
 	strcpy(f.v[F_SAVED], "9999999999");
 #endif
 	for (int i = 0; i < F_COUNT; i++) {
@@ -592,7 +595,7 @@ static void longest(void)
 /* What no pattern can say about the lists: repeated and empty entries. */
 static int lists(int field, const char *s)
 {
-	static struct { char mac[13], host[4]; int kinds, first, last; } met[16];
+	static struct { char mac[13], host[4]; int kinds, first, last; } met[64];
 	int n = 0;
 
 	for (const char *p = s, *next; p; p = next, n++) {
@@ -624,6 +627,15 @@ static int lists(int field, const char *s)
 					return 0;
 			continue;
 		}
+		if (field == F_KNOWN) {
+			strcpy(met[n].mac, part[0]);
+			if (!strcmp(part[0], "000000000000"))
+				return 0;
+			for (int i = 0; i < n; i++)
+				if (!strcmp(met[i].mac, part[0]))
+					return 0;
+			continue;
+		}
 		met[n].kinds = part[0][0] == 't' ? 1 : part[0][0] == 'u' ? 2 : 3;
 		met[n].first = atoi(part[1]), met[n].last = atoi(part[2]), inside = atoi(part[4]);
 		if (met[n].last > 65535 || met[n].last < met[n].first || inside > 65535 ||
@@ -648,7 +660,8 @@ static void values(int rounds)
 #define FILE_RULE "^(" B64 "{4})*(" B64 "{4}|" B64 "{3}=|" B64 "{2}==)$", "Y29uZmlnCg=="
 #define HOST_RULE "([2-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-4])"
 #define CLOCK_RULE "([01][0-9]|2[0-3])[0-5][0-9]"
-#define DEVICE_RULE "[0-9a-f][02468ace][0-9a-f]{10}:" HOST_RULE "?:([0-9a-f]{2}){0,80}:[01]:([0-7][0-9a-f]" CLOCK_RULE CLOCK_RULE ")?(:[pctrago])?"
+#define MAC_RULE "[0-9a-f][02468ace][0-9a-f]{10}"
+#define DEVICE_RULE MAC_RULE ":" HOST_RULE "?:([0-9a-f]{2}){0,80}:[01]:([0-7][0-9a-f]" CLOCK_RULE CLOCK_RULE ")?(:[pctrago])?"
 #define FORWARD_RULE "[tub]:[1-9][0-9]{0,4}:[1-9][0-9]{0,4}:" HOST_RULE ":[1-9][0-9]{0,4}:([0-9a-f]{2}){0,80}"
 #define BYTE_RULE "(0|[1-9][0-9]?|1[0-9][0-9]|2[0-4][0-9]|25[0-5])"
 #define SERVER_RULE "([1-9][0-9]?|1[0-9][0-9]|2[01][0-9]|22[0-3])[.]" BYTE_RULE "[.]" BYTE_RULE "[.]" BYTE_RULE
@@ -667,6 +680,7 @@ static void values(int rounds)
 		{ "^" FORWARD_RULE "(," FORWARD_RULE "){0,15}$", "t:80:80:2:8080:,b:99:102:30:99:0a,u:80:80:9:9:" },
 		{ "^" SERVER_RULE "(," SERVER_RULE ")?$", "1.1.1.1,192.168.5.80" },
 		{ "^([1-7][0-9a-f]|0[1-9a-f])" CLOCK_RULE "$", "7f0400" }, { "^off$", "off" }, { "^on$", "on" },
+		{ "^(none|a?d?f?g?l?p?s?t?u?x?)$", "dfp" }, { "^" MAC_RULE "(," MAC_RULE "){0,63}$", "02000000000a,0200000000fa" },
 		{ "^[1-9][0-9]{9}$", "1797619815" },
 #endif
 	};
@@ -706,7 +720,7 @@ static void values(int rounds)
 			for (const char *p = strchr(s, ','); p; p = strchr(p + 1, ','))
 				ok &= atoi(p + 1) <= 4083 && !met[atoi(p + 1)]++;
 		}
-		if (i >= F_DEVICES && i <= F_DNS && n && ok)
+		if (((i >= F_DEVICES && i <= F_DNS) || i == F_KNOWN) && n && ok)
 			ok = lists(i, s);
 #endif
 		if (uf_field_ok(i, s) != ok) {

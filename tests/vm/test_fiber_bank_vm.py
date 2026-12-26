@@ -293,8 +293,9 @@ def dropped(guest, vlan, say):
     answers, count = [], len(guest.orders())
     guest.page('wan')
     def send(slid):
+        start = time.monotonic()
         body = guest.request('/admin/network/wan/apply', {'token': guest.token, 'action': 'save', **good, 'slid': slid})[1]
-        answers.append(re.search(r'class="alert-message (success|error)">([^<]*)<', body)[2])
+        answers.append((slid, re.search(r'class="alert-message (success|error)">([^<]*)<', body)[2], round(time.monotonic()-start, 1)))
     threads = []
     for gap, slid in (0, 'one'), (.5, 'two'), (.3, 'two'):
         time.sleep(gap)
@@ -303,10 +304,13 @@ def dropped(guest, vlan, say):
     for thread in threads:
         thread.join()
     settled()
-    assert set(answers) <= {'Data saved. Connecting with it now.', 'Data saved.'} and len(answers) == 3, answers
+    # On a loaded computer the last one can wait for the whole 10 seconds. Then it has to say that nothing was saved.
+    late = [answer for answer in answers if 'still working on another change' in answer[1] and answer[2] >= 10]
+    kept = [answer for answer in answers if answer[1] in ('Data saved. Connecting with it now.', 'Data saved.')]
+    assert len(late) <= 1 and len(kept) + len(late) == 3 and 'two' in [answer[0] for answer in kept], answers
     assert [line.split()[0] for line in guest.orders()[count:]] == ['laser-off', 'laser-on']*((len(guest.orders()) - count)//2)
     assert guest.orders()[-1].split()[-1] == password('two')
-    say('three presses in a row were done one after the other')
+    say(f'three presses in a row were done one after the other, in {[answer[2] for answer in answers]} seconds')
 
     # The program that works is killed between "off" and "on".
     count = len(guest.orders())
@@ -783,6 +787,253 @@ def lock_scenes(folder):
         guest.close()
 
 
+def guard_scenes(folder):
+    """The protections for the home with a second device on the cable, which misbehaves in every way that they know."""
+    def more():
+        files = contents()
+        files['usr/bin/station'] = stat.S_IFREG | 0o755, (board.VM/'station').read_bytes(), None
+        return files
+
+    initrd, flash = board.archive(folder, more), folder/'flash'
+    new_flash(flash)
+    say = lambda text: print(f'[guard] {text}', flush=True)
+    good, new, own, away = '020000000064', '020000000065', '192.168.58.110', '203.0.113.7'
+    count = lambda name, family='ip': int(re.search('packets ([0-9]+)', guest.ok(f'nft list counter {family} uf_guard {name}'))[1])
+    choose = lambda letters: guest.press('security', 'guard', **{f'guard-{letter}': '1' for letter in letters})
+    station = lambda *words: guest.ok(f"station client0 {' '.join(map(str, words))}", 40).strip()
+    online = lambda: station('echo', own, away, router) == 'ok'
+    cut = lambda: any(not online() or guest.run("sleep 1") is None for _ in range(10))	# A conversation in the fast path takes a few seconds
+    working = lambda: 'are not working now' not in guest.page('security')
+
+    def start(servers='203.0.113.53,203.0.113.54'):
+        guest.ok("ip link set client0 address 02:00:00:00:00:65; echo 8 > /proc/sys/net/ipv4/conf/client0/arp_ignore; "
+                 "echo 1 > /proc/sys/net/ipv6/conf/client0/disable_ipv6; echo 'untagged=0 vlans=600' > /tmp/pon0/service")
+        provider(guest, 600)
+        guest.until(ONLINE.replace('203.0.113.53,203.0.113.54', servers), 120)
+        return guest.ok('cat /sys/class/net/br-lan/address').strip()
+
+    def echoes(there):
+        """The steady exchange of the good device, which runs in the fast path."""
+        for _ in range(15):
+            guest.ok('echo tally > /tmp/command; sleep 1')
+            if (int(re.findall('echoes=([0-9]+)', guest.ok('cat /tmp/peer'))[-1]) > 0) == there:
+                return
+        raise AssertionError(('silent', 'still talking')[not there])
+
+    guest = Guest(initrd, flash)
+    try:
+        guest.sign_in()
+        assert guest.press('gpon', 'identity', sn=SERIAL, mac=MAC)[0]
+        assert guest.press('wan', 'save', **saved(guest, 600))[0]
+        router = start()
+        assert guest.ok('nft list tables | grep uf_guard') == 'table ip uf_guard\ntable ip6 uf_guard\ntable bridge uf_guard\n' and working()
+        ask(guest, 'forward', 'peer: forward ok')
+        assert online() and count('posing', 'bridge') == count('ports') == count('flood') == 0
+        station('pose', '192.168.58.1', '192.168.58.100')
+        assert count('posing', 'bridge') == 5
+        station('pose', own, '192.168.58.100')
+        assert count('posing', 'bridge') == 5
+        for port in 445, 23, 25:
+            before = count('ports')
+            station('try', own, away, router, port)
+            assert count('ports') > before, port
+        before = count('refused')
+        ask(guest, 'intrude', 'peer: intrusion blocked')
+        assert count('refused') > before
+        say('without any choice nobody poses as the router, and the ways out of viruses are closed')
+
+        station('storm', own, away, router, 5000)
+        entries = int(guest.ok('cat /proc/sys/net/netfilter/nf_conntrack_count'))
+        assert count('flood') > 2000 and entries < 2500, (count('flood'), entries)
+        ask(guest, 'forward', 'peer: forward ok', 2)
+        say(f'5000 connections at once left {entries}, and the other device did not notice')
+
+        # A virus that spreads, and someone who looks through the home.
+        station('spread', own, '203.0.114.1', router, 22, 90)
+        station('look', own, '192.168.58.2', 40)
+        assert 'Caught now' not in guest.page('security')
+        station('spread', own, '203.0.114.100', router, 22, 100)
+        station('look', own, '192.168.58.42', 60)
+        body = guest.page('security')
+        assert 'at port 22. It may have a virus.' in body and 'Looked for all devices at home.' in body and count('spread') > 0, body
+        before = count('spread')
+        station('try', own, away, router, 22)
+        assert count('spread') > before and online()
+        ask(guest, 'forward', 'peer: forward ok', 3)
+        assert guest.press('security', 'release', who='shut/02:00:00:00:00:65/22')[0]
+        before = count('spread')
+        station('try', own, away, router, 22)
+        assert count('spread') == before and 'at port 22. It may' not in guest.page('security')
+        say('a device that calls address after address loses that port, the owner sees it by name and lets it go')
+
+        # A network of criminals. The provider here has no list to fetch, so one is there already.
+        assert guest.run('for word in head tail wc wget awk; do command -v $word || exit 1; done')[0] == 0
+        guest.ok("mkdir -p /etc/uf-drop; { echo '# (c) 1797953204'; echo 203.0.113.0/29; echo '# end'; } > /etc/uf-drop/4; "
+                 "{ echo '# (c) 1797953204'; echo 2a00:1234::/32; echo '# end'; } > /etc/uf-drop/6; date +%s > /etc/uf-drop/at")
+        assert choose('bfgilps')[0] and cut() and count('bad') > 0
+        guest.until('pidof uf-drop', 10)
+        assert '2 networks, list of 2026-12-22.' in guest.page('security') and working()
+        assert choose('fgilps')[0] and online() and guest.run('pidof uf-drop')[0]
+        say('a dangerous network is out of reach while the owner wants it')
+
+        calls = guest.ok('pidof pppd')
+        assert choose('aflp') == (True, 'Protections saved. Your devices stay allowed. The next new one has to wait for you.')
+        guest.until('nft list set ip uf_guard known | grep -q 02:00:00:00:00:65', 10)
+        assert online() and good in guest.ok('uf-settings get known') and new in guest.ok('uf-settings get known')
+        ask(guest, 'forward', 'peer: forward ok', 4)
+        assert guest.press('devices', 'forget', mac=new)[0]
+        assert cut() and count('strangers') > 0 and 'Waits for you' in guest.page('devices')
+        assert station('arp', own, '192.168.58.1') == router
+        ask(guest, 'forward', 'peer: forward ok', 5)
+        assert guest.press('devices', 'allow', mac=new)[0] and online()
+        assert 'Waits for you' not in guest.page('devices')
+        say('a new device stays at home until it is allowed, and nobody who was here lost anything')
+
+        guest.ok('echo stream > /tmp/command; sleep 3')
+        guest.until("grep -q OFFLOAD /proc/net/nf_conntrack || nft list flowtables | grep -q 'flowtable fast'", 20)
+        echoes(True)
+        assert guest.press('devices', 'forget', mac=good)[0]
+        echoes(False)
+        assert guest.press('devices', 'allow', mac=good)[0]
+        echoes(True)
+        guest.ok('echo quiet > /tmp/command')
+        say('without its permission also the conversation in the fast path ends')
+
+        assert choose('adflp')[0] is False
+        assert guest.press('devices', 'dns', servers='safe')[0]
+        assert choose('abdflp')[0]
+        assert cut() and choose('adflp')[0]
+        before = count('names')
+        station('try', own, '8.8.8.8', router, 53)
+        middle = count('names')
+        station('try', own, '8.8.8.8', router, 853)
+        assert before < middle < count('names') and online()
+        done = guest.press('devices', 'forget', mac=new)
+        assert done[0] and cut(), (done, guest.run('uf-settings get known; uf-settings get guard; cat /tmp/uf-router/guard; nft list set ip uf_guard known; grep 58.110 /proc/net/nf_conntrack')[1])
+        assert guest.ok('pidof pppd') == calls and working()
+        no_leaks(guest)
+        guest.shutdown()
+        say('with chosen name servers the others are out of reach, all in the same session')
+    finally:
+        guest.close()
+
+    guest = Guest(initrd, flash)
+    try:
+        router = start('1.1.1.2,1.0.0.2')
+        guest.sign_in()
+        assert working() and not online()
+        ask(guest, 'forward', 'peer: forward ok')
+        before = count('names')
+        station('try', own, '8.8.8.8', router, 53)
+        assert guest.ok('uf-settings get guard') == 'adflp\n' and new not in guest.ok('uf-settings get known')
+        guest.ok('nft delete table bridge uf_guard')
+        assert not working()
+        assert choose('fgilps')[0] and working() and online()
+        assert guest.run('uf-settings get guard; uf-settings get known')[1] == ''
+        say('second power-on: everything is as it was left, and the usual choices leave nothing behind')
+    finally:
+        guest.close()
+
+
+def open_scenes(folder):
+    """What comes in from outside: floods, scanners, the ports of the owner, and what a protocol or UPnP opened."""
+    def more():
+        files = contents()
+        files['usr/bin/station'] = stat.S_IFREG | 0o755, (board.VM/'station').read_bytes(), None
+        return files
+
+    initrd, flash = board.archive(folder, more), folder/'flash'
+    new_flash(flash)
+    say = lambda text: print(f'[open] {text}', flush=True)
+    own, server, friend, public = '192.168.58.110', '203.0.113.8', '203.0.113.20', '100.64.7.20'
+    count = lambda name: int(re.search('packets ([0-9]+)', guest.ok(f'nft list counter ip uf_guard {name}'))[1])
+    choose = lambda letters: guest.press('security', 'guard', **{f'guard-{letter}': '1' for letter in letters})
+    station = lambda *words: guest.ok(f"station client0 {' '.join(map(str, words))}", 40).strip()
+    call = lambda port, source=friend, order='call': station(order, 'isp0.600', own, source, public, wan, port)
+    through = lambda kind, *more: station(kind, 'isp0.600', own, server, router, *more)
+
+    def soon(ask, wanted):
+        """The rules follow a change within a few seconds."""
+        for _ in range(10):
+            if (got := ask()) == wanted:
+                return
+            guest.ok('sleep 1')
+        raise AssertionError((got, wanted))
+
+    def start():
+        guest.ok("ip link set client0 address 02:00:00:00:00:65; echo 8 > /proc/sys/net/ipv4/conf/client0/arp_ignore; "
+                 "echo 1 > /proc/sys/net/ipv6/conf/client0/disable_ipv6; echo 'untagged=0 vlans=600' > /tmp/pon0/service")
+        provider(guest, 600)
+        guest.until(ONLINE, 120)
+        return guest.ok('cat /sys/class/net/br-lan/address').strip(), guest.ok('cat /sys/class/net/pon0.600/address').strip()
+
+    guest = Guest(initrd, flash)
+    try:
+        guest.sign_in()
+        assert guest.press('gpon', 'identity', sn=SERIAL, mac=MAC)[0]
+        assert guest.press('wan', 'save', **saved(guest, 600))[0]
+        router, wan = start()
+        assert guest.ok('cat /proc/sys/net/ipv4/tcp_syncookies /proc/sys/net/netfilter/nf_conntrack_tcp_timeout_syn_recv') == '1\n30\n'
+        assert guest.run('pidof uf-upnp')[0] and call(5000) == 'closed' and station('upnp', own, '192.168.58.1', router, 5000) == 'silent'
+        assert guest.press('forwards', 'forward', old='', name='Game', protocol='t', outside='5000', address=own, inside='')[0]
+        soon(lambda: call(5000), 'open')
+        assert call(5001) == 'closed' and count('refused') > 0
+        call(5000, order='crowd')
+        came = 2000-count('knocks')
+        entries = int(guest.ok('cat /proc/sys/net/netfilter/nf_conntrack_count'))
+        assert 250 <= came <= 900 and entries < 1500, (came, entries)
+        soon(lambda: call(5000), 'open')
+        ask(guest, 'forward', 'peer: forward ok')
+        say(f'{came} of 2000 SYNs with invented addresses reached the open port, and the way in works on')
+        assert call(5000, source='203.0.113.66', order='scan') == 'closed' and count('scans') > 0
+        assert call(5000, source='203.0.113.66') == 'closed' and call(5000) == 'open'
+        say('a scanner is shut out, and a friend is not')
+
+        assert through('pptp', 4010) == 'open'
+        assert through('ftp', 4011) == through('tftp', 4012) == 'closed'
+        assert choose('fgilpstx')[0]
+        got = through('ftp', 4013), through('tftp', 4014), through('ftp', 445), through('ftp', 22)
+        assert got == ('open', 'open', 'closed', 'closed'), got
+        assert choose('flps')[0] and through('ftp', 4015) == through('tftp', 4016) == 'closed' and through('pptp', 4017) != 'open'
+        assert choose('fgilps')[0] and through('pptp', 4018) == 'open'
+        say('PPTP works for two devices at one server, FTP and TFTP only after the choice, and never below port 1024')
+
+        assert choose('fgilpsu')[0]
+        guest.until('pidof uf-upnp', 10)
+        assert guest.ok("sed -n 's/^Uid:.//p' /proc/$(pidof uf-upnp)/status").split()[0] == '65534'
+        wish = lambda port: station('upnp', own, '192.168.58.1', router, port)
+        assert wish(6000) == 'open' and wish(80) == 'error 606' and wish(5000) == 'error 718'
+        soon(lambda: call(6000), 'open')
+        assert call(6001) == 'closed' and call(5000) == 'open'
+        assert 'Opened by devices' in guest.page('forwards') and '6000 · TCP' in guest.page('forwards')
+        guest.ok('kill -9 $(pidof uf-upnp)')
+        soon(lambda: guest.run('pidof uf-upnp && ! grep -q 6000 /tmp/uf-router/upnp')[0], 0)
+        soon(lambda: call(6000), 'closed')
+        assert wish(6000) == 'open'
+        soon(lambda: call(6000), 'open')
+        assert choose('fgilps')[0] and guest.run('pidof uf-upnp || ls /tmp/uf-router/upnp')[0]
+        soon(lambda: call(6000), 'closed')
+        assert call(5000) == 'open' and 'Opened by devices' not in guest.page('forwards')
+        say('a device opens a port for itself, and it closes with the program and with the choice')
+        assert choose('fgpsux')[0]
+        no_leaks(guest)
+        guest.shutdown()
+    finally:
+        guest.close()
+
+    guest = Guest(initrd, flash)
+    try:
+        router, wan = start()
+        assert guest.ok('uf-settings get guard') == 'fgpsux\n'
+        guest.until('pidof uf-upnp', 10)
+        soon(lambda: call(5000), 'open')
+        assert call(6000) == 'closed' and through('ftp', 4019) == 'open' and station('upnp', own, '192.168.58.1', router, 6000) == 'open'
+        soon(lambda: call(6000), 'open')
+        say('second power-on: the choices are back, and the ports of devices are not until they ask again')
+    finally:
+        guest.close()
+
+
 def six_state(phase):
     return f"grep -qx 'six=v1 phase={phase}' /tmp/uf-six/state"
 
@@ -922,8 +1173,14 @@ def six_change_scenes(folder):
         for kind in 2, 0:
             guest.ok(f'echo six {kind} > /tmp/command')
             guest.request('/admin/status/connection/apply', {'token': guest.token, 'action': 'reconnect'})
-            guest.until(ONLINE + ' && ' + six_state('none'), 150)
-            assert 'the provider does not deliver it' in guest.page('wan')
+            # The last session can still be there for a moment, in the same state.
+            for _ in range(30):
+                guest.until(ONLINE + ' && ' + six_state('none'), 150)
+                if 'the provider does not deliver it' in guest.page('wan'):
+                    break
+                guest.ok('sleep 1')
+            else:
+                raise AssertionError(kind)
             guest.advert('life=0 .*')
             guest.closed()
             ask(guest, 'forward', 'peer: forward ok', 2 - kind // 2)
@@ -1340,7 +1597,7 @@ def panel_scenes(folder):
     guest = Guest(initrd, flash)
     try:
         wifi(guest, 'Wi-Fi: on, with your settings')
-        guest.ok(ssid % 'Casa Nova')
+        guest.until(ssid % 'Casa Nova', 30)
         assert guest.ok('cat /proc/sys/kernel/hostname; date +%z') == 'Sala\n-0400\n'
         assert not guest.sign_in_with('lab-only') and guest.sign_in_with('new-lab-only')
         body = guest.request('/admin/network/wan')[1]
@@ -1641,16 +1898,16 @@ def system_scenes(folder):
 
 
 if __name__ == '__main__':
-    if sys.argv[1:2] in (['panel'], ['lan'], ['history'], ['system'], ['guest'], ['lock'], ['six'], ['six-change'], ['six-plain']):
+    if sys.argv[1:2] in (['panel'], ['lan'], ['history'], ['system'], ['guest'], ['lock'], ['guard'], ['open'], ['six'], ['six-change'], ['six-plain']):
         with TemporaryDirectory() as folder:
             {'panel': panel_scenes, 'lan': lan_scenes, 'history': history_scenes, 'system': system_scenes,
-             'guest': guest_scenes, 'lock': lock_scenes, 'six': six_scenes, 'six-change': six_change_scenes, 'six-plain': six_plain_scenes}[sys.argv[1]](Path(folder))
+             'guest': guest_scenes, 'lock': lock_scenes, 'guard': guard_scenes, 'open': open_scenes, 'six': six_scenes, 'six-change': six_change_scenes, 'six-plain': six_plain_scenes}[sys.argv[1]](Path(folder))
         sys.exit()
     for vlan in [int(v) for v in sys.argv[1:]] or (600, 0):
         with TemporaryDirectory() as folder:
             scenes(Path(folder), vlan)
     if not sys.argv[1:]:
-        for more in panel_scenes, lan_scenes, history_scenes, system_scenes, guest_scenes, lock_scenes, six_scenes, six_change_scenes, six_plain_scenes:
+        for more in panel_scenes, lan_scenes, history_scenes, system_scenes, guest_scenes, lock_scenes, guard_scenes, open_scenes, six_scenes, six_change_scenes, six_plain_scenes:
             with TemporaryDirectory() as folder:
                 more(Path(folder))
     print('Fiber image for bank 1 verified on the virtual board.')

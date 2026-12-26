@@ -51,6 +51,7 @@ OWN = {
     LUCI + 'controller/uflan.uc': 'uflan.uc', LUCI + 'template/devices.ut': 'devices.ut',
     LUCI + 'ufgate.uc': 'ufgate.uc', LUCI + 'ufseen.uc': 'ufseen.uc', LUCI + 'ufwords.uc': 'ufwords.uc',
     LUCI + 'template/forwards.ut': 'forwards.ut',
+    LUCI + 'controller/ufguard.uc': 'ufguard.uc', LUCI + 'template/security.ut': 'security.ut',
     LUCI + 'controller/ufwifi.uc': 'ufwifi.uc', LUCI + 'template/wifi.ut': 'wifi.ut',
     WWW + 'resources/uf-wifi.js': 'uf-wifi.js',
     LUCI + 'controller/ufrestart.uc': 'ufrestart.uc', LUCI + 'template/restart.ut': 'restart.ut',

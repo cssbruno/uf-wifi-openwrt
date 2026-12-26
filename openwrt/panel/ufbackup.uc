@@ -10,7 +10,7 @@ const first = 'UF-WIFI settings 1';
 // The fields of settings.h. A file with another one is from another version.
 const names = [
     'serial', 'mac', 'slid', 'user', 'secret', 'vlan', 'wireless', 'system', 'luci', 'packages', 'panel', 'priority',
-    'label', 'vlans', 'devices', 'forwards', 'dns', 'restart', 'guide', 'six', 'saved'
+    'label', 'vlans', 'devices', 'forwards', 'dns', 'restart', 'guide', 'six', 'guard', 'known', 'saved'
 ];
 
 function everything() {
@@ -58,7 +58,7 @@ const labels = {
     serial: () => _('Serial number'), mac: () => _('MAC address'), slid: () => _('Provider password (SLID)'), user: () => _('Internet user'), secret: () => _('Internet password'),
     vlan: () => _('Internet VLAN'), priority: () => _('VLAN priority'), label: () => _('VLAN name'), vlans: () => _('Other VLANs'), wireless: () => 'Wi-Fi', system: () => _('System settings'),
     luci: () => _('Panel settings'), packages: () => _('Your programs'), panel: () => _('Panel password'), devices: () => _('Devices'), forwards: () => _('Port forwarding'), dns: () => _('Name servers'),
-    restart: () => _('Planned restart'), guide: () => _('First steps list'), six: () => 'IPv6'
+    restart: () => _('Planned restart'), guide: () => _('First steps list'), six: () => 'IPv6', guard: () => _('Protections'), known: () => _('Allowed devices')
 };
 
 function date(seconds) {
@@ -88,11 +88,11 @@ function undo() {
     if (!saved.undo(old.seen)) return [false, _('Could not go back. The current settings were kept.')];
     let changed = {}, wait = false, run = (command) => { if (system(command)) wait = true; };
     for (let item in old.changes) changed[item.name] = item.sign || '=';
-    if (changed.devices || changed.forwards || changed.dns) run(['/usr/libexec/uf-lan']);
+    if (changed.devices || changed.forwards || changed.dns || changed.guard || changed.known) run(['/usr/libexec/uf-lan']);
     if (changed.restart) run(['/etc/init.d/uf-restart', 'restart']);
     if (changed.vlans && changed.vlans !== '-') run(['/usr/libexec/uf-saved', 'vlans']);
     else if (changed.vlans) wait = true;
-    for (let name in changed) if (index(['devices', 'forwards', 'dns', 'restart', 'vlans', 'guide', 'label'], name) < 0) wait = true;
+    for (let name in changed) if (index(['devices', 'forwards', 'dns', 'guard', 'known', 'restart', 'vlans', 'guide', 'label'], name) < 0) wait = true;
     let done = _('The settings from before the last save are back.');
     return [true, wait ? restart.later(done + ' ' + _('The router uses all of them after a restart.')) : done];
 }
