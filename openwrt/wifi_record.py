@@ -102,7 +102,7 @@ def check_run(run, mode):
 
 def check(record, crc):
     header(record, ('crc32', 'modes', 'waiver', 'trials'))
-    require(record['crc32'] == crc, 'RAM image missing or different')
+    require(record['crc32'] == crc, 'Image missing or different')
     modes, waiver, runs = (record[k] for k in ('modes', 'waiver', 'trials'))
     require(modes is not None, 'Wi-Fi scope not decided yet')
     require(modes_ok(modes) and type(runs) is list and len(modes) == len(runs),

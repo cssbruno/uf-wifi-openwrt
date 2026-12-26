@@ -7,8 +7,8 @@ import struct
 import sys
 import unittest
 
-ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT/'openwrt'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from common import ROOT, kernel_options
 import image
 import router
 import wan
@@ -27,8 +27,8 @@ class Limits(unittest.TestCase):
         source = (ROOT/'openwrt/uf-wifi.dts').read_text()
         reg, = re.findall(r'memory@0\s*\{\s*reg\s*=\s*<([^>]+)>;', source)
         base, size = (int(cell, 0) for cell in reg.split())
-        if image.TREE.exists():
-            compiled = read_tree(image.TREE.read_bytes())['/memory@0']['reg']
+        if image.BOARD.exists():
+            compiled = read_tree(image.BOARD.read_bytes())['/memory@0']['reg']
             self.assertEqual(struct.unpack('>II', compiled), (base, size))
         return base, size
 
@@ -49,12 +49,10 @@ class Limits(unittest.TestCase):
         for name in ('wan/uf-wifi-wan.dts', 'wan/flash.dtsi', 'fiber/uf-wifi-fiber.dts', 'fiber/uf-wifi-bank.dts'):
             self.assertNotIn('memory@', (ROOT/'openwrt'/name).read_text(), name)
 
-    def test_option_only_for_the_router_family(self):
-        build = (ROOT/'openwrt/build.sh').read_text()
-        block = build[build.index('scripts/config -e NETFILTER '):]
-        self.assertIn(' -d HIGHMEM', block[:block.index('\nfi\n')])
-        self.assertEqual(build.count('HIGHMEM'), 1)
-        # The recorded passive image keeps its configuration.
+    def test_no_high_memory(self):
+        self.assertIn(' -d HIGHMEM', kernel_options('router'))
+        self.assertEqual((ROOT/'openwrt/build.sh').read_text().count('HIGHMEM'), 1)
+        # The configuration that build.sh starts from still has it.
         self.assertIn('CONFIG_HIGHMEM=y', (ROOT/'openwrt/kernel.config').read_text().splitlines())
         for check in (router.check_config, wan.check_config):
             with self.assertRaises(ValueError):

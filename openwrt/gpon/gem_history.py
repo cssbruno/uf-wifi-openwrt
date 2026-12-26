@@ -53,9 +53,10 @@ def lines(output):
 
 def guest_route(crc, *, table=None, plan=None):
     if table is None:
-        table = queue_profile.load(queue_profile.GUEST)
+        # The virtual board has the same routes with every image.
+        table = dict(queue_profile.load(queue_profile.GUEST), crc32=crc)
     if plan is None:
-        plan = queue_profile.load(Path(__file__).resolve().parents[1]/'examples/olt-profile.json')
+        plan = dict(queue_profile.load(Path(__file__).resolve().parents[1]/'examples/olt-profile.json'), crc32=crc)
     if any(doc.get('source') != 'simulation' or doc.get('crc32') != crc for doc in (table, plan)):
         raise ValueError('The virtual route requires the simulated table and profile of the same image')
     # Recovered grants allow only tagged VLAN 600, unlike the first traffic round.

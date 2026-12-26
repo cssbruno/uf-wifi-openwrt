@@ -18,13 +18,12 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from common import EXAMPLES, GPON
 
-import image
-from verify import get_initramfs, read_cpio
+from router import verified_files
 
 
 class LuCI(unittest.TestCase):
     def setUp(self):
-        self.assertEqual(os.getuid(), 0, 'Use tests/run.sh --mips in its private namespace')
+        self.assertEqual(os.getuid(), 0, 'Use tests/run.sh --router in its private namespace')
         root = Path('/guest')
         self.assertTrue((root/'dev/urandom').exists())
         shutil.copy(os.environ['UF_QEMU_MIPS'], root/'qemu')
@@ -32,19 +31,7 @@ class LuCI(unittest.TestCase):
             os.chroot(root)
             os.chdir('/')
         self.enter = enter
-        self.candidate = os.environ.get('UF_CANDIDATE') == '1'
-        if self.candidate:
-            if os.environ.get('UF_ROUTER') == '1':
-                from router import verified_files
-            elif os.environ.get('UF_FIBER') == '1':
-                from fiber import verified_files
-            else:
-                from candidate import verified_files
-            files = verified_files()
-        else:
-            _, kernel = image.verified_image()
-            files = read_cpio(get_initramfs(kernel))
-        for name, (mode, body, _) in files.items():
+        for name, (mode, body, _) in verified_files().items():
             path = root/name
             if stat.S_ISDIR(mode):
                 path.mkdir(parents=True, exist_ok=True)
@@ -208,10 +195,9 @@ loop.run();
         devices.write_text(current)
         self.assertIn('Internet on the ONU', self.request('/'))
         view = self.request(page)
-        routed = os.environ.get('UF_ROUTER') == '1'
-        self.assertEqual('Start DHCP<' in view, not routed)
+        self.assertNotIn('Start DHCP<', view)
         for text in ('Connect and share', 'Router mode in RAM', 'name="secret"', 'value="pppoe"'):
-            self.assertEqual(text in view, routed)
+            self.assertIn(text, view)
         self.assertIn('value="untagged"', view)
         self.assertIn('value="303"', view)
         self.assertNotIn('value="600"', view)
@@ -327,7 +313,7 @@ loop.run();
             self.assertIn('Stop requested', self.request(apply, dict(token=token, action='stop')))
             self.assertFalse(record.exists())
             grant.write_text(binding)
-        self.check_pppoe(token, routed, form, lock, record)
+        self.check_pppoe(token, form, lock, record)
         grant.write_text(binding)
         devices.write_text(current)
         pending = dict(token=token, action='await', generation='0', service='auto', vid='')
@@ -373,7 +359,7 @@ loop.run();
         guard.unlink()
         print('LuCI IPoE verified forms, grant selection, DHCP phases, stale state rejection and service control.')
 
-    def check_pppoe(self, token, routed, form, lock, record):
+    def check_pppoe(self, token, form, lock, record):
         """The login must reach only its private file, never the page or procd."""
         page = '/admin/network/ipoe'
         apply = page+'/apply'
@@ -385,10 +371,6 @@ loop.run();
         devices = self.pon/'onu_handoffs'
         devices.write_text('handoffs=v1 generation=9 600:7:0:0:0:0\n')
         dial = dict(form, service='600', access='pppoe', user=user, secret=secret)
-        if not routed:
-            self.assertIn('Invalid connection type', self.request(apply, dial))
-            self.assertFalse(record.exists() or login.parent.exists())
-            return
         self.assertIn('Invalid connection type', self.request(apply, dict(dial, access='pptp')))
         for change in (dict(user=''), dict(secret=''), dict(user='a b'), dict(secret='x\ny'), dict(user='café'),
                        dict(secret='x'*64)):
@@ -435,15 +417,13 @@ loop.run();
         args = shlex.split(command.replace('$dir', '/tmp/uf-luci'))
         sp.run(['/qemu', '/usr/sbin/px5g', *args[1:]], preexec_fn=self.enter, check=True)
         self.assertGreater((self.secret.parent/'cert').stat().st_size, 100)
-        if self.candidate:
-            self.check_ip_https(script)
+        self.check_ip_https(script)
         sp.run(['/qemu','/bin/date','-d','@1797619815'],preexec_fn=self.enter,check=True)
         init = (self.root/'etc/init.d/uf-luci').read_text().replace(chr(92)+'\n',' ')
         args = shlex.split(next(x for x in init.splitlines() if 'command /usr/sbin/dnsmasq' in x))
         sp.run(['/qemu',*args[2:],'--test'],preexec_fn=self.enter,check=True)
         self.assertIn('Sign in to LuCI', self.request('/'))
-        if self.candidate:
-            self.assertIn('Sign in to LuCI', self.request('/admin/network/ipoe'))
+        self.assertIn('Sign in to LuCI', self.request('/admin/network/ipoe'))
         self.assertIn('Sign in to LuCI', self.request())
         self.assertIn('Wrong username', self.request(data=dict(luci_username='admin', luci_password='wrong')))
         self.assertIn('403', self.request(QUERY_STRING='luci_password=invalid'))
@@ -605,8 +585,7 @@ loop.run();
         wan.write_text(row)
         sample = self.request()
         self.assertIn('IPv4 addresses on the interface · 1', sample)
-        if self.candidate:
-            self.check_ipoe(re.search(r'name="token" value="(\w+)"', sample)[1], capture)
+        self.check_ipoe(re.search(r'name="token" value="(\w+)"', sample)[1], capture)
         for label in ('ONU-ID 42 · Management GEM 427 · Data GEM 1724',
                       'T-CONT 32769 · Alloc-ID 1451', 'Send 32770 · Receive 35',
                       'Last service change</dt><dd>Basic OMCI',

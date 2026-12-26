@@ -1,4 +1,7 @@
-"""Build and check the separate RAM-only IPv4 router. Never produce a bank image."""
+"""Build and check the base of the installed images.
+
+It has no flash and no laser. The tests on the PC start it. It never goes to a router.
+"""
 import argparse
 from contextlib import contextmanager
 import json
@@ -11,15 +14,15 @@ import subprocess
 from tempfile import TemporaryDirectory
 import zlib
 
-import candidate
 import image
+import shared
 from verify import check, get_initramfs, read_cpio, verify_rootfs, verify_tree
 
 HERE = image.HERE
-ROOT = candidate.ROOT.parent/'router'
-FILENAME = 'UF-WIFI-ROUTER-RAM.uImage'
-LABEL = 'RAM-only router'
-NAME = b'UF-WIFI ROUTER RAM ONLY'
+ROOT = HERE.parent/'work/uf-wifi-build/router'
+FILENAME = 'UF-WIFI-ROUTER-TEST.uImage'
+LABEL = 'Router for the tests'
+NAME = b'UF-WIFI ROUTER TEST ONLY'
 CONFIG = '24c70291d82b8ee7e0c15725b18aa104de7ba7a2229eee197f726cce99f985bc'
 NFT = {
     'usr/sbin/nft': 'b1d5b70abffda16bd9a439a84a065d24976e7b8b8300a4b5a9ef529d5c6c075b',
@@ -45,7 +48,7 @@ PPP = {
 # by exact name. The radio takes up to four networks, or a link to another router.
 PORTS = ('eth0', 'lan1', 'lan2', 'lan3', 'lan4', 'phy0-ap0', 'phy0-ap1', 'phy0-ap2', 'phy0-ap3', 'phy0-sta0')
 DEVICES = {'network_device': {port: {'gro': False} for port in PORTS}}
-BOARD = {'model': {'id': 'ubnt,uf-wifi', 'name': 'Ubiquiti UFiber WiFi (RAM)'}, **DEVICES}
+BOARD = {'model': {'id': 'ubnt,uf-wifi', 'name': 'Ubiquiti UFiber WiFi'}, **DEVICES}
 
 # Failsafe is off in these images, but this step would still wait a second
 # for a key that only selects a debug level.
@@ -113,7 +116,7 @@ def replace(text, before, after):
 
 
 def quicken(files):
-    """Remove waits from the start-up files of the root filesystem, for ramfs.py."""
+    """Remove waits from the start-up files of the root filesystem, for rootfs.py."""
     del files[FAILSAFE]
     kind, body, mode = files[RC]
     files[RC] = kind, replace(body.decode(), LIBRARIES, RUNNING+LIBRARIES).encode(), mode
@@ -162,7 +165,7 @@ def overlay():
 
 def check_files(files):
     verify_rootfs(files)
-    candidate.check_ipoe_runtime(files)
+    shared.check_ipoe_runtime(files)
     custom = overlay()
     for name, (mode, body) in custom.items():
         check(files[name][:2] == (stat.S_IFREG | mode, body), 'Router overlay '+name)
@@ -174,11 +177,11 @@ def check_files(files):
             check(stat.S_ISREG(mode) and image.sha(body) == digest, 'Router payload '+name)
     check(files['usr/sbin/nft'][0] & 0o111 and files['usr/sbin/pppd'][0] & 0o111 and
           {'bin/chmod', 'usr/bin/mkfifo', 'usr/bin/pgrep', 'usr/bin/taskset'} <= files.keys(), 'Router tools')
-    for name, digest in (('usr/bin/uf-lease', candidate.ROUTER_LEASE_SHA256),
-                         ('usr/sbin/px5g', candidate.PX5G_SHA256)):
+    for name, digest in (('usr/bin/uf-lease', shared.LEASE_SHA256),
+                         ('usr/sbin/px5g', shared.PX5G_SHA256)):
         check(files[name][0] & 0o111 and image.sha(files[name][1]) == digest, name)
-    with candidate.candidate_sources():
-        for name, source in {**candidate.LOCAL, **candidate.IPOE_LUCI}.items():
+    with shared.local_sources():
+        for name, source in {**shared.LOCAL, **shared.IPOE_LUCI}.items():
             if name not in custom:
                 check(files[name][1] == (HERE/'luci'/source).read_bytes(), name)
     for path in ('etc/config/network', 'usr/share/uf-wifi/network'):
@@ -210,7 +213,7 @@ def check_router(blob, dtb):
     # No 4 MiB bank target. Still reserve the original decompression gap
     # and check the final kernel, appended tree and staging ranges.
     check(len(blob) <= 6 * 1024**2 and image.LOAD+len(blob)+6*1024**2 < image.STAGING,
-          'Router RAM range')
+          'Router size')
     payload = blob[image.HEADER.size:]
     check(header(payload) == blob[:image.HEADER.size] and payload.endswith(dtb), 'Router header or DTB')
     verify_tree(dtb)
@@ -251,16 +254,16 @@ def build(linux, source_dtb, output):
           and symbols['_end'] < image.LOAD and entry == symbols['kernel_entry'], 'Router symbols')
     output.mkdir()
     (output/FILENAME).write_bytes(blob)
-    (output/image.TREE.name).write_bytes(dtb)
+    (output/image.TREE).write_bytes(dtb)
     (output/'SHA256SUMS').write_bytes(sums(blob, dtb))
 
 
 def sums(blob, dtb):
-    return f'{image.sha(blob)}  {FILENAME}\n{image.sha(dtb)}  {image.TREE.name}\n'.encode()
+    return f'{image.sha(blob)}  {FILENAME}\n{image.sha(dtb)}  {image.TREE}\n'.encode()
 
 
 def verified_files(folder=ROOT):
-    blob, dtb = (folder/FILENAME).read_bytes(), (folder/image.TREE.name).read_bytes()
+    blob, dtb = (folder/FILENAME).read_bytes(), (folder/image.TREE).read_bytes()
     check((folder/'SHA256SUMS').read_bytes() == sums(blob, dtb), 'Router SHA256')
     return check_router(blob, dtb)[1]
 

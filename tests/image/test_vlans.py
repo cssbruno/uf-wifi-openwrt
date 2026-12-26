@@ -90,11 +90,11 @@ esac
     def test_refused_reads_keep_the_list(self):
         # The driver answers EBUSY while another process holds RTNL. A
         # missing file fails the same read. The sleep shim ends the refusal.
-        from candidate import vlan_worker
+        from shared import vlan_worker
         base, worker = (OPENWRT/'luci/vlans').read_text(), vlan_worker()
         self.assertEqual(self.reconcile('live=0 untagged=0 other=0'), '600')
         for source, refusals, kept in ((base, 1, False), (worker, 0, True), (worker, 3, True), (worker, 4, False)):
-            with self.subTest(candidate=source is worker, refusals=refusals):
+            with self.subTest(generated=source is worker, refusals=refusals):
                 self.generated = source is worker
                 self.script = source.replace('/sys/class/net', 'net').replace('/tmp/uf-luci', 'run')
                 self.script = self.script.replace('/proc/net/vlan/config', 'table').replace('ip link ', './ip link ')
@@ -115,8 +115,8 @@ esac
                 self.assertTrue((self.root/'net/pon0.101').exists())
 
     def test_once_reports_failure_in_the_generated_workers(self):
-        import candidate, fiber_bank
-        for worker in (candidate.vlan_worker(), fiber_bank.overlay()['usr/libexec/uf-vlans'][1].decode()):
+        import fiber_bank, shared
+        for worker in (shared.vlan_worker(), fiber_bank.overlay()['usr/libexec/uf-vlans'][1].decode()):
             script = worker.replace('/sys/class/net', 'net').replace('/tmp/uf-luci', 'run')
             script = script.replace('/proc/net/vlan/config', 'table').replace('ip link ', './ip link ')
             (self.root/'run').mkdir(exist_ok=True)
@@ -129,7 +129,7 @@ esac
 
     def test_the_link_in_use_stays_on_the_list(self):
         # The internet client brings its VLAN up. Any other link that is up still withdraws the list.
-        from candidate import vlan_worker
+        from shared import vlan_worker
         self.generated = True
         for old, new in (('/sys/class/net', 'net'), ('/tmp/uf-luci', 'run'), ('/tmp/uf-ipoe/', 'client-'),
                          ('/proc/net/vlan/config', 'table'), ('ip link ', './ip link ')):

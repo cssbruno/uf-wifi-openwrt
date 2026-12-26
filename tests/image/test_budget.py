@@ -27,26 +27,25 @@ from unittest import mock
 import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from common import OPENWRT, ROOT
+from common import OPENWRT, ROOT, kernel_options
 
 import bank
-import fiber
 import fiber_bank
 import image
 import mips_interp
 import router
 import wan
-from verify import get_initramfs, read_cpio, read_tree
+from verify import read_tree
 
 MIB = 1 << 20
 WORK = ROOT/'work'
 QEMU = Path(os.environ.get('UF_QEMU_MIPS') or shutil.which('qemu-mips-static') or
             WORK/'emulation/usr/bin/qemu-mips-static')
-PROFILES = {'router': router, 'wan': wan, 'fiber': fiber, 'fiber-bank': fiber_bank}
+PROFILES = {'router': router, 'wan': wan, 'fiber-bank': fiber_bank}
 BANKS = 'wan', 'fiber-bank'
 SECRETS = wan.KEY, wan.LOGIN
 # Room for ordinary growth. Raise one on purpose, after looking at what grew.
-BUDGET = {'recorded': 4*MIB, 'router': 5.5*MIB, 'wan': 5.5*MIB, 'fiber': 5.5*MIB, 'fiber-bank': 6*MIB}
+BUDGET = {'router': 5.5*MIB, 'wan': 5.5*MIB, 'fiber-bank': 6*MIB}
 UNPACKED = 12*MIB		# The files stay in RAM. The reader gives up at 16 MiB
 KERNEL_ROOM = 2*MIB		# Free below the wrapper, after the unpacked kernel
 # Ways to the memory, the pins, the buses or the kernel's code from a program.
@@ -73,7 +72,7 @@ IMAGES = {}
 def unpack(module):
     """The files of an image that was built, whatever its sources are now."""
     blob = (module.ROOT/module.FILENAME).read_bytes()
-    dtb = (module.ROOT/image.TREE.name).read_bytes()
+    dtb = (module.ROOT/image.TREE).read_bytes()
     anything = dict.fromkeys(('check_files', 'check_config', 'verify_tree'), lambda data: None)
     with mock.patch.multiple(router, NAME=module.NAME, LABEL=module.FILENAME, **anything):
         kernel, files = router.check_router(blob, dtb)
@@ -82,9 +81,6 @@ def unpack(module):
 
 def setUpModule():
     IMAGES.clear()
-    if image.IMAGE.is_file() and image.TREE.is_file():
-        blob, kernel = image.verified_image()
-        IMAGES['recorded'] = blob, image.TREE.read_bytes(), kernel, read_cpio(get_initramfs(kernel))
     IMAGES.update({name: unpack(module) for name, module in PROFILES.items() if (module.ROOT/module.FILENAME).exists()})
     print('Images:', ', '.join(IMAGES) or 'none built')
 
@@ -113,12 +109,12 @@ def follow(files, path):
     return None
 
 
-def bad_options(config, router_family):
+def bad_options(config):
     found = {name+' is on' for name in (*FORBIDDEN, *SLOW) if config.get(name) in ('y', 'm')}
     found |= {name+' is off' for name in REQUIRED if config.get(name) != 'y'}
     if config.get('NR_CPUS') != '4':
         found.add('NR_CPUS')
-    if router_family and config.get('CC_OPTIMIZE_FOR_PERFORMANCE') != 'y':
+    if config.get('CC_OPTIMIZE_FOR_PERFORMANCE') != 'y':
         found.add('Kernel compiled for size')
     return sorted(found)
 
@@ -264,24 +260,19 @@ class Contents(unittest.TestCase):
 
     @each
     def test_kernel_options(self, name, blob, dtb, kernel, files):
-        raw, config = options(kernel)
-        self.assertEqual(bad_options(config, name != 'recorded'), [])
+        config = options(kernel)[1]
+        self.assertEqual(bad_options(config), [])
         # Only the images that keep settings in flash may reach it.
         self.assertEqual(config.get('MTD'), 'y' if name in BANKS else None)
-        if name == 'recorded':
-            self.assertTrue(raw == (OPENWRT/'kernel.config').read_bytes(), 'Not kernel.config')
 
     def test_build_options_took_effect(self):
         """Kconfig drops a request in silence when something that it needs is off."""
-        blocks = re.findall(r'^if \[\[ \$(family == --router|flash) \]\]; then\n    scripts/config (.*?)\nfi$',
-                            (OPENWRT/'build.sh').read_text(), re.M | re.S)
-        self.assertEqual([when for when, _ in blocks], ['family == --router', 'flash'])
-        orders = {when: re.findall(r'-([ed]) (\w+)', text) for when, text in blocks}
+        orders = {name: re.findall(r'-([ed]) (\w+)', kernel_options(name)) for name in ('router', 'flash')}
         self.assertGreater(len(orders['flash']), 8)
         for name, (_, _, kernel, _) in IMAGES.items():
             with self.subTest(image=name):
                 config = options(kernel)[1]
-                wanted = [*(orders['family == --router'] if name != 'recorded' else ()), *(orders['flash'] if name in BANKS else ())]
+                wanted = [*orders['router'], *(orders['flash'] if name in BANKS else ())]
                 self.assertEqual([symbol for way, symbol in wanted if (config.get(symbol) == 'y') != (way == 'e')], [])
 
     @each
@@ -319,9 +310,6 @@ class Tuning(unittest.TestCase):
     @each
     def test_received_frames_are_not_merged(self, name, blob, dtb, kernel, files):
         board = json.loads(files['etc/board.json'][1])
-        if name == 'recorded':
-            self.assertNotIn('network_device', board)
-            return
         labels = [node['label'].rstrip(b'\0').decode() for path, node in read_tree(dtb).items()
                   if '/ethernet-ports/' in path and 'label' in node]
         lan = sorted(label for label in labels if label.startswith('lan'))
@@ -332,7 +320,7 @@ class Tuning(unittest.TestCase):
 
     @each
     def test_memory_comparison(self, name, blob, dtb, kernel, files):
-        self.assertEqual(fast_memcmp(kernel), name != 'recorded')
+        self.assertTrue(fast_memcmp(kernel))
 
     @each
     def test_interrupts(self, name, blob, dtb, kernel, files):
@@ -341,9 +329,6 @@ class Tuning(unittest.TestCase):
                  '  7:      90211      90100      90003      90007      MIPS   7  timer\n'
                  ' 19:         12          0          0          0  rtl9607c-intc  15 Level     switch\n'
                  ' 24:       4711          0          0          0  rtl9607c-intc  26 Level     eth0\n')
-        if name == 'recorded':
-            self.assertNotIn('usr/libexec/uf-router', files)
-            return
         self.assertIn(b'mt7603e\0', kernel)
         script = files['usr/libexec/uf-router'][1].decode()
         block = re.search(r'^    \[ ! -e /sys/devices/system/cpu/cpu3 \].*?/smp_affinity"; \} 2>/dev/null \|\| :$', script, re.M | re.S)
@@ -375,11 +360,10 @@ class Tuning(unittest.TestCase):
         programs = {path: body for path, body in regular(files).items() if body.startswith(b'\x7fELF')}
         flags = {path: struct.unpack('>I', body[36:40])[0] for path, body in programs.items()}
         self.assertEqual([path for path, value in flags.items() if value >> 28 != 7], [], 'Not MIPS32r2')
-        if name != 'recorded':
-            self.assertEqual([path for path, value in flags.items() if value & 0x04000000], [], 'MIPS16')
-            if self.built:
-                self.assertEqual([path for path, body in programs.items() if path not in ours and
-                                  hashlib.sha256(body).digest() not in self.built], [], 'Not from the pinned build')
+        self.assertEqual([path for path, value in flags.items() if value & 0x04000000], [], 'MIPS16')
+        if self.built:
+            self.assertEqual([path for path, body in programs.items() if path not in ours and
+                              hashlib.sha256(body).digest() not in self.built], [], 'Not from the pinned build')
 
     def test_kernel_flags(self):
         """The build tree keeps the commands of the last image that it built."""
@@ -395,9 +379,8 @@ class Tuning(unittest.TestCase):
                     words = (tree/f'{source}.cmd').read_text().split('\n')[0].split()
                     with self.subTest(image=name, source=source):
                         tuned = [word for word in words if word.startswith('-mtune=')][-1]
-                        self.assertEqual(tuned == '-mtune=interaptiv', name != 'recorded')
-                        if name != 'recorded' or 'drivers' in source:
-                            self.assertEqual([word for word in words if re.fullmatch('-O.', word)][-1], '-O2')
+                        self.assertEqual(tuned, '-mtune=interaptiv')
+                        self.assertEqual([word for word in words if re.fullmatch('-O.', word)][-1], '-O2')
         if not checked:
             self.skipTest('No build tree of these images here')
 
@@ -500,7 +483,7 @@ class Faults(unittest.TestCase):
                 'etc/config/wireless': (0o100600, (OPENWRT/'wifi/wireless').read_bytes(), None),
             }
             return
-        self.name = next((name for name in IMAGES if name != 'recorded'), 'recorded')
+        self.name = next(iter(IMAGES))
         _, _, self.kernel, self.files = IMAGES[self.name]
 
     def changed(self, path, body=b'', mode=stat.S_IFREG | 0o644):
@@ -508,8 +491,9 @@ class Faults(unittest.TestCase):
 
     def test_options(self):
         config = options(self.kernel)[1]
+        size = [text for text in bad_options(config)]
         for change in ({'DEVMEM': 'y'}, {'MODULES': 'y'}, {'PROVE_LOCKING': 'y'}, {'HARDENED_USERCOPY': 'n'}, {'RPS': 'n'}, {'NR_CPUS': '2'}):
-            self.assertEqual(len(bad_options({**config, **change}, False)), 1, change)
+            self.assertEqual(len(bad_options({**config, **change})), 1 + len(size), change)
 
     def test_files(self):
         link, script = stat.S_IFLNK | 0o777, stat.S_IFREG | 0o755

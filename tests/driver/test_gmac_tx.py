@@ -98,12 +98,9 @@ class GmacTx(unittest.TestCase):
         self.assertEqual(re.findall(r'netif_\w*queue\w*', driver), ['netif_start_queue', 'netif_stop_queue'])
 
     def test_images(self):
-        # Only the images that forward traffic get these patches. The recorded
-        # passive image and the copy that the checks link stay as they are.
+        # The copy that the checks link stays as it is.
         build = (ROOT/'openwrt/build.sh').read_text()
-        block = section(build, 'paths="$ROOT/paths"', '\nfi\n')
-        before = build[:build.index(block)]
-        self.assertTrue(before.endswith('if [[ $family == --router ]]; then\n    '))
+        before = build[:build.index('\npaths="$ROOT/paths"\n')]
         self.assertLess(build.index('if [[ $laser ]]; then cp "$owner_driver" "$gmac"; fi'), len(before))
         self.assertNotIn('gmac-tx', before)
 

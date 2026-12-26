@@ -81,7 +81,7 @@ def inspect_plan(plan, crc):
     elif type(image) is not str or not re.fullmatch('[0-9a-f]{8}', image):
         raise ValueError('Invalid CRC32')
     elif image != crc:
-        issues.append('Profile for another RAM image')
+        issues.append('Profile for another image')
     for group, rules in RULES.items():
         fields(plan[group], rules)
         for key, valid in rules.items():

@@ -2,20 +2,20 @@
 from copy import deepcopy
 import json
 from pathlib import Path
-import subprocess
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from common import GPON, requires_dtb, requires_ram
+from common import GPON, offline_cli, requires_dtb
+import image
 import wiring
 
 HERE = GPON
 TEMPLATE = HERE/'transceiver-map.json'
 CRC = 'ad9a5e23'
-DTB = HERE.parent/'UF-WIFI.dtb'
+DTB = image.BOARD
 RESERVED = [0, 1, 2, 3, 4, 8, 9]
 
 
@@ -165,13 +165,13 @@ class Wiring(unittest.TestCase):
         with self.assertRaises(ValueError):
             wiring.software(self.tree.replace(b'ubnt,uf-wifi', b'ubnt,uf-wifx'))
 
-    @requires_ram
+    @requires_dtb
     def test_local_cli(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/'map.json'
             for value, code in [(self.record, 0), (wiring.empty(CRC), 1), ({'private': True}, 2)]:
                 path.write_text(json.dumps(value))
-                result = subprocess.run([sys.executable, '-B', wiring.__file__, path], capture_output=True)
+                result = offline_cli(path, module=wiring)
                 self.assertEqual(result.returncode, code)
                 self.assertNotIn(b'private', result.stderr + result.stdout)
                 if code != 2:

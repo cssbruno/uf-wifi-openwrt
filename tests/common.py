@@ -21,9 +21,10 @@ EXAMPLES = OPENWRT/'examples'
 DATA = TESTS/'data'
 
 # Build outputs stay local. When present, the tests still verify their contents.
-requires_dtb = unittest.skipUnless((OPENWRT/'UF-WIFI.dtb').is_file(), 'Build the RAM device tree first')
-requires_ram = unittest.skipUnless((OPENWRT/'UF-WIFI.dtb').is_file() and (OPENWRT/'UF-WIFI-RAM.uImage').is_file(),
-                                   'Build the RAM image and device tree first')
+BUILT = ROOT/'work/uf-wifi-build'
+requires_dtb = unittest.skipUnless((BUILT/'board.dtb').is_file(), 'Build an image first')
+requires_image = unittest.skipUnless((BUILT/'board.dtb').is_file() and
+                                     (BUILT/'fiber-bank/UF-WIFI-FIBER-BANK1.uImage').is_file(), 'Build the image first')
 
 # For the C tests, which include the driver's headers and their own.
 INCLUDES = ('-I', str(GPON), '-I', str(OPENWRT/'wan'), '-I', str(TESTS/'driver'), '-I', str(TESTS))
@@ -32,14 +33,17 @@ for folder in (*(TESTS/name for name in ('driver', 'factory', 'image', 'tools', 
         sys.path.insert(0, str(folder))
 
 
+# The image whose records are in openwrt/examples.
+RECORDED = 'ad9a5e23'
+
+
 def offline_cli(*args, module=None, **metadata):
-    """Exercise the real CLI. Supply reference metadata only in source-only checkouts."""
+    """Exercise the real command line. The records belong to an older image, so name its checksum here."""
     import offline
     if module is None:
         module, args = offline, ('--json', *args)
     argv = [module.__file__, *map(str, args)]
-    if (OPENWRT/'UF-WIFI.dtb').is_file() and (OPENWRT/'UF-WIFI-RAM.uImage').is_file():
-        return subprocess.run([sys.executable, '-B', *argv], capture_output=True)
+    metadata = {'crc32': RECORDED, 'bytes': 0, 'physical_trial': False, **metadata}
     with patch.object(offline, 'report', return_value=metadata), patch.object(sys, 'argv', argv), \
             redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err:
         try:
@@ -73,6 +77,15 @@ def run_c(source, *flags, given=()):
         for build in builds:
             subprocess.run([*build, *INCLUDES, *flags, str(TESTS/source), '-o', folder+'/test'], check=True)
             subprocess.run([folder+'/test', *map(str, given)], check=True, timeout=600, env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0'))
+
+
+def kernel_options(which):
+    """The options that build.sh changes for every image ('router'), or for those that use flash ('flash')."""
+    text = (OPENWRT/'build.sh').read_text()
+    start = {'router': '\nscripts/config ', 'flash': '\nif [[ $flash ]]; then\n    scripts/config '}[which]
+    if text.count(start) != 1:
+        raise ValueError('Unexpected options in build.sh')
+    return re.match(r'(?:.*\\\n)*.*', text[text.index(start)+len(start):])[0]
 
 
 PINNED_GMAC = 'target/linux/realtek/files-6.18/drivers/net/ethernet/realtek/rtl960x_gmac.c'
@@ -125,7 +138,7 @@ def router_driver(folder, before=None, owner=True):
 
 # Everything that this part of build.sh does to other files of the kernel tree is left out.
 STAGE = r'''set -euo pipefail
-profile=--fiber-bank family=--router laser=1 flash=1 native=1
+profile=--fiber-bank laser=1 flash=1
 tests="$here/../tests/driver" dsa=drivers/net/dsa/rtl960x
 ours() {
     local name

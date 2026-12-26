@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Receive-only fiber test with the laser blocked, in its own RAM image.
+/* Receive-only fiber test with the laser blocked, in the WAN image.
  * Nothing runs at probe. Root starts it once per boot with the exact token.
  */
 #include <linux/capability.h>

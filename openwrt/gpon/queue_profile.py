@@ -33,7 +33,7 @@ def _route_index(profile, crc, tcont):
     last = DOWNSTREAM[profile['format']]
     limits = {**LIMITS, **SELECTORS, 'selector_ds': last, 'idle_ds': last}
     if not isinstance(crc, str) or not re.fullmatch('[0-9a-f]{8}', crc) or profile['crc32'] != crc:
-        raise ValueError('RAM image does not match')
+        raise ValueError('The image does not match')
     number(profile['sid_omcc'], 127)
     number(profile['slot_omcc'], 31)
     number(tcont, 65535)
@@ -123,7 +123,7 @@ def main():
     parser = argparse.ArgumentParser(description='Check local queue files without accessing the board.')
     for key in ('profile', 'queues', 'onu'):
         parser.add_argument('--' + key, required=True, type=Path)
-    parser.add_argument('--crc32', help='Expected CRC. By default, check the local RAM image.')
+    parser.add_argument('--crc32', help='Expected CRC. By default, check the local image.')
     args = parser.parse_args()
     try:
         crc = offline.report()['crc32'] if args.crc32 is None else args.crc32

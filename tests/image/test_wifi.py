@@ -11,7 +11,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from common import ROOT
 import image
-from candidate import recovery_script
+from shared import recovery_script
 from mips_tools import extract_tools
 
 
@@ -109,7 +109,7 @@ class WifiModes(unittest.TestCase):
             guest = tempfile.TemporaryDirectory()
             cls.addClassCleanup(guest.cleanup)
             cls.root = Path(guest.name)
-            extract_tools(cls.root, candidate=os.environ.get('UF_CANDIDATE') == '1')
+            extract_tools(cls.root)
             runner = [cls.qemu, '-L', guest.name]
             version = subprocess.check_output([*runner, cls.root / 'wpa_supplicant', '-v'])
             if b'wpa_supplicant v' not in version:
@@ -156,7 +156,7 @@ class WifiModes(unittest.TestCase):
         self.network.write_bytes(self.default_network)
         (self.lab/'usr/share/uf-wifi/network').write_bytes(self.default_network)
         identity = (image.HERE/'uf-id').read_text()
-        if self.qemu and os.environ.get('UF_CANDIDATE') == '1':
+        if self.qemu:
             script = (self.root/'uf-ap').read_text()
             recovery = (self.root/'uf-recover').read_text()
         else:

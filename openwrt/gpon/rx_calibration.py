@@ -38,7 +38,7 @@ def check(record, crc):
                     'uncertainty_ns', 'tolerance_db', 'readings'))
     if (record['format'] != 'rx-adjustment-v1' or record['source'] not in ('simulation', 'bench')
             or record['crc32'] != crc or flag(record['isolated']) is not True):
-        raise ValueError('Check the format, source, RAM image and isolation')
+        raise ValueError('Check the format, source, image and isolation')
     for name in names:
         label(record[name])
     if any(record[key] is None for key in DATES) or not valid_dates(record):

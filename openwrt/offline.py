@@ -15,10 +15,10 @@ import sys
 import zipfile
 import zlib
 
+import fiber_bank
 import image
 import traffic_report
-from bench_records import BITS, idle_readings, check_return, check_lan
-from verify import LAN_SPEEDS, compare_fdt
+from bench_records import check_lan
 from omci_profile import check_profile, check_sequence
 from measurements import check_measurements, check_protection
 from queue_routes import check_queues
@@ -530,63 +530,6 @@ def compare_traffic(raw, crc, series=None):
     return dict(traffic_report.summarize(samples, CAUSES), series_checked=bool(trials) and not errors), errors
 
 
-def compare_ports(records, sha256):
-    """Review saved guarded status samples without reading host interfaces."""
-    if not 1 <= len(records) <= 4:
-        raise ValueError('Use one to four reports')
-    ports, issues = {}, []
-    counters = {'rx_packets', 'tx_packets', 'rx_errors', 'tx_errors', 'rx_dropped', 'tx_dropped'}
-    for i, raw in enumerate(records, 1):
-        doc = json.loads(raw, object_pairs_hook=unique)
-        if (type(doc) is not dict or doc.get('driver') != 'UF-WIFI GPON monitor v3'
-                or type(doc.get('samples')) is not list or len(doc['samples']) != 3
-                or any(type(s) is not dict or type(s.get(k)) is not int or s[k] & ~0x2f
-                       for s in doc['samples'] for k in ('link_mask', 'active_mask', 'forced_mask'))):
-            raise ValueError('Invalid monitor report')
-        if doc.get('image_sha256') != sha256:
-            issues.append(f'Report {i} · Different RAM image')
-        link = doc.get('ethernet')
-        if link is None or (type(link) is dict and link.get('verified') is False):
-            issues.append(f'Report {i} · Ethernet test missing or incomplete')
-            continue
-        required = {'verified', 'port', 'speed_mbps', 'duplex', 'requested', 'received', 'board', 'pc'}
-        if (type(link) is not dict or set(link) - {'gmac_before', 'gmac_after'} != required
-                or link['verified'] is not True or type(link['port']) is not str
-                or not re.fullmatch(r'lan[1-4]', link['port']) or link['duplex'] not in ('full', 'half')
-                or type(link['speed_mbps']) is not int or not 0 < link['speed_mbps'] < 0xffffffff
-                or type(link['requested']) is not int or link['requested'] != 3
-                or type(link['received']) is not int or not 0 <= link['received'] <= 3):
-            raise ValueError('Invalid port reading')
-        port = link['port']
-        if port in ports:
-            issues.append(f'{port} · Repeated port')
-        if link.get('gmac_before') != 'matched' or link.get('gmac_after') != 'matched':
-            issues.append(f'{port} · Shared GMAC rings not confirmed before and after')
-        bit = 1 << (int(port[-1]) - 1)
-        if any((s['link_mask'] & 0xf) != bit for s in doc['samples']):
-            issues.append(f'{port} · Link missing, swapped or with another active LAN')
-        if any(not s['active_mask'] & bit or s['forced_mask'] & bit for s in doc['samples']):
-            issues.append(f'{port} · Port inactive or link forced in the sample')
-        if link['speed_mbps'] not in LAN_SPEEDS:
-            issues.append(f'{port} · Speed outside the UF-WIFI LAN options')
-        if link['received'] != 3:
-            issues.append(f'{port} · Incomplete replies')
-        for side, label in (('board', 'ONU'), ('pc', 'PC')):
-            values = link[side]
-            if (type(values) is not dict or set(values) != counters or
-                    any(type(v) is not int or not 0 <= v < 1 << 64 for v in values.values())):
-                raise ValueError('Invalid Ethernet counters')
-            if min(values['rx_packets'], values['tx_packets']) < 3:
-                issues.append(f'{port} · {label} · Not enough traffic')
-            if any(v for k, v in values.items() if not k.endswith('_packets')):
-                issues.append(f'{port} · {label} · Error or discard')
-        ports[port] = {k: link[k] for k in ('speed_mbps', 'duplex', 'received', 'board', 'pc')}
-    for i in range(1, 5):
-        if f'lan{i}' not in ports:
-            issues.append(f'lan{i} · No complete measurement')
-    return ports, issues
-
-
 # A complete guest log is larger than any record made from it.
 CONSOLE_LIMIT = 262144
 
@@ -606,25 +549,10 @@ def read_local(path, *, limit=65536):
 
 
 def report():
+    """The checksums of the image for the router, once every check of fiber_bank.py passed."""
     with contextlib.redirect_stdout(io.StringIO()):
-        blob, kernel = image.verified_image()
-    # image.verified_image checks the embedded DT, kernel config, rootfs,
-    # boot ranges, checksums and local copies, independent of the host OS.
-    return {
-        'crc32': f'{zlib.crc32(blob):08x}', 'bytes': len(blob),
-        'sha256': image.sha(blob), 'kernel_bytes': len(kernel),
-        'kernel_notes_sha256': image.sha(image.kernel_notes(kernel)),
-        'checks': [
-            'MIPS image, CRC, SHA-256 and RAM addresses checked',
-            '/soc bus with address translation and register ranges checked',
-            'GMAC0 wired to CPU port 9 in the DTB, with interrupt, clock and reset checked',
-            'Optical GPIOs reserved, two I²C controllers disabled and without clients',
-            'Four LAN ports and CPU 9 in the tree, port 5 outside the bridge',
-            'Kernel without MTD and no flash writing tools in the RAM system',
-            'Radio disabled and pon0.600 not started automatically',
-        ],
-        'physical_trial': False,
-    }
+        blob = fiber_bank.verified_image()
+    return {'crc32': f'{zlib.crc32(blob):08x}', 'bytes': len(blob), 'sha256': image.sha(blob), 'physical_trial': False}
 
 
 def print_management(counts):
@@ -637,7 +565,7 @@ def print_management(counts):
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Check the RAM image without querying the board.')
+    parser = argparse.ArgumentParser(description='Check the image and the saved records without querying the board.')
     parser.add_argument('--compare', type=Path, help='Local JSON with OLT and ONU readings, without credentials')
     parser.add_argument('--olt', type=Path, help='Local JSON with one OLT reading, without credentials')
     parser.add_argument('--onu', type=Path, help='File with one uf-gpon binding line')
@@ -651,21 +579,14 @@ def main():
     parser.add_argument('--omci-sequence', type=Path, help='Check the order of an OMCI sequence from the initial MIB')
     parser.add_argument('--measurements', type=Path, help='Compare optical readings already collected and their uncertainties')
     parser.add_argument('--protection', type=Path, help='Check protection, deadlines and failure history in four or seven trials')
-    parser.add_argument('--ports', type=Path, nargs='+', help='Check the LAN1 to LAN4 reports already collected')
-    parser.add_argument('--lan-matrix', type=Path, help='Compare throughput, loss and recovery of the four connectors, optionally with --ports')
-    parser.add_argument('--samples', type=Path, help='Check three controller readings and the LuCI transcript')
-    parser.add_argument('--bench-return', type=Path, help='Compare records before, in RAM and after the return')
-    parser.add_argument('--tree', type=Path, help='Compare a local binary copy of up to 16 KiB with the DTB of the RAM image')
+    parser.add_argument('--lan-matrix', type=Path, help='Compare throughput, loss and recovery of the four connectors')
     parser.add_argument('--json', action='store_true', help='Show the result as JSON')
     args = parser.parse_args()
     if bool(args.olt) != bool(args.onu) or sum(map(bool, (
             args.compare, args.olt or args.omci_descriptors, args.recovery,
             args.omci_profile, args.omci_sequence, args.measurements,
-            args.qemu_series or args.traffic, args.ports or args.lan_matrix,
-            args.samples, args.bench_return, args.protection, args.tree))) > 1:
+            args.qemu_series or args.traffic, args.lan_matrix, args.protection))) > 1:
         parser.error('Use one comparison at a time. Always use --olt and --onu together.')
-    if args.ports and len(args.ports) > 4:
-        parser.error('Use up to four port reports')
     if args.wan and not args.onu:
         parser.error('--wan requires --olt and --onu')
     if args.queues and not args.onu:
@@ -673,27 +594,9 @@ def main():
     try:
         result = report()
         binding = queues_doc = None
-        if args.tree:
-            result['tree'], result['differences'] = compare_fdt(
-                image.TREE.read_bytes(), read_local(args.tree, limit=16384))
-        elif args.samples:
-            result['readings'], result['differences'] = idle_readings(
-                json.loads(read_local(args.samples), object_pairs_hook=unique),
-                result['crc32'], result['kernel_notes_sha256'])
-        elif args.bench_return:
-            result['return'], result['differences'] = check_return(
-                json.loads(read_local(args.bench_return), object_pairs_hook=unique), result['crc32'])
-        elif args.ports or args.lan_matrix:
-            result['differences'] = []
-            if args.ports:
-                result['ports'], result['differences'] = compare_ports(
-                    [read_local(p) for p in args.ports], result['sha256'])
-            if args.lan_matrix:
-                matrix, issues = check_lan(json.loads(read_local(args.lan_matrix), object_pairs_hook=unique),
-                                           result['crc32'], result.get('ports'))
-                result['differences'].extend(issues)
-                matrix['ports_checked'] = bool(args.ports and not result['differences'])
-                result['lan_matrix'] = matrix
+        if args.lan_matrix:
+            result['lan_matrix'], result['differences'] = check_lan(
+                json.loads(read_local(args.lan_matrix), object_pairs_hook=unique), result['crc32'])
         elif args.traffic:
             result['traffic'], result['differences'] = compare_traffic(
                 read_local(args.traffic), result['crc32'],
@@ -736,32 +639,13 @@ def main():
             result.setdefault('differences', []).extend(issues)
     except (ValueError, OSError, KeyError, IndexError, RecursionError, zlib.error, lzma.LZMAError,
             struct.error, zipfile.BadZipFile, NotImplementedError, EOFError):
-        print('Could not verify the image or the comparison. Check the kit and the input files.',
+        print('Could not verify the image or the comparison. Check the build and the input files.',
               file=sys.stderr)
         return 2
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:
-        print(f"UF-WIFI in RAM · CRC32 {result['crc32']} · {result['bytes']} bytes")
-        for item in result['checks']:
-            print('[x]', item)
-        if 'tree' in result:
-            dt = result['tree']
-            print(f"Local tree · {dt['nodes']} nodes · {dt['properties']} properties · "
-                  f"{dt['initrd_properties']} extra initrd properties accepted")
-            print('Copy identical to the DTB of the kit' if dt['identical_bytes'] else 'Copy with binary differences')
-            print('The file confirms neither where the capture came from nor the electrical state of the board.')
-        if 'readings' in result:
-            records = result['readings']
-            print('Idle readings · declared source ·', records['source'])
-            keys = ('profile', 'mode', 'rst_done', 'soft_rst', *BITS)
-            print('Nº', *keys, sep=' | ')
-            for i, row in enumerate(records['samples'], 1):
-                print(i, *(row[k] if row[k] is not None else '?' for k in keys), sep=' | ')
-        if 'return' in result:
-            print('Return · declared source ·', result['return']['source'])
-            for phase, version in result['return']['versions'].items():
-                print(phase, '·', version or '?')
+        print(f"UF-WIFI · CRC32 {result['crc32']} · {result['bytes']} bytes")
         if 'session' in result:
             s = result['session']
             print(f"Session {s['epoch']} · revision {s['revision']} · generation {s['generation']}")
@@ -852,8 +736,6 @@ def main():
             print(f"QEMU · {r['reason']} · session {r['before']['epoch']} → {r['after']['epoch']} · "
                   f"generation {r['before']['generation']} → {r['after']['generation']}")
             print_management(r['management'])
-        for port, link in sorted(result.get('ports', {}).items()):
-            print(f"{port} · {link['speed_mbps']} Mbit/s · {link['duplex']} duplex · {link['received']}/3 replies")
         if 'lan_matrix' in result:
             matrix = result['lan_matrix']
             print('LAN matrix · declared source ·', matrix['source'])
@@ -865,8 +747,6 @@ def main():
                     for key, name in (('pc_to_onu', 'PC → ONU'), ('onu_to_pc', 'ONU → PC')):
                         path = sample[key]
                         print(f"    {name} · {path['mbps']} Mbit/s · loss {path['loss_ppm']} ppm")
-            if not args.ports:
-                print('The negotiation has not been cross-checked with the four --ports reports yet.')
         if 'recovery' in result:
             r = result['recovery']
             print(f"Failure · {r['reason']} · session {r['before']['epoch']} → {r['after']['epoch']}")

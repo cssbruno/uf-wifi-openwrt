@@ -794,6 +794,47 @@ class PanelPages(Panel):
         self.assertEqual(sp.run(['sh', '-c', script], env={'PATH': '/usr/bin:/bin'}).returncode, 0)
         self.assertEqual((GUEST/'www/cgi-bin/luci').stat(), compiled)
 
+    def test_orders_for_the_laser(self):
+        """What reaches the driver for each form, and what the page says about its answer."""
+        node = GUEST/'sys/kernel/debug/uf_fiber'
+        self.addCleanup(node.write_text, STATE['sys/kernel/debug/uf_fiber'])
+        write('tmp/orders.uc', '''const fs = require('fs'); let put = fs.writefile, sent, answer;
+fs.writefile = function(path, text) { sent = text; return put(path, answer); };
+const laser = require('luci.uflaser');
+for (let step in json(fs.readfile('/tmp/orders.json'))) {
+    sent = null; answer = 'fiber=v1 ' + step[1] + '\\n';
+    let r = laser.order(...step[0]);
+    print(sprintf('%J', [r[0], r[1], sent]), '\\n');
+}'''.encode())
+        def state(name, error=0, phase=1):
+            return f'state={name} error={error} ended=0 restarts=1 releases=1 registration={phase}'
+        on = lambda vid='', secret='', ready='yes', priority='': ['laser-on', vid, secret, ready, priority]
+        good, off, going = 'Order accepted', ['laser-off', '', '', ''], state('receiving')
+        cases = [(on(ready=''), going, False, 'Confirm that the provider', None),
+                 *((on(vid), going, False, 'Enter a VLAN from', None) for vid in ('0', '01', '4084', '-1', '1 ', '6e2', '1\n')),
+                 *((on('', key), going, False, 'The GPON password has', None) for key in ('elevenchars', 'a b', 'é', '0'*19, '0'*21)),
+                 *((on('600', '', 'yes', rank), going, False, 'The priority is', None) for rank in ('8', '-1', '1\n', '11')),
+                 (on(), going, True, good, 'laser-on vlan=0\n'), (on('600'), going, True, good, 'laser-on vlan=600\n'),
+                 (on('600', 'abc'), going, True, good, 'laser-on vlan=600 password=61626300000000000000\n'),
+                 (on('', '00FF3031323334353637'), going, True, good, 'laser-on vlan=0 password=00ff3031323334353637\n'),
+                 (on('600', 'abc', 'yes', '5'), going, True, good, 'laser-on vlan=600 priority=5 password=61626300000000000000\n'),
+                 (on(), state('off', -61), False, 'The driver refused the order (error 61)', 'laser-on vlan=0\n'),
+                 (on(), state('off'), False, 'The laser is still off', 'laser-on vlan=0\n'),
+                 (on(), state('running', -16, 5), True, 'The laser is already on', 'laser-on vlan=0\n'),
+                 (off, state('off'), True, 'Laser off', 'laser-off\n'),
+                 (off, state('stuck', -5), False, 'The driver refused the order (error 5)', 'laser-off\n'),
+                 (off, state('running', 0, 5), False, 'Stop not confirmed', 'laser-off\n'),
+                 (['other', '', '', ''], going, False, 'Invalid order', None)]
+        write('tmp/orders.json', json.dumps([case[:2] for case in cases]).encode())
+        lines = self.run_guest('/usr/bin/ucode', '-L', '/usr/share/ucode/*.uc', '-R', '/tmp/orders.uc').decode().splitlines()
+        self.assertEqual(len(lines), len(cases))
+        for line, (form, _, done, text, sent) in zip(lines, cases):
+            answer = json.loads(line)
+            self.assertEqual((answer[0], answer[2]), (done, sent), form)
+            # A sentence for the page, with its values behind it if it has any.
+            words = answer[1] if isinstance(answer[1], str) else answer[1][0] % tuple(answer[1][1:])
+            self.assertTrue(words.startswith(text), (form, answer[1]))
+
     def test_summary_without_a_program(self):
         """rpcd answers with what the page shows, and only to a session."""
         now = json.loads(self.run_guest('/bin/ubus', 'call', 'uf-panel', 'summary'))

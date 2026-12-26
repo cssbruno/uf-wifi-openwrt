@@ -1,4 +1,4 @@
-"""Isolated candidate test. The O5 and grant attributes are simulated.
+"""The internet client on isolated networks. The O5 and grant attributes are simulated.
 Two disposable Linux networks exchange tagged and native DHCP, DNS and HTTP packets.
 """
 import http.client
@@ -35,7 +35,7 @@ def info(*args):
 
 def isolated(parent):
     if not parent or parent == os.readlink('/proc/self/ns/net') or socket.if_nameindex() != [(1, 'lo')]:
-        raise SystemExit('Use tests/run.sh --candidate --ipoe in a private namespace')
+        raise SystemExit('Use tests/run.sh --ipoe in a private namespace')
 
 
 class Endpoint(http.server.BaseHTTPRequestHandler):
@@ -107,7 +107,7 @@ def handoffs():
 def prepare(vid, *, router=False):
     if not LAB.exists():
         LAB.mkdir()
-        extract_tools(LAB, candidate=True, router=router)
+        extract_tools(LAB, router=router)
         helper = LAB/'uf-lease'
         helper.rename(LAB/'uf-lease.mips')
         # The namespace has no ONU sysfs attributes. Supply only the
@@ -716,8 +716,10 @@ def reconcile_learned(env, dev, index, waiting):
     (LAB/'pon0/onu_vlans').write_text('live=0 untagged=0 other=0\n')
     worker = (LAB/'uf-vlans').read_text().replace('/sys/class/net', str(LAB))
     worker = worker.replace('/proc/net/vlan/config', str(LAB/'vlans')).replace('/tmp/uf-luci', str(run))
-    sp.run(['/qemu-mips-static', '-L', LAB, LAB/'busybox', 'ash', '-c', worker, 'uf-vlans', 'once'],
-           check=True, env=env, timeout=8)
+    done = sp.run(['/qemu-mips-static', '-L', LAB, LAB/'busybox', 'ash', '-c', worker, 'uf-vlans', 'once'],
+                  env=env, timeout=8)
+    # It says that the list is not in effect while it keeps the VLAN of a waiting client.
+    assert done.returncode == int(waiting)
     assert (run/'managed').read_text().strip() == (f'303:{index}' if waiting else '')
     assert (dev in dict(socket.if_nameindex()).values()) == waiting
     if waiting:
@@ -844,7 +846,6 @@ if __name__ == '__main__':
     elif sys.argv[1:] == ['handoffs']:
         handoffs()
     else:
-        assert os.environ.get('UF_CANDIDATE') == '1'
         for vid in ('303', '4083', 'untagged', '600'):
             isolated(os.environ.get('UF_PARENT_NET'))
             network(vid)

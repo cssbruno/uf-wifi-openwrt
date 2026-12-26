@@ -1,26 +1,23 @@
-"""Build a LAN-managed OpenWrt diagnostic archive without root or hardware writes."""
+"""Put the root file system of an image together, without root or hardware writes."""
 import hashlib, json, os, re, subprocess, sys, tarfile
 from pathlib import Path
 from luci import package as luci
+from shared import recovery_script, vlan_worker, PX5G_SHA256, IPOE_LUCI, LEASE_SHA256
+import router
 root = Path(os.environ['ROOT']).resolve()
 wifi = Path(__file__).resolve().parent / "wifi"
-# The images with internet access take the programs that stack/build.sh built.
-# build.sh names that archive. The others take the official one.
-archive = Path(os.environ.get('UF_USERSPACE') or root/'userspace.tar.gz')
-expected = '75a54f56931936fafe0763f653f014a57ff49cefb47b5be1258e0cf9fae88ff9'
-if 'UF_USERSPACE' in os.environ:
-    expected = (Path(__file__).resolve().parent/'stack/userspace.sha256').read_text().split()[0]
+# The programs that stack/build.sh built. build.sh names the archive.
+archive = Path(os.environ['UF_USERSPACE'])
+expected = (Path(__file__).resolve().parent/'stack/userspace.sha256').read_text().split()[0]
 if hashlib.sha256(archive.read_bytes()).hexdigest() != expected:
     raise SystemExit(f'Unexpected programs in {archive}')
 temp=root/'payloads'
 temp.mkdir(exist_ok=True)
 files={}
 wan_profile = sys.argv[1:] == ['--wan']
-fiber_profile = sys.argv[1:] == ['--fiber']
 bank_profile = sys.argv[1:] == ['--fiber-bank']
-router_profile = wan_profile or fiber_profile or bank_profile or sys.argv[1:] == ['--router']
-if router_profile:
-    import router
+if not (wan_profile or bank_profile or sys.argv[1:] == ['--router']):
+    raise SystemExit('Unknown profile')
 if bank_profile:
     import panel
     import packages
@@ -28,7 +25,7 @@ if bank_profile:
 def include(name):
     if bank_profile and panel.official(name):
         return True
-    if router_profile and (name in router.NFT or name in router.PPP):
+    if name in router.NFT or name in router.PPP:
         return True
     if name in luci.OFFICIAL or name.startswith("usr/lib/liblucihttp.so"):
         return True
@@ -89,7 +86,7 @@ add('etc/config/network', (wifi.parent/'network').read_text())
 add('etc/rc.local', (wifi.parent/'gpon/rc.local').read_text())
 files['usr/share/uf-wifi/network'] = files['etc/config/network']
 add('etc/config/system',"""config system
- option hostname 'uf-wifi-ram'
+ option hostname 'uf-wifi'
  option timezone 'UTC'
 """)
 for name in ('mt7603_e1.bin', 'mt7603_e2.bin', 'regulatory.db', 'regulatory.db.p7s'):
@@ -97,49 +94,43 @@ for name in ('mt7603_e1.bin', 'mt7603_e2.bin', 'regulatory.db', 'regulatory.db.p
 add('etc/config/wireless', (wifi/'wireless').read_text(), 0o600)
 files['usr/share/uf-wifi/wireless'] = files['etc/config/wireless']
 add('usr/bin/uf-ap', (wifi/'uf-ap').read_text(), 0o755)
-if sys.argv[1:] == ['--candidate'] or router_profile:
-    from candidate import recovery_script, vlan_worker, PX5G_SHA256, IPOE_LUCI, LEASE_SHA256, ROUTER_LEASE_SHA256
-    generator = (root/'px5g-ip').read_bytes()
-    if hashlib.sha256(generator).hexdigest() != PX5G_SHA256:
-        raise ValueError('Unexpected MIPS px5g build')
-    files['usr/sbin/px5g'] = ('file', generator, 0o755)
-    lease = (root/'uf-lease').read_bytes()
-    if hashlib.sha256(lease).hexdigest() != (ROUTER_LEASE_SHA256 if router_profile else LEASE_SHA256):
-        raise ValueError('Unexpected MIPS lease checker')
-    files['usr/bin/uf-lease'] = ('file', lease, 0o755)
-    add('usr/bin/uf-recover', recovery_script(), 0o755)
-    add('usr/bin/uf-ipoe', (wifi.parent/'gpon/uf-ipoe').read_text(), 0o755)
-    add('usr/libexec/uf-vlans', vlan_worker(), 0o755)
-    for path, source in IPOE_LUCI.items():
-        add(path, (wifi.parent/'luci'/source).read_text())
-    # Keep global forwarding disabled, including on the optional router.
-    # Its supervisor controls only the two interfaces of a live session.
-    defaults = 'etc/sysctl.d/10-default.conf'
-    policy = files[defaults][1].decode()
-    for key in ('net.ipv4.ip_forward', 'net.ipv6.conf.default.forwarding', 'net.ipv6.conf.all.forwarding'):
-        if policy.splitlines().count(key+'=1') != 1:
-            raise ValueError('Unexpected upstream forwarding defaults')
-        policy = policy.replace(key+'=1', key+'=0')
-    add(defaults, policy)
-    if router_profile:
-        router.quicken(files)
-        for path, (mode, content) in router.overlay().items():
-            files[path] = ('file', content, mode)
-        kind, content, mode = files[router.CONNTRACK]
-        files[router.CONNTRACK] = (kind, router.limits(content), mode)
-        kind, content, mode = files[router.DEFAULTS]
-        files[router.DEFAULTS] = (kind, router.steady(content), mode)
-elif sys.argv[1:]:
-    raise ValueError('Unknown RAM profile')
+generator = (root/'px5g-ip').read_bytes()
+if hashlib.sha256(generator).hexdigest() != PX5G_SHA256:
+    raise ValueError('Unexpected MIPS px5g build')
+files['usr/sbin/px5g'] = ('file', generator, 0o755)
+lease = (root/'uf-lease').read_bytes()
+if hashlib.sha256(lease).hexdigest() != LEASE_SHA256:
+    raise ValueError('Unexpected MIPS lease checker')
+files['usr/bin/uf-lease'] = ('file', lease, 0o755)
+add('usr/bin/uf-recover', recovery_script(), 0o755)
+add('usr/bin/uf-ipoe', (wifi.parent/'gpon/uf-ipoe').read_text(), 0o755)
+add('usr/libexec/uf-vlans', vlan_worker(), 0o755)
+for path, source in IPOE_LUCI.items():
+    add(path, (wifi.parent/'luci'/source).read_text())
+# Keep global forwarding disabled. The supervisor of the internet connection
+# controls only the interfaces of a live session.
+defaults = 'etc/sysctl.d/10-default.conf'
+policy = files[defaults][1].decode()
+for key in ('net.ipv4.ip_forward', 'net.ipv6.conf.default.forwarding', 'net.ipv6.conf.all.forwarding'):
+    if policy.splitlines().count(key+'=1') != 1:
+        raise ValueError('Unexpected upstream forwarding defaults')
+    policy = policy.replace(key+'=1', key+'=0')
+add(defaults, policy)
+router.quicken(files)
+for path, (mode, content) in router.overlay().items():
+    files[path] = ('file', content, mode)
+kind, content, mode = files[router.CONNTRACK]
+files[router.CONNTRACK] = (kind, router.limits(content), mode)
+kind, content, mode = files[router.DEFAULTS]
+files[router.DEFAULTS] = (kind, router.steady(content), mode)
 files['usr/bin/phy-status'] = ('file', (root/'phy-status').read_bytes(), 0o755)
-add('etc/board.json', json.dumps(router.BOARD)+'\n' if router_profile else
-    '{"model":{"id":"ubnt,uf-wifi","name":"Ubiquiti UFiber WiFi (RAM)"}}\n')
+add('etc/board.json', json.dumps(router.BOARD)+'\n')
 files['usr/bin/uf-reset-test'] = ('file', (root.parent/'gpon/check-reset-mips').read_bytes(), 0o755)
 add('usr/bin/uf-id', (wifi.parent/'uf-id').read_text(), 0o755)
 add('usr/bin/uf-check', (wifi.parent/'uf-check').read_text(), 0o755)
 add('usr/share/uf-wifi/ufiber.uc', (wifi.parent/'gpon/ufiber.uc').read_text())
 add('usr/bin/uf-gpon', (wifi.parent/'gpon/uf-gpon').read_text(), 0o755)
-add('etc/banner', '\nUF-WIFI | OpenWrt in RAM | Keep fiber disconnected | Wi-Fi off by default\nuf-check / uf-id status / uf-ap status / uf-gpon diagnose / uf-gpon identity\n\n')
+add('etc/banner', '\nUF-WIFI | Router for the tests | Wi-Fi off by default\nuf-check / uf-id status / uf-ap status / uf-gpon diagnose / uf-gpon identity\n\n')
 for path in ['etc/openwrt_release','usr/lib/os-release']:
     if path in files and files[path][0]=='file':
         # Programs built from source already carry a taint of their own.
@@ -148,9 +139,6 @@ for path in ['etc/openwrt_release','usr/lib/os-release']:
 if wan_profile:
     import wan
     wan.apply(files, root/'uf-settings')
-if fiber_profile:
-    import fiber
-    fiber.apply(files)
 if bank_profile:
     import fiber_bank
     fiber_bank.apply(files, root)

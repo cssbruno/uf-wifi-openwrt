@@ -1,4 +1,4 @@
-"""Audit a saved UF-WIFI wiring survey against the passive RAM image.
+"""Audit a saved UF-WIFI wiring survey against the tree of the board.
 
 The board and transceiver records are not a pin configuration. No backend
 is selected, and no connection, polarity or measurement is inferred.
@@ -14,6 +14,7 @@ import sys
 HERE = Path(__file__).resolve().parent
 if str(HERE.parent) not in sys.path:
     sys.path.insert(0, str(HERE.parent))
+import image
 import offline
 import verify
 
@@ -182,7 +183,7 @@ def main():
     try:
         survey = json.loads(offline.read_local(args.map), object_pairs_hook=offline.unique)
         raw = offline.read_local(args.pinctrl) if args.pinctrl else None
-        result = check(survey, offline.report()['crc32'], offline.read_local(HERE.parent/'UF-WIFI.dtb'),
+        result = check(survey, offline.report()['crc32'], offline.read_local(image.BOARD),
                        pinctrl=raw)
     except (OSError, ValueError, KeyError, RuntimeError, RecursionError) as exc:
         parser.error(str(exc) if type(exc) is ValueError else 'Could not compare the local files')

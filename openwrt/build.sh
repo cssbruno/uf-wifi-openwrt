@@ -11,13 +11,10 @@ cd "$ROOT"
 export ROOT="$PWD"
 [[ $ROOT != *[[:space:]]* ]] || { echo "Use a directory without spaces for kbuild." >&2; exit 1; }
 rev=571bfe73483f99db2f062eea13222155ab0ee35c
-sdk=openwrt-toolchain-25.12.6-realtek-rtl838x_gcc-14.3.0_musl.Linux-x86_64
-base=https://downloads.openwrt.org/releases/25.12.6/targets
 kernel=linux-6.18.68
 tls=mbedtls-3.6.7
 export SRC="$ROOT/openwrt-$rev"
-export STAGING_DIR="$ROOT/$sdk/toolchain-mips_24kc_gcc-14.3.0_musl"
-export PATH="$STAGING_DIR/bin:/usr/bin:/bin" LC_ALL=C
+export PATH=/usr/bin:/bin LC_ALL=C
 export ARCH=mips CROSS_COMPILE=mips-openwrt-linux-musl-
 export KBUILD_BUILD_USER=openwrt KBUILD_BUILD_HOST=uf-wifi KBUILD_BUILD_VERSION=1
 export KBUILD_BUILD_TIMESTAMP='2026-12-18 18:50:15 +0000'
@@ -39,68 +36,42 @@ fetch() {
         mv "$1.part" "$1"
     fi
 }
-profile=${1:-}
-# The WAN image is the router with PPPoE on LAN4, the receive-only fiber
-# test and settings kept in flash. It shares the router's build steps.
-# So do the two fiber images, the only ones that link the owner of the laser.
-# The one for bank 1 also keeps settings in flash.
-family=$profile laser='' flash=''
-if [[ $profile == --wan || $profile == --fiber || $profile == --fiber-bank ]]; then family=--router; fi
-if [[ $profile == --fiber || $profile == --fiber-bank ]]; then laser=1; fi
-if [[ $profile == --wan || $profile == --fiber-bank ]]; then flash=1; fi
-# The router images take the compiler and the programs that stack/build.sh
-# built from source. The recorded passive image, its candidate and the bench
-# tests keep the official binaries, so that their bytes do not change.
-native=''
-if [[ $family == --router ]]; then
-    native="$here/../work/openwrt/out"
-    if [[ ${2:-} != --download ]]; then
-        [[ -e $native/userspace.tar.gz ]] || { echo 'Run openwrt/stack/build.sh first.' >&2; exit 1; }
-        native=$(cd "$native" && pwd)
-        STAGING_DIR=$(cd "$native/toolchain" && pwd -P)
-        export UF_USERSPACE="$native/userspace.tar.gz" PATH="$STAGING_DIR/bin:/usr/bin:/bin"
-    fi
+# Without a profile this builds the image that is installed on the router.
+# --wan builds the one for a modem on LAN4, and --router the base of both,
+# which only the tests on the PC start.
+profile=--fiber-bank
+case ${1:-} in --router|--wan|--fiber-bank) profile=$1; shift ;; esac
+laser='' flash=''
+if [[ $profile == --fiber-bank ]]; then laser=1; fi
+if [[ $profile != --router ]]; then flash=1; fi
+# The compiler and the programs come from source, see stack/build.sh.
+native="$here/../work/openwrt/out"
+if [[ ${1:-} != --download ]]; then
+    [[ -e $native/userspace.tar.gz ]] || { echo 'Run openwrt/stack/build.sh first.' >&2; exit 1; }
+    native=$(cd "$native" && pwd)
+    STAGING_DIR=$(cd "$native/toolchain" && pwd -P)
+    export STAGING_DIR UF_USERSPACE="$native/userspace.tar.gz" PATH="$STAGING_DIR/bin:/usr/bin:/bin"
 fi
-case "$#:${1:-}:${2:-}" in
-    0::|1:--recheck:|1:--candidate:|1:--router:|1:--wan:|1:--fiber:|1:--fiber-bank:) ;;
-    2:--router:--recheck)
-        python3 -B "$here/router.py"
-        ;;
-    2:--wan:--recheck)
-        python3 -B "$here/wan.py"
-        ;;
-    2:--fiber:--recheck)
-        python3 -B "$here/fiber.py"
-        ;;
-    2:--fiber-bank:--recheck)
-        python3 -B "$here/fiber_bank.py"
-        ;;
-    2:--candidate:--recheck)
-        python3 -B "$here/candidate.py"
-        ;;
-    1:--download:|2:--candidate:--download|2:--router:--download|2:--wan:--download|2:--fiber:--download|2:--fiber-bank:--download)
-        if [[ $family == --candidate || $family == --router ]]; then
-            fetch "$tls.tar.bz2" "https://github.com/Mbed-TLS/mbedtls/releases/download/$tls/$tls.tar.bz2"
-        fi
+checker=fiber_bank.py out=fiber-bank artifact=UF-WIFI-FIBER-BANK1.uImage
+if [[ $profile == --wan ]]; then checker=wan.py out=wan artifact=UF-WIFI-WAN.uImage; fi
+if [[ $profile == --router ]]; then checker=router.py out=router artifact=UF-WIFI-ROUTER-TEST.uImage; fi
+case "$#:${1:-}" in
+    0:) ;;
+    1:--recheck) python3 -B "$here/$checker" ;;
+    1:--download)
+        fetch "$tls.tar.bz2" "https://github.com/Mbed-TLS/mbedtls/releases/download/$tls/$tls.tar.bz2"
         fetch mt76.tar.zst "https://sources.openwrt.org/mt76-2026.12.17~8ff5a5a1.tar.zst"
         fetch openwrt-source.tar.gz "https://codeload.github.com/openwrt/openwrt/tar.gz/$rev"
         fetch "$kernel.tar.xz" "https://cdn.kernel.org/pub/linux/kernel/v6.x/$kernel.tar.xz"
-        if [[ $native ]]; then exec bash "$here/stack/build.sh" --download; fi
-        fetch toolchain.tar.zst "$base/realtek/rtl838x/$sdk.tar.zst"
-        fetch userspace.tar.gz "$base/malta/be/openwrt-25.12.6-malta-be-default-rootfs.tar.gz"
+        exec bash "$here/stack/build.sh" --download
         ;;
-    *) echo 'Usage: bash openwrt/build.sh [--download|--recheck|{--candidate|--router|--wan|--fiber|--fiber-bank} [--download|--recheck]]' >&2; exit 2 ;;
+    *) echo 'Usage: bash openwrt/build.sh [--fiber-bank|--wan|--router] [--download|--recheck]' >&2; exit 2 ;;
 esac
-if [[ $native ]]; then
-    grep -Ev ' (toolchain|userspace)[.]' "$here/sources.sha256" | sha256sum --check -
-else
-    sha256sum --check "$here/sources.sha256"
-    if [[ ! -d $sdk ]]; then tar -xf toolchain.tar.zst; fi
-fi
+sha256sum --check "$here/sources.sha256"
 if [[ ! -d $SRC ]]; then tar -xf openwrt-source.tar.gz; fi
 # Reapply the pinned patches from pristine sources when the patch set changes.
 stamp=$(cat "$here/sources.sha256" "$here/gpon/dsa.patch" "$here/gpon/linux.patch" | sha256sum | cut -c1-16)
-tree="$ROOT/uf-wifi-$stamp${native:+-source}"
+tree="$ROOT/uf-wifi-$stamp-source"
 dsa=drivers/net/dsa/rtl960x
 if [[ ! -d $tree ]]; then
     stage=$(mktemp -d "$ROOT/kernel.XXXXXXXX")
@@ -117,80 +88,73 @@ if [[ ! -d $tree ]]; then
     mv "$stage/$kernel" "$tree"
     rmdir "$stage"
 fi
-mkdir -p radio candidate
+mkdir -p radio
 tar xf mt76.tar.zst -C radio --strip-components=2 mt76-2026.12.17~8ff5a5a1/firmware/mt7603_e{1,2}.bin
 for f in regulatory.db regulatory.db.p7s; do
     if [[ ! -f radio/$f ]]; then cp "/lib/firmware/$f" radio/; fi
 done
 sha256sum -c "$here/wifi/radio.sha256"
 "${CROSS_COMPILE}gcc" -Os -Wall -Wextra -s -o phy-status "$here/wifi/phy-status.c"
-# Build the read-only bench utility separately. Do not add it to the RAM kit.
+# Build the read-only bench utility separately. It is not part of the image.
 "${CROSS_COMPILE}gcc" -std=c11 -Os -Wall -Wextra -Werror -static -s -o uf-route "$here/gpon/uf-route.c"
-if [[ $native ]]; then bash "$here/gpon/build_reset.sh" "$STAGING_DIR"; else bash "$here/gpon/build_reset.sh"; fi
+bash "$here/gpon/build_reset.sh" "$STAGING_DIR"
 cc -std=c11 -pedantic -O2 -Wall -Wextra -Werror -I "$here/gpon" -I "$tests" -I "$tests/.." "$tests/test_activation.c" "$here/gpon/onu_activation.c" -o check-activation
 ./check-activation
 cc -std=c11 -pedantic -O2 -Wall -Wextra -Werror -I "$here/gpon" -I "$tests" -I "$tests/.." "$tests/test_channel.c" "$here/gpon/onu_activation.c" -o check-channel
 ./check-channel
 cc -O2 -o gen_init_cpio "$tree/usr/gen_init_cpio.c"
-if [[ $family == --candidate || $family == --router ]]; then
-    "${CROSS_COMPILE}gcc" -std=c11 -Os -Wall -Wextra -Werror -static -s -o uf-lease "$here/gpon/uf-lease.c"
-    # The Malta rootfs has an older px5g that pads IPv4 SANs to 16 bytes.
-    # Build the pinned OpenWrt source against the rootfs ABI. The unstripped
-    # libraries are for the linker only. Keep the original runtime libraries.
-    echo "a7e8bcbec0e6f761b4af24f25677626b35f762f68eef79c08677a363212d11f6  $tls.tar.bz2" | sha256sum -c -
-    # The image checker also uses this staging directory on a cache hit.
-    tlsbuild=$(mktemp -d "$ROOT/tls.XXXXXXXX")
-    trap 'rm -rf -- "$tlsbuild"' EXIT
-    # Only px5g enters the image. Reuse exactly the binary ramfs.py expects.
-    # A reproducibility check always compiles the library and px5g again.
-    px5g=$(PYTHONPATH="$here" python3 -B -c 'from candidate import PX5G_SHA256; print(PX5G_SHA256)')
-    if [[ ${2:-} != --recheck && -f px5g-ip && ! -L px5g-ip ]] &&
-       echo "$px5g  px5g-ip" | sha256sum -c --status -; then
-        echo 'Reusing verified px5g-ip'
-    else
-        tar xf "$tls.tar.bz2" -C "$tlsbuild"
-        make -s -j"${JOBS:-6}" -C "$tlsbuild/$tls/library" CC="${CROSS_COMPILE}gcc" SHARED=1 libmbedx509.so
-        "${CROSS_COMPILE}gcc" -Os -s -Wall -I"$tlsbuild/$tls/include" \
-            "$SRC/package/utils/px5g-mbedtls/px5g-mbedtls.c" -L"$tlsbuild/$tls/library" -lmbedx509 -lmbedcrypto -o "$tlsbuild/px5g-ip"
-        echo "$px5g  $tlsbuild/px5g-ip" | sha256sum -c -
-        mv -f "$tlsbuild/px5g-ip" px5g-ip
-    fi
-    if [[ $flash ]]; then
-        # The tool only writes below the image that it belongs to.
-        owner_name=()
-        if [[ $profile == --fiber-bank ]]; then owner_name=('-DUF_IMAGE_NAME="UF-WIFI FIBER BANK 1"' -DUF_LONE_VLAN -DUF_FILES); fi
-        "${CROSS_COMPILE}gcc" -std=gnu11 -Os -Wall -Wextra -Werror "${owner_name[@]}" -s -o uf-settings "$here/wan/uf-settings.c"
-        "${CROSS_COMPILE}gcc" -std=gnu11 -Os -Wall -Wextra -Werror -s -o uf-priority "$here/fiber/uf-priority.c"
-    fi
-    if [[ $profile == --fiber-bank ]]; then
-        "${CROSS_COMPILE}gcc" -std=gnu11 -Os -Wall -Wextra -Werror "${owner_name[@]}" -s -o uf-image "$here/fiber/uf-image.c"
-        "${CROSS_COMPILE}gcc" -std=gnu11 -Os -Wall -Wextra -Werror -s -o uf-upnp "$here/fiber/uf-upnp.c"
-    fi
-    python3 -B "$here/ramfs.py" "$profile"
+"${CROSS_COMPILE}gcc" -std=c11 -Os -Wall -Wextra -Werror -static -s -o uf-lease "$here/gpon/uf-lease.c"
+# The Malta rootfs has an older px5g that pads IPv4 SANs to 16 bytes.
+# Build the pinned OpenWrt source against the rootfs ABI. The unstripped
+# libraries are for the linker only. Keep the original runtime libraries.
+echo "a7e8bcbec0e6f761b4af24f25677626b35f762f68eef79c08677a363212d11f6  $tls.tar.bz2" | sha256sum -c -
+# The image checker also uses this staging directory on a cache hit.
+tlsbuild=$(mktemp -d "$ROOT/tls.XXXXXXXX")
+trap 'rm -rf -- "$tlsbuild"' EXIT
+# Only px5g enters the image. Reuse exactly the binary rootfs.py expects.
+# A reproducibility check always compiles the library and px5g again.
+px5g=$(PYTHONPATH="$here" python3 -B -c 'from shared import PX5G_SHA256; print(PX5G_SHA256)')
+if [[ ${1:-} != --recheck && -f px5g-ip && ! -L px5g-ip ]] &&
+   echo "$px5g  px5g-ip" | sha256sum -c --status -; then
+    echo 'Reusing verified px5g-ip'
 else
-    python3 -B "$here/ramfs.py"
+    tar xf "$tls.tar.bz2" -C "$tlsbuild"
+    make -s -j"${JOBS:-6}" -C "$tlsbuild/$tls/library" CC="${CROSS_COMPILE}gcc" SHARED=1 libmbedx509.so
+    "${CROSS_COMPILE}gcc" -Os -s -Wall -I"$tlsbuild/$tls/include" \
+        "$SRC/package/utils/px5g-mbedtls/px5g-mbedtls.c" -L"$tlsbuild/$tls/library" -lmbedx509 -lmbedcrypto -o "$tlsbuild/px5g-ip"
+    echo "$px5g  $tlsbuild/px5g-ip" | sha256sum -c -
+    mv -f "$tlsbuild/px5g-ip" px5g-ip
 fi
-# The recorded images keep their settings. The router family repeats the choice
-# that the kernel's own wrapper makes for MIPS and holds the whole archive.
-filter=dict=1MiB
-if [[ $family == --router ]]; then filter=preset=9e,dict=8MiB,lp=2,lc=2; fi
+if [[ $flash ]]; then
+    # The tool only writes below the image that it belongs to.
+    owner_name=()
+    if [[ $profile == --fiber-bank ]]; then owner_name=('-DUF_IMAGE_NAME="UF-WIFI FIBER BANK 1"' -DUF_LONE_VLAN -DUF_FILES); fi
+    "${CROSS_COMPILE}gcc" -std=gnu11 -Os -Wall -Wextra -Werror "${owner_name[@]}" -s -o uf-settings "$here/wan/uf-settings.c"
+    "${CROSS_COMPILE}gcc" -std=gnu11 -Os -Wall -Wextra -Werror -s -o uf-priority "$here/fiber/uf-priority.c"
+fi
+if [[ $profile == --fiber-bank ]]; then
+    "${CROSS_COMPILE}gcc" -std=gnu11 -Os -Wall -Wextra -Werror "${owner_name[@]}" -s -o uf-image "$here/fiber/uf-image.c"
+    "${CROSS_COMPILE}gcc" -std=gnu11 -Os -Wall -Wextra -Werror -s -o uf-upnp "$here/fiber/uf-upnp.c"
+fi
+python3 -B "$here/rootfs.py" "$profile"
+# The choice of the kernel's own wrapper for MIPS, with room for the whole archive.
+filter=preset=9e,dict=8MiB,lp=2,lc=2
 ./gen_init_cpio -t 1797619815 initramfs.list | xz --check=crc32 --lzma2=$filter -c > ram.cpio.xz
 
 cd "$tree"
 # MIPS vDSO debug paths feed the linker build ID, even in the stripped image.
 export KCFLAGS="-ffile-prefix-map=$tree=."
 export KAFLAGS="$KCFLAGS"
-# Schedule instructions for this board's cores. The recorded passive image
-# keeps the kernel's default for any MIPS32 processor.
-if [[ $family == --router ]]; then KCFLAGS+=" -mtune=interaptiv"; fi
+# Schedule instructions for this board's cores.
+KCFLAGS+=" -mtune=interaptiv"
 # Reapply the TX overlay from the pinned driver on every incremental build.
 gmac=drivers/net/ethernet/realtek/rtl960x_gmac.c
 cp "$SRC/target/linux/realtek/files-6.18/$gmac" "$tree/$gmac"
 cp "$here"/gpon/rtl9607c_{data,dma,queues}.h "${gmac%/*}/"
 cp "$here/gpon/rtl9607c_rx_irq.h" "$tests/test_rx_irq.c" "${gmac%/*}/"
 patch --batch --fuzz=0 "$tree/$gmac" < "$here/gpon/gmac.patch"
-# Only the images that forward traffic get the faster receive path.
-if [[ $family == --router ]]; then patch --batch --fuzz=0 "$tree/$gmac" < "$here/gpon/gmac-rx.patch"; fi
+# The faster receive path.
+patch --batch --fuzz=0 "$tree/$gmac" < "$here/gpon/gmac-rx.patch"
 # Every PON frame crosses these two objects. Only they trade size for
 # speed. The tree is shared, so add each line once.
 for hot in "${gmac%/*} rtl960x_gmac.o" "$dsa rtl9607c_onu.o"; do
@@ -201,9 +165,9 @@ done
 # out of line. The GPON driver keeps it, since the checks below prove by name
 # which of its functions are in the kernel.
 line='ccflags-y += -fno-inline-functions-called-once'
-if [[ $native ]] && ! grep -Fxq "$line" "$dsa/Makefile"; then echo "$line" >> "$dsa/Makefile"; fi
+if ! grep -Fxq "$line" "$dsa/Makefile"; then echo "$line" >> "$dsa/Makefile"; fi
 # Compile the optional RX2 owner with the actual GMAC open/stop paths.
-# The passive monitor keeps the original conduit and no owner symbol.
+# Only the image with the laser links it.
 owner_driver="${gmac%/*}/test_gmac_owner.c"
 cp "$here"/gpon/rtl9607c_gmac_{irq,rx}.h "${gmac%/*}/"
 cp "$here"/gpon/rtl9607c_gmac_{irq,rx}.h "$dsa/"
@@ -260,11 +224,9 @@ for file in "${fast[@]}"; do
     [[ -f $file.original ]] || cp "$file" "$file.original"
     install -D -m 644 "$file.original" "$ROOT/fast/$file"
 done
-if [[ $family == --router ]]; then
-    for name in memcmp memmove dsa-receive conntrack flowtable fastpath passing cache-lines; do
-        patch -d "$ROOT/fast" --batch --fuzz=0 -p1 < "$here/gpon/$name.patch"
-    done
-fi
+for name in memcmp memmove dsa-receive conntrack flowtable fastpath passing cache-lines; do
+    patch -d "$ROOT/fast" --batch --fuzz=0 -p1 < "$here/gpon/$name.patch"
+done
 for file in "${fast[@]}"; do
     cmp -s "$ROOT/fast/$file" "$file" || cp "$ROOT/fast/$file" "$file"
 done
@@ -286,11 +248,8 @@ sed -i 's/^\tregister_mtd_blktrans_devs();$/\tif (IS_ENABLED(CONFIG_MTD_BLKDEVS)
 grep -q 'IS_ENABLED(CONFIG_MTD_BLKDEVS)' drivers/mtd/mtdcore.c
 cp "$here"/gpon/rtl9607c_{service,dma,queues}.h "$dsa/"
 cp "$here"/gpon/rtl9607c_{mib,bridge,links}.h "$dsa/"
-# The recorded passive image compiles these headers too, so they stay as they are.
-if [[ $family == --router ]]; then
-    patch --batch --fuzz=0 "$dsa/rtl9607c_bridge.h" < "$here/gpon/tag-rows.patch"
-    patch --batch --fuzz=0 -d "$dsa" -p1 < "$here/gpon/olt-answers.patch"
-fi
+patch --batch --fuzz=0 "$dsa/rtl9607c_bridge.h" < "$here/gpon/tag-rows.patch"
+patch --batch --fuzz=0 -d "$dsa" -p1 < "$here/gpon/olt-answers.patch"
 cp "$here"/gpon/{onu_storage,rtl8290_profile}.h "$dsa/"
 cp "$here"/gpon/rtl8290_status.{c,h} "$dsa/"
 cp "$here"/gpon/{rtl8290_calibration.h,rtl8290_transceiver.h,rtl8290_start.h} "$tests"/test_{calibration,transceiver}.c "$dsa/"
@@ -308,44 +267,35 @@ grep -Fq 'i2c1_pins[] = { 8, 9 };' "$pin_driver"
 cp "$here"/gpon/rtl9607c_tables.c "$dsa/"
 cp "$here"/gpon/rtl9607c_controller.{c,h} "$dsa/"
 cp "$here"/gpon/rtl9607c_rxtx.c "$dsa/"
-# The recorded passive image compiles these two as they are.
-if [[ $family == --router ]]; then
-    for name in frame-sync disabled-serial; do patch --batch --fuzz=0 -d "$dsa" -p1 < "$here/gpon/$name.patch"; done
-fi
+for name in frame-sync disabled-serial; do patch --batch --fuzz=0 -d "$dsa" -p1 < "$here/gpon/$name.patch"; done
 cp "$here/gpon/rtl9607c_supply_gpio.h" "$tests/test_supply_gpio.c" "$dsa/"
 cp "$here"/gpon/{rtl9607c_rx_irq.h,rtl9607c_rx_ring.h,rtl9607c_rx_gate.h,rtl9607c_drain.h,rtl9607c_omcc_gate.h,rtl9607c_rx2.h} "$tests/test_rx_ring.c" "$dsa/"
 cp "$here"/gpon/rtl9607c_rx2.c "$dsa/"
 cp "$here"/gpon/rtl9607c_{mac,serdes}.h "$dsa/"
 cp "$here"/gpon/rtl9607c_{board,session,ponip,provision,ufwifi,uplink,fiber}.{c,h} "$here"/gpon/rtl9607c_{plan,offers}.h "$dsa/"
 # The optional board has a dedicated wired management subnet. Compile
-# its admission policy separately from the archived passive ONU.
+# its admission policy separately from the plain ONU.
 cp "$here/gpon/rtl9607c_management.h" "$dsa/"
 cp "$dsa/rtl9607c_onu.c" "$dsa/test_onu_management.c"
 patch --batch --fuzz=0 "$dsa/test_onu_management.c" < "$here/gpon/onu-management.patch"
-if [[ $family == --candidate || $family == --router ]]; then
-    # The IPoE candidate uses the same IPv4/ARP management isolation as
-    # the diskless guest. The reference build keeps its original object.
-    cp "$dsa/test_onu_management.c" "$dsa/rtl9607c_onu.c"
-    patch --batch --fuzz=0 "$dsa/rtl9607c_onu.c" < "$here/gpon/onu-ipoe.patch"
-fi
-# Only the images that forward traffic get these cheaper paths, in this order.
-# The recorded images keep the plain ones. Both sides of the shared ring need
-# the same header, so patch one copy and put it back in both places.
-if [[ $family == --router ]]; then
-    paths="$ROOT/paths"
-    mkdir -p "$paths"
-    cp "$gmac" "$dsa"/rtl9607c_{dma.h,onu.c} "$paths/"
-    for name in onu-receive pon-tx gmac-queue gmac-tx gmac-timer gmac-open pon-slow gmac-passing gmac-hash gmac-doorbell pon-queue pon-short; do
-        patch -d "$paths" --batch --fuzz=0 --no-backup-if-mismatch -p1 < "$here/gpon/$name.patch"
-    done
-    cp "$paths"/rtl960x_gmac.c "$paths"/rtl9607c_dma.h "${gmac%/*}/"
-    cp "$paths"/rtl9607c_{dma.h,onu.c} "$dsa/"
-    for name in priority priority-tx alloc-ids auto-vlan port-filter onu-offers port-tcont ready-retry; do
-        patch -d "$dsa" --batch --fuzz=0 --no-backup-if-mismatch -p1 < "$here/gpon/$name.patch"
-    done
-    # The priority is part of the service that both drivers read.
-    cp "$dsa/rtl9607c_data.h" "${gmac%/*}/"
-fi
+# The same IPv4/ARP management isolation as in the diskless guest.
+cp "$dsa/test_onu_management.c" "$dsa/rtl9607c_onu.c"
+patch --batch --fuzz=0 "$dsa/rtl9607c_onu.c" < "$here/gpon/onu-ipoe.patch"
+# Cheaper paths for forwarded traffic, in this order. Both sides of the shared
+# ring need the same header, so patch one copy and put it back in both places.
+paths="$ROOT/paths"
+mkdir -p "$paths"
+cp "$gmac" "$dsa"/rtl9607c_{dma.h,onu.c} "$paths/"
+for name in onu-receive pon-tx gmac-queue gmac-tx gmac-timer gmac-open pon-slow gmac-passing gmac-hash gmac-doorbell pon-queue pon-short; do
+    patch -d "$paths" --batch --fuzz=0 --no-backup-if-mismatch -p1 < "$here/gpon/$name.patch"
+done
+cp "$paths"/rtl960x_gmac.c "$paths"/rtl9607c_dma.h "${gmac%/*}/"
+cp "$paths"/rtl9607c_{dma.h,onu.c} "$dsa/"
+for name in priority priority-tx alloc-ids auto-vlan port-filter onu-offers port-tcont ready-retry; do
+    patch -d "$dsa" --batch --fuzz=0 --no-backup-if-mismatch -p1 < "$here/gpon/$name.patch"
+done
+# The priority is part of the service that both drivers read.
+cp "$dsa/rtl9607c_data.h" "${gmac%/*}/"
 cp "$here"/gpon/{rtl9607c_qmap.h,rtl9607c_gem.h,rtl9607c_data_feedback.h} "$tests"/{test_qmap.c,test_qmap_bus.h,test_gem.c} "$dsa/"
 cp "$here"/gpon/rtl9607c_{irq,regs}.c "$dsa/"
 # Keep the isolation lease and service VID range aligned with this DSA target.
@@ -354,15 +304,13 @@ grep -Eq '^#define RTL960X_DEFAULT_CPU_PORT[[:space:]]+9$' "$dsa/rtl960x_dsa.c"
 grep -Eq '^#define RTL960X_NUM_PORTS[[:space:]]+11$' "$dsa/rtl960x_dsa.h"
 grep -Fq 'RTL960X_BRIDGE_VID(RTL960X_NUM_BRIDGE_VIDS)' "$dsa/rtl960x_dsa.h"
 cp "$here/kernel.config" .config
-if [[ $family == --router ]]; then
-    scripts/config -e NETFILTER -e NETFILTER_ADVANCED -e NF_TABLES -e NF_TABLES_IPV4 \
-        -e NF_CONNTRACK -e NF_NAT -e NFT_CT -e NFT_NAT -e NFT_MASQ \
-        -e NF_FLOW_TABLE -e NF_FLOW_TABLE_INET -e NFT_FLOW_OFFLOAD \
-        -d CC_OPTIMIZE_FOR_SIZE -e CC_OPTIMIZE_FOR_PERFORMANCE \
-        -e PPP -e PPPOE -e SCHED_SMT \
-        -d NETFILTER_XTABLES -d BRIDGE_NETFILTER \
-        -d DEBUG_SECTION_MISMATCH -d HIGHMEM
-fi
+scripts/config -e NETFILTER -e NETFILTER_ADVANCED -e NF_TABLES -e NF_TABLES_IPV4 \
+    -e NF_CONNTRACK -e NF_NAT -e NFT_CT -e NFT_NAT -e NFT_MASQ \
+    -e NF_FLOW_TABLE -e NF_FLOW_TABLE_INET -e NFT_FLOW_OFFLOAD \
+    -d CC_OPTIMIZE_FOR_SIZE -e CC_OPTIMIZE_FOR_PERFORMANCE \
+    -e PPP -e PPPOE -e SCHED_SMT \
+    -d NETFILTER_XTABLES -d BRIDGE_NETFILTER \
+    -d DEBUG_SECTION_MISMATCH -d HIGHMEM
 if [[ $flash ]]; then
     scripts/config -e MTD -e MTD_OF_PARTS -e MTD_SPI_NOR -e MTD_SPI_NOR_SWP_KEEP \
         -d MTD_SPI_NOR_USE_4K_SECTORS -d MTD_SPI_NOR_USE_VARIABLE_ERASE -d MTD_PARTITIONED_MASTER \
@@ -380,27 +328,14 @@ if [[ $profile == --fiber-bank ]]; then
         -e NF_CONNTRACK_FTP -e NF_CONNTRACK_TFTP -e NF_CONNTRACK_PPTP
 fi
 make olddefconfig
-if [[ $family == --router ]]; then
-    checker=router.py
-    if [[ $flash ]]; then checker=wan.py; fi
-    if [[ $profile == --fiber-bank ]]; then checker=fiber_bank.py; fi
-    python3 -B "$here/$checker" --config .config
-else
-    cmp .config "$here/kernel.config" || {
-        diff "$here/kernel.config" .config >&2 || true
-        echo 'Kernel configuration differs. For CONFIG_RUSTC lines, see the pinned Rust note in openwrt/README.md.' >&2
-        exit 1
-    }
-fi
+python3 -B "$here/$checker" --config .config
 # The Ethernet and the GPON driver hand structures to each other. With two
 # versions of a header they build without a warning, and no data passes.
 for name in data dma queues; do cmp "$dsa/rtl9607c_$name.h" "${gmac%/*}/rtl9607c_$name.h"; done
 nice -n 12 make -j"${JOBS:-6}" vmlinuz.bin
-if [[ $family == --candidate || $family == --router ]]; then
-    cp "$here/gpon/rtl9607c_onu.c" "$dsa/"
-fi
+cp "$here/gpon/rtl9607c_onu.c" "$dsa/"
 # Type-check the writer against this kernel without adding it to Kbuild's
-# driver list. Only the RAM-backed userspace test goes into the image.
+# driver list. Only the userspace test goes into the image.
 make -j"${JOBS:-6}" "$dsa/reset_writer.o" "$dsa/test_supply_gpio.o" "${gmac%/*}/test_rx_irq.o" \
     "${owner_driver%.c}.o" "$dsa/test_rx_ring.o" "$dsa/rtl9607c_rx2.o" "$dsa/test_qmap.o" "$dsa/rtl8290_status.o" \
     "$dsa/rtl9607c_lane.o" "$dsa/rtl9607c_receiver.o" "$dsa/test_gem.o" "$dsa/test_calibration.o" \
@@ -466,7 +401,7 @@ if grep -Eq ' (keep_)?uf_qmap_' "$absent"; then
     exit 1
 fi
 # Check publication against the GMAC register definitions without
-# registering a queue owner or linking the adapter into the RAM image.
+# registering a queue owner or linking the adapter into an image without the laser.
 "${CROSS_COMPILE}nm" -u "$dsa/rtl9607c_rx2.o" > "$ROOT/rx-ring-imports.txt"
 "${CROSS_COMPILE}nm" -u "${owner_driver%.c}.o" | grep -w uf_rx2_before_stop
 for entry in uf_rx2_acquire uf_rx2_management uf_rx2_attach uf_rx2_attach_queues uf_rx2_halt uf_rx2_before_stop; do
@@ -485,7 +420,7 @@ for entry in rtl9607c_gmac_irq_owner rtl9607c_gmac_rx_owned rtl9607c_gmac_prepar
 done
 # Resolve the optional GMAC's stop path against RX2 and the rest of
 # the board adapters. A relocatable link leaves kernel imports intact.
-# Keep this object outside Kbuild and out of the passive image.
+# Keep this object outside Kbuild and out of an image without the laser.
 board="$ROOT/board-check.o"
 "${CROSS_COMPILE}ld" -r -o "$board" "${owner_driver%.c}.o" \
     "$dsa"/{rtl8290_status,reset_writer,onu_activation,rtl960x_dsa,rtl960x_l2,rtl960x_vlan}.o \
@@ -502,7 +437,7 @@ for entry in uf_management_skb rtl960x_gmac_stop uf_rx2_before_stop uf_rx2_unbin
     grep -w "$entry" "$ROOT/board-symbols.txt"
 done
 # The join only calls the adapters. It must not reach a bus on its own or
-# enter the passive image.
+# enter an image without the laser.
 "${CROSS_COMPILE}nm" -u "$dsa/rtl9607c_board.o" > "$ROOT/board-owner-imports.txt"
 for entry in uf_rx2_attach_queues uf_rx2_bound uf_rx2_halt; do
     grep -w "$entry" "$ROOT/board-owner-imports.txt"
@@ -576,12 +511,7 @@ if grep -Eq 'i2c_|gpiod_|regmap_|ioremap|writel|mtd_|spi_|clk_' "$ROOT/provision
     exit 1
 fi
 echo 'GMAC, RX2, controller, switch and optional board adapters linked separately.'
-if [[ $family == --candidate || $family == --router ]]; then
-    grep -Eq ' uf_management_skb($|\.)' System.map
-elif grep -Eq ' uf_management_skb($|\.)' System.map; then
-    echo 'Unexpected management filter in recorded image' >&2
-    exit 1
-fi
+grep -Eq ' uf_management_skb($|\.)' System.map
 if grep -Eq ' (keep_)?uf_(ring2_|gate_|rx2_)| rtl9607c_gmac_(irq_owner|rx_owned)$' "$absent"; then
     echo 'Unexpected GMAC ring 2 adapter linked into the monitor' >&2
     exit 1
@@ -765,43 +695,25 @@ if grep -Eq 'regmap_(write|update|set|clear)|iowrite|writel' "$ROOT/imports.txt"
 "${CROSS_COMPILE}objcopy" -O binary --only-section=.text.regmap_debugfs_init \
     drivers/base/regmap/regmap-debugfs.o "$ROOT/regmap-init.bin"
 test "$(od -An -tx1 -v "$ROOT/regmap-init.bin" | tr -d ' \n')" = 03e0000800000000
-board="$here/uf-wifi.dts"
-if [[ $profile == --wan ]]; then board="$here/wan/uf-wifi-wan.dts"; fi
-if [[ $profile == --fiber ]]; then board="$here/fiber/uf-wifi-fiber.dts"; fi
-if [[ $profile == --fiber-bank ]]; then board="$here/fiber/uf-wifi-bank.dts"; fi
-cpp -nostdinc -undef -x assembler-with-cpp -D__DTS__ -I "$SRC/target/linux/realtek/dts" \
-    -I include "$board" > "$ROOT/uf.dts"
-scripts/dtc/dtc -I dts -O dtb -o "$ROOT/uf.dtb" "$ROOT/uf.dts"
-if [[ $family == --candidate || $family == --router ]]; then
-    # Keep both variants and the recorded 4 MiB image separate.
-    out=next checker=candidate.py artifact=UF-WIFI-RAM.uImage
-    if [[ $family == --router ]]; then
-        out=router checker=router.py artifact=UF-WIFI-ROUTER-RAM.uImage
-    fi
-    if [[ $profile == --wan ]]; then out=wan checker=wan.py artifact=UF-WIFI-WAN.uImage; fi
-    if [[ $profile == --fiber ]]; then out=fiber checker=fiber.py artifact=UF-WIFI-FIBER-RAM.uImage; fi
-    if [[ $profile == --fiber-bank ]]; then out=fiber-bank checker=fiber_bank.py artifact=UF-WIFI-FIBER-BANK1.uImage; fi
-    python3 -B "$here/$checker" --build "$tree" "$ROOT/uf.dtb" "$tlsbuild/$out"
-    if [[ ${2:-} == --recheck ]]; then
-        for file in "$artifact" UF-WIFI.dtb SHA256SUMS; do
-            cmp "$tlsbuild/$out/$file" "$ROOT/$out/$file"
-        done
-        echo "RAM ${profile#--} matches the rebuild byte for byte."
-        exit 0
-    fi
-    mkdir -p "$ROOT/$out"
+# The base tree, and the one of this image, which adds the flash and the laser.
+source=uf-wifi.dts
+if [[ $profile == --wan ]]; then source=wan/uf-wifi-wan.dts; fi
+if [[ $profile == --fiber-bank ]]; then source=fiber/uf-wifi-bank.dts; fi
+for pair in board:uf-wifi.dts uf:$source; do
+    cpp -nostdinc -undef -x assembler-with-cpp -D__DTS__ -I "$SRC/target/linux/realtek/dts" \
+        -I include "$here/${pair#*:}" > "$ROOT/${pair%%:*}.dts"
+    scripts/dtc/dtc -I dts -O dtb -o "$ROOT/${pair%%:*}.dtb" "$ROOT/${pair%%:*}.dts"
+done
+python3 -B "$here/$checker" --build "$tree" "$ROOT/uf.dtb" "$tlsbuild/$out"
+if [[ ${1:-} == --recheck ]]; then
     for file in "$artifact" UF-WIFI.dtb SHA256SUMS; do
-        mv -fT "$tlsbuild/$out/$file" "$ROOT/$out/$file"
+        cmp "$tlsbuild/$out/$file" "$ROOT/$out/$file"
     done
-    python3 -B "$here/$checker"
+    echo "$artifact matches the rebuild byte for byte."
     exit 0
 fi
-python3 -B "$here/image.py" "$tree" "$ROOT/uf.dtb" "$ROOT/candidate"
-for file in UF-WIFI-RAM.uImage UF-WIFI.dtb SHA256SUMS; do
-    if [[ ${1:-} == --recheck ]]; then
-        cmp "$ROOT/candidate/$file" "$here/$file"
-    else
-        cp "$ROOT/candidate/$file" "$here/$file"
-    fi
+mkdir -p "$ROOT/$out"
+for file in "$artifact" UF-WIFI.dtb SHA256SUMS; do
+    mv -fT "$tlsbuild/$out/$file" "$ROOT/$out/$file"
 done
-python3 -B "$here/gpon/guarded.py" verify
+python3 -B "$here/$checker"

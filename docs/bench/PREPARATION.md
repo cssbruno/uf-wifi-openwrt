@@ -8,13 +8,13 @@ This sheet separates what the software compares from what the bench needs to mea
 
 | Item | What to record in each attempt | How to recognize a mismatch |
 | --- | --- | --- |
-| 01 | `sb` and `fuser` tools, identification of the adapter without a serial number, read and write permissions, result of the busy query | Without permission, the busy query does not confirm availability. The terminal requires the CP2102 to match the selector given and the destination to remain the same after the query. Distinguish busy port, missing tool and inconclusive result. The [local test](../../tests/tools/test_native_id.py) replaces the port and the queries with simulations. |
+| 01 | `sb` and `fuser` tools, identification of the adapter without a serial number, read and write permissions, result of the busy query | Without permission, the busy query does not confirm availability. The terminal requires the CP2102 to match the selector given and the destination to remain the same after the query. Distinguish busy port, missing tool and inconclusive result. The [local test](../../tests/tools/test_boot.py) replaces the port and the queries with simulations. |
 | 02 | [Separate lines for U-Boot and Linux](BENCH-GUIDE.md#console-with-character-filter), rate, format, flow control, recognized prompt, presence of `[RX error]` and time of the first failure | The reference configuration of the [terminal](../../scripts/console.py) is 115200 8N1. A receive error invalidates the affected section. Preserve only the description of the phase. |
-| 03 | CRC32, SHA-256 and size of the file, manifest, kernel notes and transfer result | Compare them with [SHA256SUMS](../../openwrt/SHA256SUMS) and the [current build](RESULTS.md#current-build). A test between processes does not confirm the boot. |
-| 04 | Model and revision, kernel, DTB, reserved GPIOs, I²C disabled, radio, absence of MTD, state of the bridge and of port 5 | The [DTB verification](../../openwrt/verify.py) checks the file. Use `--tree` with a [local copy](BENCH-GUIDE.md#local-device-tree-comparison) and record mismatches, node count and additions to `/chosen`. The board's tree at the observed boot still needs to be compared. |
-| 05 | Three read lines and four independent panel fields | The [sample example](../../openwrt/examples/samples.json) separates the kernel, the boot, the profile, the mode, the reset and the selectors. A missing panel leaves the comparison pending. |
+| 03 | CRC32, SHA-256 and size of the file, `SHA256SUMS` of the build, transfer result and name of the image that started | The [installer](../../openwrt/bank.py) compares every block of the bank before it selects it. A test between processes does not confirm the start. |
+| 04 | Model and revision, kernel, DTB, GPIOs of the laser, I²C bus, radio, flash windows, state of the bridge and of port 5 | The [DTB verification](../../openwrt/verify.py) checks the file, and [fiber_bank.py](../../openwrt/fiber_bank.py) the pins, the bus and the flash windows of this image. The state on the board still needs to be compared. |
+| 05 | Result of the calibration check, lane mode, reset and selectors, three times on the console | Use `uf-gpon optics`, `init-check` and `clock-check`. A reading that changes between the three leaves the comparison pending. |
 | 06 | One row per connector, learned port, speed and duplex, counters on both sides, GMAC result before and after, responses, throughput and recovery | Keep the same equipment, cable, protocol, size and duration. Check the four per-direction references with `--lan-matrix`. The [LAN example](../../openwrt/examples/lan.json) uses fictitious mapping and targets. The three local pings do not measure throughput. |
-| 07 | Version, mode, integrity, VLANs, panel, port and responses before, in RAM and after the return | The [return example](../../openwrt/examples/return.json) requires a declared automatic return, without a new load. Preserve the initial state and stop if there is a difference. |
+| 07 | Version, saved settings, VLANs, panel, port and responses before an installation, after it and after a power cut | Install the image, restart, and return to bank 0 once with `--remove`. Preserve the initial state and stop if there is a difference. |
 
 ## GPON-08 to 12 · Transceiver and profile
 
@@ -45,7 +45,7 @@ In a private copy of the template, keep the schematic in `documented` and the in
 
 ### GPON-10 · Transceiver status client
 
-The [optional adapter](../../openwrt/gpon/rtl8290_status.c) receives the channel from the device tree. Linux adapter numbering can vary. The reservation requires the channel to belong to the switch's own master and address `0x55` to be free. The code does not scan the bus. Both masters remain off in the RAM image.
+The [optional adapter](../../openwrt/gpon/rtl8290_status.c) receives the channel from the device tree. Linux adapter numbering can vary. The reservation requires the channel to belong to the switch's own master and address `0x55` to be free. The code does not scan the bus. Only the fiber image turns the first master on.
 
 - **Before enabling the master in a future version** — Compare pins, power, electrical levels, address and effects of each read with the schematic and the transceiver revision. The bus driver selected in the project enables the clock and changes a timing field during initialization. The master needs to complete initialization before the reservation.
 - **Route and frequency** — The code verifies master `0xb4`, SCL0, SDA0, group `i2c0` and the absence of another active master. Check the reference frequency and the channel frequency by measurement. The test rejects fractional division and values that do not fit in the divider's ten bits. The frequencies in the virtual test are fictitious.
@@ -327,7 +327,7 @@ python3 -B openwrt/gpon/queue_profile.py \
   --onu openwrt/examples/onu.status
 ```
 
-The [comparator](../../openwrt/gpon/queue_profile.py) checks the CRC of the local RAM image, the binding and the complete queue cycle. The `--crc32` option lets you supply the reference CRC of another capture. The [fictitious profile](../../tests/vm/queue-profile.json) contains the entire route table in the same order as the queue file, including the VLAN and traffic fields. Each route adds four numbers.
+The [comparator](../../openwrt/gpon/queue_profile.py) checks the CRC of the local image, the binding and the complete queue cycle. The `--crc32` option lets you supply the reference CRC of another capture. The [fictitious profile](../../tests/vm/queue-profile.json) contains the entire route table in the same order as the queue file, including the VLAN and traffic fields. Each route adds four numbers.
 
 | Field | Meaning |
 | --- | --- |
@@ -354,13 +354,13 @@ The bench still needs to report manufacturer, model, version, test port, profile
 
 ### GPON-19 · Check the OLT profile, the offer and the measurement
 
-The [checker](../../openwrt/gpon/olt_profile.py) reads local files and checks the project's RAM image. Use the development tree with the local image available. The tool does not communicate with the OLT or the ONU. It does not change switch tables or enable the fiber.
+The [checker](../../openwrt/gpon/olt_profile.py) reads local files and checks the project's image. Use the development tree with the local image available. The tool does not communicate with the OLT or the ONU. It does not change switch tables or enable the fiber.
 
 Keep a copy of the [blank record sheet](../../openwrt/gpon/olt-profile.json) outside the repository. Keep the public template free of bench data. The [example record sheet](../../openwrt/examples/olt-profile.json) is fictitious and uses the [virtual scheduler](../../tests/vm/queue-profile.json). Its values cannot be used to program the board.
 
 | Group | How to fill in |
 | --- | --- |
-| Source and version | Keep `format`. Use `simulation` or `bench` in `source` and the eight-digit lowercase hexadecimal CRC32 of the RAM under study. |
+| Source and version | Keep `format`. Use `simulation` or `bench` in `source` and the eight-digit lowercase hexadecimal CRC32 of the image under study. |
 | `olt` | Record manufacturer, model and version. Use local references for the port and the profile. Omit subscriber data. |
 | `registration` | Specify `sn_only`, `sn_with_password` or `other`. Declare separately whether the scope was confirmed, whether the ONU has its own registration and whether there will be OLT readings. Do not include serial numbers, passwords or keys. The record sheet does not prove authorization. |
 | `assignments` | Use integers for fixed values and `dynamic` for negotiated assignments. In `alloc_id`, `onu_id` requires the same value as the ONU-ID and the OMCC position. Both `dynamic` and an integer from 256 to 4095 require explicit assignment in another position. |
@@ -567,17 +567,17 @@ The DMA comparison also reserves room for the MTU, echo, simultaneous send and D
 
 ### GPON-26 · Wait for the first authorization before requesting IPv4
 
-Use the RAM candidate in the virtual environment, with the fiber disconnected. In LuCI, open **Internet on the ONU** before the first authorization and choose **Wait for O5 and start DHCP**. On the command line, the equivalent option is `uf-ipoe await auto`. Use automatic selection only if there is a single service. For a known delivery, replace `auto` with `untagged` or with the VLAN number confirmed by the carrier. The test VLANs are fictitious.
+Use the [router image for the tests](../../openwrt/README.md#router-image-for-the-tests) in the virtual environment. On its console, run `uf-ipoe await auto` before the first authorization. The installed router does this by itself. Use automatic selection only if there is a single service. For a known delivery, replace `auto` with `untagged` or with the VLAN number confirmed by the carrier. The test VLANs are fictitious.
 
-1. Check for `ipoe=pending` in `/tmp/uf-ipoe/state`. During the wait, the client keeps the original network configuration and does not send DHCP. To cancel from the panel, use **Stop DHCP and cancel the wait**.
+1. Check for `ipoe=pending` in `/tmp/uf-ipoe/state`. During the wait, the client keeps the original network configuration and does not send DHCP. Ctrl+C or `SIGTERM` cancels it.
 2. Simulate O5 and service provisioning. The client waits for the encryption indication and two identical readings at least one second apart. `uf-lease status` lets you check the authorization, the protection and the interfaces. An ambiguous authorization in automatic mode ends the wait.
 3. Check the transition to `mode=watch` and `phase=active`. Validate the path to the gateway, DNS and test server through the correct interface. Withdraw the authorization and check that IPv4 is removed before simulating a new generation.
 
-The tests `bash tests/run.sh --candidate --ipoe` and `python3 -B tests/vm/test_vm.py --ipoe --native-tools` exercise the wait with a virtual provider. The physical registration and the carrier's service are still pending.
+The tests `bash tests/run.sh --ipoe` and `python3 -B tests/vm/test_vm.py --ipoe --native-tools` exercise the wait with a virtual provider. The physical registration and the carrier's service are still pending.
 
 ### GPON-26 · Local check of IPv4 routes
 
-[uf-route](../../openwrt/gpon/uf-route.c) is a separate MIPS executable, produced in `work/uf-wifi-build/uf-route`. The RAM image remains unchanged. The examples below show the virtual lab's inputs. The two commands correspond to different moments of the grant.
+[uf-route](../../openwrt/gpon/uf-route.c) is a separate MIPS executable, produced in `work/uf-wifi-build/uf-route`. It is not in the images. The examples below show the virtual lab's inputs. The two commands correspond to different moments of the grant.
 
 ```sh
 uf-route active pon0.600 198.51.100.101 198.51.100.2 198.51.100.2 198.18.0.53
@@ -624,7 +624,7 @@ In the [virtual ring](../../tests/vm/guest_ingress.h) test, a frame from the old
 
 ### GPON-28 · Scope decision and Wi-Fi client record
 
-Use the [local checker](../../openwrt/wifi_record.py) with the available RAM image. The commands below only read files and print JSON. The [example](../../openwrt/examples/wifi.json) is fictitious.
+Use the [local checker](../../openwrt/wifi_record.py) with a built image. The commands below only read files and print JSON. The [example](../../openwrt/examples/wifi.json) is fictitious.
 
 ```sh
 python3 -B openwrt/wifi_record.py --model

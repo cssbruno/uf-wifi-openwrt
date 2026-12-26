@@ -31,7 +31,7 @@ def check_measurements(record, crc):
         raise ValueError('Invalid optical record')
     issues = []
     if record['crc32'] != crc:
-        issues.append('Measurements from another RAM version')
+        issues.append('Measurements from another version')
     if quantity(record['attenuation_db'], nonnegative=True) is None:
         issues.append('Bench attenuation not recorded')
     if record['burst_meter'] is not True:
@@ -114,7 +114,7 @@ def check_protection(record, crc, parse_guard):
 
     issues = []
     if record['crc32'] != crc:
-        issues.append('Protection from another RAM version')
+        issues.append('Protection from another version')
     uncertainty = duration(record['uncertainty_us'])
     if uncertainty is None:
         issues.append('Uncertainty of the instants missing')

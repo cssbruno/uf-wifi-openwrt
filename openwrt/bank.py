@@ -7,7 +7,6 @@ never written by an install or an update.
 import json
 import os
 import re
-import sys
 import zlib
 
 import image
@@ -29,6 +28,8 @@ EMPTY, READBACK, MARKER = 0x82800000, 0x82840000, 0x82880000
 MARK = b'UF-WIFI INSTALL\0'.ljust(BLOCK, BLANK)
 RECEIVER = b'UF-WIFI receive-only test available, laser blocked, one start per boot'
 LINE = b'UF-WIFI fiber line available, laser off until ordered'
+BASE, STAGE = 0x94000000, 0x82000000	# The flash and the loader's download space
+MESSAGE = 'Unexpected answer from the loader. Check the router before trying again.'
 
 
 def crc(data):
@@ -38,11 +39,27 @@ def crc(data):
 NOTHING = crc(BLANK * BLOCK)
 
 
+def checked(c, query, timeout=12):
+    reply = c.query(query, timeout)
+    check(not re.search(rb'error|fail|unknown command|usage:|timeout|cannot|invalid|denied|protected|unsupported|abort|mismatch|not (?:found|initialized)', reply, re.I), MESSAGE)
+    return reply
+
+
+def read_crc(c, addr, n):
+    row = checked(c, f'crc32 {addr:x} {n:x}', 35)
+    hits = re.findall(rb'==> ([0-9a-f]{8})\r?\n', row.lower())
+    check(len(hits) == 1, MESSAGE)
+    return int(hits[0], 16)
+
+
+def match_crc(c, addr, n, expected):
+    check(read_crc(c, addr, n) == expected, MESSAGE)
+
+
 def settings(c, names):
-    import persistent as p
     reply = c.query('printenv '+' '.join(names)).replace(b'\r', b'').split(b'\n')[1:-1]
     values = dict(row.split(b'=', 1) for row in reply if b'=' in row)
-    check(len(reply) == len(names) and set(values) == {n.encode() for n in names}, p.MESSAGE)
+    check(len(reply) == len(names) and set(values) == {n.encode() for n in names}, MESSAGE)
     return {k.decode(): v.decode() for k, v in values.items()}
 
 
@@ -55,7 +72,6 @@ def selected(c):
 
 def layout(c):
     """Everything this tool relies on, read before the first write."""
-    import persistent as p
     for expected in (
             {'img0_kernel': '94080000', 'img1_kernel': '95030000'},
             {'fl_kernel1': '80000', 'fl_kernel2': '1030000', 'fl_kernel1_sz': '400000', 'fl_kernel2_sz': '400000'},
@@ -66,10 +82,10 @@ def layout(c):
             {'bootdelay': '1'}):
         check(settings(c, tuple(expected)) == expected,
               'The boot options differ from the bench board. Nothing was written.')
-    p.checked(c, 'sf probe 0')
-    p.match_crc(c, p.BASE, 0x40000, 0x9a932ef4)			# U-Boot
-    p.match_crc(c, p.BASE + K0, *INSTALLED)
-    check(b'OK' in p.checked(c, 'iminfo 94080000'), 'The firmware in bank 0 does not match. Nothing was written.')
+    checked(c, 'sf probe 0')
+    match_crc(c, BASE, 0x40000, 0x9a932ef4)			# U-Boot
+    match_crc(c, BASE + K0, *INSTALLED)
+    check(b'OK' in checked(c, 'iminfo 94080000'), 'The firmware in bank 0 does not match. Nothing was written.')
     help_text = c.query('help sf') + c.query('help saveenv')
     check(b'sf update addr offset len' in help_text and
           b'saveenv - save environment variables to persistent storage' in help_text,
@@ -78,18 +94,16 @@ def layout(c):
 
 def neighbours(c, slots=True):
     """Checksums of all flash outside the image space and the loader's options."""
-    import persistent as p
     # No read crosses the 16 MiB address boundary.
     parts = [(0x44000, 0x3c000), (K0, KSIZE), (0x480000, 0x600000), (0xa80000, 0x580000),
              (0x1000000, 0x30000), (K1 + SIZE, SLOTS[0] - K1 - SIZE), (0x1a30000, 0x5b0000), (0x1fe0000, 0x20000)]
     if slots:
         parts.append((SLOTS[0], 2 * SLOT))
-    return [p.read_crc(c, p.BASE + at, size) for at, size in parts]
+    return [read_crc(c, BASE + at, size) for at, size in parts]
 
 
 def blocks(c):
-    import persistent as p
-    return [p.read_crc(c, p.BASE + K1 + pos, BLOCK) for pos in range(0, SIZE, BLOCK)]
+    return [read_crc(c, BASE + K1 + pos, BLOCK) for pos in range(0, SIZE, BLOCK)]
 
 
 def padded(blob):
@@ -105,7 +119,6 @@ def wanted(blob):
 
 def recognize(c, now, target, known=()):
     """Refuse any content that this tool or the field installer did not write."""
-    import persistent as p
     if now == target:
         return 'current'
     if all(v == NOTHING for v in now):
@@ -115,7 +128,7 @@ def recognize(c, now, target, known=()):
     info = c.query('iminfo 95030000', 20)
     whole = re.search(rb'Checksum.*OK', info, re.I)
     if whole and FIELD in info and all(v == NOTHING for v in now[KSIZE//BLOCK:]) and \
-            p.read_crc(c, p.BASE + K1, KSIZE) == FIELD_CRC:
+            read_crc(c, BASE + K1, KSIZE) == FIELD_CRC:
         return 'field'
     if whole and (NAME in info or FIBER in info):
         return 'older'
@@ -158,40 +171,37 @@ def remember(folder, now):
 
 
 def check_slots(c):
-    import persistent as p
     for at in SLOTS:
-        check(p.read_crc(c, p.BASE + at, SLOT) == crc(BLANK * SLOT) or
-              p.read_crc(c, p.BASE + at, 8) == crc(MAGIC),
+        check(read_crc(c, BASE + at, SLOT) == crc(BLANK * SLOT) or
+              read_crc(c, BASE + at, 8) == crc(MAGIC),
               'The space for saved data holds unknown content. Nothing was written. '
               'If this router already runs UF-WIFI, save any page of the panel and repeat.')
 
 
 def put(c, source, at, size, expected):
-    import persistent as p
     check(all(at + size <= start or at >= end for start, end in ((0, K1), (0x1a30000, 0x2000000))) and
           at % SLOT == 0, 'Flash range')
-    p.match_crc(c, source, size, expected)
-    p.checked(c, f'sf update {source:x} {at:x} {size:x}', 100)
-    p.checked(c, f'sf read {READBACK:x} {at:x} {size:x}', 12)
-    p.match_crc(c, READBACK, size, expected)
+    match_crc(c, source, size, expected)
+    checked(c, f'sf update {source:x} {at:x} {size:x}', 100)
+    checked(c, f'sf read {READBACK:x} {at:x} {size:x}', 12)
+    match_crc(c, READBACK, size, expected)
 
 
 def write_bank(c, target, now):
     """Bring the image space to the target. Bank 0 must be the boot choice."""
-    import persistent as p
     check(selected(c) == 0 and len(target) == len(now) == SIZE // BLOCK, 'Bank 0 must be selected.')
     before = neighbours(c)
-    p.checked(c, f'mw.b {EMPTY:x} ff {BLOCK:x}')
-    p.checked(c, f'mw.b {MARKER:x} ff {BLOCK:x}')
+    checked(c, f'mw.b {EMPTY:x} ff {BLOCK:x}')
+    checked(c, f'mw.b {MARKER:x} ff {BLOCK:x}')
     for pos in range(0, 16, 4):
-        p.checked(c, f'mw.l {MARKER + pos:x} {int.from_bytes(MARK[pos:pos+4], "big"):x}')
+        checked(c, f'mw.l {MARKER + pos:x} {int.from_bytes(MARK[pos:pos+4], "big"):x}')
     # A marked first block tells the next run that this one was interrupted.
     if now[0] != crc(MARK):
         put(c, MARKER, K1, BLOCK, crc(MARK))
         check(neighbours(c) == before, 'The flash changed outside bank 1. Stop and keep the log.')
     todo = [n for n in range(len(now) - 1, 0, -1) if now[n] != target[n]] + [0]
     for done, n in enumerate(todo, 1):
-        source = EMPTY if target[n] == NOTHING else p.STAGE + n * BLOCK
+        source = EMPTY if target[n] == NOTHING else STAGE + n * BLOCK
         put(c, source, K1 + n * BLOCK, BLOCK, target[n])
         print(f'Block {done}/{len(todo)} written and verified.', flush=True)
     check(blocks(c) == target, 'Bank 1 does not match.')
@@ -199,20 +209,18 @@ def write_bank(c, target, now):
 
 
 def select(c, bank):
-    import persistent as p
-    p.checked(c, f'setenv sw_active {bank}')
-    p.checked(c, f'setenv sw_commit {bank}')
+    checked(c, f'setenv sw_active {bank}')
+    checked(c, f'setenv sw_commit {bank}')
     check(selected(c) == bank, 'U-Boot did not accept the bank choice.')
-    reply = p.checked(c, 'saveenv', 60)
+    reply = checked(c, 'saveenv', 60)
     check(re.search(rb'Saving Environment|OK|done', reply, re.I), 'U-Boot did not confirm the write.')
     check(selected(c) == bank, 'The bank choice was not kept.')
 
 
 def install(c, blob, send, known=(), note=lambda now: None):
-    import persistent as p
     name = blob[32:64].rstrip(b'\0')
     check(blob[:4] == b'\x27\x05\x19\x56' and name in (NAME, FIBER) and
-          len(padded(blob)) <= min(SIZE, EMPTY - p.STAGE), 'Unexpected image, or it is too large.')
+          len(padded(blob)) <= min(SIZE, EMPTY - STAGE), 'Unexpected image, or it is too large.')
     layout(c)
     target = wanted(blob)
     now = blocks(c)
@@ -223,21 +231,20 @@ def install(c, blob, send, known=(), note=lambda now: None):
             note(now)
         send()
         c.verify(blob)
-        p.checked(c, f'mw.b {p.STAGE + len(blob):x} ff {len(padded(blob)) - len(blob) or BLOCK:x}')
+        checked(c, f'mw.b {STAGE + len(blob):x} ff {len(padded(blob)) - len(blob) or BLOCK:x}')
         # Never write to the bank that boots. Until here the old image is whole
         # and stays the boot choice.
         if selected(c) == 1:
             select(c, 0)
         write_bank(c, target, now)
-    reply = p.checked(c, 'iminfo 95030000', 20)
+    reply = checked(c, 'iminfo 95030000', 20)
     check(name in reply and re.search(rb'Checksum.*OK', reply, re.I), 'U-Boot did not accept the image in bank 1.')
-    p.match_crc(c, p.BASE + K0, *INSTALLED)
+    match_crc(c, BASE + K0, *INSTALLED)
     if selected(c) == 0:
         select(c, 1)
 
 
 def remove(c, known=(), note=lambda now: None):
-    import persistent as p
     layout(c)
     now, target = blocks(c), [NOTHING] * (SIZE // BLOCK)
     state = recognize(c, now, target, known)
@@ -249,9 +256,9 @@ def remove(c, known=(), note=lambda now: None):
     if now != target:
         write_bank(c, target, now)
     before = neighbours(c, slots=False)
-    p.checked(c, f'mw.b {EMPTY:x} ff {BLOCK:x}')
+    checked(c, f'mw.b {EMPTY:x} ff {BLOCK:x}')
     for at in SLOTS:
-        if p.read_crc(c, p.BASE + at, SLOT) != crc(BLANK * SLOT):
+        if read_crc(c, BASE + at, SLOT) != crc(BLANK * SLOT):
             put(c, EMPTY, at, SLOT, crc(BLANK * SLOT))
     check(neighbours(c, slots=False) == before and blocks(c) == target, 'The flash changed outside bank 1. Keep the log.')
 
@@ -321,12 +328,11 @@ def confirm(c, name=NAME):
 
 def loader(c):
     """Use an idle U-Boot prompt, or stop the countdown of a power-on."""
-    from boot import PROMPT
-    import watch_boot
+    from boot import PROMPT, listen
     os.write(c.fd, b'\x15\r')
     if not c.receive(2, PROMPT).endswith(PROMPT):
         print('Turn the router off, wait 5 seconds and turn it on again.', flush=True)
-        check(watch_boot.listen(c, 180, True) == 0, 'The U-Boot countdown did not appear. Nothing was written.')
+        check(listen(c, 180, True) == 0, 'The U-Boot countdown did not appear. Nothing was written.')
         os.write(c.fd, b'\r')
         check(c.receive(3, PROMPT).endswith(PROMPT), 'The countdown passed. Nothing was written. Run the command again.')
     c.identify()
@@ -334,7 +340,6 @@ def loader(c):
 
 def bench(blob, path):
     """Install the image, or remove it when there is none."""
-    sys.path.insert(0, str(HERE/'gpon'))
     import boot
     port = boot.serial_device()
     boot.require_idle(port)

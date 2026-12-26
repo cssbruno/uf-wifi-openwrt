@@ -18,15 +18,15 @@ The three archived modules (4.0.4 and both from 4.11.1) contain one routine that
 
 **GPIO 4:** only 0 was found in the factory code. Two public sources for other RTL9607C boards agree that 0 turns transmitter power on and 1 turns it off. In [Realtek's PON MAC code](https://github.com/jameywine/GPL-for-GP3000), `_ponmac_txPower_enable` writes those values. The [device tree of the Cudy GP1200](https://github.com/fluffdotrip/rtl960x-openwrt-xpon) marks the same pin active low. The factory script of this board names the pin `TXPWR_PIN`. The driver therefore treats GPIO 4 as transmitter power, with 0 on and 1 off. Whether 1 really cuts the power on this board has not been measured, and the factory code never writes it.
 
-**GPIO 30:** no code was found that sets it low. The recorded OpenWrt image never drives it, so the RTL8290 does not answer there. See the bench result below.
+**GPIO 30:** no code was found that sets it low. The earlier read-only images never drove it, so the RTL8290 did not answer there. The router image does. See the bench result below.
 
 The code cannot show whether each track reaches the optics on this board, or whether a signal is inverted on the way.
 
-In the recorded RAM image GPIO 2 and GPIO 4 are not routed as GPIOs, so nothing drives them as such.
+In the earlier read-only images GPIO 2 and GPIO 4 were not routed as GPIOs, so nothing drove them as such. The [router image](../../openwrt/README.md#fiber-image-for-bank-1) drives GPIO 2 to block and allow light.
 
 ## Resting level
 
-On December 23, 2026 a separate RAM image routed both pins as inputs, took 64 samples and restored the route. It drove neither pin.
+On December 23, 2026 a test image routed both pins as inputs, took 64 samples and restored the route. It drove neither pin.
 
 | Pin | Reading | Samples | Route restored |
 | --- | --- | --- | --- |

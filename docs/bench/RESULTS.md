@@ -1,30 +1,32 @@
 # UF-WIFI bench results
 
-This bench UF-WIFI boots OpenWrt with LuCI from bank 0. Only one firmware image is installed. The original is in a private PC backup. GPON events, optical power and OLT registration remain unverified.
+The measurements of this project, newest images first in each part. They are a record: each one holds for the build that it names, not for the image of today. For what works now, see [project status](../STATUS.md).
 
-## Current build
+Until December 2026 the test builds were sent over the serial console and ran for one start only, so the tables speak of RAM images. That way of starting is gone from the project. The router is [installed in bank 1](../../openwrt/README.md#4-install-in-bank-1). GPON events, optical power and OLT registration are still unverified on hardware.
 
-Run `python3 -B scripts/bench_kit.py` from the repository root to assemble the RAM image and USB tools. It verifies the extracted files and runs the image checker without a device. The [bench guide](BENCH-GUIDE.md) is included in the archive.
+## Monitor build ad9a5e23
+
+The last build of the read-only monitor, before the router image.
 
 | Check | Result |
 | --- | --- |
 | RAM image | `UF-WIFI-RAM.uImage`, 4,153,783 bytes, CRC32 `ad9a5e23`. Host and guest tests only |
 | Installed image | Bank 0, 4,110,823 bytes, CRC32 `9c457380` |
 | Device tree | `UF-WIFI.dtb`, 9,511 bytes. Compared with `fadc6046`, only the switch interrupt parent, input and name changed |
-| Rebuild | Image, device tree and [checksums](../../openwrt/SHA256SUMS) matched byte for byte on a local rebuild |
+| Rebuild | Image, device tree and checksums matched byte for byte on a local rebuild |
 | Kernel | Linux 6.18.68 for big-endian MIPS32r2, with the read-only GPON monitor and native ONU driver including the automatic serial slot and threaded GTC interrupt handler |
 | Initramfs | 459 entries. Radio disabled, no embedded Wi-Fi key, identity or flash tools. LuCI over HTTPS on the management LAN, with DHCP leases and no gateway or DNS advertisement |
 | Hardware validation | `9c457380` passed the bank 0 trial and two automatic startups. The profile and VLAN 600 loaded. HTTPS login worked after the old image was removed. LAN3 answered 3/3 local pings at 1 Gb/s full duplex. No optical service. |
 
-The build checks the compiled monitor for the `regmap_read` dependency and rejects register write helpers. It also checks the compiled GPIO validation and the early return in the generic regmap debugfs registration function. The [image verifier](../../openwrt/image.py) checks CRCs, the load addresses, the embedded kernel configuration, radio files, device tree and initramfs.
+The build checks the compiled monitor for the `regmap_read` dependency and rejects register write helpers. It also checks the compiled GPIO validation and the early return in the generic regmap debugfs registration function. The [image verifier](../../openwrt/verify.py) checks CRCs, the load addresses, the embedded kernel configuration, radio files, device tree and initramfs.
 
 ### OMCC RX preparation on ad9a5e23
 
 The tests cover the shared GMAC layout and the dedicated source before descriptor initialization, before publishing the base address and after readback. The [ring tests](../../tests/driver/test_omcc_ring.c) cover 50 refusals each on the PC and MIPS. The [queue readings](../../openwrt/examples/queues.json), [traffic records](../../openwrt/examples/traffic.json) and [four recoveries](../../tests/data/recoveries.zip) are from the virtual controller. The physical ring selector, completion source and idle indication still require board integration.
 
-## RAM router
+## Router profile
 
-The [router profile](../../openwrt/README.md#ram-router) produced `UF-WIFI-ROUTER-RAM.uImage` with CRC32 `bf5ef86f`, 4,548,423 bytes, a 9,867,808-byte Linux payload and 475 initramfs entries. A second build matched byte for byte. It exceeds the 4 MiB bank limit. The recorded image and the ONU-only candidate have separate outputs.
+The [router profile](../../openwrt/README.md#router-image-for-the-tests) produced `UF-WIFI-ROUTER-RAM.uImage` with CRC32 `bf5ef86f`, 4,548,423 bytes, a 9,867,808-byte Linux payload and 475 initramfs entries. A second build matched byte for byte.
 
 The [network test](../../tests/image/test_router.py) ran in four isolated Linux network namespaces. The ONU used the packaged MIPS shell, IPoE supervisor, DHCP client, route checker and sharing script with synthetic O5 and handoff attributes. Host-native nftables and dnsmasq handled the firewall and LAN DHCP. The test used a virtual cable and an AP bridge port. No radio or optical hardware took part.
 
@@ -62,9 +64,9 @@ No real provider, OLT or fiber took part. Throughput and IPv6 were not tested.
 
 The packaged LuCI form showed the router-specific start action. The test used a simulated service manager. BusyBox `ip` still emitted netlink length warnings under user-mode QEMU. The MIPS VM completed the same route and firewall operations without those warnings. The physical GPON link, OLT registration, real provider handoff and public internet remain unverified.
 
-## RAM candidate
+## Internet client builds
 
-The separate [candidate build](../../openwrt/README.md#ram-candidate) produced a 4,152,215-byte RAM image with CRC32 `ef7f7114` and 465 initramfs entries in this workspace. Its rebuild matched byte for byte. The device tree matched the recorded build. Each workspace uses its own local LuCI password hash, which can change the image checksum.
+A separate build with the internet client, without sharing, produced a 4,152,215-byte RAM image with CRC32 `ef7f7114` and 465 initramfs entries in this workspace. Its rebuild matched byte for byte. The device tree matched the recorded build. Each workspace uses its own local LuCI password hash, which can change the image checksum.
 
 ### First GPON grant
 
@@ -263,7 +265,7 @@ The [assignment tests](../../tests/driver/test_core.c) checked all 256 ONU-ID va
 
 The [GTC tests](../../tests/driver/test_channel.c) injected a bus error and an all-ones value at each of 82 RX and 38 TX reads. The automatic receive path rejected 39 cases involving alarms, missing filters and unsafe clock or output settings. The simulated controller rejected expired and repeated grants, unrequested assignments, lost signal and uncertain completions. The suite passed on the host, with address and undefined behavior sanitizers and on emulated big-endian MIPS.
 
-The [PC editor tests](../../tests/tools/test_native_id.py) used a virtual serial port and synthetic identifiers. The image's MIPS shell also ran through a pseudoterminal. It echoed neither identifier and submitted no change when interrupted at the MAC prompt. The [RTL9607C codec](../../openwrt/gpon/rtl9607c_ploam.h) matched both archived kernels' message layout. It passed the host, sanitizer and big-endian MIPS tests.
+The PC editor tests used a virtual serial port and synthetic identifiers. The image's MIPS shell also ran through a pseudoterminal. It echoed neither identifier and submitted no change when interrupted at the MAC prompt. The [RTL9607C codec](../../openwrt/gpon/rtl9607c_ploam.h) matched both archived kernels' message layout. It passed the host, sanitizer and big-endian MIPS tests.
 
 The [activation tests](../../tests/driver/test_activation.c) passed on the host, with address and undefined behavior sanitizers, and on emulated big-endian MIPS. They checked expected response bytes, each single-bit error in one assignment and one grant, foreign identifiers, timing boundaries, signal loss, recovery, deactivation and emergency stop. The preflight tests injected a read error at every step in the ready sequence.
 
@@ -335,7 +337,7 @@ After restoring the native ONU identity on the earlier build (`cd8d87dd`), `lan3
 
 The monitor image (`184b264e`) negotiated 1 Gb/s full duplex on logical `lan3` and replied to three of three local IPv6 pings. The peer address matched before and after the test.
 
-On an earlier build the first host test could not verify the Ethernet neighbor after sending its pings. The cause is unknown. The next check matched the neighbor to the bridge, received three replies and found zero RX and TX errors. The [link test](../../openwrt/gpon/link_check.py) now rejects a conflicting neighbor before sending pings and requires a resolved matching address after the test. The updated test received three of three replies. The host retained its addresses and routes.
+On an earlier build the first host test could not verify the Ethernet neighbor after sending its pings. The cause is unknown. The next check matched the neighbor to the bridge, received three replies and found zero RX and TX errors. The link test now rejects a conflicting neighbor before sending pings and requires a resolved matching address after the test. The updated test received three of three replies. The host retained its addresses and routes.
 
 An earlier build also passed the ping test on `lan3` with no RX or TX errors. During a follow-up the link was still active, but the host had lost its link-local address, so the program sent no more pings.
 
@@ -347,7 +349,7 @@ The MT7603 negotiated a 2.5 GT/s PCIe link using GPIO 40 as its active-low reset
 
 An earlier AP test reached `ENABLED` in hostapd. The PC saw `UFiber-AP` on channel 1 with WPA2. No client associated during that test. The Ethernet measurements above came from a separate session with the radio disabled.
 
-The radio advertised HT20/HT40, MCS 0–15, AP/VLAN and up to four interfaces sharing one 2.4 GHz channel. The AP and station must use matching beacon intervals. The [interface test](../../openwrt/gpon/pair_check.py) created both interfaces and the driver accepted a four-address station. Both interfaces remained down and were removed afterward. Transparent WDS also requires the upstream AP to support four-address frames. See the [OpenWrt discussion of WDS](https://lists.openwrt.org/pipermail/openwrt-devel/2015-August/008893.html).
+The radio advertised HT20/HT40, MCS 0–15, AP/VLAN and up to four interfaces sharing one 2.4 GHz channel. The AP and station must use matching beacon intervals. The interface test created both interfaces and the driver accepted a four-address station. Both interfaces remained down and were removed afterward. Transparent WDS also requires the upstream AP to support four-address frames. See the [OpenWrt discussion of WDS](https://lists.openwrt.org/pipermail/openwrt-devel/2015-August/008893.html).
 
 The OpenWrt [wpad package](https://git.openwrt.org/openwrt/openwrt/tree/package/network/services/hostapd/Makefile) supplies both hostapd and wpa_supplicant. The current image includes both symlinks at boot. The live inventory checks the wpad hash and client link without changing the filesystem. The earlier bench inventory reported SAE, 802.11r, automatic channel selection and OWE. WPS, EAP and mesh were not advertised.
 
@@ -379,7 +381,7 @@ The [driver notes](../../openwrt/gpon/README.md) explain why the reader stops at
 
 The first attempt stopped when a clock or pin reading differed across a transmitter query. The original error did not identify the field. The collector now names each changed field. Six follow-up groups showed no variation. The cause of the first mismatch remains unknown.
 
-The [paired comparison](../../openwrt/gpon/README.md#compare-the-hardware-across-a-simulation) then recorded three consistent samples and stopped before running the simulation because the burst override was selected. A separate three-sample digital check after the Ethernet test matched the first saved group. The private reports were 51 seconds apart and agreed apart from their timestamps. The fiber stayed disconnected and the radio stayed off.
+The paired comparison then recorded three consistent samples and stopped before running the simulation because the burst override was selected. A separate three-sample digital check after the Ethernet test matched the first saved group. The private reports were 51 seconds apart and agreed apart from their timestamps. The fiber stayed disconnected and the radio stayed off.
 
 | Source | Reading | Interpretation |
 | --- | --- | --- |

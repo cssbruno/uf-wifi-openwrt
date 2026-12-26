@@ -1,6 +1,6 @@
 """Build, check and install the image that takes the fiber to the user's place.
 
-It is the fiber image with Wi-Fi at power-on, LuCI's standard menus and the
+It is the router image with the laser, Wi-Fi at power-on, LuCI's standard menus and the
 owner's settings, programs and files kept in flash. The laser turns on by itself at power-on,
 with the saved data. The driver still lets no light out before the
 provider's authorization. The image holds the Wi-Fi passphrase, so never publish it.
@@ -12,11 +12,11 @@ from pathlib import Path
 import stat
 
 import bank
-import candidate
-import fiber
+import laser
 import image
 import packages
 import panel
+import shared
 import router
 import translation
 import wan
@@ -36,7 +36,7 @@ TOOLS = {'usr/bin/uf-settings': 'd2781909d9b708f152296b85b97d069bb3b19b7bd584206
          'usr/bin/uf-image': '1cc8f2f6d911665cd1206bea7cd04995424c1cc171d50fa2d33eec891cbb1336',
          'usr/libexec/uf-upnp': '61cbf7b517645f3ad6b6930d6d0b6a72065e9418a21ecc093bc75434731cc47c',
          'usr/libexec/uf-priority': 'c6d31af555cfb9aecbb5e0473fabf0bdc8e569471c3e11a60d724000a091fcb3'}
-LUCI = fiber.LUCI
+LUCI = 'usr/share/ucode/luci/'
 # The panel has one menu. The bench page's controller stays as a library.
 REMOVED = ('usr/share/luci/menu.d/uf-gpon.json', 'usr/share/luci/menu.d/uf-ipoe.json', LUCI+'template/ipoe.ut')
 LINKS = {'etc/rc.d/S19uf-mac': '../init.d/uf-mac', 'etc/rc.d/S94uf-saved': '../init.d/uf-saved', 'etc/rc.d/S97uf-start': '../init.d/uf-start',
@@ -197,10 +197,10 @@ def lists(script, more):
 
 def check_tree(dtb):
     """The bench tree plus the laser and the three flash windows."""
-    blob = image.TREE.read_bytes()
+    blob = image.BOARD.read_bytes()
     check(image.sha(blob) == TREE_SHA256, 'Bench tree')
     base, tree = read_tree(blob), read_tree(dtb)
-    fiber.take_laser(base, tree)
+    laser.take_laser(base, tree)
     wan.take_flash(base, tree, bank=bank.SIZE, **{'uf-data': DATA})
     check(tree == base, 'Board tree differs from the bench reference')
     check(image.sha(dtb) == TREE, 'Unexpected tree of the fiber image for bank 1: ' + image.sha(dtb))
@@ -330,7 +330,7 @@ def overlay():
             ('Stop not confirmed. Laser blocked. Turn it off again or reboot the ONU',
              'Stop not confirmed. Laser blocked. The router checks again within a minute'))),
         'usr/libexec/uf-vlans': (0o755, edited(
-            candidate.vlan_worker(),
+            shared.vlan_worker(),
             ('\nreconcile() {\n', PRIORITIES), ('    reconcile ||', '    { reconcile && prioritize; } ||'))),
         # Without a login only the VLAN may be there.
         LUCI+'ufsaved.uc': (0o644, edited(
@@ -389,7 +389,7 @@ def private_files():
 
 
 def apply(files, root):
-    """Turn the router profile's file list into this one, for ramfs.py."""
+    """Turn the router profile's file list into this one, for rootfs.py."""
     for path in REMOVED:
         del files[path]
     panel.apply(files)
@@ -425,10 +425,10 @@ def check_files(files):
     # originals only for the files compared above.
     ours = {*custom, *REMOVED}
     original = {path: (files[path][0] & 0o777 if path in files else 0o644, (HERE/'luci'/source).read_bytes())
-                for path, source in {**luci.LOCAL, **candidate.IPOE_LUCI}.items() if path in ours}
+                for path, source in {**luci.LOCAL, **shared.IPOE_LUCI}.items() if path in ours}
     original.update({path: entry for path, entry in router.overlay().items() if path in ours})
     original['etc/config/network'] = 0o644, (HERE/'network').read_bytes()
-    original['usr/libexec/uf-vlans'] = 0o755, candidate.vlan_worker().encode()
+    original['usr/libexec/uf-vlans'] = 0o755, shared.vlan_worker().encode()
     # The other images may not hold it. Its digest is in panel.MANIFEST.
     check(files.pop('usr/sbin/odhcpd', None), 'Missing IPv6 announcements')
     PARENT['check_files']({**files, **{path: (stat.S_IFREG | mode, body, None) for path, (mode, body) in original.items()}})
@@ -436,7 +436,7 @@ def check_files(files):
 
 def check_image(blob, dtb):
     kernel, files = PARENT['check_router'](blob, dtb)
-    check(all(text in kernel for text in fiber.SWITCH), 'Missing laser switch')
+    check(all(text in kernel for text in laser.SWITCH), 'Missing laser switch')
     check(not any(text in kernel for text in wan.RECEIVER[:2]), 'Unexpected receive test')
     return kernel, files
 

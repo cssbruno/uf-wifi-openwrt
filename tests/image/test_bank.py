@@ -14,7 +14,6 @@ from common import OPENWRT
 HERE = OPENWRT
 import bank
 import image
-import persistent as p
 from boot import PROMPT
 
 BANK0, UBOOT, FLASH = b'bank 0', b'loader', 0x2000000
@@ -56,7 +55,7 @@ class Board:
         self.ram = bytearray(b'\x5a' * 0x900000)
 
     def view(self, at, size):
-        base, data = (p.BASE, self.flash) if at >= p.BASE else (p.STAGE, self.ram)
+        base, data = (bank.BASE, self.flash) if at >= bank.BASE else (bank.STAGE, self.ram)
         assert base <= at and at - base + size <= len(data)
         return data[at-base:at-base+size]
 
@@ -65,8 +64,8 @@ class Board:
             raise SystemExit('RAM')
 
     def fill(self, at, data):
-        assert p.STAGE <= at and at - p.STAGE + len(data) <= len(self.ram)
-        self.ram[at-p.STAGE:at-p.STAGE+len(data)] = data
+        assert bank.STAGE <= at and at - bank.STAGE + len(data) <= len(self.ram)
+        self.ram[at-bank.STAGE:at-bank.STAGE+len(data)] = data
 
     def query(self, command, timeout=0):
         name, *args = command.split()
@@ -81,7 +80,7 @@ class Board:
             out = b'Save failed' if self.fault == 'save' else b'Saving Environment to SPI Flash...\r\n'
         elif name == 'crc32':
             at, size = (int(v, 16) for v in args)
-            assert at < p.BASE or (at-p.BASE)//0x1000000 == (at-p.BASE+size-1)//0x1000000
+            assert at < bank.BASE or (at-bank.BASE)//0x1000000 == (at-bank.BASE+size-1)//0x1000000
             out = f'crc32 for {at:08x} ==> {zlib.crc32(self.view(at, size)):08x}\r\n'.encode()
         elif name == 'mw.b':
             at, value, size = (int(v, 16) for v in args)
@@ -132,10 +131,10 @@ class Board:
 class Installer(unittest.TestCase):
     def setUp(self):
         loader = zlib.crc32(UBOOT.ljust(0x40000, b'\xff'))
-        real = p.match_crc
+        real = bank.match_crc
         self.enterContext(mock.patch.object(bank, 'INSTALLED', (len(BANK0), zlib.crc32(BANK0))))
         self.enterContext(mock.patch.object(bank, 'FIELD_CRC', zlib.crc32(FIELD.ljust(bank.KSIZE, b'\xff'))))
-        self.enterContext(mock.patch.object(p, 'match_crc', lambda c, at, size, crc:
+        self.enterContext(mock.patch.object(bank, 'match_crc', lambda c, at, size, crc:
                                             real(c, at, size, loader if crc == 0x9a932ef4 else crc)))
         self.enterContext(contextlib.redirect_stdout(io.StringIO()))
 

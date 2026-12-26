@@ -38,7 +38,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from common import GPON, OPENWRT, ROOT
+from common import GPON, OPENWRT, ROOT, kernel_options
 import router
 
 HERE = Path(__file__).resolve().parent
@@ -76,8 +76,7 @@ IP_MULTICAST IP_ADVANCED_ROUTER IP_MULTIPLE_TABLES IP_ROUTE_MULTIPATH IPV6 NET_S
 
 def flags():
     """The compiler flags that build.sh adds for the router images."""
-    return ' '.join(re.findall(r'^if \[\[ \$family == --router \]\]; then KCFLAGS\+="([^"]*)"; fi$',
-                               (OPENWRT/'build.sh').read_text(), re.M)).split()
+    return ' '.join(re.findall(r'^KCFLAGS\+="([^"]*)"$', (OPENWRT/'build.sh').read_text(), re.M)).split()
 
 
 def patches():
@@ -97,9 +96,7 @@ def options():
     text = (OPENWRT/'kernel.config').read_text()
     values = {**dict.fromkeys(re.findall(r'^# CONFIG_(\w+) is not set$', text, re.M), 'n'),
               **dict(re.findall(r'^CONFIG_(\w+)=(.*)$', text, re.M))}
-    block, = re.findall(r'^if \[\[ \$family == --router \]\]; then\n(    scripts/config .*?)^fi$',
-                        (OPENWRT/'build.sh').read_text(), re.M | re.S)
-    for switch, name in re.findall(r' -([ed]) (\w+)', re.sub(r'^\s*#.*', '', block, flags=re.M)):
+    for switch, name in re.findall(r' -([ed]) (\w+)', ' '+kernel_options('router')):
         values[name] = 'y' if switch == 'e' else 'n'
     config = dict(re.findall(r'^CONFIG_(\w+)=(.*)$', (HERE/'bench.config').read_text(), re.M))
     return {**config, **{name: values[name] for name in IMAGE}}

@@ -68,7 +68,7 @@ def database(paths, listed):
 
 
 def apply(files, listed):
-    """Add everything to ramfs.py's list, once it is complete."""
+    """Add everything to rootfs.py's list, once it is complete."""
     for path, body in OWN.items():
         files[path] = 'file', body, 0o644
     files[DATABASE] = 'file', database(files, listed).encode(), 0o644

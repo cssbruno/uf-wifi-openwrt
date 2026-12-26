@@ -1,23 +1,49 @@
-# UF-WIFI rev. A · Recovery of the bench unit
+# UF-WIFI rev. A · Recovery
 
-The board has a single bootable image. U-Boot loads OpenWrt with LuCI from bank 0. Bank 1 contains no rescue firmware. The reserved area at the end of R1 still holds the identity records. Do not change the selectors to bank 1.
+For a router that does not start or that nobody can open. **Keep the fiber disconnected.**
+
+The flash has two banks. Bank 1 holds the router image. Bank 0 holds the earlier OpenWrt of this unit, `9c457380`, which no tool of this project writes. The boot loader and the unit's own records are out of reach for Linux.
 
 ## Accessing LuCI
 
-Connect a direct cable to the LAN, with automatic IPv4, and open [LuCI](https://192.168.58.1/). If DHCP fails, try `192.168.58.2/24` with no gateway. The password is on the PC that generated the image, in `private/UF-WIFI-LuCI.txt`, inside the project. The certificate is self-signed and changes on every reboot. Check the SHA-256 fingerprint with `sha256sum /tmp/uf-luci/cert` on the UART.
+Connect a cable to the LAN with automatic IPv4 and open [LuCI](https://192.168.58.1/). If the router gives no address, set `192.168.58.2/24` by hand, without a gateway. The password is on the PC that built the image, in `private/installed/UF-WIFI-LuCI.txt`, unless you changed it on the panel.
 
-## If the system does not boot
+The certificate is self-signed. To check it, compare its SHA-256 fingerprint in the browser with `sha256sum /tmp/uf-luci/cert` on the serial console.
 
-Keep the fiber disconnected. Use the bench UART at 115200 8N1, without flow control, and the UF-WIFI's original power supply. Do not power the unit through the UART. During startup, interrupt the U-Boot countdown. Check the following values without writing to flash.
+If the panel opens but the password is lost, run `uf-settings erase` and `reboot` on the serial console. This erases everything saved.
+
+## If the router does not start
+
+Use the serial console at 115200 8N1, without flow control, and the original power supply. Do not power the unit through the serial adapter.
+
+1. **Install the image again.** From the repository root, with the terminal closed:
+
+   ```sh
+   python3 -B openwrt/fiber_bank.py --install
+   ```
+
+   It also continues after an installation or an update that lost power. The saved settings stay.
+2. **Or go back to bank 0.** This also erases bank 1 and the saved settings:
+
+   ```sh
+   python3 -B openwrt/fiber_bank.py --remove
+   ```
+
+Both read the boot loader, its options and bank 0 first, and stop without writing if something differs. Then the unit needs a diagnosis before any write.
+
+To look without writing, stop the U-Boot countdown and compare:
 
 ```text
 printenv sw_active sw_commit sw_tryactive img0_kernel img1_kernel
 iminfo 94080000
+iminfo 95030000
 ```
 
-In the installed configuration, the three selectors are 0, 0 and 2. The addresses are `94080000` and `95030000`. An invalid checksum or a different layout requires diagnosis before any write.
+`94080000` is bank 0 and `95030000` is bank 1. `sw_commit` is the bank that starts: 1 with the router image, 0 after `--remove`. `sw_tryactive` is 2.
 
-If U-Boot is still available, the [RAM procedure](../../openwrt/README.md) lets you load the verified local image over YMODEM. It does not reinstall the firmware to flash. Do not use sysupgrade, an update through the web panel or files from another revision.
+After three starts that did not finish, the router leaves the [programs and files](../../openwrt/README.md#programs-and-files-in-flash) of the owner out once, and every page says so. This needs no console.
+
+Do not use sysupgrade, the TFTP recovery of the original firmware or files from another revision.
 
 ## PC backups
 

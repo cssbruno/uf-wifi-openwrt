@@ -1,4 +1,4 @@
-"""RAM router only. Four isolated networks, no host or physical interfaces."""
+"""The router part. Four isolated networks, no host or physical interfaces."""
 from contextlib import contextmanager
 import http.client
 import os

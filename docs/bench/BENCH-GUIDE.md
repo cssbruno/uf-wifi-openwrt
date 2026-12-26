@@ -1,24 +1,26 @@
-# UF-WIFI rev. A · Persistent bench profile
+# UF-WIFI rev. A · Bench guide
 
-The `ROADMAP.md` file in the kit contains the checklist of local tests and the stages that still require the board and a bench OLT.
+How to read and compare the records of tests, and what each reading of the board means. The [roadmap](../planning/ROADMAP.md) has the checklist of the stages that still need the board and a bench OLT.
 
-**Keep the fiber disconnected.** This image allows editing the GPON serial and the MAC of `pon0`, querying the controller and testing local frame processing. The driver does not yet initialize the optical part of the board. The local test does not confirm light emission, registration on the OLT or internet access.
+**Keep the fiber disconnected** until a test asks for it. No reading here confirms light emission, registration on the OLT or internet access on its own.
 
 ## Checking on the PC without USB
 
-Use Python 3 in the folder extracted from the ZIP. These commands do not query the board, the serial port or the network.
+Run these commands from the repository root, with a [built image](../../openwrt/README.md#3-build-and-verify). They do not query the board, the serial port or the network.
 
 ```sh
-sh onu-id offline
-sh onu-id offline --compare openwrt/examples/service.json --json
-sh onu-id offline --olt openwrt/examples/olt.json --onu openwrt/examples/onu.status --json
-sh onu-id offline --recovery openwrt/examples/recovery.json --json
-sh onu-id offline --recovery openwrt/examples/recovery-wan.json --json
+python3 -B openwrt/offline.py
+python3 -B openwrt/offline.py --compare openwrt/examples/service.json --json
+python3 -B openwrt/offline.py --olt openwrt/examples/olt.json --onu openwrt/examples/onu.status --json
+python3 -B openwrt/offline.py --recovery openwrt/examples/recovery.json --json
+python3 -B openwrt/offline.py --recovery openwrt/examples/recovery-wan.json --json
 ```
 
-The first command validates the RAM image, the kernel and the device tree. Check the CRC32 `ad9a5e23`. To also verify the auxiliary files in the ZIP, use `sha256sum -c SHA256SUMS`. In the working directory above the repository, the equivalent option is `./onu-id offline`.
+Each record names the image that it belongs to. The examples come from an older one, so the check of an example ends with code 1 and says that the image, the version or the CRC32 differs. Any other line with `[ ]` is a real open item. Records of your own image have no such line.
 
-The second command compares the two **fictitious** records of the example. For a future analysis, use a local copy of up to 64 KiB with the same keys `olt` and `onu`. Relative paths start from the utility's folder. Fill in each side with an independent reading of the same service and the same session. Do not include GPON serial, password, SLID, keys or personal data. Extra or repeated fields invalidate the file.
+The first command validates the image, the kernel and the device tree, and prints its CRC32.
+
+The second command compares the two **fictitious** records of the example. For a future analysis, use a local copy of up to 64 KiB with the same keys `olt` and `onu`. Relative paths start from the current folder. Fill in each side with an independent reading of the same service and the same session. Do not include GPON serial, password, SLID, keys or personal data. Extra or repeated fields invalidate the file.
 
 - Give the phase as a number in `state` (5 corresponds to O5), the ONU-ID in `onu_id` and the format `basic` or `extended` in `omci`.
 - Use numbers for `omcc_gem`, `alloc_id`, `tcont`, `gem`, `queue_us` and `queue_ds`. Check that both sides use the same queue and T-CONT identifiers.
@@ -30,24 +32,10 @@ The session, the revision and the generation identify the moment of the reading 
 
 The result points out mismatched fields without printing the values. The exit code is 0 for a successful check, 1 for mismatches or service incompatible with this profile and 2 for an error in the file or in the image. Even identical readings must indicate O5, a compatible Alloc-ID, distinct GEMs and at least one authorized traffic type. The comparison does not verify the encryption negotiation, the real registration or internet access.
 
-### Local device tree comparison
-
-The command below compares the kit's DTB with itself. It is a reference for verifying the comparator installation on the PC.
-
-```sh
-sh onu-id offline --tree openwrt/UF-WIFI.dtb --json
-```
-
-In the reference, expect 64 nodes, 323 properties, `identical_bytes` true and no mismatch. To check another tree, replace the last path with a **local binary copy** already obtained in the boot being evaluated. Use an FDT of up to 16 KiB. Keep the origin and the kernel identifier separately. Avoid sharing the raw tree.
-
-The comparator verifies the memory reservations, the nodes and the property values. The bootloader may add to `/chosen` the pair `linux,initrd-start` and `linux,initrd-end`, both four bytes and with start less than or equal to end. In that case, there are 325 properties and two additional ones accepted. Differences in binary layout may exist even when the fields match. The output shows names known from the kit and omits the values from the capture.
-
-The result does not prove the origin of the file, pin occupancy, electrical levels or device state. GPON-04 still requires comparing the active tree, pin state, MTD, radio and interfaces in the same boot.
-
 ### OMCI profile before the bench
 
 ```sh
-sh onu-id offline --omci-profile openwrt/examples/omci-profile.json --json
+python3 -B openwrt/offline.py --omci-profile openwrt/examples/omci-profile.json --json
 ```
 
 The example contains 13 fictitious requests for the ten implemented classes. Use only identifiers, operation names and masks. Do not include attribute values, raw messages or credentials. Declare the available inventory in `inventory` (`missing`, `basic` or `extended`), the `tcont` instance and the instances of `ctp`, `gal` and `iw`. Use `null` for any of these three entities that is absent. The Ethernet interworking point depends on CTP and GAL.
@@ -59,7 +47,7 @@ Each request gives the basic or extended format, the class, the instance, the op
 For a list in chronological order, use the same profile format with the option below. The 42-request example covers one complete read before and another after the creation of the objects. The JSON output shows each request, the requested MIB row where applicable and the remaining dynamic classes.
 
 ```sh
-sh onu-id offline --omci-sequence openwrt/examples/omci-sequence.json --json
+python3 -B openwrt/offline.py --omci-sequence openwrt/examples/omci-sequence.json --json
 ```
 
 The model starts after the management channel is opened, with the T-CONT declared and without GEM CTP, GAL or Ethernet interworking. Each line represents a new transaction. Remove retransmissions from the list. The program assumes that the values are valid and that the party responsible for the queues accepts the change. A request incompatible with the order keeps the previous state and produces a mismatch. If the profile structure is invalid, the order analysis does not start.
@@ -77,11 +65,11 @@ A partial read is allowed. Exit code zero indicates consistency of the operation
 
 ### OMCI management descriptors
 
-To check the example in the extracted kit, use the first command. The second also compares the ONU session, the OMCC GEM, the source and the SID with the service and queue records.
+The first command checks the example alone. The second also compares the ONU session, the OMCC GEM, the source and the SID with the service and queue records.
 
 ```sh
-sh onu-id offline --omci-descriptors openwrt/examples/descriptors.json
-sh onu-id offline --omci-descriptors openwrt/examples/descriptors.json \
+python3 -B openwrt/offline.py --omci-descriptors openwrt/examples/descriptors.json
+python3 -B openwrt/offline.py --omci-descriptors openwrt/examples/descriptors.json \
   --olt openwrt/examples/olt.json --onu openwrt/examples/onu.status \
   --queues openwrt/examples/queues.json --json
 ```
@@ -102,7 +90,7 @@ Use `null` in an unknown word or confirmation. The comparison flags the open ite
 ### Authorized queues and flows
 
 ```sh
-sh onu-id offline --olt openwrt/examples/olt.json \
+python3 -B openwrt/offline.py --olt openwrt/examples/olt.json \
   --onu openwrt/examples/onu.status --queues openwrt/examples/queues.json --json
 ```
 
@@ -110,7 +98,7 @@ The example contains three test routes, the offer and six reads from the virtual
 
 | Data in the queue record | Source and use |
 | --- | --- |
-| `crc32`, `source` | RAM image version and declared source, `simulation` or `bench`. |
+| `crc32`, `source` | Version of the image and declared source, `simulation` or `bench`. |
 | `sid_omcc`, `slot_omcc` | Management flow and position of the implicit allocation. No data direction may use the management SID. The allocation position is shared only when the Alloc-ID is the ONU-ID itself. |
 | `routes` | Combinations approved for the scheduler. Give T-CONT, GEM CTP instance, queues and descriptors in both directions, reception and transmission SID, physical position, traffic type, untagged permission and ordered list of VLANs. |
 | `offer` in `v2` and `v3` | Request captured in the reservation. Give session, revision, generation, ONU-ID, Alloc-ID, GEM, CTP instance, descriptors and SIDs. The controller obtains the T-CONT, the queues and the VLAN policy from the ONU binding. |
@@ -140,7 +128,7 @@ The `uf-gpon binding` line identifies the session and the queues of the service.
 ### TX block and power records
 
 ```sh
-sh onu-id offline --protection openwrt/examples/protection.json --json
+python3 -B openwrt/offline.py --protection openwrt/examples/protection.json --json
 ```
 
 The command uses existing records and does not drive the board. The `protection.json` file uses **fictitious times and limits**. The instants, the uncertainty and the documented limits are in microseconds. Do not use them as a board specification. Without a revision document or a valid measurement, record `null` in the corresponding field and keep the open item. Keep the fiber disconnected.
@@ -199,10 +187,10 @@ The comparator adds the uncertainty of both endpoints to check maxima and subtra
 ### Optical measurements already recorded
 
 ```sh
-sh onu-id offline --measurements openwrt/examples/measurements.json --json
+python3 -B openwrt/offline.py --measurements openwrt/examples/measurements.json --json
 ```
 
-The example has source `simulation`. Use `bench` only for real measurements already available. Keep the fiber disconnected at this stage. The command compares files on the PC, without driving the transceiver. Record the RAM CRC32, the attenuation in dB, the meter's ability to capture TX bursts and the LOS alarm with signal, during the loss and after its return. The expected sequence is `[false, true, false]`.
+The example has source `simulation`. Use `bench` only for real measurements already available. Keep the fiber disconnected at this stage. The command compares files on the PC, without driving the transceiver. Record the CRC32 of the image, the attenuation in dB, the meter's ability to capture TX bursts and the LOS alarm with signal, during the loss and after its return. The expected sequence is `[false, true, false]`.
 
 Use decimal strings with a point and up to three places for power levels in dBm, uncertainty, attenuation and tolerance in dB. Use `null` for a missing measurement or confirmation. For RX and TX, the maximum error is the absolute difference between ONU and external reference plus the instrument's uncertainty. The tolerance needs its own justification. The numbers in the example are fictitious.
 
@@ -210,13 +198,13 @@ Following the [UF-WIFI guide](https://dl.ui.com/qsg/UF-WIFI/UF-WIFI_EN.html), th
 
 ### WAN on VLAN 600
 
-Add `--wan` to the OLT and ONU comparison when the test requires IPv4 on VLAN 600. This example uses only fictitious files from the kit.
+Add `--wan` to the OLT and ONU comparison when the test requires IPv4 on VLAN 600. This example uses only invented files.
 
 ```sh
-sh onu-id offline --olt openwrt/examples/olt.json --onu openwrt/examples/onu.status --wan openwrt/examples/wan.status --json
+python3 -B openwrt/offline.py --olt openwrt/examples/olt.json --onu openwrt/examples/onu.status --wan openwrt/examples/wan.status --json
 ```
 
-In the RAM image, the reading **Network / GPON → WAN on VLAN 600** is also available in `uf-gpon wan`. The command does not activate the WAN. The driver identifies the VLAN by its link to `pon0` and counts the IPv4 addresses without revealing their values. The initial configuration keeps `proto none` and `auto 0`.
+`uf-gpon wan` on the console shows the state of VLAN 600. The command does not activate the WAN. The driver identifies the VLAN by its link to `pon0` and counts the IPv4 addresses without revealing their values. The initial configuration keeps `proto none` and `auto 0`.
 
 | Field | Interpretation |
 | --- | --- |
@@ -264,7 +252,7 @@ The verifier accepts only the fields in the example and does not reproduce the o
 
 ### Series of four virtual recoveries
 
-To verify the archive of the QEMU run without extracting it, use the command below in the repository. The kit does not include this ZIP. To check it with the extracted kit, use `sh onu-id offline --qemu-series` with the absolute path of the ZIP.
+To verify the archive of the QEMU run without extracting it, use the command below.
 
 ```sh
 python3 -B openwrt/offline.py --qemu-series tests/data/recoveries.zip --json
@@ -280,11 +268,11 @@ Code 0 indicates consistency of the virtual records. Code 1 indicates an open it
 
 ### Traffic and recovery on QEMU
 
-The kit brings a capture of the 11 rounds run on two IPv4 stacks of the virtual guest. The test took place without an external network card. To open the table, use the first command in the extracted folder. The second also checks the readings of the recovery ZIP from the same run. In the repository, that ZIP is `tests/data/recoveries.zip`. Copy it next to the kit folder or adjust the path.
+The example is a capture of the 11 rounds run on two IPv4 stacks of the virtual guest. The test took place without an external network card. The first command shows the table. The second also checks the readings of the recovery ZIP from the same run.
 
 ```sh
-sh onu-id offline --traffic openwrt/examples/traffic.json
-sh onu-id offline --traffic openwrt/examples/traffic.json --qemu-series ../recoveries.zip --json
+python3 -B openwrt/offline.py --traffic openwrt/examples/traffic.json
+python3 -B openwrt/offline.py --traffic openwrt/examples/traffic.json --qemu-series tests/data/recoveries.zip --json
 ```
 
 | Field | How to interpret |
@@ -299,34 +287,19 @@ sh onu-id offline --traffic openwrt/examples/traffic.json --qemu-series ../recov
 
 The closing time runs from the fault request to the confirmation that the interface is closed. The resumption time starts from the same instant and ends after the first 1,472-byte UDP exchange in both directions of the new generation. It includes the time of the script, of the new provisioning and of DHCP. The times and rates are from the emulator. Do not use these numbers to set targets on the fiber.
 
-Without the additional ZIP, the `series_checked` field is false. With the ZIP, the program compares its SHA-256, the ONU bindings, the WAN readings and the sequence of the counters. Two tests with the same RAM CRC may have different results. Keep the files of each run together. The format accepts exclusively the virtual test described here.
-
-### Counters of one Ethernet port
-
-The optional diagnostic `guarded.py status --ethernet` requires the board console and a dedicated cable in a future stage. Before and after the three local pings, it records the change in RX, TX, errors and discards at both ends. It rejects an interface change, link flapping, counter regression and insufficient samples. The counts include the background traffic of the interval. Note the physical connector, the logical port, the speed and the duplex. Measuring sustained throughput is a separate test.
-
-With `--save` and `--ethernet` together, the diagnostic stores the Ethernet result and the three optical samples in the private report. An Ethernet failure keeps the optical readings already completed. The `ethernet.verified` field classifies the local packet exchange. The `exit_code` field still describes only the optical diagnostic. The saved Ethernet data does not include the name of the PC's network card, addresses or the raw ping response.
-
-After collecting the reports, use the command below on the PC with the respective paths. The names are illustrative.
-
-```sh
-sh onu-id offline --ports lan1.json lan2.json lan3.json lan4.json --json
-```
-
-The check accepts from one to four reports already saved, in any order. The [UF-WIFI guide](https://dl.ubnt.com/qsg/UF-WIFI/UF-WIFI_BR.html) states LAN speeds of 10, 100 or 1,000 Mbit/s. The verifier flags other speeds and samples with the tested port inactive or with a forced link. It compares the SHA-256 of the local image, requires a single LAN with link in all three readings, cross-checks that port against the learned interface and verifies the counters and the three responses in the files. A missing port, repetition, incomplete sample or incompatible counters return code 1. The comparison does not identify the physical connector or confirm the origin of the files. Record the external numbering and the throughput and recovery tests separately.
+Without the additional ZIP, the `series_checked` field is false. With the ZIP, the program compares its SHA-256, the ONU bindings, the WAN readings and the sequence of the counters. Two tests with the same image CRC may have different results. Keep the files of each run together. The format accepts exclusively the virtual test described here.
 
 ### Comparing throughput and recovery of the four ports
 
-The file `lan.json` contains a **simulation**. The connector numbering, the targets and the times are fictitious. The first command reads only the example. The second is for data already recorded on the same version and under the same conditions as the four reports.
+The file `lan.json` contains a **simulation**. The connector numbering, the targets and the times are fictitious. Copy it for real measurements, taken on one version and under equal conditions.
 
 ```sh
-sh onu-id offline --lan-matrix openwrt/examples/lan.json --json
-sh onu-id offline --lan-matrix matrix.json --ports lan1.json lan2.json lan3.json lan4.json --json
+python3 -B openwrt/offline.py --lan-matrix openwrt/examples/lan.json --json
 ```
 
 | Field | How to interpret |
 | --- | --- |
-| `source`, `crc32` | Use `simulation` or `bench` and the CRC32 of the attempt's image. Each additional `--ports` report must belong to the same image. |
+| `source`, `crc32` | Use `simulation` or `bench` and the CRC32 of the attempt's image. |
 | `connector`, `port`, `phy` | Identify each external position from 1 to 4 and note the learned interface. The board file associates `lan1` to `lan4` with PHY 0 to 3, in that order. The external number needs independent observation. |
 | `payload_bytes` | Fixed payload size per test frame. Use the same format and equipment on all four ports. |
 | `sent`, `received`, `duration_us` | Record test frames transmitted and received exactly once at the correct destination and the interval in microseconds. Take one window per direction before and another after the drop. Do not use counters that include background traffic as the test volume. |
@@ -335,43 +308,17 @@ sh onu-id offline --lan-matrix matrix.json --ports lan1.json lan2.json lan3.json
 | `outage_confirmed`, `return_ms` | Record whether the link dropped and the time from reconnection to the first confirmed traffic in both directions. |
 | `limits` | Define with the bench the minimum throughput in Mbit/s, the maximum loss in parts per million and the maximum return time in milliseconds. Use integers. A `null` target leaves the result inconclusive. |
 
-Throughput in Mbit/s corresponds to the payload bits received divided by the microseconds of the interval. Loss in ppm corresponds to the fraction of missing frames multiplied by one million. The comparator applies the targets before rounding. The file requires all four ports and all 16 measurements. Without the reports, `ports_checked` remains false. Validating the file does not attest to the origin of the measurements, the physical numbering or the behavior of the four ports under simultaneous load.
+Throughput in Mbit/s corresponds to the payload bits received divided by the microseconds of the interval. Loss in ppm corresponds to the fraction of missing frames multiplied by one million. The comparator applies the targets before rounding. The file requires all four ports and all 16 measurements. Validating the file does not attest to the origin of the measurements, the physical numbering or the behavior of the four ports under simultaneous load.
 
-## Checking three readings and the return with local files
+## Readings of the driver
 
-Both examples are simulations. None of these commands opens the UART or restarts the board.
+The page **GPON** of the panel and the `uf-gpon` commands on the [console](../../openwrt/README.md#console) show the same counters.
 
-```sh
-sh onu-id offline --samples openwrt/examples/samples.json
-sh onu-id offline --bench-return openwrt/examples/return.json
-```
+### Startup and rings
 
-### Three samples and the LuCI panel
+On the virtual machine, the controller confirms the TX block and the power before applying the profile. If the switch interrupt is busy or the polarity is incompatible, it turns off the simulated power without changing the interrupt. If the shutdown is not confirmed, a new association stays blocked. On the board the [line owner](../../openwrt/gpon/README.md#fiber-image) does the same with the real laser chip.
 
-For a future bench collection with UART available, the option `check --report` saves a private file on the PC after three stable readings. The collector compares the kernel identifier with the kit at both ends. It also requires the Linux boot identifier to remain the same and discards it. If a check fails, the collection ends without generating a success record. The report omits identity data and calibration bytes.
-
-The `luci` field starts as `null`. Preserve the original. In the same session, refresh **Network / GPON**. In a copy of the file, use the structure of the example and transcribe the four values from the panel, without copying the test results.
-
-| Field in `luci` | Panel row | What the comparison checks |
-| --- | --- | --- |
-| `profile` | Factory optical profile | Two copies verified in RAM |
-| `lane` | Optical lane | Off, mode `0x1f` in all three samples |
-| `reset` | GPON MAC reset | Not confirmed, with both bits at zero |
-| `controls` | Digital controls | Text corresponding to `clock_stop`, `override125` and `burst_override` |
-
-The `--samples` option shows the three lines and compares the transcription with the selectors. Without the LuCI reading, the comparison stays pending. It does not measure frequency, synchronization, calibration or emission.
-
-### Return to the installed image
-
-The `--bench-return` option compares three declared records, in the order `before`, `ram` and `after`. For this unit, the ends must indicate `9c457380` and the middle must match the CRC32 of the local image. Use the same connector and the same mode in a test without configuration changes. In each phase, record profile integrity, `auto` or `bench` mode, local VLANs, access to LuCI and how many of the three probes got a response. VLAN 600 must exist in all three phases. The final list must match the initial one, in any order.
-
-Declare `autostart`, `no_new_load` and `profile_preserved` only on the basis of independent observations. For unknown data, keep the key and use `null`. Mark `source` as `bench` only for a real attempt. In case of a difference, stop the test and keep the records. The verifier does not identify the bank in use or demonstrate on its own that there was a restart.
-
-## RAM version ad9a5e23
-
-On the virtual machine, the controller confirms the TX block and the power before applying the profile. If the switch interrupt is busy or the polarity is incompatible, it turns off the simulated power without changing the interrupt. If the shutdown is not confirmed, a new association stays blocked. The board does not yet have the electrical operations needed to execute this path.
-
-The `uf-gpon test-reset` self-test included in this image uses only memory and artificial data. The line `UF RESET SIM ONLY` identifies the verification of five deadlines, three operations without a confirmed change and six incompatible reads during reset. The separate QEMU test interrupted each of the five phases before opening a session. These results do not prove the reset on the board.
+The `uf-gpon test-reset` self-test uses only memory and artificial data. The line `UF RESET SIM ONLY` identifies the verification of five deadlines, three operations without a confirmed change and six incompatible reads during reset. The separate QEMU test interrupted each of the five phases before opening a session. These results do not prove the reset on the board.
 
 The controller compares the configuration of the Ethernet rings before preparing the optical path, after the reset and on finishing the VLAN and interrupt checks. Each check reads eight registers twice. If there is a mismatch, startup is interrupted before O2. The diagnostic `last=dma phase=0` may also indicate a previous reservation or a pending PON transfer. Preserve the record and check the phase and the cause before interpreting the result.
 
@@ -387,15 +334,15 @@ Before confirming the channel configuration and again after enqueuing the confir
 
 The controller keeps the identity of the ring, the two memory areas and their dimensions from the association onward. Before processing each OMCI request and sending the response, it requires two complete reads of base, count, stride and offset. A mismatch interrupts the session. If the memory changes while the controller waits for the stop, the binding is retained to avoid clearing the wrong buffer.
 
-The image does not provide the physical registers for that queue on the UF-WIFI. QEMU uses a virtual device and includes faults in which the command appears to succeed but the interrupt keeps the previous state.
+QEMU uses a virtual device and includes faults in which the command appears to succeed but the interrupt keeps the previous state.
 
 ### Reservation and stop of the data queues
 
-The controller requires a route profile supplied by whoever is responsible for the hardware. A new offer outside that profile does not replace an active grant. At reservation, the T-CONT position, the traffic type and the switch map must match before any command to the flow tables. The driver checks that both directions are closed at reservation and before publishing, open after publication and during supervision, and closed again before removing the entries. Before the first command, the publication and the release of the tables, the controller requires confirmation that the engines have no pending work. It rereads both CAMs with the queues closed and checks the OLT assignment and the independent GEM state again before calling `publish`. It does not send commands to the CAM with the flows open. An uncertain stop, loss of the association with the GMAC or an error in the CAM withdrawal blocks new reservations. The RAM image does not include the fictitious QEMU routes.
+The controller requires a route profile supplied by whoever is responsible for the hardware. A new offer outside that profile does not replace an active grant. At reservation, the T-CONT position, the traffic type and the switch map must match before any command to the flow tables. The driver checks that both directions are closed at reservation and before publishing, open after publication and during supervision, and closed again before removing the entries. Before the first command, the publication and the release of the tables, the controller requires confirmation that the engines have no pending work. It rereads both CAMs with the queues closed and checks the OLT assignment and the independent GEM state again before calling `publish`. It does not send commands to the CAM with the flows open. An uncertain stop, loss of the association with the GMAC or an error in the CAM withdrawal blocks new reservations. The image does not include the fictitious QEMU routes.
 
 ### Shared GMAC rings
 
-On the RAM image, `uf-gpon gmac` looks for a single `/sys/class/net/*/uf_gmac_rings` file. Reading it requires `CAP_NET_ADMIN`. The diagnostic does not bring the interface up, does not configure queues and does not write registers. The driver twice compares the stable fields of eight registers with the format, the RX capacity and the ring addresses of the GMAC itself. It omits the addresses from the report.
+`uf-gpon gmac` looks for a single `/sys/class/net/*/uf_gmac_rings` file. Reading it requires `CAP_NET_ADMIN`. The diagnostic does not bring the interface up, does not configure queues and does not write registers. The driver twice compares the stable fields of eight registers with the format, the RX capacity and the ring addresses of the GMAC itself. It omits the addresses from the report.
 
 | Return | Interpretation |
 | --- | --- |
@@ -405,11 +352,11 @@ On the RAM image, `uf-gpon gmac` looks for a single `/sys/class/net/*/uf_gmac_ri
 | `gmac=v1 shared=mismatch` | A field that was read differs from the expected configuration. |
 | `gmac=v1 shared=unavailable` | Controller data is missing or there was a read error. |
 
-Without a single readable file, the command returns `gmac=unavailable` and code 1. A denied or busy read also invalidates the collection. In `guarded.py status --ethernet`, the first read comes before the three pings and the second after the counter sampling. The `--ports` checker requires `gmac_before` and `gmac_after` equal to `matched` in each report. Old records without these fields do not prove this step.
+Without a single readable file, the command returns `gmac=unavailable` and code 1. A denied or busy read also invalidates the collection.
 
 ### PON data reception
 
-In LuCI, open **Network / GPON** and check **Frames received from the PON** and **Drops from service change or loss**. The local read `uf-gpon ingress` queries the same counters. Without a scheduler associated with the GMAC, the expected result is `ingress=unavailable`.
+In LuCI, open **Network / GPON** and check **Frames received from the PON** and **Drops from service change or loss**. The local read `uf-gpon ingress` queries the same counters. While the laser is off, the expected result is `ingress=unavailable`.
 
 | Field | What the GMAC records |
 | --- | --- |
@@ -422,7 +369,7 @@ These counts follow the GMAC and stop at 4,294,967,295. Copper frames go on to D
 
 ### PON data transmission
 
-In **Network / GPON**, see **PON transmit DMA descriptors** and **Transmit DMA events**. The read command `uf-gpon data` shows the same data. Without an associated GMAC, the command returns `data=unavailable` and LuCI shows **No reading**. This is the expected state on the board while the physical scheduler is missing.
+In **Network / GPON**, see **PON transmit DMA descriptors** and **Transmit DMA events**. The read command `uf-gpon data` shows the same data. Without an associated GMAC, the command returns `data=unavailable` and LuCI shows **No reading**. This is the normal state while the laser is off or the provider has opened no service.
 
 | Field | Meaning |
 | --- | --- |
@@ -532,52 +479,11 @@ The controller checks the RTL8290 profile and the two startup indicators again b
 
 The controller requires the component responsible for the transceiver to confirm the four profile blocks before accepting the optical lane connection. The driver requires confirmation of 256, 256, 125 and 3 logical bytes, respectively, for A0, A2, A4 and APC. A different count stops the application before the next step. The driver reads the four blocks in forward and reverse order. In the virtual machine, a change to the first block between reads stops the attempt and discards the prepared data. A new attempt with intact data can proceed. The board image keeps both I²C masters disabled. There is no physical application routine for this revision yet. The local RX/TX test uses only software.
 
-## Opening LuCI without USB
+## Console with character filter
 
-The installed `9c457380` image combines the kernel, OpenWrt and LuCI in a single file. Version `ad9a5e23` is for tests in RAM. It checks the path to the switch and prevents the service resumption from enabling all VLANs. The automatic return to the installed image after testing this version still requires proof. Use the utility from the installed version to save the profile, because it checks the bank contents before writing.
+Use `python3 scripts/console.py` with Python 3, pySerial, `fuser` and only one CP2102 connected to the PC. The terminal opens at 115200, 8N1, without flow control. If `UF_SERIAL` is set, it must point to the only CP2102 detected. The terminal checks read and write permission and checks the adapter target again after the busy query. Confirm which board the cable is connected to before typing any command.
 
-The UF-WIFI offers the panel and DHCP addresses for the bench. Leave the fiber disconnected and use a direct Ethernet connection. Do not connect this LAN to another network with DHCP.
-
-1. Power on the unit and connect the cable to a LAN port. Wi-Fi starts turned off.
-2. Use automatic IPv4 on the access device. If necessary, temporarily configure `192.168.58.2/24` without a gateway.
-3. Open [LuCI](https://192.168.58.1/) and log in with the user `admin`. The password is on the build PC, in `uf-wifi-openwrt/private/UF-WIFI-LuCI.txt`. Keep it safe. The local certificate is self-signed and changes at every startup. Check the certificate's SHA-256 fingerprint with `sha256sum /tmp/uf-luci/cert` over UART before entering sensitive data.
-4. In **Network / GPON**, check the configured VLAN, the frame detection and the actual state of the ONU. **Refresh** redoes the reads. Use **Sign out** at the end.
-
-The LuCI session and new edits stay in RAM. When powered on again, the device recovers from flash the data of the profile that was already written. The panel does not offer direct writing to flash. To make a serial, MAC or mode change permanent on this unit, use the UART as described below. The SLID is outside this profile.
-
-## USB maintenance utility
-
-Use Linux with Python 3, `fuser` and `sb` from the lrzsz package. Extract the whole ZIP and open a terminal in the folder that contains this guide. Check the package before connecting the device.
-
-```sh
-sha256sum -c SHA256SUMS
-sh onu-id verify
-```
-
-Use the original power supply and the UART connection already validated for this board. In the command below, replace `ADAPTER_NAME` with the exact name of the verified adapter. Do not power the board from the USB adapter.
-
-```sh
-export UF_SERIAL=/dev/serial/by-id/ADAPTER_NAME
-```
-
-### USB check
-
-Use `sh onu-id diagnose` in the extracted folder or `./onu-id diagnose` in the main folder of this PC. The command checks the image, the tools and access to the selected adapter. The port stays closed. Exit code 2 indicates that there are still open items on the PC. A successful check does not confirm the cable connections or a response from the board.
-
-If **No permission for reading and writing** appears, confirm that `UF_SERIAL` identifies the correct adapter. In a local Fedora terminal, an administrator can grant access to the current user until the adapter is disconnected. Run the board utility as a regular user.
-
-```sh
-sudo setfacl -m "u:$(id -u):rw" "$UF_SERIAL"
-sh onu-id diagnose
-```
-
-If **Port in use** appears, close the serial terminal before proceeding. The diagnostic does not terminate processes. If the query takes more than three seconds, emits a warning or fails, the port's use is left unconfirmed. The terminal and the bench tools that query `fuser` stop the operation in that case. The result holds for the instant of the query. Another program can still start after it.
-
-### Console with character filter
-
-In the folder extracted from the ZIP, use `python3 console.py` with Python 3, pySerial, `fuser` and only one CP2102 connected to the PC. In the repository, use `python3 scripts/console.py`. The terminal opens at 115200, 8N1, without flow control. If `UF_SERIAL` is set, it must point to the only CP2102 detected. The terminal checks read and write permission and checks the adapter target again after the busy query. Confirm which board the cable is connected to before typing any command.
-
-The filter removes color sequences such as `␛[m` and marks decoding failures with `[RX error]`. It does not recover corrupted bytes. If the warning persists, note whether it begins during startup or only after entering Linux. Exit with **Ctrl+]** before using the maintenance utility.
+The filter removes color sequences such as `␛[m` and marks decoding failures with `[RX error]`. It does not recover corrupted bytes. If the warning persists, note whether it begins during startup or only after entering Linux. Exit with **Ctrl+]** before using the installer.
 
 Record the two phases separately. Leave the phase that did not appear as **not observed**. A gap prevents concluding that the whole startup was readable. Omit serial numbers, addresses and credentials.
 
@@ -586,77 +492,41 @@ Record the two phases separately. Leave the phase that did not appear as **not o
 | U-Boot | Loader banner or its own prompt | Not observed | Not observed |
 | Linux | Kernel messages or system prompt | Not observed | Not observed |
 
+The port also has to be free and yours. If the terminal reports no permission, confirm that `UF_SERIAL` names the right adapter. On Fedora, an administrator can give the current user access until the adapter is unplugged:
+
+```sh
+sudo setfacl -m "u:$(id -u):rw" "$UF_SERIAL"
+```
+
+If the port is in use, close the other terminal first. The tools do not end other programs. A check that takes more than three seconds, warns or fails leaves the use of the port unconfirmed, and the tools stop.
+
 ## Before the optical test
 
 The [Broadband Forum](https://www.broadband-forum.org/certifications/bbf-247-gpon-onu-certification) classifies the MitraStar GPT-2741GNAC as an ONU. It can serve as a reference for the technician. To register the UF-WIFI, the other end needs an identified and authorized GPON test OLT.
 
-Keep the UF-WIFI without fiber in this version. [Ubiquiti](https://dl.ui.com/qsg/UF-WIFI/UF-WIFI_EN.html) warns against direct connection to the UF-GP-B+ and UF-GP-C+ modules. Do not look into the end of the fiber or the module.
+[Ubiquiti](https://dl.ui.com/qsg/UF-WIFI/UF-WIFI_EN.html) warns against direct connection to the UF-GP-B+ and UF-GP-C+ modules. Do not look into the end of the fiber or the module.
 
-For the next step, record the OLT model, the meter model, the power in dBm at the attenuated output of the bench and the ability to measure ONU bursts. The TXDIS and TXPWR electrical data, the lane sync indicator and the calibration procedure of the installed transceiver are also needed. The product's power range does not define the values of the internal registers. Do not send passwords or subscriber identifiers.
-
-## Optional RAM startup for diagnostics
-
-**Only use this step to test the RAM version.** The ZIP does not install the firmware and does not select banks. Writing profiles requires the specific installation of this bench.
-
-Only with the board stopped at the U-Boot `9607C/9603C#` prompt, close the serial terminal and run the command below on the computer. If the board is in Linux, skip this step only if the image from this package is already running.
-
-```sh
-sh onu-id boot-ram
-```
-
-The loader checks the U-Boot version, the memory and the transferred file. Wait for completion. Keep the radio off and the serial terminal closed while using the utility.
-
-### Confirm the running version
-
-After Linux from this image has started, use `sh onu-id check` in the kit folder. The command needs access to the UART. It checks the kernel identifier before and after three reads, compares the device tree and verifies the GPON service. The lane must be off. The two copies of the optical profile must match. The check does not change the profile, the interrupt masks or the board settings.
-
-Compare the `clock_stop`, `override125` and `burst_override` fields with the LuCI panel. A value of 1 corresponds to the respective selector being active. The printed CRC32 identifies the local file. The utility compares the identifier of the running kernel with that of the file, without reading the flash. A mismatched read stops the check.
+For the next step, record the OLT model, the meter model, the power in dBm at the attenuated output of the bench and the ability to measure ONU bursts. The [laser pins](LASER-PINS.md) page says what is known about TXDIS and TXPWR. The product's power range does not define the values of the internal registers. Do not send passwords or subscriber identifiers.
 
 ## Check the factory optical profile
 
-On RAM version `ad9a5e23`, open **Network / GPON** in LuCI and look for **Factory optical profile**. The same read is available with `sh onu-id optics` on the PC, after setting up the USB and closing the terminal, or `uf-gpon optics` on the OpenWrt console.
+Run `uf-gpon optics` on the console.
 
-**Two copies verified in RAM** means that the factory files of the board itself passed the integrity checks and are identical. The driver compares each 4 KiB block between the two reads of the partition. If any block changes, it discards the profile. The temporary 240 KiB copy is erased at the end of the check. The driver keeps the validated data in private memory. This query does not write to flash, does not apply the calibration and does not enable optical transmission.
+Two verified copies mean that the factory files of the board itself passed the integrity checks and are identical. The driver compares each 4 KiB block between the two reads of the partition. If any block changes, it discards the profile. The temporary 240 KiB copy is erased at the end of the check. The driver keeps the validated data in private memory. This query does not write to flash and does not change the laser.
 
-The **ONU status** panel shows the lane selection, the MAC reset and the clock and burst controls. An *override* indicates that the forced control selector is active. The selector value does not measure frequency or emission. If the driver data diverges during the read, the panel reports **No reading**. The **TX by the driver** indication is separate from optical power, which remains unmeasured.
+A clock or burst *override* means that the forced control selector is active. The value of the selector does not measure frequency or emission.
 
-### Optical bus check
-
-In the device tree of this image, both I²C masters are disabled.
-The local kernel code in `drivers/pinctrl/realtek/pinctrl-rtl9607c.c`
-associates I²C0 with pins 0 and 1 and I²C1 with pins 8 and 9. Pin 8 also appears
-as an interrupt in the original optical parameters. The second bus
-may conflict with that interrupt. The controller in
-`drivers/i2c/busses/i2c-rtl9300.c` writes to the configuration on initialization.
-Enabling the master already changes the hardware state, even without querying the module.
-
-The [UF-WIFI specification](https://techspecs.ui.com/uisp/fiber/ufiber-wifi) gives the nominal reception (−28 to −8 dBm) and transmission (+1.5 to +5 dBm) ranges. These values describe the product. They do not define the electrical parameters for laser control.
-
-The revision written in the transceiver and the wiring of the rev. A board still need to be confirmed.
-The Europa file name indicates the software family. Reading the DDMI
-mirrors depends on an update by the driver and does not prove optical power.
-Physical validation requires independent confirmation of TXDIS and TXPWR,
-reception sync and burst measurement on an isolated bench.
-
-## Choose the OLT mode
-
-Without a saved profile, the board uses **Auto**, an empty serial and a random MAC. With a saved profile, it recovers the mode and the assigned data during startup. The rest of the file system stays in RAM.
-
-In LuCI, choose **Automatic** or **Bench only** and click **Apply mode**. The first accepts the parameters of a simulated session. The second prevents entry into a session and keeps the local tests. Confirm the result with **Refresh**. The `sh onu-id prepare` shortcut opens the same LuCI in the browser.
-
-Auto mode implements part of the basic OMCI protocol, with one T-CONT and one data GEM port. The tests used simulated sequences. No physical Huawei, ZTE or FiberHome OLT has been validated. The mode does not detect the manufacturer, does not fetch data from another modem and does not turn on the laser.
-
-## WAN VLAN and optical registration
+## VLANs of the fiber
 
 The image configures VLAN **600** on `pon0.600` at every startup. The `gpon_wan` interface stays outside the local network, without an IP and with startup disabled until GPON service exists. The four Ethernet connectors remain on the LAN.
 
-In LuCI, under **Network / GPON → WAN VLANs**, enter up to eight additional IDs separated by spaces or commas. **Apply VLANs** keeps the list in RAM. Wait five seconds and click **Refresh** to check the created interfaces. Leave the list empty to remove the manual extras. LuCI accepts IDs from 1 to 4083. The switch reserves IDs 4084 to 4094 for internal use.
+On the panel, **Internet** holds the VLAN of the connection, and **GPON → Advanced options** up to eight others from 1 to 4083. Both stay in flash. The switch reserves the IDs 4084 to 4094.
 
-Each service admits up to 17 distinct VLANs between 1 and 4083. Creating the interface in LuCI does not authorize traffic. The controller needs to receive the session list and specific permission for untagged or priority-only frames. The driver discards unauthorized VLANs, stacked tags and 802.1ad tags in both directions.
+Each service admits up to 17 distinct VLANs between 1 and 4083. Creating the interface on the panel does not authorize traffic. The controller needs to receive the session list and specific permission for untagged or priority-only frames. The driver discards unauthorized VLANs, stacked tags and 802.1ad tags in both directions.
 
 When the service ends, the driver disables the VLAN interfaces that were in use. The interfaces created by the image stay disabled even if the following session allows the same ID. The IP address may remain configured and an open TCP connection may still occupy the local port. Before re-enabling the interface, close the connections from the previous test, confirm the new authorization and check the network configuration. The driver also prevents connecting `pon0` and its VLANs to the LAN bridge.
 
-**Automatic and manual** is the initial option. Every five seconds, the service combines the list with up to eight VLANs seen in the frames of an active GPON session. When the session ends, the service removes the inactive interfaces it created only by detection. **Manual only** keeps the extras from the list and 600. The service does not choose the internet VLAN, does not request an IP and does not join the WAN to the LAN. The extras and the manual option are not part of the profile written over USB.
+**Automatic and manual** is the initial option. Every five seconds, the service combines the list with up to eight VLANs seen in the frames of an active GPON session. When the session ends, the service removes the inactive interfaces it created only by detection. **Manual only** keeps the extras from the list and 600. The service does not choose the internet VLAN. A name and a priority for each VLAN are explained in the [guide of the image](../../openwrt/README.md#fiber-image-for-bank-1).
 
 The manager checks the interface index before removing it. If another interface has been created with the same name and a new index, it preserves it. Avoid changing the interfaces manually during the list update.
 
@@ -668,38 +538,6 @@ In the failure simulation, check the three moments separately.
 | During the failure | Interface disabled, absence of the route and no delivery of new datagrams to the peer. |
 | After the new provisioning | New generation, VLAN still disabled and traffic confirmed only after re-enabling and opening a new connection. |
 
-Use `sh onu-id vlan` to query the automatic detection. The first part shows what was configured. The rest only counts frames of the current data session. The detector does not send probes and does not change the VLAN. A list with several IDs does not by itself make it possible to identify which of them carries internet. Without service, the expected result is **waiting for GPON service**.
+The detector only counts frames of the current data session. It sends no probes and does not change the VLAN. A list with several IDs does not say which of them carries the internet.
 
-The `registration=unsupported` warning indicates that this board does not yet have an active physical registration channel. The password authentication request was tested with a virtual controller and fictitious data. [Recommendation G.984.3, appendix VI](https://www.itu.int/rec/T-REC-G.984.3-201401-I/en) describes how the registration identifier can be used in GPON authentication. The carrier must confirm the method and the format. Do not put the SLID in the serial or MAC fields. In the **Bench SLID** field, use only fictitious data for the local tests. Ten visible ASCII characters without spaces or twenty hexadecimal digits are accepted. **Store in RAM** writes ten bytes to a restricted temporary file. LuCI does not display the saved content. **Erase** or rebooting removes the value. The physical driver does not yet use this file for authentication.
-
-## Query and test
-
-In **Identification**, enter only the fields you want to update. LuCI confirms the read in the driver without showing the values. **Apply data** changes the current session. To save the active serial, MAC and mode, use `sh onu-id save` over USB. The utility checks the data after the reboot. The LAN drops briefly. Do not disconnect the power during the write.
-
-The board keeps up to two versions of the profile in readable text in flash. Keep physical access restricted. An update of bank 1 may erase these versions. To remove them, run in order `sh onu-id restore`, `sh onu-id profile auto` and `sh onu-id save`. If the confirmation fails, check the power, the UART and the board state before repeating.
-
-With the fiber disconnected and a cable on the LAN, use `sh onu-id bench`. The test uses a link event that the switch may have recorded previously. It also checks the local frames and, if a serial is configured, simulates registration. If the interrupt fails, check the LAN connection and the loaded version. A positive result does not authorize connecting the fiber.
-
-Run each command on the computer. Use only the identifiers assigned to this ONU. The editor asks for the values in hidden fields. The serial has four manufacturer characters and eight hexadecimal digits. The MAC uses six hexadecimal pairs separated by colons.
-
-| Command | What to check |
-| --- | --- |
-| `sh onu-id offline` | Checks the local image without querying the USB |
-| `sh onu-id diagnose` | Local image, tools and USB access, without opening the port |
-| `sh onu-id check` | Kernel identifier, optical profile and stability of three board reads |
-| `sh onu-id profile` | Queries the current mode |
-| `sh onu-id profile auto` | Accepts the OLT parameters when the controller is able to |
-| `sh onu-id profile bench` | Blocks new GPON sessions and keeps the local tests |
-| `sh onu-id status` | Driver state without displaying identifiers |
-| `sh onu-id vlan` | Local VLAN and passive observations of the GPON session |
-| `sh onu-id irq-test` | Confirms the switch interrupt over the LAN and the restoration of the mask |
-| `sh onu-id channel` | Actual controller state. With the GPON lane off, expect `GTC unavailable` and exit code 2. If there is data, the command compares three reads. |
-| `sh onu-id set` | Writes the serial and the MAC to RAM. Use `set serial` or `set mac` to change only one field. |
-| `sh onu-id test` | Simulates GPON activation with the serial entered |
-| `sh onu-id rx-tx` | Checks three Ethernet frames in the driver, including one with a VLAN. The expected result is 3,092 bytes in each direction. |
-| `sh onu-id restore` | Clears the identifiers in the current session and keeps the mode. |
-| `sh onu-id save` | Writes the current settings, reboots and checks the loaded data. |
-
-If `lane 0x1f` and `rst_done=0` appear, the GPON lane is off and the controller has not confirmed completion of the reset. A successful local test can coexist with this result. The `tx_checks=1` indicator describes digital settings and does not prove transmission.
-
-The profile write command keeps the boot bank. Do not use the test file with sysupgrade or with the manufacturer's updater. The records of diagnostic startups are in `private/serial`. Keep these files private.
+The provider may ask for a registration identifier, the GPON password or SLID. [Recommendation G.984.3, appendix VI](https://www.itu.int/rec/T-REC-G.984.3-201401-I/en) describes how it is used. Type it on **Internet** as ten visible ASCII characters without spaces, or as twenty hexadecimal digits. Never put it in the serial or MAC fields. The provider has to confirm the method and the format.

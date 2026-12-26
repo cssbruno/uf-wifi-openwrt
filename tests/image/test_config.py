@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from common import OPENWRT
+from common import OPENWRT, kernel_options
 sys.path.insert(0, str(OPENWRT))
 import router
 from luci import package as luci
@@ -48,9 +48,8 @@ class Options(unittest.TestCase):
         router.check_options([*good, b'# CONFIG_DEBUG_NET is not set', b'CONFIG_DEBUG_NET_EXTRA=y'])
 
     def test_build_turns_them_off(self):
-        # The recorded passive image keeps its configuration, so build.sh has
-        # to turn off each of them that is on there, and only for this family.
-        block = re.search(r'cp "\$here/kernel\.config" \.config\nif \[\[ \$family == --router \]\]; then\n(.*?)\nfi\n', BUILD, re.S)[1]
+        # build.sh has to turn off each of them that is on in kernel.config.
+        block = ' '+kernel_options('router')
         on = [symbol for symbol in router.COSTLY if f'CONFIG_{symbol}=y' in RECORDED]
         self.assertEqual(on, ['DEBUG_SECTION_MISMATCH', 'HIGHMEM'])
         for symbol in on:

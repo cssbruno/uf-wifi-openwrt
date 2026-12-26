@@ -1,5 +1,4 @@
 """Local boot and simulation tests, without opening a device."""
-import copy
 import hashlib
 import io
 from pathlib import Path
@@ -11,61 +10,16 @@ from unittest.mock import Mock, patch
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from common import GPON, INCLUDES, TESTS, requires_dtb
+from common import GPON, INCLUDES, TESTS
 
-import board_check as board
 import check_init as init
 import optics_metadata as optics
-import replay_reset as replay
-import serial_test as serial
-import guarded
 
 HERE = GPON
-
-
-class TestBoard(unittest.TestCase):
-    def setUp(self):
-        if board.TREE.is_file():
-            self.dt = board.read_tree(board.TREE.read_bytes())
-        else:
-            self.dt = {'/chosen': {}, '/ethernet-switch@1b000000/i2c@b4': {'status': b'disabled\0'}}
-        self.pins = b''.join(f'pin {i} (PIN{i}): UNCLAIMED\n'.encode() for i in board.PINS[:-1])
-        self.pins += b'pin 40 (PIN40): GPIO 1800331c.gpio-controller:552\n'
-
-    def test_initrd_only(self):
-        live = copy.deepcopy(self.dt)
-        self.assertEqual(board.compare_nodes(self.dt, live), 0)
-        for k in board.INITRD:
-            live['/chosen'][k] = bytes(4)
-        self.assertEqual(board.compare_nodes(self.dt, live), 2)
-        live['/chosen'][board.INITRD[0]] = bytes([0, 0, 0, 1])
-        with self.assertRaises(ValueError):
-            board.compare_nodes(self.dt, live)
-        del live['/chosen'][board.INITRD[0]]
-        with self.assertRaises(ValueError):
-            board.compare_nodes(self.dt, live)
-
-    def test_refuse_new_devices_or_changed_pin_owners(self):
-        live = copy.deepcopy(self.dt)
-        live['/ethernet-switch@1b000000/i2c@b4']['status'] = b'okay\0'
-        with self.assertRaises(ValueError):
-            board.compare_nodes(self.dt, live)
-        with self.assertRaises(ValueError):
-            board.compare_nodes(self.dt, dict(self.dt, extra={}))
-        board.check_owners(self.pins)
-        for data in (self.pins+self.pins, self.pins[21:], self.pins.replace(b'PIN4)',b'PIN5)'),
-                     self.pins.replace(b'UNCLAIMED',b'GPIO'), self.pins.replace(b'331c',b'3300')):
-            with self.assertRaises(ValueError):
-                board.check_owners(data)
-
-    @requires_dtb
-    def test_fdt_integrity(self):
-        raw = board.TREE.read_bytes()
-        rows = b'\n'.join(raw[i:i+16].hex().encode() for i in range(0,len(raw),16))
-        digest = hashlib.sha256(raw).hexdigest().encode()+b'  /sys/firmware/fdt'
-        self.assertEqual(board.check_fdt(Mock(side_effect=[rows, digest])), (len(self.dt),0))
-        with self.assertRaises(ValueError):
-            board.check_fdt(Mock(side_effect=[rows[:-2], digest]))
+# The last lines of the packaged test of the start-up sequence, in this order.
+RESET = (b'UF RESET SIM ONLY: phase-deadlines=5 unchanged-updates=3 unstable-assertions=6 OK',
+         b'UF INIT SIM ONLY: mode=8 lane=2 clock=verified-in-ram reset=done downstream=verified',
+         b'UF SIM ONLY: clock-updates=1 mac-updates=2 guards=39 order=35 lane-limit=1000 poll-limit=65535 OK')
 
 
 class TestReplay(unittest.TestCase):
@@ -139,78 +93,14 @@ class TestReplay(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     optics.selection(script,names)
 
-    def test_startup_report(self):
-        ports = b'active=0x2f link=0x04 forced=0x00\n'
-        gtc = b'version=0x11110320 ready=0 valid=0\nrst_done=0 soft_rst=0\n'
-        row = b'sds0_mode=0x1f rst_done=0 soft_rst=0\nUF_INIT_RC=2\n'
-        cmd = Mock(side_effect=[ports,gtc,row]*3)
-        with patch('guarded.runtime'), patch('serial_test.verify_service') as verify, \
-             patch('guarded.time.sleep'), patch('serial_test.save_report') as save, \
-             patch('serial_test.check_service') as service:
-            self.assertEqual(guarded.diagnose(cmd,'check',False,True,True),2)
-            verify.assert_called_once_with(cmd)
-            service.assert_called_once_with(cmd, serial.decode(ports,gtc))
-            samples = save.call_args.args[0]
-            self.assertEqual([s['sds0_mode'] for s in samples],[31]*3)
-            self.assertIn('lane 0 is off',serial.diagnosis(samples)[1])
-            samples[0]['sds0_mode'] = 8
-            self.assertIn('changed',serial.diagnosis(samples)[1])
-
-    def test_startup_cross_check(self):
-        row = b'sds0_mode=0x08 rst_done=1 soft_rst=0\nUF_INIT_RC=0\n'
-        ref = dict(version='11110320',ready=True,rst_done=1,soft_rst=0)
-        self.assertEqual(serial.startup(Mock(return_value=row),ref),8)
-        for bad in (b'', row*2, row.replace(b'08',b'ff'),row.replace(b'done=1',b'done=0'),
-                    row.replace(b'rst=0',b'rst=1'),row.replace(b'RC=0',b'RC=2'),
-                    row.replace(b'08',b'1f')):
-            with self.subTest(row=bad),self.assertRaises(ValueError):
-                serial.startup(Mock(return_value=bad),ref)
-        cmd = Mock()
-        with self.assertRaises(ValueError):
-            serial.startup(cmd,dict(version='00000000'))
-        cmd.assert_not_called()
-
     def test_reset_machine(self):
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp)/'sim'
             subprocess.run(['cc', *INCLUDES, '-std=c11','-pedantic','-Wall','-Wextra','-Werror','-O2',
                             TESTS/'driver/test_reset.c',HERE/'reset_writer.c','-o',exe],check=True)
             output = subprocess.check_output([exe], timeout=5)
-            replay.check_output(output)
             self.assertIn(b'No hardware writes.',output.splitlines()[0])
-
-    def test_reset_output_requires_one_ordered_run(self):
-        lines = [replay.BOUNDARIES, replay.INITIALIZED, replay.SUCCESS, b'SIM_EXIT_OK']
-        replay.check_output(b'\r\n'.join(lines), console_exit=True)
-        for i in range(len(lines)):
-            for replaced in ([], [lines[i]] * 2, [lines[i] + b' extra']):
-                with self.subTest(index=i, replacement=replaced), self.assertRaisesRegex(ValueError, 'simulation failed'):
-                    replay.check_output(b'\n'.join(lines[:i] + replaced + lines[i+1:]), console_exit=True)
-        with self.assertRaises(ValueError):
-            replay.check_output(b'\n'.join(lines[::-1]), console_exit=True)
-
-    def test_require_verified_test_binary(self):
-        cmd = Mock(return_value=b'wrong digest')
-        with patch.object(replay, 'runtime'), self.assertRaisesRegex(ValueError, 'built-in RAM test'):
-            replay.run(cmd)
-        cmd.assert_called_once_with('sha256sum '+replay.TEST)
-
-    def test_stable_board_state(self):
-        row = (replay.DIGEST+'  '+replay.TEST).encode()
-        ok = b'\n'.join([replay.BOUNDARIES, replay.INITIALIZED, replay.SUCCESS, b'SIM_EXIT_OK', b''])
-        for result, after, error in ((ok, 1, None), (ok, 0, 'Board state'),
-                                     (replay.SUCCESS+b'\nSIM_EXIT_OK\n', 1, 'simulation failed'),
-                                     (replay.SUCCESS, 1, 'simulation failed'), (b'SIM_EXIT_OK', 1, 'simulation failed')):
-            cmd = Mock(side_effect=[row,result])
-            with patch.object(replay,'runtime'), patch.object(replay,'snapshot',side_effect=[1,after]) as read:
-                if error:
-                    with self.assertRaisesRegex(ValueError,error):
-                        replay.run(cmd)
-                else:
-                    replay.run(cmd)
-                self.assertEqual(read.call_count,2)
-                self.assertEqual([c.args[0] for c in cmd.call_args_list],
-                                 ['sha256sum '+replay.TEST, 'uf-gpon test-reset && echo SIM_EXIT_OK'])
+            self.assertEqual([line for line in output.splitlines() if line.startswith(b'UF ')][-3:], list(RESET))
 
     def test_no_hardware_binding(self):
         writer = (HERE/'reset_writer.c').read_text()

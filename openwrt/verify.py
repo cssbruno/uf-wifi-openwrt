@@ -16,7 +16,6 @@ TREE_SHA256 = '165a7f1f481afd0eafda51b4c2d3cef7c5157bd3b8fd56f674b59fbac6335b9c'
 # First line and count of each reserved range.
 RESERVED = (0, 5, 8, 2)
 MIB = 1 << 20
-INITRD = ('linux,initrd-start', 'linux,initrd-end')
 
 
 def check(ok, message):
@@ -68,54 +67,6 @@ def read_tree(blob):
         else:
             check(token == 4, "DT token")
     raise ValueError("missing DT end")
-
-
-def tree_differences(expected, live):
-    """Name only fields from the reference. Keep captured values and unknown names private."""
-    issues = []
-    extra = 0
-    if live.keys() - expected.keys():
-        issues.append('Extra nodes in the tree')
-    for path, properties in expected.items():
-        if path not in live:
-            issues.append(f'Node missing · {path}')
-            continue
-        actual = live[path]
-        added = actual.keys() - properties.keys()
-        if added:
-            if (path == '/chosen' and added == set(INITRD)
-                    and all(len(actual[k]) == 4 for k in INITRD)
-                    and actual[INITRD[0]] <= actual[INITRD[1]]):
-                extra = 2
-            else:
-                issues.append(f'Extra properties or invalid initrd range · {path}')
-        for key, value in properties.items():
-            if actual.get(key) != value:
-                issues.append(f'Property missing or different · {path} · {key}')
-    return extra, issues
-
-
-def compare_fdt(reference, blob):
-    """Compare a local flattened tree to the pinned monitor, without a serial dependency."""
-    check(56 <= len(blob) <= 16384, 'Unexpected FDT size')
-    verify_tree(reference)
-    live = read_tree(blob)
-    extra, issues = tree_differences(read_tree(reference), live)
-    # This monitor has one empty reservation terminator. Size and offsets
-    # of the strings block can change when the loader adds initrd bounds.
-    if (blob[8:12] != reference[8:12] or blob[16:32] != reference[16:32] or
-            blob[40:56] != reference[40:56]):
-        issues.append('Header or memory reservations differ')
-    return dict(nodes=len(live), properties=sum(map(len, live.values())),
-                initrd_properties=extra, identical_bytes=blob == reference), issues
-
-
-def reserved_mask(dt):
-    """Lines the kernel must report as reserved for this tree."""
-    data = dt[GPIO].get('gpio-reserved-ranges', b'')
-    check(data and len(data) % 8 == 0, 'Reserved GPIOs')
-    return sum(1 << line for start, count in struct.iter_unpack('>II', data)
-               for line in range(start, start+count))
 
 
 def verify_tree(dtb):

@@ -1,14 +1,14 @@
-# RTL9607C GPON monitor and native ONU driver
+# RTL9607C GPON driver
 
 The [Linux driver](rtl9607c_gpon.c) adds six on-demand debugfs queries to the [RTL960x DSA switch driver](dsa.patch). It uses the existing switch regmap. The [decoder](rtl9607c_gpon.h) accepts only the expected chip revision and a fixed set of fields. It has no write method, arbitrary register input or periodic polling loop.
 
-The [device tree](../uf-wifi.dts) selects read-only monitoring and keeps port 5 out of the Ethernet bridge. The [kernel patch](linux.patch) checks the reserved GPIO mask and removes generic register dumps and manual pin selection. GPIO reservations do not establish the voltage or physical state of the optical transmitter. Keep the fiber disconnected.
+The [device tree](../fiber/uf-wifi-bank.dts) of the router describes the pins and the bus of the laser chip. The [kernel patch](linux.patch) checks the reserved GPIO mask and removes generic register dumps and manual pin selection. Port 5, the fiber, stays out of the Ethernet bridge.
 
 ## Native ONU identity
 
-The [ONU driver](rtl9607c_onu.c) is built into the **OpenWrt RAM image**. It uses Linux networking and the RTL9607C switch register map. It needs no Ubiquiti firmware, SSH connection, stock kernel modules or vendor utilities. Keep the fiber disconnected. This build has no optical activation or forwarding path.
+The [ONU driver](rtl9607c_onu.c) is built into every image. It uses Linux networking and the RTL9607C switch register map. It needs no Ubiquiti firmware, stock kernel modules or vendor utilities. Only the [fiber image](#fiber-image) also has the code that starts the laser chip.
 
-Run these commands on the private **board console** after a [RAM boot](../README.md#3-prepare-a-bench-session). Turn off terminal logging and local echo first. Enter only the identifiers assigned to this unit by the technician.
+On the installed router, set the serial, the MAC and the GPON password on **Network → GPON** and **Internet**. They stay in flash. The console has the same for a test, until the next restart. Turn off terminal logging and local echo first, and keep the laser off. Enter only the identifiers that belong to this unit.
 
 ```sh
 uf-gpon identity set
@@ -20,37 +20,21 @@ uf-gpon identity test
 2. Enter the `pon0` Ethernet MAC as six colon-separated hex pairs. Use an unused, nonzero unicast address. The console checks for addresses reserved by local profiles. The driver checks existing Ethernet interfaces.
 3. Expect `serial=configured mac=configured` in the status. The test uses that serial to simulate assignment, ranging, signal loss and recovery. **No request goes to an OLT.**
 
-Use `uf-gpon identity set serial` or `uf-gpon identity set mac` to change just one field. Use `uf-gpon identity restore` to remove the serial and return to this boot's random MAC. Rebooting reloads the last saved profile and discards unsaved edits. The factory identity, inventory tag, local bridge, Ethernet WAN and Wi-Fi profiles stay unchanged.
+Use `uf-gpon identity set serial` or `uf-gpon identity set mac` to change just one field. Use `uf-gpon identity restore` to remove the serial and return to this boot's random MAC. A restart loads the saved profile again. The factory identity, inventory tag, local bridge, Ethernet WAN and Wi-Fi profiles stay unchanged.
 
 The editor submits both fields in one write to the administrator-only `/sys/class/net/pon0/onu_identity` and checks the result against driver readback and the Linux MAC. Status omits both values. Linux still exposes the interface address through normal networking tools. If a write or readback fails, keep the fiber disconnected and check `uf-gpon identity status` and `uf-gpon init-check` before retrying.
 
-The driver requires the expected chip and MAC revisions, a down interface, stable lane 0 mode `0x1f` and both reset bits clear for edits. The physical RAM build keeps `pon0` down and outside the bridge. The monitor checks the physical controller on demand. Identity edits and local loopback make no register writes. The flag `driver_tx=disabled` describes the software only. The physical transmitter state is unverified.
+The driver requires the expected chip and MAC revisions, a down interface, stable lane 0 mode `0x1f` and both reset bits clear for edits. `pon0` stays outside the bridge. The monitor checks the physical controller on demand. Identity edits and local loopback make no register writes. The flag `driver_tx=disabled` describes the software only. The physical transmitter state is unverified.
 
-### Edit from the bench PC
+### Records in flash
 
-The [USB editor](native_id.py) can run the same commands from the PC. Use the verified `UF_SERIAL` adapter from the [bench setup](../README.md#3-prepare-a-bench-session), close any terminal connected to it and start from the matching OpenWrt RAM shell. Run the following from this repository's root.
+The [profile reader](onu_storage.h) checks two 64-byte headers in separate 64 KiB sectors at NOR offsets `0x1fa0000` and `0x1fb0000`. An earlier version of this project wrote a serial, a MAC and a mode there. The driver still reads them at the start, but nothing writes them any more. What the panel saves is kept in [another place](../README.md#wan-image-for-bank-1) and counts first.
 
-```sh
-python3 -B openwrt/gpon/native_id.py status
-python3 -B openwrt/gpon/native_id.py set
-python3 -B openwrt/gpon/native_id.py test
-```
-
-The editor checks the board and driver before prompting. It validates both entries locally and waits for each hidden prompt on the device. It never puts the identifiers in a shell command or report. Use `set serial`, `set mac` or `restore` for individual changes or a return to boot defaults. The USB editor does not fall back to stock firmware. Only the persistent save operation restarts the board.
-
-### Save on the installed unit
-
-Apply session changes in [LuCI](https://192.168.58.1/) on the directly connected management LAN. To persist the active serial, WAN MAC and mode over the verified serial console, run `python3 -B openwrt/gpon/native_id.py save`. Keep USB and power connected and fiber disconnected through confirmation. The [writer](persistent.py) checks the board layout and installed firmware in U-Boot, stages the record in memory and compares the written bytes. It then checks the profile after an automatic boot from the verified active bank. The rest of the initramfs remains volatile.
-
-The [profile reader](onu_storage.h) checks two 64-byte headers in separate 64 KiB sectors at NOR offsets `0x1fa0000` and `0x1fb0000`. These offsets fall in the unused tail of the second rootfs on this specific layout. Replacing that partition can erase the profiles. A record contains a version marker, big-endian generation, mode, length, identity edit and CRC32. Linux reads the newest valid generation without combining records. A torn record causes a fallback or an invalid state and blocks automatic writes. The driver reports only state and generation in `pon0/onu_storage`. Both records are readable with physical access. Use `restore`, `profile auto` and `save` in sequence to remove both copies. Do not disconnect power during a write.
-
-Cancel with Ctrl+C before entering the final value to leave both fields unchanged. If you lose the USB connection after submitting the final entry, run `status` when the connection returns. The driver may have committed the pair before the acknowledgement reached the PC.
+A record contains a version marker, big-endian generation, mode, length, identity edit and CRC32. Linux reads the newest valid generation without combining records. A torn record causes a fallback or an invalid state. The driver reports only state and generation in `pon0/onu_storage`.
 
 ### OLT mode
 
-Open LuCI with `python3 -B openwrt/gpon/native_id.py prepare`. Under **OLT mode**, select **Automatic** or **Bench only** and click **Apply mode**. This changes RAM only. The USB tool reads the selection back from `pon0/onu_profile`. A legacy kernel shows the selector as unavailable.
-
-The command line accepts `profile` to read, `profile auto` to accept a qualified controller session, and `profile bench` to reject new sessions while retaining local tests. Auto is the default when no saved mode exists. A mode change requires an idle interface and lane, invalidates the old session and leaves both identifiers intact. The identity restore action does not change the mode. Neither mode initializes optics. The mode is independent of the driver's internal choice of explicit or hardware-scheduled grants.
+`pon0/onu_profile` holds the mode. `auto` is the default and accepts a qualified controller session. `bench` rejects new sessions while retaining local tests. A mode change requires an idle interface and lane, invalidates the old session and leaves both identifiers intact. The identity restore action does not change the mode. The mode is independent of the driver's internal choice of explicit or hardware-scheduled grants.
 
 ### GPON WAN VLAN and passive detection
 
@@ -63,8 +47,6 @@ The worker records the interface index of each device it creates in RAM. On remo
 Under RTNL the driver records IPv4 left on each direct 802.1Q upper of a retiring grant, including a closed interface and VID 0 for native service. A later grant cannot reopen a marked upper. The last address deletion or registration of an empty replacement clears the corresponding mark. Residual IPv4 on the parent blocks a new native grant before queue reservation. Tagged service can continue on clean VLANs. The driver does not delete addresses or keep a copy of their values. An administrative down/up within the same grant leaves static configuration usable. See `stale` in the [WAN reading](../../docs/bench/BENCH-GUIDE.md#wan-on-vlan-600). The WAN diagnostic reports only VID 600. The residual address check covers IPv4.
 
 The network profile assigns `gpon_wan` to `pon0.600` with no layer 3 protocol or automatic activation. The boot script creates the 802.1Q device without opening the lower link. It never joins the LAN bridge. The [driver](rtl9607c_onu.c) counts tags in the receive path after checking the data stream, service lifetime, switch framing and VLAN grant. Loopback and transmitted packets do not enter the detector. It keeps up to eight distinct VIDs and saturating counters for one binding. Allowed untagged or priority-only frames count separately. Additional permitted VIDs count as `other`. Rejected frames never reach the detector. Detaching the service hides old observations and each new binding starts empty.
-
-`python3 -B openwrt/gpon/native_id.py vlan` reads the Linux VLAN table and the separate `onu_vlans` sample. A tag identifies received traffic only. The tool never probes an external network, assigns a different VLAN or infers a service type from a VID.
 
 ### Registration request handling
 
@@ -83,17 +65,15 @@ Run `uf-gpon activation-check` to inspect the **physical controller** on the ben
 | `clock_stop=1`, `override125=1` or `burst_override=1` | A clock stop or override is selected. These values do not measure clock lock or optical output. |
 | `controller_state_code` | A single controller field sampled only with GPON selected, reset complete and the clock stop bit clear. Even a value of 5 cannot prove registration. |
 
-Expect exit code **2** after a valid reading because this firmware cannot register. A failed or inconsistent read returns 1. This command never runs a simulation or changes the controller.
+Expect exit code **2** after a valid reading, because this command cannot confirm a registration. A failed or inconsistent read returns 1. This command never runs a simulation or changes the controller.
 
-Run `uf-gpon identity test` to exercise the **protocol in RAM**. The [activation code](onu_activation.c) consumes complete synthetic PLOAM messages and bandwidth grants with CRC-8. It checks the serial, ONU-ID, grant timing and main-path ranging delay. The [serial codec](onu_identity.h) keeps the Ethernet MAC separate from the eight serial bytes. Each run has its own state and leaves the driver profile and hardware untouched.
+Run `uf-gpon identity test` to exercise the **protocol without hardware**. The [activation code](onu_activation.c) consumes complete synthetic PLOAM messages and bandwidth grants with CRC-8. It checks the serial, ONU-ID, grant timing and main-path ranging delay. The [serial codec](onu_identity.h) keeps the Ethernet MAC separate from the eight serial bytes. Each run has its own state and leaves the driver profile and hardware untouched.
 
 The implementation covers a subset of [ITU-T G.984.3, clauses 8.1.3.6, 9 and 10](https://www.itu.int/rec/dologin_pub.asp?id=T-REC-G.984.3-201401-I%21%21PDF-E&lang=e&type=items). It models a 1.24416 Gbit/s upstream with a single 13-byte allocation, simulated elapsed time and a caller-supplied delay. It rejects grants requiring FEC or bandwidth reports. The [host tests](../../tests/driver/test_activation.c) also cover deactivation, emergency stop, re-enable and both timeout paths.
 
 ### Read the GTC channel
 
-From the host run `python3 -B openwrt/gpon/native_id.py channel` over the verified USB console. This command reads the lane and reset status before and after the check. An idle board returns exit code 2 with the lane and reset flags. If the controller is accessible, the command reads three snapshots and reports counter increments across a 30-bit wrap. It returns 2 for a stationary counter, a changing controller state or a failed configuration check. Malformed data, a backward counter or a change in availability aborts the check.
-
-For one snapshot on the RAM console, run `cat /sys/class/net/pon0/onu_channel`. Expect `channel=unavailable` with the lane off, clock stopped or reset incomplete. An unstable snapshot returns a read error. The driver reads current status without removing messages or exposing the serial and ONU-ID.
+For one snapshot, run `cat /sys/class/net/pon0/onu_channel`. Expect `channel=unavailable` with the lane off, clock stopped or reset incomplete. An unstable snapshot returns a read error. The driver reads current status without removing messages or exposing the serial and ONU-ID.
 
 | Field | Interpretation |
 | --- | --- |
@@ -105,7 +85,7 @@ For one snapshot on the RAM console, run `cat /sys/class/net/pon0/onu_channel`. 
 
 ## Test RX and TX
 
-**Local loopback on the board** requires the [RX/TX image](../../docs/bench/RESULTS.md#current-build) with the fiber disconnected. From the PC run `python3 -B openwrt/gpon/native_id.py rx-tx` with the serial terminal closed. Alternatively, use `cat /sys/class/net/pon0/onu_loopback` at the RAM console. Leave the interface down. Neither command needs a configured serial or a changed MAC.
+**Local loopback on the board** needs the laser off. Run `cat /sys/class/net/pon0/onu_loopback` on the console. It needs no configured serial or changed MAC.
 
 The driver checks the idle state before and after processing three Ethernet frames, including a VLAN frame. It checks each outbound switch tag, substitutes an independent inbound tag, rejects a different stream and compares the recovered frame with the original. A pass reports three TX and three RX frames totaling 3,092 bytes each way. These counts are local to the test. It never queues the frames to a physical device or increments the interface's packet counters. The `optical_tx=0` field counts optical submissions by this test. It does not measure laser output.
 
@@ -196,7 +176,7 @@ At the transition from O2 to O3, `prepare` stages the [automatic serial template
 
 #### Native RX and TX
 
-The [RTL9607C RX/TX driver](rtl9607c_rxtx.c) is built into the RAM kernel. In automatic mode the board driver must use the mapped switch IRQ and supply the verified slot byte order and the line operations specified in [uf_optics](rtl9607c_controller.h). The owner calls `start` with a new session number only after synchronization in O2. It must keep an independent hardware interlock active. Registration and identity edits never start the transport.
+The [RTL9607C RX/TX driver](rtl9607c_rxtx.c) is built into the kernel. In automatic mode the board driver must use the mapped switch IRQ and supply the verified slot byte order and the line operations specified in [uf_optics](rtl9607c_controller.h). The owner calls `start` with a new session number only after synchronization in O2. It must keep an independent hardware interlock active. Registration and identity edits never start the transport.
 
 The threaded interrupt handler samples [downstream events](https://jameywine.github.io/realtek-registers/RTL9607C/register/GPON_GTC_DS_INTR_DLT/) and upstream alarms. It checks the receive filters on both sides of a FIFO read, consumes the extra CRC slot and handles up to 32 messages per pass. A phase change ends the pass. The driver stages the six words of the serial response in the [automatic PLOAM slot](https://jameywine.github.io/realtek-registers/RTL9607C/register/GPON_GTC_US_PLOAM_IND/). The MAC owns the burst timing. Request history helps correlate assignments and ranging messages. It cannot authorize a software transmission or prove delivery.
 
@@ -230,7 +210,7 @@ documents the fields. The board wiring and timing still need measurements.
 
 The [board tree](../uf-wifi.dts) names the switch interrupt. The [Linux binding proposal](https://lore.landau.one/lkml/20261213174812.54542-2-adilov@disroot.org/T/) identifies GIC shared input 15 as level high. Linux assigns the IRQ number at runtime. This is the switch interrupt, separate from the optical module GPIO. The [switch IRQ driver](rtl9607c_irq.c) leaves all sources unchanged at probe. In a qualified GTC session the driver enables the GPON source only after the child masks are ready, acknowledges only that source and closes the gate on shutdown. The [register catalogue](https://jameywine.github.io/realtek-registers/RTL9607C/) documents the switch interrupt block.
 
-With fiber unplugged and one LAN connection, run `uf-gpon irq-status` on the RAM console. The `uf-gpon irq-test` command temporarily unmasks only the link-change interrupt for up to 500 ms and verifies that the mask returns to zero. It requires an idle lane, no attached scheduler and no other interrupt owner. An already latched link event can trigger the handler. The test leaves the latch intact, so repeated passes do not count distinct cable connections. They cannot verify GPON event delivery or laser timing.
+With fiber unplugged and one LAN connection, run `uf-gpon irq-status` on the console. The `uf-gpon irq-test` command temporarily unmasks only the link-change interrupt for up to 500 ms and verifies that the mask returns to zero. It requires an idle lane, no attached scheduler and no other interrupt owner. An already latched link event can trigger the handler. The test leaves the latch intact, so repeated passes do not count distinct cable connections. They cannot verify GPON event delivery or laser timing.
 
 The host command `./onu-id bench` checks that the counter advances once, confirms the original mask and idle state, then exercises local Ethernet frames. It runs simulated activation if the profile has a serial. It leaves profile settings unchanged.
 
@@ -256,7 +236,7 @@ The [ONU driver](rtl9607c_onu.c) rejects a different register map, slot or traff
 | After publication, on refresh and during live checks | Same route with RX and TX enabled, both idle indicators valid under any load |
 | After quiescing, before releasing table entries | Retired route with both directions disabled and drained |
 
-A failed stop, an uncertain final read or a lost GMAC binding blocks the bank and retains the table state. An uncertain CAM operation also blocks the bank, even if the scheduler releases its reservation. A rejection before the first CAM command skips CAM removal. The [guest](../../tests/vm/tables.h) supplies three test routes and separate staged and reserved observations. The physical queue owner, gate feedback and approved service routes are still missing. No route from the guest is built into the RAM image.
+A failed stop, an uncertain final read or a lost GMAC binding blocks the bank and retains the table state. An uncertain CAM operation also blocks the bank, even if the scheduler releases its reservation. A rejection before the first CAM command skips CAM removal. The [guest](../../tests/vm/tables.h) supplies three test routes and separate staged and reserved observations. The physical queue owner, gate feedback and approved service routes are still missing. No route from the guest is built into the images.
 
 #### GPON data queue adapter
 
@@ -704,7 +684,7 @@ That shows whether the in-band LAN tag survives them.
 
 The optional [RX2 owner](rtl9607c_rx2.c) binds these operations to the
 GMAC platform device. Build it once for all controllers sharing a driver.
-It has no probe hook. The passive RAM image does not link it. See the
+It has no probe hook. Only the fiber image links it. See the
 [interface](rtl9607c_rx2.h) and [virtual owner](../../tests/vm/guest_rx2.h).
 
 The ring memory belongs to the GMAC. It allocates once, on the first
@@ -786,8 +766,8 @@ the engines start, and it adds the multi-ring bit to the first IO_CMD1 write.
 It leaves ring 2 itself off. Its handler also serves LAN events in ISR1 bit 0.
 At stop it follows the stock order. It clears both command words and both
 masks, clears both latches, lets the handlers finish and waits 10 µs. Then it
-reads the four words back, and only zeros return the ring. Only a build that
-applies this overlay changes these registers. The passive image does not.
+reads the four words back, and only zeros return the ring. Only the
+fiber image applies this overlay and changes these registers.
 
 The optional GMAC still revokes the IRQ and stops its hardware on error.
 There is no delayed release on a later registration. Keep the original
@@ -796,7 +776,7 @@ automatic unbind clears the caller's RX2 binding, restores the original
 gate profile and leaves the allocation with the GMAC. The status client
 has a separate lifetime. Acquire RX2 again after reopen with a fresh
 profile. The build links the GMAC overlay and the board adapters in
-`work/uf-wifi-build/board-check.o` outside the RAM image.
+`work/uf-wifi-build/board-check.o` outside the image.
 
 The [upstream controls](rtl9607c_omcc_gate.h) operate on the dedicated
 OMCC stream under RTNL outside the two GMAC spinlocks. Choose exactly
@@ -864,7 +844,7 @@ a ring that never ran is still refused, because it belongs to somebody else.
 The [optional ring 2 adapter](rtl9607c_rx_ring.h) implements
 `rx_publish` and `rx_readback` for the second ring.
 The [MIPS check](../../tests/driver/test_rx_ring.c) pins the offsets and ROK2 interrupt
-enable to the GMAC header. The passive image does not use the adapter.
+enable to the GMAC header.
 
 Publication runs once per GMAC start. It requires a ring that is off, a
 detached poller and a masked source without pending events. It verifies the
@@ -927,8 +907,7 @@ the CPU side only. The ring may keep receiving into its own memory, which is
 why nothing frees that memory here.
 
 The [MIPS build](../build.sh) checks the register definitions against
-the pinned driver and compiles the adapter separately. The RAM monitor
-does not link it. The [guest](../../tests/vm/guest_rx_irq.h) uses synthetic register
+the pinned driver and compiles the adapter separately. The [guest](../../tests/vm/guest_rx_irq.h) uses synthetic register
 contents with different enable and event positions. The [host and MIPS
 test](../../tests/driver/test_rx_irq.c) also exercises faults on both sides of the IRQ wait.
 
@@ -1212,7 +1191,7 @@ The [connection tests](../../tests/driver/test_omci_links.h) use invented identi
 
 The [fuzz test](../../tests/driver/test_fuzz.py) sends damaged and random PLOAM messages, OMCI frames of both formats and tagging rows to the driver, across resets and new sessions. It takes its corpus from the other protocol tests and uses fixed seeds. A second model of the ONU, written from the standards, decides what each message may do. A message it rejects must change nothing: no state, no key, no table and no laser block or release. The laser control and the registers are models on the PC, so this says nothing about real light.
 
-It found that a tagging row this ONU cannot follow could leave a later row open, although the OLT's table never reaches that row. [tag-rows.patch](tag-rows.patch) closes it in the router images. The recorded passive image keeps the original header.
+It found that a tagging row this ONU cannot follow could leave a later row open, although the OLT's table never reaches that row. [tag-rows.patch](tag-rows.patch) closes it.
 
 #### Provisioning from a plan
 
@@ -1254,7 +1233,7 @@ A provider claiming a known state must implement `read_encryption`. The reader f
 
 The optional [GEM reader](rtl9607c_gem.h) uses the exclusive [queue mapping](rtl9607c_qmap.h) under RTNL. The owner pins the scheduler, callbacks, routes and status source through release. Its callback must return fresh, complete data engine observations with a CLOCK_BOOTTIME timestamp in nanoseconds taken during each call. It receives no expected service values. The owner supplies a measured upper bound for the whole operation. The check can reject a late return but cannot interrupt a stalled bus transfer.
 
-The reader checks the gated or live queues on both sides of two observations. Between the observations it reads the RX decoder and TX GEM directly, then repeats in reverse order. Those words establish the traffic type and GEM association only. The reader makes no CAM request and writes no register. Both samples must identify the same reservation, agree on clear or active status and finish before the deadline. An unknown indication returns `-ENODATA`. A failure leaves the output untouched. The ONU driver compares the observed state against the offer. The MIPS build checks the reader as a separate object and leaves it out of the passive image.
+The reader checks the gated or live queues on both sides of two observations. Between the observations it reads the RX decoder and TX GEM directly, then repeats in reverse order. Those words establish the traffic type and GEM association only. The reader makes no CAM request and writes no register. Both samples must identify the same reservation, agree on clear or active status and finish before the deadline. An unknown indication returns `-ENODATA`. A failure leaves the output untouched. The ONU driver compares the observed state against the offer. The MIPS build checks the reader as a separate object.
 
 The RX2 owner can call `uf_rx2_measure_gem` under RTNL for a fresh measurement while a reservation is published. The result carries the observed engine state and four CLOCK_BOOTTIME timestamps in ns. A failure leaves the caller's buffer unchanged. A known state that disagrees with policy remains visible to the caller for comparison. The operation grants no access. The passive image has no board-specific engine reader. Reading `onu_binding` makes no hardware request.
 
@@ -1278,7 +1257,7 @@ The native driver has no dependency on this UI or an OLT brand list. Its [subscr
 
 ## Stock firmware identity editor
 
-The standalone [onu-id](onu-id) script runs only in an authenticated administrative shell on **stock UF-WIFI v4.0.4.1137-c37.190905.1243**. It is separate from the read-only Linux monitor and is excluded from the OpenWrt image. Keep the fiber disconnected. Use the values assigned to this unit by the technician responsible for the OLT.
+The standalone [onu-id](onu-id) script runs only in an authenticated administrative shell on **stock UF-WIFI v4.0.4.1137-c37.190905.1243**. It is not in the OpenWrt images. Keep the fiber disconnected. Use the values assigned to this unit by the technician responsible for the OLT.
 
 Place the script in a private RAM directory on the stock unit and use a private console with logging off. From that directory, run `sh onu-id status`, then `sh onu-id set` to edit both fields. Values are entered at hidden prompts. Use `sh onu-id set serial` or `sh onu-id set mac` for one field.
 
@@ -1291,7 +1270,7 @@ The editor makes no flash changes. The stock software may reset volatile values.
 
 ## Reading the output
 
-Use the verified RAM console with the fiber disconnected and Wi-Fi off. The driver reads only on request. It rejects all-ones bus responses before applying any bit masks, including on the verification reads. The largest counter value with the reserved bits clear remains valid.
+Run these on the console of the router. The driver reads only on request. It rejects all-ones bus responses before applying any bit masks, including on the verification reads. The largest counter value with the reserved bits clear remains valid.
 
 | Board command | Result |
 | --- | --- |
@@ -1314,7 +1293,7 @@ Use the verified RAM console with the fiber disconnected and Wi-Fi off. The driv
 | `uf-gpon pin-check` | Read GPIO routing, direction and data for pins 2 and 4 only |
 | `uf-gpon clock-check` | Read 125 MHz, 155 MHz, GMII and interface clock controls, resets and burst inversion |
 | `uf-gpon tx-check` | Read burst overrides, TX disable timing, output enables, signal detect and loss-input configuration |
-| `uf-gpon test-reset` | Exercise controller initialization, reset and downstream decoding against a RAM register model |
+| `uf-gpon test-reset` | Exercise controller initialization, reset and downstream decoding against a register model in memory |
 | `uf-gpon serve` | Run the optional local ubus service in the foreground until interrupted |
 
 For `diagnose` and `snapshot`, exit status 0 means a complete reading, 2 means an unsupported revision or unconfirmed reset, and 1 means the driver data was missing or inconsistent. Exit status 0 makes no claim about internet access.
@@ -1332,13 +1311,9 @@ For `diagnose` and `snapshot`, exit status 0 means a complete reading, 2 means a
 
 ### Check the startup state
 
-Run `uf-gpon init-check` at the board console or use the following command on the host for three verified samples. Keep the fiber disconnected and Wi-Fi off.
+Run `uf-gpon init-check` on the console.
 
-```sh
-python3 -B openwrt/gpon/guarded.py status --init-check --save
-```
-
-The driver verifies the chip and MAC revisions. It reads the five low bits of the first [SDS_CFG register](https://jameywine.github.io/realtek-registers/RTL9607C/register/SDS_CFG/) twice, with a GPON reset reading before and after. The driver rejects a bus error, an all-ones word or a change in the observed bits. The host compares the reset flags with each direct MAC reading. Normal status and ubus queries skip the extra mode read.
+The driver verifies the chip and MAC revisions. It reads the five low bits of the first [SDS_CFG register](https://jameywine.github.io/realtek-registers/RTL9607C/register/SDS_CFG/) twice, with a GPON reset reading before and after. The driver rejects a bus error, an all-ones word or a change in the observed bits. Normal status and ubus queries skip the extra mode read.
 
 | Observation | What it establishes |
 | --- | --- |
@@ -1348,24 +1323,14 @@ The driver verifies the chip and MAC revisions. It reads the five low bits of th
 | `soft_rst=1` | A software reset request is active |
 | `rst_done=0 soft_rst=0` | Reset completion is unconfirmed and the software reset request is inactive |
 
-The console check exits with 0 only for mode 8 with reset done and software reset released. It returns 2 for other valid observations and 1 on missing or invalid data. The host also applies the consistency checks below. No result verifies optical power, transmission, registration or subscriber traffic.
+The console check exits with 0 only for mode 8 with reset done and software reset released. It returns 2 for other valid observations and 1 on missing or invalid data. No result verifies optical power, transmission, registration or subscriber traffic.
 
 ### Clock and transmitter checks
 
-Use the [host collector](controls.py) with the verified RAM image, Wi-Fi disabled and fiber disconnected. The first command reads the Linux clock rates, selector, reset and switch status, pin routing and GPIO bank fields. The second adds the SerDes digital configuration. Both commands leave all control bits unchanged.
+`uf-gpon clock-check`, `uf-gpon pin-check` and `uf-gpon tx-check` read the clock overrides, the pins and the settings of the transmitter. They leave all control bits unchanged, start no reset, claim no GPIO and do not start GPON. A successful read returns 0. It says nothing about a clock lock or light.
 
-```sh
-python3 -B openwrt/gpon/controls.py --save
-python3 -B openwrt/gpon/controls.py --digital --save
-```
-
-Each invocation checks the board, pin reservations, link count and hashes of the console tool, service and RAM test. It checks the test executable without running it. The collector compares three samples with the initial lane, MAC reset and switch state. A changed baseline, bad command status, incomplete data or invalid field stops the check. A difference between otherwise valid samples sets `stable` to false. With `--save`, the collector stores only parsed fields and image provenance under `private/reports/`.
-
-The host exits with status **2** even when all readings agree. The physical reference, lane clock lock and transmitter inhibition remain unverified. An error returns 1. Each individual console query returns 0 on a successful read. None of these commands initiates a reset, claims a GPIO or starts GPON.
-
-| Report section | How to read the fields |
+| Reading | How to read the fields |
 | --- | --- |
-| `linux_hz` | The [Linux clock framework](https://docs.kernel.org/driver-api/clk.html) reports the configured oscillator, CPU, memory and bus rates. The running device tree supplies the 25 MHz reference. These rates cannot establish GPON PLL lock |
 | `pins` | Per pin, `gpio` is the routing bit, `dir` is the bank direction (1 means output) and `data` is the bank data bit. With GPIO routing clear, the direction and data fields do not describe the peripheral output |
 | `clock_control` | `stop` is the clock-stop setting. `force125`, `force155`, `force_gmii` and `force_clk` are override selectors. Their paired values cannot establish frequency or lock. The `rstb` fields describe reset controls. `txdis_sel` selects TX disable. `ben_cfg_inv` is the interface's `CFG_BEN_INV` field |
 | `tx_control` outputs | `txdis_oe` and `ben_oe` are output-enable fields. `txdis_inv`, `ben_inv` and `txsd_inv` are inversion controls, with `ben_inv` reporting `CFG_FRC_BEN_INV`. The two-bit `txdis_force` and `txsd_force` fields configure overrides for TX disable and optical signal detect |
@@ -1374,23 +1339,13 @@ The host exits with status **2** even when all readings agree. The physical refe
 
 The [GPIO patch](linux.patch) uses the existing bank reader for direction and data only. It checks that pins 2 and 4 are reserved and rejects inconsistent samples. The switch queries check the chip revision, lane and reset before and after each group. They reject a reset in progress, an unexpected lane assignment or an all-ones bus response.
 
-The clock query reads `WSDS_DIG_00` and `WSDS_DIG_1D`. The transmitter query reads `FORCE_BEN`, `WSDS_DIG_02`, `WSDS_DIG_03` and `WSDS_DIG_18` in that order, then in reverse. A change in any of the 22 selected bits invalidates the entire query. The host compares clock and pin readings on both sides of each transmitter query. The analog page, indirect commands and PON network processor registers remain excluded. A stable digital configuration cannot prove that the laser is off.
+The clock query reads `WSDS_DIG_00` and `WSDS_DIG_1D`. The transmitter query reads `FORCE_BEN`, `WSDS_DIG_02`, `WSDS_DIG_03` and `WSDS_DIG_18` in that order, then in reverse. A change in any of the 22 selected bits invalidates the entire query. The analog page, indirect commands and PON network processor registers remain excluded. A stable digital configuration cannot prove that the laser is off.
 
 An unclaimed pin can retain bootloader settings. The [Linux GPIO documentation](https://docs.kernel.org/driver-api/gpio/intro.html) explains why the signal may be inverted between a GPIO controller and the device. A zero in the data field cannot by itself establish whether the transmitter is disabled.
 
-### Compare the hardware across a simulation
+### Earlier readings of the reset
 
-```sh
-python3 -B openwrt/gpon/controls.py --observe-simulation --save
-```
-
-This command includes the digital checks. The host records three samples, runs the pinned CPU-only test and records three more. It skips the test on an unstable baseline or when the burst override is selected, regardless of the value bit. It requires all parsed settings and controller readings to match. A mismatch returns status 1. A successful comparison still returns status 2 because the three physical conditions remain unverified. Samples can miss transitions between reads. Never treat this comparison as continuous monitoring of optical output.
-
-### Three-sample check from the host
-
-[guarded.py](guarded.py) verifies the image and running board before reading three samples. The [serial helper](serial_test.py) checks for changes in the reset bits, state code, raw loss inputs, polarity, enables and filter settings. For short captures it computes adjacent superframe differences modulo 2³⁰, accounting for counter wrap. A jump of half the range or more is ambiguous. Intermittent advances, ambiguous jumps and changing signal fields return status 2. A stationary counter alone can still accompany a complete reset reading. None of these patterns proves traffic.
-
-The [ubus service](ufiber.uc) ships in the same RAM image. It starts only on request and publishes `ufiber.status` locally without a network listener or ONU identifier. Use `--ubus load` once to verify its checksum, start it and compare its response to the last direct reading. Use `--ubus check` if it is already running. No service code is copied over the serial connection.
+The [ubus service](ufiber.uc) in the image starts only on request with `uf-gpon serve` and publishes `ufiber.status` locally, without a network listener or an ONU identifier.
 
 The [bench readings](../../docs/bench/RESULTS.md) showed `RST_DONE=0` and `SOFT_RST=0`. No software reset was requested and completion was unconfirmed. The reader stopped before accessing downstream optical fields. The cause remains unknown.
 
@@ -1474,8 +1429,8 @@ substitute for the independent lock and TX inhibit checks.
 ### Optional I²C0 status client
 
 The [status owner](rtl8290_status.c) is a separate MIPS object with
-[an explicit board profile](rtl8290_status.h). The RAM monitor does
-not link it. It has no platform probe, automatic discovery or address
+[an explicit board profile](rtl8290_status.h). Only the fiber image
+links it. It has no platform probe, automatic discovery or address
 scan. Reserving the client issues no optical transaction. Enabling the
 master itself has side effects. The pinned bus driver enables its clock
 and sets an extension bit at probe. Adapter registration precedes this
@@ -1600,7 +1555,7 @@ The [board description](rtl9607c_fiber.c) fills in every value that the line own
 
 ### Fiber image
 
-`bash openwrt/build.sh --fiber` builds the RAM router with the line owner and one [switch](rtl9607c_panel.c). See [how to use it](../README.md#fiber-image). The build of every other image fails if any of these objects is linked.
+`bash openwrt/build.sh` builds the router with the line owner and one [switch](rtl9607c_panel.c). See [how to use it](../README.md#fiber-image-for-bank-1). The build of the other images fails if any of these objects is linked.
 
 The switch is the file `uf_fiber` in debugfs, readable and writable by root only. It accepts two orders, `laser-on vlan=N` and `laser-off`, and refuses any other text. `laser-on` may end with ` password=` and ten bytes in hexadecimal. A stop that cannot be confirmed keeps the line reserved and dark. Before the first transfer the driver selects the pins of the I2C bus of the laser chip. The bus can probe before the pin controller, and a kernel without modules then ignores the missing pins, so the chip reads as zeros. [i2c.patch](i2c.patch) also makes the bus wait before it first looks for the end of a transfer, and takes the end and the missing answer from one reading. The [test](../../tests/driver/test_panel.c) checks the parser character by character and every failure of the owner.
 
@@ -1701,7 +1656,7 @@ The [calibration adapter](rtl8290_calibration.h) implements `uf_eu_target` for
 a revision whose owner has confirmed a byte-preserving layout with independent
 readback. A board requiring arithmetic conversion, undocumented writes or
 nonvolatile programming needs a different backend. No physical layout is
-provided. The RAM kernel contains no instance of this adapter.
+provided. The kernel contains no instance of this adapter.
 
 1. Under exclusive ownership, call `uf_cal_bind` on a zeroed adapter and a
    zeroed target before binding the status client. Keep both alive through
@@ -1735,7 +1690,7 @@ revision, wiring, current limits, calibration or optical power of a board.
 The [transceiver adapter](rtl8290_transceiver.h) couples the GPIO supply to
 the volatile calibration transaction. The diskless guest uses it on every
 automatic start. The MIPS build checks its kernel imports separately and
-keeps it out of the passive images. The [board map](transceiver-map.json)
+keeps it out of the images without the laser. The [board map](transceiver-map.json)
 still has no confirmed electrical measurements or component revision.
 
 1. The exclusive board owner supplies a bound, idle GPIO backend, a verified
@@ -1801,7 +1756,7 @@ APC, writes to the device or certifies a physical calibration.
 The optional [board owner](rtl9607c_board.h) joins one bound transceiver, one
 RX2 reservation and one controller. It supplies the controller's `power`,
 `powered` and `halt` callbacks. It contains no register, pin, stream number or
-timing, and the RAM image does not link it.
+timing. Only the fiber image links it.
 
 1. Bind the supply, the transceiver and the status client. Then acquire RX2.
 2. Fill `struct uf_board_config` with the measured timings, the PLOAM bit order
@@ -1829,7 +1784,7 @@ physical integration still needs the values listed in [PREPARATION](../../docs/b
 
 The [optical module checker](../../tests/factory/check_europa.py) links the stock `_rtl8290_is_tx_disabled` helper to the same 276-byte function body in both 4.11.1 modules. It verifies the paired MIPS relocations, helper call and branches in the RTL8290 power getter. One branch stores zero in both output slots and returns success after a software disable decision. Another path calls a register setter. The DDMI transmit-power routine also calls a setter. Running these routines as passive measurements could change the hardware.
 
-The checker reads existing files on the PC. It never loads the modules or contacts the optical chip. These findings apply to the identified RTL8290 routines. They do not identify the fitted chip revision or establish the state of the emitter on this board. The RAM image leaves I²C disabled.
+The checker reads existing files on the PC. It never loads the modules or contacts the optical chip. These findings apply to the identified RTL8290 routines. They do not identify the fitted chip revision or establish the state of the emitter on this board.
 
 ## Testing the reset writer
 
@@ -1839,11 +1794,11 @@ The [PC and MIPS test](../../tests/driver/test_lane.c) exercises the adapter, th
 
 The diskless [guest](../../tests/vm/guest_lane.h) runs the writer on a separate memory-backed Linux regmap during `prepare_lane`. It checks power feedback, reference and lock, the clock update and both MAC reset writes. It injects a lost supply acknowledgement, failed readback, reference loss, failure at each write and missing lock after a positive poll. It also tests the two IRQ preconditions and a lost shutdown acknowledgement followed by a rejected attachment. It expires each of the five phase deadlines independently, including a deadline with reset asserted. The virtual controller must cut power, withhold the epoch and refuse a second start on the same attachment. Only the guest module links this implementation to the controller.
 
-The [writer](reset_writer.c) implements the 125 MHz override release and the MAC reset with Linux regmap calls. The [build](../build.sh) compiles the source against the pinned MIPS kernel headers as a separate object. It also compiles the lane adapter separately and rejects a kernel containing `uf_lane_prepare`, `uf_init_mac`, `uf_clock_handoff` or `uf_reset_mac`. The running driver remains read-only. There is no device binding, register editor, boot hook or ubus reset method.
+The [writer](reset_writer.c) implements the 125 MHz override release and the MAC reset with Linux regmap calls. The [build](../build.sh) compiles the source against the pinned MIPS kernel headers as a separate object. It also compiles the lane adapter separately and rejects a kernel without the laser that contains `uf_lane_prepare`, `uf_init_mac`, `uf_clock_handoff` or `uf_reset_mac`. There is no register editor, boot hook or ubus reset method.
 
 All readers using [uf_word](rtl9607c_gpon.h) require a zero return and a fresh word. Each read starts with the invalid all-ones sentinel. The caller receives a value only after a successful check. The [host and MIPS tests](../../tests/driver/test_core.c) inject empty reads and positive return codes at all 75 positions across three sequences, including the last read of the assignment check.
 
-The [RAM test](../../tests/driver/test_reset.c) compiles the **same writer** with a [memory-backed regmap](../../tests/driver/test_regmap.h). It starts at the observed `RST_DONE=0`, `SOFT_RST=0` combination. Only the test supplies the board-specific lane preparation, wait and finish callbacks. It simulates an off lane followed by GPON selection, a positive observation on the second poll, a separately confirmed lane lock, clock override release and MAC reset completion. The controller verifies mode before entering the poll, during the poll, before reset and after downstream decoding. It returns a sample only after the final interlock check succeeds.
+The [memory test](../../tests/driver/test_reset.c) compiles the **same writer** with a [memory-backed regmap](../../tests/driver/test_regmap.h). It starts at the observed `RST_DONE=0`, `SOFT_RST=0` combination. Only the test supplies the board-specific lane preparation, wait and finish callbacks. It simulates an off lane followed by GPON selection, a positive observation on the second poll, a separately confirmed lane lock, clock override release and MAC reset completion. The controller verifies mode before entering the poll, during the poll, before reset and after downstream decoding. It returns a sample only after the final interlock check succeeds.
 
 There is no physical implementation of the lane callbacks. The test never writes the shared switch reset, analog configuration, transmitter pins or I²C bus. The live startup check never reads the analog poll register. The simulated lane flag is a control-flow input and cannot establish clock lock.
 
@@ -1858,7 +1813,7 @@ The board starts with the burst override selected and its value 0. On 23 Decembe
 
 A selected override with value 1 is always refused. With the override off, the lock requirement and clock handoff described below still apply. Isolation, transmitter inhibition and a verified reference are required in both cases.
 
-The [board-state test](../../tests/driver/test_held.c) covers this sequence with the real writer and a RAM regmap. The RAM test packaged in the recorded image predates it. `UF_PACKAGED_TEST` in [build_reset.sh](build_reset.sh) keeps that binary unchanged until the next image is recorded.
+The [board-state test](../../tests/driver/test_held.c) covers this sequence with the real writer and a RAM regmap. The self-test in the image predates it. `UF_PACKAGED_TEST` in [build_reset.sh](build_reset.sh) keeps that binary unchanged.
 
 This sequence has not run on the board through this writer. There is still no physical implementation of the lane callbacks.
 
@@ -1866,8 +1821,7 @@ This sequence has not run on the board through this writer. There is still no ph
 
 1. Run `bash tests/run.sh` on the host to exercise the sequence and failure cases without a board.
 2. Build the image and run the [MIPS suite](../README.md#optional-mips-emulation). It runs the packaged `uf-gpon test-reset` command with both synthetic driver files absent, then checks the status service separately.
-3. On the verified RAM console with fiber disconnected, use `uf-gpon test-reset`. Expect a zero exit status and the three messages `UF RESET SIM ONLY`, `UF INIT SIM ONLY` and `UF SIM ONLY`. In the simulation output, `lane=2` counts polls on lane 0. A failure terminates the test. No extra arguments are accepted.
-4. For a separate hardware observation, keep Wi-Fi disabled and run `python3 -B openwrt/gpon/replay_reset.py` from the configured host. It verifies the [test hash](reset.sha256), checks the three success messages and exit marker once in order, and compares reset bits and switch masks before and after the memory test. A change triggers an error. An unchanged reading cannot prove physical transmitter inhibition.
+3. On the console, with the fiber disconnected, use `uf-gpon test-reset`. Expect a zero exit status and the three messages `UF RESET SIM ONLY`, `UF INIT SIM ONLY` and `UF SIM ONLY`. In the simulation output, `lane=2` counts polls on lane 0. A failure terminates the test. No extra arguments are accepted.
 
 ### What the writer checks
 
@@ -1880,7 +1834,7 @@ This sequence has not run on the board through this writer. There is still no ph
 | Completion | A fresh completion arrives within the poll and time limits | Reject all-ones responses, backward time, read errors and timeout |
 | Downstream | The decoder reports a coherent synthetic state, loss inputs and superframe counter | The test fails if the decoder reads downstream data before readiness |
 
-When the 125 MHz override is selected and its value is high, the RAM test clears the selector with one masked update. It leaves the value bit and all other bits intact. If the selector is already clear, the controller skips this update. A stopped clock, a forced low value, an unstable word or missing independent evidence prevents the handoff.
+When the 125 MHz override is selected and its value is high, the writer clears the selector with one masked update. It leaves the value bit and all other bits intact. If the selector is already clear, the controller skips this update. A stopped clock, a forced low value, an unstable word or missing independent evidence prevents the handoff.
 
 Before lane preparation the controller records a paired transmitter baseline and rejects a selected burst override unless its value is 0 and both output enables are clear. Every subsequent guard check compares the same 22 bits against that baseline. The controller checks the entire 125 MHz control word twice before and after the handoff. It repeats the comparison at every subsequent guard check, including the interval between reset assertion and release and the final downstream read. A changed field stops the transaction and withholds the result. Independent evidence of transmitter inhibition and clock lock is still mandatory.
 
@@ -1890,7 +1844,7 @@ All three updates require a positive change indication from `regmap_update_bits_
 
 The two masked MAC reset updates remain separate from the clock transaction. [Transaction state](reset_writer.h) tracks clock and MAC changes independently if the bus loses an acknowledgement. The writer never retries or performs an unconditional cleanup write. A failure after assertion could leave a physical MAC in reset. A real binding needs exclusive switch ownership, continuously verified interlocks, a validated timing policy and a recovery procedure for that case.
 
-The [state machine](reset_flow.h) checks the input reference throughout the transaction. After a positive lane poll it requires a separate lock observation before the finish callback and at every subsequent check through result delivery. The test supplies no lock at startup. Losing lock after a successful poll stops the transaction even when the reference remains valid. Only the RAM test supplies synthetic evidence.
+The [state machine](reset_flow.h) checks the input reference throughout the transaction. After a positive lane poll it requires a separate lock observation before the finish callback and at every subsequent check through result delivery. The test supplies no lock at startup. Losing lock after a successful poll stops the transaction even when the reference remains valid. Only the memory test supplies synthetic evidence.
 
 The controller stops at SerDes poll 1,000 even on a first positive reading. The separate MAC loop accepts completion on its last allowed sample. The tests cover 39 missing-condition cases, 35 out-of-order cases, reference or transmitter interlock loss, lane lock loss and deadline expiry, including immediately before accepting completion. The suite injects changes to all 32 clock bits and 22 transmitter bits throughout the simulated transaction. It checks that no later update runs after a detected change or a lost acknowledgement. Synthetic ticks do not define a hardware delay.
 
@@ -1902,7 +1856,7 @@ The six earlier [digital samples](../../docs/bench/RESULTS.md#clock-and-transmit
 2. Validate the reference clock, lane preparation, timing and shared switch dependencies. Establish how to recover safely from an interrupted reset. The mode selector alone cannot confirm any of these.
 3. With independent checks in place, verify the selected mode, observed reset transition and subsequent stable downstream readings. Compare copper links and errors with the pre-test baseline.
 
-Optical synchronization, registration, OMCI provisioning and GEM forwarding require separate validation on an isolated optical bench with a test OLT. The RAM test does not implement those services.
+Optical synchronization, registration, OMCI provisioning and GEM forwarding require separate validation on an isolated optical bench with a test OLT. The memory test does not implement those services.
 
 ## References
 

@@ -1,27 +1,37 @@
 """Exercise the packaged GPON service on a private Unix socket with synthetic data."""
-import io
 import json
 import os
 from pathlib import Path
-import pty
 import subprocess
 import tempfile
 import time
+import re
 import unittest
-from unittest.mock import patch
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from common import GPON
-
-import monitor
-import native_id
 from mips_tools import extract_tools
-import serial_test as serial
-import replay_reset
-from test_monitor import PORTS, READY, BODY
+from test_startup import RESET
 
+PORTS = b'active=0x2f link=0x00 forced=0x20\n'
+READY = b'version=0x11110320 ready=1 valid=1\nrst_done=1 soft_rst=0\n'
+BODY = (b'state_code=1 superframe=0 filter=0\nopt_raw=1 opt_en=1 opt_pol=1\n'
+        b'cdr_raw=0 cdr_en=0 cdr_pol=0\n')
 PENDING = b'version=0x11110320 ready=0 valid=0\nrst_done=0 soft_rst=0\n'
+
+
+def decode(raw):
+    """What the service must answer for a good reading of the driver."""
+    fields = {name.decode(): value.decode() for name, value in re.findall(rb'(\w+)=(\S+)', PORTS + raw)}
+    named = {'active': 'active_mask', 'link': 'link_mask', 'forced': 'forced_mask'}
+    answer = {'board': 'UF-WIFI', 'mode': 'native-gtc-monitor'}
+    for name, value in fields.items():
+        if name == 'version':
+            answer[name] = value[2:]
+        else:
+            answer[named.get(name, name)] = value == '1' if name in ('ready', 'valid') else int(value, 0)
+    return answer
 
 
 @unittest.skipUnless(os.environ.get('UF_QEMU_MIPS'), 'Run bash tests/run.sh --mips')
@@ -45,7 +55,7 @@ class TestMipsService(unittest.TestCase):
         self.socket = self.lab / 'bus.sock'
         program = self.lab / 'ufiber.uc'
         # Redirect only the three driver files and the ubus socket.
-        source = serial.SERVICE.read_text()
+        source = (GPON/'ufiber.uc').read_text()
         self.assertEqual(source.count('/sys/kernel/debug/'), 3)
         self.assertEqual(source.count('ubus.connect()'), 1)
         source = source.replace('/sys/kernel/debug/', str(self.lab)+'/')
@@ -63,66 +73,19 @@ class TestMipsService(unittest.TestCase):
         # invocation through QEMU. Neither debugfs file needs to exist.
         self.ports.unlink()
         self.gtc.unlink()
-        script = (monitor.HERE/'uf-gpon').read_text().replace(
+        script = (GPON/'uf-gpon').read_text().replace(
             'exec /usr/bin/uf-reset-test', 'exec "$QEMU" -L "$GUEST" "$GUEST/uf-reset-test"')
         cmd = [*self.runner,self.root/'busybox','ash','-c',script,'uf-gpon','test-reset']
         env = dict(os.environ, QEMU=self.runner[0], GUEST=str(self.root))
         result = subprocess.run(cmd, env=env, capture_output=True, check=True, timeout=5)
-        replay_reset.check_output(result.stdout)
+        self.assertEqual([line for line in result.stdout.splitlines() if line.startswith(b'UF ')][-3:], list(RESET))
         self.assertIn(b'No hardware writes.', result.stdout)
 
     def identity_script(self):
         # Keep the sysfs readback separate from the single request written by ash.
-        script = (monitor.HERE/'uf-gpon').read_text().replace('/sys/class/net/pon0', str(self.lab))
+        script = (GPON/'uf-gpon').read_text().replace('/sys/class/net/pon0', str(self.lab))
         script = script.replace('/root/.uf-id', str(self.lab)).replace('/sys/class/ieee80211', str(self.lab))
         return script.replace('> "$pon/onu_identity"', '> "$pon/request"')
-
-    def test_interactive_identity(self):
-        # Drive the image's real ash read -rs through a terminal. An interrupted
-        # second prompt must return to the shell without submitting the pair.
-        sn, mac = 'LabS01ab00ff', '02:00:00:CA:FE:01'
-        pair = 'LabS01AB00FF 02:00:00:ca:fe:01'
-        (self.lab/'onu_status').touch()
-        (self.lab/'onu_identity').write_text(pair+'\n')
-        (self.lab/'address').write_text(mac.lower()+'\n')
-        request = self.lab/'request'
-        script = ('IFS= read -r line || exit 2\n'
-                  'trap \'echo UF_NATIVE_RC=$?; printf "root@uf-wifi-ram:~# "\' EXIT\n'
-                  + self.identity_script())
-        for stop in (True, False):
-            master, slave = pty.openpty()
-            self.addCleanup(os.close, master)
-            self.addCleanup(os.close, slave)
-            transcript = io.BytesIO()
-            uart = monitor.boot.Console(master, transcript)
-
-            def cmd(line, until=serial.PROMPT):
-                os.write(master, line.encode()+b'\r')
-                data = uart.receive(4, until)
-                self.assertTrue(data.endswith(until), data)
-                if stop and until == native_id.FIELDS['mac'][0]:
-                    raise KeyboardInterrupt
-                return data[:-len(until)].replace(b'\r', b'')
-
-            with subprocess.Popen([*self.runner, self.root/'busybox', 'ash', '-c', script,
-                                   'uf-gpon', 'identity', 'set', 'both'], stdin=slave,
-                                  stdout=slave, stderr=slave) as proc, \
-                    patch('native_id.getpass.getpass', side_effect=[sn, mac]):
-                try:
-                    if stop:
-                        with self.assertRaises(KeyboardInterrupt):
-                            native_id.set_fields(cmd, 'both')
-                        self.assertEqual(proc.wait(3), 1)
-                        self.assertFalse(request.exists())
-                    else:
-                        self.assertIn(native_id.SUCCESS, native_id.set_fields(cmd, 'both'))
-                        self.assertEqual(proc.wait(3), 0)
-                        self.assertEqual(request.read_text(), 'both '+pair+'\n')
-                finally:
-                    if proc.poll() is None:
-                        proc.kill()
-            for private in (sn, mac):
-                self.assertNotIn(private.lower().encode(), transcript.getvalue().lower())
 
     def test_native_identity(self):
         script = self.identity_script()
@@ -175,7 +138,7 @@ class TestMipsService(unittest.TestCase):
         invoke('set', pair, 1)
 
     def test_activation_check(self):
-        script = (monitor.HERE/'uf-gpon').read_text().replace('/sys/class/net/pon0', str(self.lab))
+        script = (GPON/'uf-gpon').read_text().replace('/sys/class/net/pon0', str(self.lab))
         cmd = [*self.runner, self.root/'busybox', 'ash', '-c', script, 'uf-gpon', 'activation-check']
         self.assertEqual(subprocess.run(cmd, capture_output=True, timeout=4).returncode, 1)
         row = b'lane=off mode=0x1f reset=unconfirmed\nregistration=unsupported\n'
@@ -187,7 +150,7 @@ class TestMipsService(unittest.TestCase):
         self.assertNotIn(b'lane=off', subprocess.run([*cmd, 'enable'], capture_output=True, timeout=4).stdout)
 
     def test_passive_controls(self):
-        script = (monitor.HERE/'uf-gpon').read_text().replace('/sys/kernel/debug/',str(self.lab)+'/')
+        script = (GPON/'uf-gpon').read_text().replace('/sys/kernel/debug/',str(self.lab)+'/')
         cmd = [*self.runner,self.root/'busybox','ash','-c',script,'uf-gpon']
         for name, files in [('pin-check',['uf_tx_mux','uf_tx_gpio']),
                             ('clock-check',['uf_sds_clock']), ('tx-check',['uf_sds_tx'])]:
@@ -231,7 +194,7 @@ class TestMipsService(unittest.TestCase):
         for raw, code in ((PENDING,2), (b'version=0x00000000 ready=0 valid=0\n',2),
                           (READY+BODY,0), (READY+BODY.replace(b'frame=0',b'frame=1073741823'),0)):
             self.gtc.write_bytes(raw)
-            self.assertEqual(json.loads(self.invoke('snapshot',code)), serial.decode(PORTS,raw))
+            self.assertEqual(json.loads(self.invoke('snapshot',code)), decode(raw))
 
     def test_invalid_sample(self):
         for raw in (b'', PENDING+BODY, PENDING.replace(b'0 soft', b'1 soft'),
@@ -272,12 +235,9 @@ class TestMipsService(unittest.TestCase):
         service = self.background([*self.cmd,'serve'])
         self.await_ready(service, lambda: b'ufiber' in subprocess.check_output(
             [*client,'list'], timeout=3).splitlines())
-        def query(command):
-            self.assertEqual(command, 'ubus call ufiber status')
-            return subprocess.check_output([*client,'call','ufiber','status'],timeout=3)
         for raw in (PENDING,READY+BODY,PENDING):
             self.gtc.write_bytes(raw)
-            serial.check_service(query,serial.decode(PORTS,raw))
+            self.assertEqual(json.loads(subprocess.check_output([*client,'call','ufiber','status'],timeout=3)), decode(raw))
         self.gtc.write_bytes(READY)
         proc = subprocess.run([*client,'call','ufiber','status'],capture_output=True,timeout=3)
         self.assertNotEqual(proc.returncode,0)

@@ -72,7 +72,7 @@ def check_descriptors(record, crc, binding=None, queues=None):
         raise ValueError('Invalid management format')
     issues = []
     if record['crc32'] != crc:
-        issues.append('GMAC · RAM image different or missing')
+        issues.append('GMAC · image different or missing')
     if binding:
         session, service = binding
         if session['epoch'] != record['epoch'] or service['omcc_gem'] != record['omcc_gem']:

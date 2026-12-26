@@ -64,11 +64,11 @@ class Receive(unittest.TestCase):
         self.assertLess(body.index('uf_gmac_ingress_receive('), body.index('uf_gmac_ingress_rearm('))
 
     def test_profiles(self):
-        """Only the images that forward traffic get it. The passive image must not change."""
+        """It comes before the owner of the second ring, which starts from the same file."""
         build = (ROOT/'openwrt/build.sh').read_text()
         lines = [line for line in build.splitlines() if 'gmac-rx.patch' in line]
         self.assertEqual(len(lines), 1)
-        self.assertTrue(lines[0].startswith('if [[ $family == --router ]]; then patch --batch --fuzz=0 "$tree/$gmac"'))
+        self.assertTrue(lines[0].startswith('patch --batch --fuzz=0 "$tree/$gmac"'))
         first, last = (build.index(f'< "$here/gpon/{name}"') for name in ('gmac.patch', 'gmac-owner.patch'))
         self.assertLess(first, build.index(lines[0]))
         self.assertLess(build.index(lines[0]), last)

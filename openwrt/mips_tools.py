@@ -3,30 +3,27 @@ from pathlib import Path
 import stat
 
 import image
-from verify import get_initramfs, read_cpio
+from router import verified_files
 
 
-def extract_tools(root, *, web=False, candidate=False, router=False):
-    """Extract only the verified user-mode tools and their libraries for QEMU."""
-    if router:
-        from router import verified_files
-        files = verified_files()
-    elif candidate:
-        from candidate import verified_files
-        files = verified_files()
-    else:
-        _, kernel = image.verified_image()
-        files = read_cpio(get_initramfs(kernel))
+def extract_tools(root, *, web=False, router=False):
+    """Extract the user-mode tools of the router image and their libraries for QEMU.
+
+    Without router the internet client is the plain one, before the changes of router.py."""
+    files = verified_files()
+    if not router:
+        mode, _, device = files['usr/bin/uf-ipoe']
+        files['usr/bin/uf-ipoe'] = mode, (image.HERE/'gpon/uf-ipoe').read_bytes(), device
     (root / 'lib').mkdir()
     (root / 'modules').mkdir()
     for name, (mode, body, _) in files.items():
         path = Path(name)
         if router and name in ('usr/libexec/uf-router', 'usr/libexec/uf-ppp'):
             dest = root / path.name
-        elif (candidate or router) and name in ('usr/bin/uf-ap', 'usr/bin/uf-recover', 'usr/bin/uf-ipoe',
-                                  'usr/libexec/uf-vlans', 'usr/bin/uf-lease'):
+        elif name in ('usr/bin/uf-ap', 'usr/bin/uf-recover', 'usr/bin/uf-ipoe',
+                      'usr/libexec/uf-vlans', 'usr/bin/uf-lease'):
             if not stat.S_ISREG(mode) or not mode & 0o111:
-                raise ValueError('Expected executable candidate utility')
+                raise ValueError('Expected an executable utility')
             dest = root / path.name
         elif web and name in ('usr/sbin/px5g', 'usr/sbin/uhttpd', 'www/index.html'):
             if not stat.S_ISREG(mode):

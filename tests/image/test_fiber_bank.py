@@ -651,7 +651,7 @@ class Image(unittest.TestCase):
     def setUpClass(cls):
         cls.files = fiber_bank.verified_files()
         cls.blob = fiber_bank.verified_image()
-        cls.tree = (fiber_bank.ROOT/fiber_bank.image.TREE.name).read_bytes()
+        cls.tree = (fiber_bank.ROOT/fiber_bank.image.TREE).read_bytes()
 
     def test_file_is_private(self):
         self.assertEqual(stat.S_IMODE((fiber_bank.ROOT/fiber_bank.FILENAME).stat().st_mode), 0o600)

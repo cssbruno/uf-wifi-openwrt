@@ -17,9 +17,8 @@ from zipfile import ZipFile, ZipInfo
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from common import EXAMPLES, GPON, INCLUDES, TESTS
+from common import EXAMPLES, GPON as HERE, INCLUDES, TESTS
 
-from monitor import HERE
 import descriptor_history
 import endpoint_history
 import gem_history
@@ -115,7 +114,8 @@ def queue_capture(output, crc):
     record = dict(format='v3', source='simulation', crc32=crc, **record, offer=offer, readings=samples)
     first = next(line.removeprefix(b'Guest binding ') for line in output.splitlines()
                  if line.startswith(b'Guest binding '))
-    profile = queue_profile.load(queue_profile.GUEST)
+    # The virtual board has the same routes with every image.
+    profile = dict(queue_profile.load(queue_profile.GUEST), crc32=crc)
     result = queue_profile.check(profile, record, crc, offline.parse_binding(first))
     if result['active_route'] != 2:
         raise RuntimeError('Guest scheduler request and device observations disagree')
@@ -656,7 +656,7 @@ def run_guest(lab, *, gmac=None, scheduler=None, endpoints=None, omci=None, desc
     for tool in ['cat', 'ash', 'udhcpc'] + ([] if native_tools else helpers):
         (root/'bin'/tool).symlink_to('/init')
     guest_link_modules(root, kernel)
-    extract_tools(root/'mips', web=True, candidate=ipoe)
+    extract_tools(root/'mips', web=True)
     (root/'www').mkdir()
     (root/'mips/index.html').rename(root/'www/index.html')
     if ipoe:
@@ -681,7 +681,7 @@ def run_guest(lab, *, gmac=None, scheduler=None, endpoints=None, omci=None, desc
     entries = ''.join(str(f.relative_to(root))+'\n' for f in root.rglob('*'))
     with archive.open('wb') as dest:
         run('cpio', '-o', '-H', 'newc', '--owner=0:0', cwd=root, input=entries.encode(), stdout=dest)
-    # Candidate sessions have no baseline capture header or replay exports.
+    # These sessions have no baseline capture header or replay exports.
     with ((lab/'console.log').open('x+b') if ipoe else guest_console(lab, crc, capture)) as log:
         print(f'Guest log during test: {log.name}', flush=True)
         try:
@@ -755,7 +755,7 @@ def validated_exports(output, crc, *, gmac=None, scheduler=None, endpoints=None,
     if require_current or gmac_history.has_irq_owner(output):
         check_irq_owner(output)
     if any(trial['crc32'] != crc for trial in trials):
-        raise RuntimeError('RAM image changed while running the guest')
+        raise RuntimeError('The image changed while running the guest')
     queues = queue_capture(output, crc)
     if gem_record is not None or gem_history.lines(output):
         route = gem_history.guest_route(crc)
@@ -978,7 +978,7 @@ def capture_version(raw, crc, console, output):
                                                [CLEAN_FORMAT], [IRQ_FORMAT])
                                or len(lines) != 3))
             or lines[-2] != stamp):
-        raise RuntimeError('Host log does not match the original console and current RAM image')
+        raise RuntimeError('Host log does not match the original console and current image')
     return versions[0] if versions else None
 
 
@@ -1346,7 +1346,7 @@ def check_guest(output):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--ipoe', action='store_true',
-                        help='Test the RAM candidate DHCP supervisor against the virtual ONU driver only')
+                        help='Test the internet client against the virtual ONU driver only')
     parser.add_argument('--native-tools', action='store_true',
                         help='With --ipoe, use native file and text utilities inside the guest on slow hosts')
     parser.add_argument('--recoveries', type=Path, metavar='ZIP',

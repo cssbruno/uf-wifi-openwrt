@@ -1,5 +1,4 @@
-#!/usr/bin/env python3
-"""Boot a checked RAM build on a UF-WIFI rev A from its idle U-Boot prompt."""
+"""The serial console of a UF-WIFI rev A at its U-Boot prompt, for the installer."""
 import os
 from pathlib import Path
 import re
@@ -8,7 +7,7 @@ import subprocess
 import time
 import zlib
 
-from capture import serial_port, new_log, LOG_DIR
+from capture import serial_port, new_log, LOG_DIR  # noqa: F401, for bank.py
 
 HERE = Path(__file__).resolve().parent
 
@@ -83,6 +82,7 @@ class Console:
         require(b'"autostart" not defined' in self.query('printenv autostart'), 'Check autostart.')
 
     def send(self, image):
+        """Hand the file to the loader. Nothing starts from there, and bank.py writes it to flash."""
         require(b'ymodem' in self.query('help loady'), 'YMODEM unavailable.')
         os.write(self.fd, b'loady '+ADDRESS.encode()+b'\r')
         response = self.receive(1.3)
@@ -97,29 +97,54 @@ class Console:
         require(data[32:64].rstrip(b'\0') in reply and re.search(rb'Checksum.*OK', reply, re.I),
                 'Invalid header or checksum.')
         crc = self.query(f'crc32 {ADDRESS} {len(data):x}', 10).lower()
-        require(f'{zlib.crc32(data):08x}'.encode() in crc, 'RAM and file CRCs differ.')
-        print('Verified U-Boot and RAM CRC.', flush=True)
+        require(f'{zlib.crc32(data):08x}'.encode() in crc, 'The file did not arrive whole.')
+        print('Transfer verified.', flush=True)
 
-    def boot(self):
-        os.write(self.fd, b'bootm '+ADDRESS.encode()+b'\r')
-        buf = bytearray()
-        markers = [b'Starting kernel', b'Linux version 6.18.68', b'Realtek RTL9607C',
-                   b'Run /init', b'mt7603', b'firmware init done', b'Kernel panic',
-                   b'PCIE Link Up Failed', b'Please press Enter']
-        for _ in range(75):
-            buf.extend(self.receive(1))
-            for marker in markers[:]:
-                if marker in buf:
-                    print(marker.decode(), flush=True)
-                    markers.remove(marker)
-            if b'Please press Enter' in buf and b'Linux version 6.18.68' in buf:
-                buf.extend(self.receive(5))
-                require(b'Kernel panic' not in buf, 'Kernel panic during boot.')
-                require(b'UF-WIFI GPON monitor ready' in buf,
-                        'Kernel log does not confirm the GPON monitor.')
-                print('Monitor running in RAM. Run python3 -B openwrt/gpon/guarded.py status --save')
-                print('For manual console access, open Minicom at 115200 8N1 and press Enter.')
-                return
-            if buf.endswith(PROMPT) or b'Kernel panic' in buf:
-                break
-        raise SystemExit('Check the local log before proceeding.')
+
+TICK = b'Hit any key to stop autoboot'
+BANNER = b'U-Boot 2011.12.NA'
+SOC = b'RTL9607C'
+FLASH = b'MXIC/C22019/'
+STOP = (b'Starting kernel', b'Kernel panic', b'login:', b'Linux version ', b'SysRq')
+
+
+def countdown(buf):
+    start = buf.rfind(BANNER)
+    if start < 0:
+        return False
+    segment = buf[start:]
+    pos = segment.find(TICK)
+    return (0 < pos < 1200 and SOC in segment[:pos] and FLASH in segment[:pos]
+            and all(m not in segment for m in (*STOP,PROMPT))
+            and re.fullmatch(rb': +1 *',segment[pos+len(TICK):]) is not None)
+
+
+def listen(console, seconds, interrupt):
+    print('Listening for serial output.',flush=True)
+    end = time.monotonic()+seconds
+    buf = b''
+    total = 0
+    markers = [BANNER,SOC,FLASH,TICK,PROMPT,*STOP,b'Please press Enter']
+    while time.monotonic() < end:
+        chunk = console.receive(0.06)
+        if not chunk:
+            continue
+        total += len(chunk)
+        buf = (buf+chunk)[-4096:]
+        for marker in markers[:]:
+            if marker in buf:
+                print(marker.decode().strip(),flush=True)
+                markers.remove(marker)
+        if interrupt and countdown(buf):
+            require(os.write(console.fd, b' ') == 1, 'Serial port unavailable')
+            require(console.receive(4,PROMPT).endswith(PROMPT), 'Could not confirm the prompt')
+            print('U-Boot identified. No file sent.',flush=True)
+            return 0
+        if buf.endswith(PROMPT) or b'login:' in buf or b'Please press Enter' in buf:
+            return 0
+        if b'Kernel panic' in buf or b'SysRq' in buf:
+            return 1
+        if total >= 1024*1024:
+            break
+    print('Capture complete. Bytes received',total,flush=True)
+    return 2

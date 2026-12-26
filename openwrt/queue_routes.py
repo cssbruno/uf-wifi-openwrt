@@ -135,7 +135,7 @@ def check_queues(record, crc, session, service):
     result = {'source': record['source'], 'routes': len(routes), 'route': None}
     issues = []
     if record['crc32'] != crc:
-        issues.append('Queues · RAM image different or missing')
+        issues.append('Queues · image different or missing')
     keys = set()
     for index, route in enumerate(routes, 1):
         fields(route, (*LIMITS, 'untagged', 'vlans'))

@@ -7,7 +7,6 @@ import pty
 import select
 import shutil
 import stat
-import struct
 import subprocess
 import tempfile
 import termios
@@ -16,15 +15,15 @@ from unittest.mock import Mock, patch
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from common import EXAMPLES, GPON, INCLUDES, TESTS, requires_dtb, requires_ram
+from common import EXAMPLES, INCLUDES, RECORDED, TESTS, offline_cli, requires_dtb, requires_image
 
 import capture
+import fiber_bank
 import verify
 import image as firmware
 import offline
 
 
-# Every offline.py comparison verifies the local RAM image and DTB first.
 class ProtectionTests(unittest.TestCase):
     def setUp(self):
         self.raw = (EXAMPLES/'protection.json').read_bytes()
@@ -260,11 +259,10 @@ class ProtectionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.check()
 
-    @requires_ram
     def test_protection_cli(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root)/'trace.json'
-            cmd = ['python3', '-B', firmware.HERE/'offline.py', '--protection', path, '--json']
+            cmd = ['--protection', path, '--json']
             for raw, extra, expected in (
                 (self.raw, [], 0), (self.raw.replace(self.crc.encode(), b'ffffffff'), [], 1),
                 (self.raw.replace(b'"protection":', b'"private":"HIDDEN_DATA","protection":'), [], 2),
@@ -272,7 +270,7 @@ class ProtectionTests(unittest.TestCase):
                 (self.raw, ['--measurements', path], 2),
             ):
                 path.write_bytes(raw)
-                result = subprocess.run([*cmd, *extra], capture_output=True)
+                result = offline_cli(*[*cmd, *extra])
                 self.assertEqual(result.returncode, expected)
                 self.assertNotIn(b'HIDDEN_DATA', result.stdout + result.stderr)
                 if expected != 2:
@@ -341,43 +339,6 @@ class ServiceTests(unittest.TestCase):
                 with self.subTest(key=key), self.assertRaises(ValueError):
                     offline.check_lan(doc, doc['crc32'])
                 target[key] = original
-
-    @requires_ram
-    def test_lan_monitor_pairing(self):
-        doc = self.lan_example()
-        with tempfile.TemporaryDirectory() as tmp:
-            matrix = Path(tmp)/'matrix.json'
-            ports = []
-            counts = dict(rx_packets=4, tx_packets=5, rx_errors=0, tx_errors=0, rx_dropped=0, tx_dropped=0)
-            for i in range(4):
-                path = Path(tmp)/f'lan{i+1}.json'
-                path.write_text(json.dumps(dict(
-                    driver='UF-WIFI GPON monitor v3', image_sha256=firmware.sha(firmware.IMAGE.read_bytes()),
-                    samples=[dict(link_mask=1 << i, active_mask=47, forced_mask=0)] * 3,
-                    ethernet=dict(verified=True, port=f'lan{i+1}', speed_mbps=1000, duplex='full',
-                                  requested=3, received=3, pc=counts, board=counts,
-                                  gmac_before='matched', gmac_after='matched'))))
-                ports.append(path)
-            cmd = ['python3', '-B', firmware.HERE/'offline.py', '--json', '--lan-matrix', matrix]
-            for extra, status in (([], 0), (['--ports', *ports], 0), (['--ports', *ports[1:]], 1),
-                                  (['--bench-return', matrix], 2)):
-                matrix.write_text(json.dumps(doc))
-                run = subprocess.run(cmd + extra, capture_output=True)
-                self.assertEqual(run.returncode, status, run.stderr)
-                if status != 2:
-                    parsed = json.loads(run.stdout)
-                    self.assertFalse(parsed['physical_trial'])
-                    self.assertEqual(parsed['lan_matrix']['ports_checked'], bool(extra) and not status)
-            for when in ('before', 'after'):
-                doc['ports'][0][when]['duplex'] = 'half'
-            matrix.write_text(json.dumps(doc))
-            run = subprocess.run(cmd + ['--ports', *ports], capture_output=True)
-            self.assertEqual(run.returncode, 1)
-            self.assertIn('Negotiation', ' '.join(json.loads(run.stdout)['differences']))
-            matrix.write_text(json.dumps(dict(doc, extra='DO_NOT_PUBLISH')))
-            run = subprocess.run(cmd, capture_output=True)
-            self.assertEqual(run.returncode, 2)
-            self.assertNotIn(b'DO_NOT_PUBLISH', run.stdout + run.stderr)
 
     def traffic_example(self):
         path = EXAMPLES/'traffic.json'
@@ -479,17 +440,16 @@ class ServiceTests(unittest.TestCase):
             trial['during']['data'] = current['before']['data']
             self.assertFalse(offline._match_outage(current, following, trial))
 
-    @requires_ram
     def test_traffic_cli(self):
         doc, crc = self.traffic_example()
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/'traffic.json'
-            command = ['python3', '-B', firmware.HERE/'offline.py', '--traffic', path, '--json']
+            command = ['--traffic', path, '--json']
             for data, extra, code in ((doc, [], 0), (dict(doc, crc32='ffffffff'), [], 1),
                                       (dict(doc, unexpected='PRIVATE_EXAMPLE'), [], 2),
                                       (doc, ['--compare', path], 2), (doc, ['--wan', path], 2)):
                 path.write_text(json.dumps(data))
-                run = subprocess.run([*command, *extra], capture_output=True)
+                run = offline_cli(*[*command, *extra])
                 self.assertEqual(run.returncode, code, run.stderr)
                 self.assertNotIn(b'PRIVATE_EXAMPLE', run.stdout + run.stderr)
                 if code != 2:
@@ -663,7 +623,6 @@ int main(void)
             actual = subprocess.check_output([exe], input='\n'.join(cases), text=True).splitlines()
         self.assertEqual(actual, expected)
 
-    @requires_ram
     def test_descriptor_cli(self):
         gpon = firmware.HERE/'gpon'
         doc = (EXAMPLES/'descriptors.json').read_bytes()
@@ -671,7 +630,7 @@ int main(void)
         combined = [*pair, '--queues', EXAMPLES/'queues.json', '--wan', EXAMPLES/'wan.status']
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/'controls'
-            cmd = ['python3', '-B', firmware.HERE/'offline.py', '--omci-descriptors', path, '--json']
+            cmd = ['--omci-descriptors', path, '--json']
             for raw, args, code in ((doc, [], 0), (doc, pair, 0), (doc, combined, 0),
                                     (doc.replace(b'30000030', b'b0000030'), combined, 1),
                                     (doc.replace(b'"epoch": 2', b'"epoch": 3'), combined, 1),
@@ -679,7 +638,7 @@ int main(void)
                                     (doc.replace(b'{', b'{"sdu":"private-record",', 1), [], 2),
                                     (doc, ['--traffic', path], 2)):
                 path.write_bytes(raw)
-                res = subprocess.run([*cmd, *args], capture_output=True)
+                res = offline_cli(*[*cmd, *args])
                 self.assertEqual(res.returncode, code, res.stderr)
                 self.assertNotIn(b'private-record', res.stdout + res.stderr)
                 if code != 2:
@@ -882,14 +841,13 @@ int main(void)
             with self.assertRaises(ValueError):
                 check(**change)
 
-    @requires_ram
     def test_queue_cli(self):
         gpon = firmware.HERE/'gpon'
         sample = (EXAMPLES/'queues.json').read_bytes()
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/'queues'
-            cmd = ['python3', '-B', str(firmware.HERE/'offline.py'), '--queues', path, '--json']
-            self.assertEqual(subprocess.run(cmd, capture_output=True).returncode, 2)
+            cmd = ['--queues', path, '--json']
+            self.assertEqual(offline_cli(*cmd).returncode, 2)
             cmd += ['--olt', EXAMPLES/'olt.json', '--onu', EXAMPLES/'onu.status', '--wan', EXAMPLES/'wan.status']
             for raw, code in ((sample, 0), (json.dumps(self.legacy_queue_sample()).encode(), 0),
                               (sample.replace(b'"generation": 9', b'"generation": 1'), 1),
@@ -899,7 +857,7 @@ int main(void)
                               (sample.replace(b'"phase": "stop"', b'"phase": "reservation"'), 1),
                               (sample.replace(b'{', b'{"source":"private-record",', 1), 2)):
                 path.write_bytes(raw)
-                res = subprocess.run(cmd, capture_output=True)
+                res = offline_cli(*cmd)
                 self.assertEqual(res.returncode, code, res.stderr)
                 self.assertNotIn(b'private-record', res.stdout + res.stderr)
                 if code != 2:
@@ -907,77 +865,6 @@ int main(void)
                     self.assertFalse(result['physical_trial'])
                     self.assertTrue(result['wan_included'])
                     self.assertEqual(bool(result['differences']), bool(code))
-
-    def test_idle_controls_and_kernel(self):
-        case = json.loads((EXAMPLES/'samples.json').read_bytes())
-        def check(doc):
-            return offline.idle_readings(doc, case['crc32'], case['kernel_before'])[1]
-        self.assertEqual(check(case), [])
-        for key, value in (('crc32', '00000000'), ('kernel_before', '0'*64),
-                           ('kernel_after', None), ('same_boot', False), ('luci', None)):
-            self.assertTrue(check(dict(case, **{key: value})))
-        for key in case['luci']:
-            panel = dict(case['luci'], **{key: 'Reading unavailable'})
-            self.assertTrue(check(dict(case, luci=panel)))
-        for index in range(3):
-            for key, value in (('profile', 'invalid'), ('mode', '0x08'), ('rst_done', 1),
-                               ('soft_rst', 1), ('clock_stop', 1), ('override125', 0),
-                               ('burst_override', 0), ('profile', None)):
-                rows = case['samples'].copy()
-                rows[index] = dict(rows[index], **{key: value})
-                self.assertTrue(check(dict(case, samples=rows)))
-        for bits in range(8):
-            flags = {key: bits >> i & 1 for i, key in enumerate(offline.BITS)}
-            labels = ('clock stop selected', '125 MHz override', 'burst override')
-            controls = ', '.join(v for i, v in enumerate(labels) if bits & (1 << i))
-            panel = dict(case['luci'], controls=controls or 'No stop or override selected')
-            self.assertEqual(check(dict(case, luci=panel, samples=[
-                dict(row, **flags) for row in case['samples']])), [])
-
-    def test_return_comparison(self):
-        case = json.loads((EXAMPLES/'return.json').read_bytes())
-        def check(doc):
-            return offline.check_return(doc, case['ram']['crc32'])[1]
-        self.assertFalse(check(case))
-        for key in ('autostart', 'no_new_load', 'profile_preserved'):
-            self.assertTrue(check(dict(case, **{key: False})))
-        for phase in ('before', 'ram', 'after'):
-            for key, value in (('crc32', 'ffffffff'), ('mode', 'bench'), ('profile_intact', False),
-                               ('luci', None), ('port', 'lan1'), ('responses', 2), ('vlans', [202])):
-                self.assertTrue(check(dict(case, **{phase: dict(case[phase], **{key: value})})))
-        before = dict(case['before'], vlans=[202, 600])
-        self.assertTrue(check(dict(case, before=before)))
-        self.assertFalse(check(dict(case, before=before, after=dict(before, vlans=[600, 202]))))
-
-    def test_bench_record_rejects_unknown_fields_and_wrong_types(self):
-        case = json.loads((EXAMPLES/'samples.json').read_bytes())
-        rows = case['samples']
-        for bad in (dict(case, samples=rows[:2]), dict(case, samples=[dict(rows[0], rst_done=False)]*3),
-                    dict(case, luci=dict(case['luci'], mac='')), dict(case, same_boot=1),
-                    dict(case, raw=''), dict(case, kernel_after=['a'])):
-            with self.assertRaises(ValueError):
-                offline.idle_readings(bad, case['crc32'], case['kernel_before'])
-        case = json.loads((EXAMPLES/'return.json').read_bytes())
-        for key, value in (('vlans', [600, 600]), ('vlans', [4084]), ('vlans', [True]),
-                           ('profile_intact', 1), ('responses', True), ('serial', '')):
-            with self.assertRaises(ValueError):
-                offline.check_return(dict(case, before=dict(case['before'], **{key: value})), case['ram']['crc32'])
-
-    @requires_ram
-    def test_bench_record_cli(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp)/'record'
-            for name, source in (('samples', 'samples'), ('bench-return', 'return')):
-                example = (EXAMPLES/f'{source}.json').read_bytes()
-                cmd = ['python3', '-B', str(firmware.HERE/'offline.py'), '--'+name, str(path), '--json']
-                for raw, status in ((example, 0), (example.replace(b'true', b'null', 1), 1),
-                                    (example.replace(b'{', b'{"source":"private-input",', 1), 2)):
-                    path.write_bytes(raw)
-                    res = subprocess.run(cmd, capture_output=True)
-                    self.assertEqual(res.returncode, status, res.stderr)
-                    self.assertNotIn(b'private-input', res.stdout+res.stderr)
-                    if status != 2:
-                        self.assertFalse(json.loads(res.stdout)['physical_trial'])
 
     def test_optical_measurements(self):
         case = json.loads((EXAMPLES/'measurements.json').read_bytes())
@@ -1021,16 +908,15 @@ int main(void)
             with self.assertRaises(ValueError):
                 offline.check_measurements(dict(case, rx=dict(case['rx'], uncertainty_db=value)), case['crc32'])
 
-    @requires_ram
     def test_optical_cli(self):
         case = (EXAMPLES/'measurements.json').read_bytes()
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/'optical'
-            cmd = ['python3', '-B', str(firmware.HERE/'offline.py'), '--measurements', str(path), '--json']
+            cmd = ['--measurements', str(path), '--json']
             for raw, code in ((case, 0), (case.replace(b'-19.4', b'-8.1'), 1),
                               (case.replace(b'{', b'{"crc32":"11111111",', 1), 2)):
                 path.write_bytes(raw)
-                r = subprocess.run(cmd, capture_output=True)
+                r = offline_cli(*cmd)
                 self.assertEqual(r.returncode, code, r.stderr)
                 if code != 2:
                     result = json.loads(r.stdout)
@@ -1144,18 +1030,17 @@ int main(void)
                          {'class': 268, 'instance': 325, 'mask': 'fa80', 'index': 4})
         self.assertEqual(result['mib_readings'][0]['read_count'], 5)
 
-    @requires_ram
     def test_omci_sequence_cli(self):
         profile = json.loads((EXAMPLES/'omci-sequence.json').read_bytes())
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/'profile'
-            cmd = ['python3', '-B', firmware.HERE/'offline.py', '--omci-sequence', path, '--json']
+            cmd = ['--omci-sequence', path, '--json']
             for data, options, code in ((profile, [], 0),
                                         (dict(profile, requests=profile['requests'][1:]), [], 1),
                                         (dict(profile, unexpected='PRIVATE_VALUE'), [], 2),
                                         (profile, ['--omci-profile', path], 2)):
                 path.write_text(json.dumps(data))
-                run = subprocess.run([*cmd, *options], capture_output=True)
+                run = offline_cli(*[*cmd, *options])
                 self.assertEqual(run.returncode, code, run.stderr)
                 self.assertNotIn(b'PRIVATE_VALUE', run.stdout + run.stderr)
                 if code != 2:
@@ -1177,17 +1062,16 @@ int main(void)
             with self.assertRaises(ValueError):
                 offline.check_profile(dict(p, **change))
 
-    @requires_ram
     def test_omci_cli(self):
         data = (EXAMPLES/'omci-profile.json').read_bytes()
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/'profile'
-            cmd = ['python3', '-B', str(firmware.HERE/'offline.py'), '--omci-profile', str(path), '--json']
+            cmd = ['--omci-profile', str(path), '--json']
             for raw, code in ((data, 0), (data.replace(b'extended', b'basic', 1), 1),
                               (data.replace(b'{', b'{"gal":6,', 1), 2),
                               (data.replace(b'{', b'{"secret":"private",', 1), 2)):
                 path.write_bytes(raw)
-                r = subprocess.run(cmd, capture_output=True)
+                r = offline_cli(*cmd)
                 self.assertEqual(r.returncode, code, r.stderr)
                 self.assertNotIn(b'private', r.stdout + r.stderr)
                 if code != 2:
@@ -1195,7 +1079,7 @@ int main(void)
                     self.assertFalse(result['physical_trial'])
                     self.assertEqual(bool(result['differences']), bool(code))
             for other in ('--olt', '--recovery', '--compare', '--wan'):
-                r = subprocess.run(cmd + [other, str(path)], capture_output=True)
+                r = offline_cli(*(cmd + [other, str(path)]))
                 self.assertEqual(r.returncode, 2)
                 self.assertIn(b'usage:', r.stderr)
 
@@ -1406,20 +1290,19 @@ int main(void)
             with self.subTest(new=new), self.assertRaises(ValueError):
                 offline.compare_recovery(raw, 'ffffffff')
 
-    @requires_ram
     def test_recovery_cli(self):
         with tempfile.TemporaryDirectory() as tmp:
             sample = Path(tmp)/'trial.json'
-            command = ['python3', '-B', str(firmware.HERE/'offline.py'), '--json', '--recovery', str(sample)]
+            command = ['--json', '--recovery', str(sample)]
             trial = json.loads(self.recovery)
-            trial['crc32'] = offline.report()['crc32']
+            trial['crc32'] = RECORDED
             raw = json.dumps(trial).encode()
             for args, body, code in [([], raw, 0), ([], raw.replace(b'epoch=3', b'epoch=1'), 1),
                                      ([], raw.replace(b'idle', b'EXAMPLE'), 2),
                                      (['--compare', str(sample)], raw, 2),
                                      (['--olt', str(sample), '--onu', str(sample)], raw, 2)]:
                 sample.write_bytes(body)
-                result = subprocess.run(command + args, capture_output=True)
+                result = offline_cli(*(command + args))
                 self.assertEqual(result.returncode, code)
                 for private in (b'EXAMPLE', b'32770', b'onu_id', b'binding=v1'):
                     self.assertNotIn(private, result.stdout + result.stderr)
@@ -1471,18 +1354,17 @@ int main(void)
             with self.assertRaises(ValueError):
                 issues(bad)
 
-    @requires_ram
     def test_wan_cli(self):
         with tempfile.TemporaryDirectory() as tmp:
             wan = Path(tmp)/'wan.txt'
             base = firmware.HERE/'gpon'
-            cmd = ['python3', '-B', str(firmware.HERE/'offline.py'), '--json', '--wan', str(wan)]
+            cmd = ['--json', '--wan', str(wan)]
             pair = ['--olt', str(EXAMPLES/'olt.json'), '--onu', str(EXAMPLES/'onu.status')]
             for args, data, code in (([], self.wan, 2), (pair, self.wan, 0),
                                      (pair, self.wan.replace(b'ipv4=1', b'ipv4=0'), 1),
                                      (pair, self.wan + b'secret=EXAMPLE', 2)):
                 wan.write_bytes(data)
-                result = subprocess.run(cmd + args, capture_output=True)
+                result = offline_cli(*(cmd + args))
                 self.assertEqual(result.returncode, code)
                 for private in (b'EXAMPLE', b'ifindex=', b'32770'):
                     self.assertNotIn(private, result.stdout + result.stderr)
@@ -1514,19 +1396,18 @@ int main(void)
             with self.assertRaises(ValueError):
                 offline.parse_binding(record)
 
-    @requires_ram
     def test_capture_cli(self):
         with tempfile.TemporaryDirectory() as tmp:
             olt, onu = Path(tmp)/'olt.json', Path(tmp)/'onu.txt'
             olt.write_bytes(self.olt)
-            cmd = ['python3', '-B', str(firmware.HERE/'offline.py'), '--json', '--olt', str(olt)]
+            cmd = ['--json', '--olt', str(olt)]
             for args, data, code in [([], self.onu, 2), (['--onu', str(onu)], self.onu, 0),
                     (['--onu', str(onu)], self.onu.replace(b'encrypted=0', b'encrypted=?'), 1),
                     (['--onu', str(onu)], self.onu + b'serial=EXAMPLE', 2),
                     (['--onu', str(onu)], b'X' * 65537, 2),
                     (['--onu', tmp], self.onu, 2), (['--onu', str(onu), '--compare', str(olt)], self.onu, 2)]:
                 onu.write_bytes(data)
-                result = subprocess.run(cmd + args, capture_output=True)
+                result = offline_cli(*(cmd + args))
                 self.assertEqual(result.returncode, code)
                 self.assertNotIn(b'EXAMPLE', result.stdout + result.stderr)
                 if code != 2:
@@ -1572,96 +1453,10 @@ int main(void)
             offline.compare(self.example.replace(b'"olt":', b'"olt": {}, "olt":'))
 
 
-@requires_dtb
-class TreeTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.tree = firmware.TREE.read_bytes()
-
-    def extra(self, *props, suffix=b''):
-        """Insert properties under /chosen, keeping the string offsets valid."""
-        raw = self.tree
-        header = list(struct.unpack_from('>10I', raw))
-        offset = raw.index(b'\0\0\0\1chosen\0\0') + 12
-        strings = bytearray(raw[header[3]:])
-        records = bytearray()
-        for key, value in props:
-            records.extend(struct.pack('>III', 3, len(value), len(strings)) + value + bytes(-len(value) % 4))
-            strings.extend(key + b'\0')
-        body = raw[40:offset] + records + raw[offset:header[3]] + suffix
-        header[1] = 40 + len(body) + len(strings)
-        header[3] = 40 + len(body)
-        header[8] = len(strings)
-        header[9] += len(records) + len(suffix)
-        return struct.pack('>10I', *header) + body + strings
-
-    def test_reference_and_initrd_range(self):
-        original, issues = verify.compare_fdt(self.tree, self.tree)
-        self.assertFalse(issues)
-        self.assertEqual(original, dict(nodes=64, properties=323, initrd_properties=0, identical_bytes=True))
-        start, end = (name.encode() for name in verify.INITRD)
-        lo, hi = struct.pack('>I', 256), struct.pack('>I', 512)
-        copy = self.extra((end, hi), (start, lo))
-        result, issues = verify.compare_fdt(self.tree, copy)
-        self.assertFalse(issues)
-        self.assertEqual(result, dict(nodes=64, properties=325, initrd_properties=2, identical_bytes=False))
-        for props in ([(start, lo)], [(end, hi)], [(start, hi), (end, lo)],
-                      [(start, lo), (end, hi * 2)], [(start, lo), (end, hi), (b'NEW', b'')]):
-            self.assertTrue(verify.compare_fdt(self.tree, self.extra(*props))[1])
-
-    def test_all_properties_and_unknown_fields(self):
-        nodes = verify.read_tree(self.tree)
-        self.assertEqual(verify.tree_differences(nodes, nodes), (0, []))
-        for path, fields in nodes.items():
-            missing = dict(nodes)
-            del missing[path]
-            self.assertTrue(verify.tree_differences(nodes, missing)[1])
-            for key, value in fields.items():
-                for edit in ({**fields, key: value + b'x'}, {k: v for k, v in fields.items() if k != key}):
-                    with self.subTest(path=path, key=key):
-                        _, issues = verify.tree_differences(nodes, {**nodes, path: edit})
-                        self.assertEqual(issues, [f'Property missing or different · {path} · {key}'])
-        _, issues = verify.tree_differences(nodes, {**nodes, '/LOCAL_DATA': {'secret': b'content'}})
-        self.assertEqual(issues, ['Extra nodes in the tree'])
-
-    def test_ambiguous_or_partial_capture(self):
-        bad = [self.tree[:-1], self.tree + b'\0', self.tree[:39], bytes(16385),
-               self.extra((b'bootargs', b'first')), self.extra((b'new', b''), (b'new', b'')),
-               self.extra(suffix=bytes(4)), self.tree.replace(b'chosen\0', b'cho/en\0', 1)]
-        for data in bad:
-            with self.assertRaises(ValueError):
-                verify.compare_fdt(self.tree, data)
-        for offset in (19, 27, 31, 40, 55):
-            data = bytearray(self.tree)
-            data[offset] ^= 1
-            self.assertTrue(verify.compare_fdt(self.tree, bytes(data))[1])
-
-    @requires_ram
-    def test_cli_hides_local_fields(self):
-        def run(data, *extra):
-            with tempfile.TemporaryDirectory() as tmp:
-                copy = Path(tmp)/'LOCAL_DATA.dtb'
-                copy.write_bytes(data)
-                result = subprocess.run(['python3', '-B', firmware.HERE/'offline.py', '--json', '--tree',
-                                         copy, *extra], capture_output=True)
-                self.assertNotIn(b'LOCAL_DATA', result.stdout + result.stderr)
-                return result
-        raw = self.extra((b'LOCAL_DATA', b'LOCAL_DATA'))
-        cmd = run(raw)
-        self.assertEqual(cmd.returncode, 1)
-        doc = json.loads(cmd.stdout)
-        self.assertTrue(doc['differences'])
-        self.assertFalse(doc['physical_trial'])
-        self.assertFalse(doc['tree']['identical_bytes'])
-        self.assertEqual(run(raw[:-1]).returncode, 2)
-        self.assertEqual(run(raw, '--bench-return', 'other').returncode, 2)
-        self.assertEqual(run(self.tree).returncode, 0)
-
-
 class OfflineTests(unittest.TestCase):
     @requires_dtb
     def test_soc_window(self):
-        nodes = verify.read_tree(firmware.TREE.read_bytes())
+        nodes = verify.read_tree(firmware.BOARD.read_bytes())
         self.assertEqual(verify.check_soc(nodes), 23)
         changed = dict(nodes)
         uart = changed.pop('/soc/uart@2000')
@@ -1685,7 +1480,7 @@ class OfflineTests(unittest.TestCase):
 
     @requires_dtb
     def test_gmac_route(self):
-        nodes = verify.read_tree(firmware.TREE.read_bytes())
+        nodes = verify.read_tree(firmware.BOARD.read_bytes())
         verify.check_gmac(nodes)
         mac = '/soc/ethernet@12000'
         cpu = '/ethernet-switch@1b000000/ethernet-ports/port@9'
@@ -1704,52 +1499,37 @@ class OfflineTests(unittest.TestCase):
             with self.subTest(path=path, field=field), self.assertRaises(ValueError):
                 verify.check_gmac(changed)
 
-    @requires_ram
+    @requires_image
     def test_local_report(self):
         report = offline.report()
         self.assertFalse(report['physical_trial'])
-        self.assertEqual(report['sha256'], firmware.sha(firmware.IMAGE.read_bytes()))
+        blob = (fiber_bank.ROOT/fiber_bank.FILENAME).read_bytes()
+        self.assertEqual((report['sha256'], report['bytes']), (firmware.sha(blob), len(blob)))
 
     @requires_dtb
     def test_dsa_and_i2c(self):
         switch = '/ethernet-switch@1b000000/'
         for path, key in (('i2c@b4', 'realtek,scl'), ('i2c@b8', 'reg'), ('ethernet-ports/port@9', 'reg')):
-            nodes = verify.read_tree(firmware.TREE.read_bytes())
+            nodes = verify.read_tree(firmware.BOARD.read_bytes())
             nodes[switch+path][key] = b'\xff'*4
             with self.assertRaises(ValueError):
                 verify.check_tree(nodes)
-        nodes = verify.read_tree(firmware.TREE.read_bytes())
+        nodes = verify.read_tree(firmware.BOARD.read_bytes())
         nodes[switch+'i2c@b4/client@55'] = {}
         with self.assertRaises(ValueError):
             verify.check_tree(nodes)
 
-    @requires_ram
-    def test_built_image(self):
-        firmware.verify()
-
-    @requires_ram
-    def test_corruption(self):
-        data = firmware.IMAGE.read_bytes()
-        for i, msg in [(16, 'header CRC'), (71, 'payload CRC')]:
-            with self.subTest(offset=i):
-                changed = bytearray(data)
-                changed[i] ^= 1
-                with self.assertRaisesRegex(ValueError, msg):
-                    firmware.check_image(bytes(changed),firmware.TREE.read_bytes())
-        with self.assertRaisesRegex(ValueError, 'payload CRC'):
-            firmware.check_image(data[:-1],firmware.TREE.read_bytes())
-
     @requires_dtb
     def test_wrong_board(self):
-        original = firmware.TREE.read_bytes()
+        original = firmware.BOARD.read_bytes()
         with self.assertRaisesRegex(ValueError, 'board'):
             verify.verify_tree(original.replace(b'ubnt,uf-wifi\0', b'ubnt,xx-wifi\0'))
 
-    @unittest.skipUnless(firmware.IMAGE.is_file(), 'No UF-WIFI-RAM.uImage here')
     @unittest.skipUnless(shutil.which('sb') and shutil.which('rb'), 'lrzsz not installed')
     def test_local_ymodem(self):
-        image = firmware.IMAGE
-        with tempfile.TemporaryDirectory() as dest:
+        with tempfile.TemporaryDirectory() as dest, tempfile.TemporaryDirectory() as source:
+            image = Path(source)/'image'
+            image.write_bytes(os.urandom(300000))
             processes = []
             rx, to_rx = os.pipe()
             tx, to_tx = os.pipe()

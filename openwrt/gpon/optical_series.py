@@ -104,7 +104,7 @@ def instrument_limits(spec, crc):
         if spec[key] is not None:
             label(spec[key])
     if spec['crc32'] is not None and spec['crc32'] != crc:
-        issues.append('Instrument · different RAM image')
+        issues.append('Instrument · different image')
     for key in ('isolated', 'burst_meter'):
         if flag(spec[key]) is False:
             issues.append('Instrument · not confirmed: ' + key)
@@ -183,7 +183,7 @@ def check(onu, meter, crc, *, trace=None, instrument=None):
         raise ValueError('The files belong to different rounds or pairs are missing')
     errors = []
     if onu['crc32'] != crc:
-        errors.append('RAM version differs from the series')
+        errors.append('Image version differs from the series')
     for record, keys in ((onu, ONU_LABELS), (meter, METER_LABELS)):
         for k in keys:
             if record[k] is None:

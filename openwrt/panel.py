@@ -243,7 +243,7 @@ def overlay():
 
 
 def apply(files):
-    """Add the panel to ramfs.py's list. It already holds the official files."""
+    """Add the panel to rootfs.py's list. It already holds the official files."""
     translation.required()
     # The web server refuses a link that leaves its folder.
     files[EXEC] = files[UPLOAD] = 'file', files['usr/libexec/cgi-io'][1], 0o755

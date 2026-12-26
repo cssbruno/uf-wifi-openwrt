@@ -14,8 +14,8 @@ import struct
 import subprocess
 from tempfile import TemporaryDirectory
 
-import candidate
 import image
+import shared
 import router
 from luci import package as luci
 from verify import TREE_SHA256, check, read_tree
@@ -33,7 +33,7 @@ LUCI = 'usr/share/ucode/luci/'
 RECEIVER = (b'uf_receive\0', b'receive-laser-blocked\n', b'ignore-los\n',
             b'UF-WIFI receive-only test available, laser blocked, one start per boot')
 # The page and supervisor for internet over the PON do not apply here.
-REMOVED = ('usr/bin/uf-ipoe', *candidate.IPOE_LUCI)
+REMOVED = ('usr/bin/uf-ipoe', *shared.IPOE_LUCI)
 LINKS = {'etc/rc.d/S94uf-saved': '../init.d/uf-saved', 'etc/rc.d/S97uf-field': '../init.d/uf-field',
          'etc/rc.d/S97uf-wan': '../init.d/uf-wan'}
 BANNER = '\nUF-WIFI | PPPoE on LAN4 | Receive-only fiber test, laser blocked | Settings kept in flash\n' \
@@ -69,7 +69,7 @@ def take_flash(base, tree, **windows):
 
 def check_tree(dtb):
     """The bench tree plus the flash chip."""
-    base_blob = image.TREE.read_bytes()
+    base_blob = image.BOARD.read_bytes()
     check(image.sha(base_blob) == TREE_SHA256, 'Bench tree')
     base, tree = read_tree(base_blob), read_tree(dtb)
     take_flash(base, tree)
@@ -108,7 +108,7 @@ def guarded(script, before='[ ! -e /proc/mtd ]'):
 
 def access_point():
     # The new domain applies in milliseconds. Ask for it instead of sleeping.
-    script = router.replace(candidate.radio_script(), """    iw reg set BR
+    script = router.replace(shared.radio_script(), """    iw reg set BR
     sleep 1
 """, """    iw reg set BR
     for try in 1 2 3 4 5 6 7 8 9 last; do
@@ -136,7 +136,7 @@ def access_point():
 def guarded_tools():
     return {
         'usr/bin/uf-ap': (0o755, access_point()),
-        'usr/bin/uf-recover': (0o755, guarded(candidate.recovery_script())),
+        'usr/bin/uf-recover': (0o755, guarded(shared.recovery_script())),
         'usr/bin/uf-id': (0o755, guarded((HERE/'uf-id').read_text())),
         'usr/bin/uf-check': (0o755, router.replace(
             (HERE/'uf-check').read_text(), "[ ! -e /proc/mtd ] && echo 'No MTD subsystem'",
@@ -184,15 +184,25 @@ def overlay():
     }
 
 
+def read_wifi_key(path):
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as f:
+        meta = os.fstat(f.fileno())
+        check(stat.S_ISREG(meta.st_mode) and meta.st_uid == os.getuid() and
+                not (meta.st_mode & 0o077) and meta.st_size < 4096,
+                'Check the owner and permissions of the private file.')
+        matches = re.findall(rb'^Wi-Fi password  ([A-Za-z0-9_-]{12,63})$', f.read(4096), re.M)
+        check(len(matches) == 1, 'Unexpected Wi-Fi passphrase format.')
+        return matches[0]
+
+
 def private_files():
     """Keep the Wi-Fi passphrase and the panel password of the installed image."""
-    from activate import read_wifi_key
     check((PRIVATE/luci.NOTE).is_file(), 'Missing private/installed/'+luci.NOTE)
     return {KEY: (0o600, read_wifi_key(PRIVATE/'UFiber-AP.txt') + b'\n'), LOGIN: (0o600, luci.auth(PRIVATE).encode())}
 
 
 def apply(files, tool):
-    """Turn the router profile's file list into this one, for ramfs.py."""
+    """Turn the router profile's file list into this one, for rootfs.py."""
     for path in REMOVED:
         del files[path]
     body = tool.read_bytes()
@@ -221,7 +231,7 @@ def check_files(files):
     lan = (HERE/'network').read_bytes()
     original = {**{path: (0o644, lan) for path in ('etc/config/network', 'usr/share/uf-wifi/network')},
                 **{path: (0o644, (HERE/'luci'/source).read_bytes()) for path, source in
-                   {**luci.LOCAL, **candidate.IPOE_LUCI}.items() if path in custom or path in REMOVED},
+                   {**luci.LOCAL, **shared.IPOE_LUCI}.items() if path in custom or path in REMOVED},
                 **router.overlay()}
     view = {**files, **{path: (stat.S_IFREG | mode, body, None) for path, (mode, body) in original.items()}}
     PARENT['check_files'](view)

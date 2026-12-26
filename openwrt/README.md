@@ -1,66 +1,71 @@
-# Build and run the UF-WIFI RAM image
+# Build and install the UF-WIFI image
 
-The only target is the Ubiquiti UF-WIFI rev. 1.0 with an RTL9607C rev. A and 256 MiB of RAM. The build uses the [board device tree](uf-wifi.dts), [kernel configuration](kernel.config) and generic and Realtek patches from [OpenWrt commit 571bfe7](https://github.com/openwrt/openwrt/tree/571bfe73483f99db2f062eea13222155ab0ee35c). The [initramfs builder](ramfs.py) selects big-endian MIPS userspace programs from the OpenWrt 25.12.6 Malta archive. It excludes the Malta kernel and kernel modules. The images with internet access use [programs built from source](#programs-built-from-source) instead.
+The only target is the Ubiquiti UF-WIFI rev. 1.0 with an RTL9607C rev. A and 256 MiB of RAM. The build uses a [board device tree](fiber/uf-wifi-bank.dts), a [kernel configuration](kernel.config) and generic and Realtek patches from [OpenWrt commit 571bfe7](https://github.com/openwrt/openwrt/tree/571bfe73483f99db2f062eea13222155ab0ee35c). All programs come from the OpenWrt 25.12.6 release and are [compiled from source](#programs-built-from-source).
+
+[build.sh](build.sh) makes three images:
+
+| Option | Image | Use |
+| --- | --- | --- |
+| none, or `--fiber-bank` | [Fiber image for bank 1](#fiber-image-for-bank-1) | The router. This is the one to install. |
+| `--wan` | [WAN image for bank 1](#wan-image-for-bank-1) | A router behind another modem in bridge mode, on LAN4. |
+| `--router` | [Router image for the tests](#router-image-for-the-tests) | The common base of both. Only the tests on the PC start it. |
 
 ## 1. Prepare a Linux x86-64 host
 
 Use an unprivileged account and a checkout path without spaces. Install Bash, Python 3.10 or later, GCC, GNU make, binutils, patch, tar, xz, zstd, bison, flex, bc, curl and the OpenSSL, ELF and zlib development headers. Install `hexdump` and `lrzsz` for the radio and YMODEM tests.
 
-Kconfig records the host Rust and LLVM versions in the embedded configuration even for this C driver. The reference uses `rustc 1.100.0` with LLVM 22.1.8. A patch update to 1.100.1 changes `CONFIG_RUSTC_VERSION`. If `work/emulation/rust-pinned/usr/bin/rustc` exists, the build uses that copy with the libraries in `usr/lib64` beside it. On Fedora 44, extract the `rust-1.100.0-1.fc44.x86_64` package into `work/emulation/rust-pinned/` without installing it. To use another matching compiler, set `MAKEFLAGS="RUSTC=/absolute/path/to/rustc"` for the build and include its library directory in `LD_LIBRARY_PATH` if needed. The `--recheck` comparison still requires an exact match.
+Kconfig records the host Rust and LLVM versions in the embedded configuration even though the driver is in C. The reference uses `rustc 1.100.0` with LLVM 22.1.8. A patch update to 1.100.1 changes `CONFIG_RUSTC_VERSION`. If `work/emulation/rust-pinned/usr/bin/rustc` exists, the build uses that copy with the libraries in `usr/lib64` beside it. On Fedora 44, extract the `rust-1.100.0-1.fc44.x86_64` package into `work/emulation/rust-pinned/` without installing it. To use another matching compiler, set `MAKEFLAGS="RUSTC=/absolute/path/to/rustc"` for the build and include its library directory in `LD_LIBRARY_PATH` if needed. The `--recheck` comparison still requires an exact match.
 
 The build checks the [source archive hashes](sources.sha256) before extraction. It also checks the [radio file hashes](wifi/radio.sha256). If `regulatory.db` and `regulatory.db.p7s` are missing from `work/uf-wifi-build/radio/`, the script copies them from `/lib/firmware/`. If the hashes differ, obtain the matching signed pair before continuing. Keep the checks enabled.
 
-## 2. Build and verify on the host
+## 2. Write the two passwords
 
-The first build uses the host OpenSSL CLI and generates a unique local LuCI password in `private/UF-WIFI-LuCI.txt` (mode 0600, outside the release). Preserve this file for byte-for-byte rebuilds. Only the salted password hash enters the firmware. The router generates a fresh TLS key and certificate in RAM on each boot. The LuCI dispatcher, rpcd, HTTPS server and Bootstrap styles come from the pinned rootfs. Only the GPON menu and logout are exposed. The image omits the BPF syscall, BPF JIT and System V IPC to fit the 4 MiB bank.
+The image contains the login of the panel and the Wi-Fi passphrase. The build reads them from two files in `private/installed/`, which Git ignores. Both must belong to you and have mode 0600.
 
-Use a direct management cable and [LuCI](https://192.168.58.1/). The bridge provides leases in 192.168.58.100–149 with neither a default gateway nor DNS. The HTTPS server binds to 192.168.58.1. The VLAN device stays separate. See [the setup guide](../docs/bench/BENCH-GUIDE.md).
+| File | Contents |
+| --- | --- |
+| `UF-WIFI-LuCI.txt` | Three lines: `https://192.168.58.1/`, `Username admin` and `Password `, followed by 24 letters, digits, `_` or `-` |
+| `UFiber-AP.txt` | A line with `Wi-Fi password`, two spaces and 12 to 63 letters, digits, `_` or `-` |
 
-From the repository root, run the following commands. No serial device or live network interface on the UF-WIFI is needed.
+Without a panel password yet, build `--router` once. That creates `private/UF-WIFI-LuCI.txt` with a random one, which you can move to `private/installed/`. Only the hash of the panel password enters the image. The Wi-Fi passphrase enters it as it is, so **never publish an image**. Both can be changed on the panel later.
+
+## 3. Build and verify
+
+Run these commands from the repository root. They need no serial device and no network connection to the router.
 
 ```sh
 bash openwrt/build.sh --download
-python3 -B openwrt/offline.py --compare openwrt/examples/service.json
-python3 -B openwrt/gpon/guarded.py verify
+bash openwrt/stack/build.sh
+bash openwrt/build.sh
+python3 -B openwrt/fiber_bank.py
 bash tests/run.sh --full
-bash openwrt/build.sh --recheck
 ```
 
-- `--download` fetches missing archives. After the first build, omit it to reuse cached sources without downloading anything.
-- The [offline checker](offline.py) validates the image independently of USB devices. Omit `--compare` for image checks alone. The example contains synthetic service records. With `--json`, the result includes an explicit `physical_trial: false` field.
-- `--full` includes the image, device tree, serial transfer and radio tests. Run `bash tests/run.sh` alone for the source-only suite.
-- `--full` also runs [768 connections](../tests/image/test_flows.py) through the rules of the router on this computer's kernel, in private networks. It needs nft, iproute2 and unshare. [Forwarded ports, paused devices and fixed addresses](../tests/image/test_lists.py) and the [guest network](../tests/image/test_guests.py) run the same way and also need dnsmasq.
-- The [contents test](../tests/image/test_budget.py) checks built images for size, kernel options, leftover files, private data, tuning, links and script syntax. It never prints a password. A fresh checkout can run the source suite without firmware. The test runner reports skips for checks that need missing binaries.
-- With Node.js installed, both suites run the [panel polling test](../tests/image/test_page.js) using simulated requests and timers. It checks that Wi-Fi stops refreshing after startup and that a late response leaves a pending form alone.
-- `--recheck` rebuilds in the work directory and compares all three outputs with the previous build. It leaves the existing outputs in place.
-- The build defaults to six parallel jobs. Set `JOBS` when running the build script to change that limit.
+- `--download` fetches the missing archives, also those of [stack/build.sh](stack/build.sh). After that nothing is downloaded.
+- `stack/build.sh` compiles the compiler and the programs. It takes long, but only once.
+- [fiber_bank.py](fiber_bank.py) without an option checks the image: header, kernel options, device tree, files and programs.
+- `bash openwrt/build.sh --recheck` builds again in the work directory and compares the result byte for byte with the image. It changes nothing. With `--wan` or `--router` in front it does the same for those.
+- The build uses six parallel jobs. Set `JOBS` to change that.
+- The device tree from OpenWrt emits a known `unit_address_vs_reg` warning for `/soc`.
+
+The outputs are in `work/uf-wifi-build/fiber-bank/`:
 
 | Output | Purpose |
 | --- | --- |
-| `openwrt/UF-WIFI-RAM.uImage` | RAM-only Linux image with a built-in initramfs and appended device tree |
-| `openwrt/UF-WIFI.dtb` | The exact device tree embedded in the image |
-| [SHA256SUMS](SHA256SUMS) | Hashes of both outputs |
-
-A regular build regenerates the checksum file. Use `git diff HEAD -- openwrt/SHA256SUMS` to compare against the committed reference. Investigate any differences before a hardware test. The upstream device tree emits a known `unit_address_vs_reg` warning for `/soc`.
+| `UF-WIFI-FIBER-BANK1.uImage` | Linux with all programs and the device tree in one file |
+| `UF-WIFI.dtb` | The device tree in it |
+| `SHA256SUMS` | Hashes of both |
 
 ### Programs built from source
 
-The router, WAN and both fiber images take nothing precompiled except the radio firmware. OpenWrt's own build system compiles the cross compiler, the C library and every program from the 25.12.6 release with its pinned LuCI and package feeds. The recorded passive image, its candidate and the bench tests keep the official binaries.
+The images take nothing precompiled except the radio firmware. OpenWrt's own build system compiles the cross compiler, the C library and every program from the 25.12.6 release with its pinned LuCI and package feeds.
 
-```sh
-bash openwrt/stack/build.sh --download
-bash openwrt/stack/build.sh
-bash openwrt/build.sh --fiber-bank
-```
-
-- [stack/build.sh](stack/build.sh) keeps everything in `work/openwrt`, about 16 GB. Only `--download` uses the network. Run it once, then build any of the four images.
+- [stack/build.sh](stack/build.sh) keeps everything in `work/openwrt`, about 16 GB. Only `--download` uses the network. Run it once, then build any of the images.
 - [stack/seed.config](stack/seed.config) chooses the packages and the compiler options. [stack/tree.patch](stack/tree.patch) drops the ncurses requirement, which only `menuconfig` and the colors of the host's `hexdump` need.
 - On Fedora, install `perl-FindBin perl-IPC-Cmd perl-File-Compare perl-File-Copy perl-Thread-Queue perl-Time-Piece perl-JSON-PP`. The script names any that is missing.
-- [ramfs.py](ramfs.py) refuses programs whose archive differs from [stack/userspace.sha256](stack/userspace.sha256).
+- [rootfs.py](rootfs.py) refuses programs whose archive differs from [stack/userspace.sha256](stack/userspace.sha256).
 
 ### Tuning for this board
-
-These choices apply only to the images that share the internet connection.
 
 - **Received TCP frames are not merged.** Linux joins them on arrival by default. No port here can split a frame or add a checksum in hardware, so the CPU would check, join, split and copy every frame that it forwards. [router.py](router.py) turns this off on the LAN ports and every network of the radio through `board.json`. In a virtual kernel, forwarding one full-size TCP frame from the LAN took about 6,740 instructions with merging and 2,700 without. QEMU counts instructions, not the waits for memory, so this says nothing about the rate of the board.
 - **The Wi-Fi interrupt runs on the second core.** The fiber and Ethernet interrupt stays on the first, as described under [Sharing](#sharing).
@@ -96,7 +101,6 @@ Two small patches for the same images are about safety rather than speed. The [r
 - [gmac-timer.patch](gpon/gmac-timer.patch): a timer covers a lost interrupt on the transmit ring. It could stay off when the ring ran empty in the middle of a list of frames for the fiber.
 - [gmac-open.patch](gpon/gmac-open.patch): a frame that arrived while the Ethernet driver was opening could lose its interrupt and wait for the next one.
 - [pon-slow.patch](gpon/pon-slow.patch): an upload on a line below 6.3 Mbit/s closed the service, because the last frame in the ring needed more than a second. Now only a ring that returns nothing for a second is stuck. A slow line also gets a smaller share of the ring, so that OMCI answers behind an upload still leave in time. The [model](../tests/driver/test_pon_slow.c) covers 0.3 to 300 Mbit/s.
-- **Programs and kernel are compiled for speed and for the interAptiv core**, with `-O2 -mtune=interaptiv` and without the compact MIPS16 instructions. OpenWrt's defaults favor size and a 24Kc core. In the kernel, choosing the core saves about 1% of the instructions per forwarded frame. Removing the memory protections would save less than 1% more, so they stay on. Among the programs, hashing takes 35% fewer instructions and compression 22%, nftables and ucode about 4%, the shell and certificates none. They take 13% more room.
 
 [seed.config](stack/seed.config) holds the options for the programs and [build.sh](build.sh) those for the kernel.
 
@@ -110,187 +114,41 @@ UF_QEMU_SYSTEM_MIPS="$(command -v qemu-system-mips)" bash tests/run.sh --perf
 
 After timing each uplink, the guest keeps 200 TCP connections open from different LAN addresses to the same server. All clients use the same source port. The guest checks that one keeps its port, that the other 199 get distinct mappings and that replies sent in reverse order reach the correct clients with valid checksums.
 
-### RAM candidate
+## 4. Install in bank 1
 
-The candidate includes [DHCP/IPoE](#dhcpv4-on-the-gpon-interface), a corrected IPv4 certificate generator for LuCI and the `uf-recover` command. It keeps the radio and WAN disabled at boot and GPON passive. The recorded image, checksums and bench kit keep their original paths. See the [test results](../docs/bench/RESULTS.md#ram-candidate).
+The router has two flash banks. This image goes to bank 1. Bank 0 is never written, and `--remove` returns to it.
 
-Run the following commands from the repository root. Install bzip2 for the Mbed TLS archive. The test needs Bubblewrap, iproute2 and a static big-endian MIPS emulator. The first command downloads missing archives, including Mbed TLS 3.6.7. Use `bash openwrt/build.sh --candidate` for a cached build.
+The [installer](bank.py) relies on the exact contents of the one board of this project: the version of U-Boot, its boot options and the image in bank 0. **It refuses any other unit before it writes.**
 
-```sh
-bash openwrt/build.sh --candidate --download
-python3 -B openwrt/candidate.py
-bash openwrt/build.sh --candidate --recheck
-UF_QEMU_MIPS="$(command -v qemu-mips-static)" bash tests/run.sh --candidate
-```
-
-The three outputs are `UF-WIFI-RAM.uImage`, `UF-WIFI.dtb` and `SHA256SUMS` under `work/uf-wifi-build/next/`. The [candidate checker](candidate.py) runs the kernel, device tree and root filesystem checks. It also verifies the updated executables and LuCI files and confirms that IP forwarding is disabled. The build checks all three files in a temporary directory before publishing them locally. With `--candidate --recheck` it compares the rebuild byte for byte and leaves both sets of outputs intact. Using `--recheck` alone still targets the files in `openwrt/`.
-
-- **LuCI** uses the pinned OpenWrt source for `px5g` and the existing runtime libraries. The new generator encodes `192.168.58.1` as a four-byte IPv4 subject alternative name. The test trusts the temporary self-signed certificate only in its client, checks rejection of a different IP and retrieves the packaged start page twice over HTTPS from MIPS `uhttpd`. A browser still needs to trust the fresh certificate for each boot.
-- **Wi-Fi** recovery is manual. Run `uf-recover` without arguments inside the candidate to check an existing session created by `uf-ap`. Disabled and healthy sessions stay unchanged. A failed link gets one restart with an eight-second teardown limit and a readiness check for up to 15 seconds in AP mode or 40 seconds in WDS mode. A cable conflict in WDS or a failed restart triggers shutdown and removal of the managed key. The command refuses pending UCI edits and leaves an externally changed profile intact. Radio responses are simulated in this test. Client forwarding still needs physical verification.
-
-For a bridge test with the candidate's own `uf-ap` and `uf-recover`, install the [bridge test dependencies](#optional-mips-emulation) and run the following command.
+1. Keep the fiber disconnected. Use the original power supply, and connect the serial console at 115200 baud, 8N1, without flow control. Never power the board from the serial adapter.
+2. Install `fuser` and the `sb` command of lrzsz. Set `UF_SERIAL` to the full path of the adapter below `/dev/serial/by-id/`, and close every terminal that uses it.
+3. Run the command, and turn the router on when it asks for that.
 
 ```sh
-UF_QEMU_MIPS="$(command -v qemu-mips-static)" bash tests/run.sh --candidate --bridge
+python3 -B openwrt/fiber_bank.py --install
 ```
 
-The test detaches a virtual AP from the Linux bridge while the simulated radio reports a healthy AP. It checks loss of DHCP, runs the MIPS recovery command and verifies the lease and forwarding on all 20 paths. A second attempt injects a failure after the port rejoins. The command must remove the port again and restore the disabled profile while the wired LAN keeps working.
+It accepts only a blank bank 1 or one of this project's images there. It sends the image through the serial cable, which takes some minutes, reads everything back and selects bank 1 last. If a transfer fails, the installed image stays the one that boots.
 
-### DHCPv4 on the GPON interface
+- **Next versions** go in from the browser, see [Update from the panel](#update-from-the-panel).
+- **A version that does not start** — Install a working one with the same command. The saved data stay.
+- **Back to bank 0** — `python3 -B openwrt/fiber_bank.py --remove` selects bank 0 and erases bank 1 and the saved settings. It does not erase [your own files](#programs-and-files-in-flash). Use **Erase everything** on the panel before that.
 
-The candidate's [IPoE client](gpon/uf-ipoe) terminates IPv4 on the UF-WIFI. Keep fiber disconnected. Physical optical activation and the provider's handoff remain unverified. VLANs 303, 600 and 4083 are test values.
+[Recovery](../docs/bench/RECOVERY.md) explains what to do if the router does not start. For a plain terminal, install pySerial and run `python3 scripts/console.py`. Exit with Ctrl+] before you start the installer.
 
-For a simulated service, open [Internet on the ONU](https://192.168.58.1/cgi-bin/luci/admin/network/ipoe) over the management LAN in the RAM candidate. After login, select the service and whether to reconnect, then press **Start DHCP**. Refresh to check the IPv4 status. **Stop DHCP** stops the panel's client even after a withdrawal. The [controller](luci/ufipoe.uc) rechecks the grant generation on submission and requests one temporary procd instance. The selection does not persist across boots.
+## Fiber image for bank 1
 
-The foreground command is `uf-ipoe {run|watch|await} {auto|untagged|VID}`. Use `run` or `watch` when a grant already exists. All modes require O5, known encryption state, a running guard and a clean interface before DHCP. Boot remains passive. The supervisor leaves the ONU identity and the transceiver unchanged.
-
-Before the first grant, choose **Wait for O5 and start DHCP** in LuCI or run `uf-ipoe await auto`. Use `auto` only for a single service. For a known handoff, replace it with `untagged` or the provider's VID. The request holds one lock in RAM. It creates no VLAN, starts no DHCP client and leaves routes, DNS and forwarding unchanged while waiting. Use **Stop DHCP and cancel the wait** to cancel a LuCI request.
-
-An unknown encryption flag delays startup. A blocked guard, a changed parent, a routing or resolver conflict, or an ambiguous automatic selection ends the wait. Two identical observations of an eligible binding, guard and handoffs at least one second apart move the request into `watch`. The supervisor rechecks the selected interface and authorization before starting DHCP.
-
-- `uf-ipoe watch auto` selects the only authorized service. If several exist, the client refuses to guess or probe. A single grant alone cannot identify which service the provider uses for internet.
-- `uf-ipoe run untagged` requests a lease directly on the already active `pon0`. The client leaves the parent up when it exits.
-- `uf-ipoe watch 303` selects an explicitly authorized VLAN in 1–4083. The client can reuse an idle interface or create a temporary one. It only removes a temporary VLAN it created after checking its parent, interface index, flags and address count. The boot VLAN 600 must already exist.
-
-When the provider's DHCP server starts late, `run` stops after one unsuccessful cycle. In `watch` mode, the same BusyBox client waits 15 seconds between cycles of up to four discovery packets, spaced three seconds apart. Retries stay on the authorized service while O5 remains valid. A local conflict, a malformed offer or a stopped DHCP process ends the session.
-
-On withdrawal, `run` clears the lease and exits. `watch` stops the old DHCP client, removes its address and route, restores the resolver and closes a tagged interface. It waits for a strictly newer generation on the same interfaces, keeping the lock. The VLAN worker retains the selected learned interface by VID and interface index until the supervisor exits. A change to another service stops automatic selection. Press Ctrl+C or send `SIGTERM` to stop a foreground client, including while waiting.
-
-The [candidate driver](gpon/onu-ipoe.patch) exposes `/sys/class/net/pon0/onu_handoffs` as a read-only snapshot. After `handoffs=v1 generation=N`, each entry contains `VID:ifindex:up:carrier:ipv4_count:stale`. The first entry uses 0 for an authorized untagged service. Tagged entries follow in ascending order. Index 0 means the interface is absent. An inactive grant returns `handoffs=unavailable`. The existing `onu_wan` diagnostic still reports only VLAN 600.
-
-The supervisor checks the grant around the WAN reading and during lease installation. It validates the address, subnet, gateway, lease duration and DNS servers from BusyBox `udhcpc`. An existing default route or populated resolver blocks startup and recovery. The candidate disables IP forwarding and applies the [management subnet filter](gpon/onu-management.patch). It provides no NAT or internet sharing for LAN or Wi-Fi clients.
-
-Before publishing the DNS settings, at renewal and while the lease is active, the MIPS [lease checker](gpon/uf-lease.c) checks the interface index, assigned IPv4 address and prefix. It asks the kernel which route would reach the gateway and each installed resolver, repeating the lookups in reverse order without forcing the source address or interface. The gateway and local resolvers must be directly reachable. Remote resolvers must use the leased gateway. A more specific route can break these checks even if the default route and resolver file are unchanged. It also requires a single default route, through this gateway and with the expected metric. The supervisor separately checks the lease expiry and the resolver contents.
-
-The authenticated page reads a temporary `/tmp/uf-ipoe/state` record. It only reports a configured lease when the generation, VID, interface index, carrier and IPv4 count agree with the live driver. These local route checks send no traffic. Establishing public internet access requires an independent end-to-end test.
-
-After building the candidate, install `dnsmasq`, `ethtool` and `unshare` in addition to the MIPS test tools. Run as an ordinary user.
-
-```sh
-UF_QEMU_MIPS="$(command -v qemu-mips-static)" bash tests/run.sh --candidate --ipoe
-```
-
-The [test](../tests/image/test_ipoe.py) starts two isolated Linux networks inside Bubblewrap. The extra administrative capability in the private user namespace allows the second network namespace. Each network starts with only loopback. A virtual Ethernet pair carries untagged traffic or VLAN 303, 4083 or 600 to a local DHCP, DNS and HTTP server. The harness supplies synthetic driver attributes and reads the actual link and address state. It checks the kernel route, resolves a test name with the MIPS client and retrieves a page from a reserved test address. No packets go to a public resolver or website.
-
-Allow several minutes for the VLAN 600 tests. The test pauses the provider before the first lease and again during a two-minute lease, keeping the GPON grant unchanged. It checks that the old address, route and DNS settings disappear before access resumes. Separate trials change the route to a resolver, withdraw the grant or replace it directly. The test also checks that old grants, late DHCP callbacks and a competing supervisor cannot restart the old session.
-
-To exercise the kernel driver, build the candidate and install the [virtual kernel test dependencies](#optional-virtual-kernel-test). Run this separate test from the repository root.
-
-```sh
-UF_QEMU_MIPS="$(command -v qemu-mips-static)" python3 -B tests/vm/test_vm.py --ipoe
-```
-
-The [diskless guest](../tests/vm/guest_ipoe.h) runs the packaged `uf-ipoe` unchanged on a temporary RAM filesystem. The MIPS shell and DHCP client use the guest driver's live sysfs readings. Native guest `ip` configures the network. The packaged MIPS `uf-lease` checks the resulting routes via netlink. On slower hosts, add `--native-tools` to `--ipoe` to use native text and file utilities in the guest. The shell, `udhcpc`, `uf-lease`, grant checks, packet checks and deadlines stay the same. The guest first checks that the client refuses an idle service. Only the client configures the WAN. An isolated peer serves DHCP and DNS. The test sends UDP in both directions and opens a TCP connection to the address returned by DNS, outside the local subnet.
-
-The guest starts `await untagged` before provisioning. It checks the pending state, a silent DHCP peer, the original resolver and the absence of routes to the gateway and DNS server. After authorization, the guest checks DHCP, DNS, TCP and cleanup on untagged `pon0` and a newly created `pon0.303` while VLAN 600 stays down. On VLAN 600 the guest tests `run` through signal loss, supply loss and a switch isolation fault. It tests `watch auto` through a watchdog timeout. Each withdrawal must stop traffic, remove the address and default route, restore the resolver and preserve the management route. The host compares packet counts from both Linux interfaces with TX descriptor completions and accepted RX frames.
-
-After the watchdog timeout, the guest holds the upstream peer's test VLAN down while measuring stale frame rejection on the shared RX ring. It checks that the peer's transmitted packet count does not change in this interval. The ONU supervisor keeps running independently. After the peer reopens, the same supervisor must obtain a different IPv4 address and DNS server on a newer grant. The guest checks DNS and two-way TCP traffic over the new route, sends `SIGTERM` and verifies cleanup. Candidate runs cannot use the recorded image's capture, replay or export options.
-
-### RAM router
-
-Use this profile only for isolated tests. **Keep the fiber disconnected. The router image exceeds the 4 MiB kernel bank. Never flash it.** Its distinct name, header and directory keep it separate from both the recorded build and the ONU-only candidate. The standard transfer and image checks retain their 4 MiB limit.
-
-From the repository root, use the candidate build prerequisites, the `patch` command and a host with nftables, bridge, VLAN, connection tracking and IPv4 masquerade support. The isolated network test uses Bubblewrap, iproute2, ethtool, dnsmasq, nft, unshare, nsenter and a static MIPS emulator. The last command needs `qemu-system-mips` and builds a separate minimal Malta kernel with four logical CPUs from the pinned Linux archive. It also routes [1,024 connections](../tests/vm/test_flows_vm.py) and checks PPPoE against a [simulated server](../tests/vm/test_pppoe_peer.c), including a [difficult one](../tests/vm/test_pppoe_faults_vm.py): two servers, lost and refused answers, silence, forged hangups, other packet sizes and new addresses. `bash tests/run.sh --pppoe` repeats only the PPPoE tests on the kernel already built. Omit `--download` when the source archives are already cached.
-
-```sh
-bash openwrt/build.sh --router --download
-python3 -B openwrt/router.py
-bash openwrt/build.sh --router --recheck
-UF_QEMU_MIPS="$(command -v qemu-mips-static)" bash tests/run.sh --router
-UF_QEMU_SYSTEM_MIPS="$(command -v qemu-system-mips)" bash tests/vm/build-router.sh
-```
-
-The local outputs are `work/uf-wifi-build/router/UF-WIFI-ROUTER-RAM.uImage`, `UF-WIFI.dtb` and `SHA256SUMS`. The [router checker](router.py) verifies the MIPS image, kernel configuration, RAM placement, device tree, nftables libraries, scripts and boot policy. No network interface on the physical UF-WIFI is needed.
-
-On this profile the radio and WAN start disabled. The **Internet on the ONU** button **Connect and share** and the foreground `uf-ipoe` command both request sharing. A valid O5 service and a checked IPv4 address from DHCPv4 or PPPoE are required. The lab uses `watch auto` with a single simulated service. No provider VLAN is assumed.
-
-#### PPPoE with a user name and password
-
-Choose **PPPoE** in **Internet on the ONU** and enter the login. For the command line, write the user name and the password on two lines of a private file, then start the session:
-
-```sh
-mkdir -m 700 /tmp/uf-pppoe
-(umask 077; vi /tmp/uf-pppoe/login)
-UF_IPOE_ACCESS=pppoe uf-ipoe await auto
-```
-
-- **Login** — Each field accepts up to 63 printable ASCII characters without spaces. The file stays in RAM. LuCI removes it when you stop the session. Neither field appears on a command line, in the page, in the service manager or in the state file.
-- **Session** — `pppd` runs over the granted service, tagged or untagged. It answers PAP or CHAP, whichever the server requests. The MTU is 1492 and the firewall limits TCP segments to 1452 bytes. IPv6 is not requested, and it is turned off on the GPON link while connected. Only the [fiber image for bank 1](#ipv6-for-the-lan) can ask for it.
-- **Retries** — In `watch` and `await` modes the ONU redials 2 seconds after the end of a session that worked for a minute. It waits 15 seconds after a shorter one, after a call without an answer, which ends after 9 seconds, and after the page itself hung up to turn the laser off. It waits 60 seconds after a refused login. The log has one line for a row of equal failures. `run` ends after one session. When the server renegotiates an open session, the ONU installs the address and the sharing again. If its check, once a second, meets the interface before pppd has finished, it redials instead. It also redials when the session is up but its address did not reach the supervisor within ten seconds, for example with a full `/tmp`. A DHCP client whose answer cannot be stored is stopped, so that the next start asks again. If the provider withdraws or renews the grant while the ONU installs an address, the ONU takes the change back and goes on with the next grant. When a DHCP renewal changes only the DNS servers, the ONU passes the new ones on to the LAN and keeps every connection.
-- **Isolation** — The GPON driver cannot inspect IPv4 inside PPPoE. [uf-ppp](gpon/uf-ppp) installs equivalent rules for `ppp-wan` before dialing and removes them after the interface is gone.
-
-PPPoE replaces only the DHCP step. It does not register the ONU with the OLT.
-
-#### Sharing
-
-The [router supervisor](gpon/uf-router) keeps global IP forwarding off. It installs an IPv4 nftables table, enables forwarding only on `br-lan` and the selected PON or PPP interface, and masquerades client traffic from `192.168.58.2` through `192.168.58.254`, so devices with a fixed address work too. The return path requires tracked NAT traffic. The AP uses the LAN bridge. The PON remains outside that bridge. The address filter does not authenticate individual clients.
-
-The LAN DHCP server advertises `192.168.58.1` as the gateway and up to two upstream DNS servers during sharing. They stay on offer while the session is down, so that a device that renews then has internet again as soon as the session is back. Nothing is forwarded meanwhile. Stopping the supervisor restores management-only offers. LAN leases last two minutes. While sharing is closed, clients renew every 15 seconds, so they learn of other DNS servers and of the first opening soon. After a restart the server confirms the addresses that clients still hold. If it dies, `procd` starts it again after five seconds. The session and its connections go on meanwhile, and end only if the server stays away for a minute. The ONU does not run a DNS proxy.
-
-Established TCP and UDP connections use the nftables software fast path. It skips the forward chain, the routing lookup and the bridge in both directions. The GPON driver still checks the generation and VLAN of every frame. A connection enters with the first packet that the client sends after an answer, so a DNS question and its answer never do. A Wi-Fi network added on the panel takes part too, even during a session. Closing the service removes the fast path and its table. The kernel is built with `-O2`, and frames from the LAN are handed to the second core. In QEMU, 4,000 packets of 1,492 bytes took about 40% less time upstream and less than half downstream. That says nothing about the rate of the board.
-
-All devices together can hold 16,384 connections. The kernel's own choice for this RAM is 4,096, and one computer with file sharing can fill that for hours. No device could then open a page.
-
-The firewall permission expires within ten seconds without a refresh from the supervisor. A separate process looks every second and then closes the fast path, so a hung or killed supervisor does not leave it open. A supervisor that goes on after a stall opens the fast path again. If the process is killed abruptly, its client, route, DHCP options, lock and inactive rules remain until the next session, which removes them before it starts. The same happens if a command fails during the cleanup. Use the panel's stop action or `SIGTERM` for normal cleanup.
-
-The [fault test](../tests/image/test_sharing.py) runs the DHCP, PPPoE and LAN4 supervisors on a pretend board. In turn, each command fails, meets `SIGTERM` or meets `SIGKILL`. The LAN may never be forwarded without its rules, and the next start must work and leave nothing. `bash tests/run.sh` takes a sample of the commands and `--full` takes them all. See [test results and limitations](../docs/bench/RESULTS.md#ram-router).
-
-### Fiber image
-
-This is the RAM router plus the owner of the laser. **It is the only image that can transmit light.** It was never started on a UF-WIFI. The laser is off at power-on, after a reboot and until you press **Turn on the laser** on the page **Internet on the ONU**. Never flash this image.
-
-```sh
-bash openwrt/build.sh --fiber
-python3 -B openwrt/fiber.py
-UF_QEMU_MIPS="$(command -v qemu-mips-static)" bash tests/run.sh --fiber
-```
-
-The output is `work/uf-wifi-build/fiber/UF-WIFI-FIBER-RAM.uImage`. Its [board tree](fiber/uf-wifi-fiber.dts) differs from the bench tree only in GPIO 2, 4 and 30 and in the first I2C bus.
-
-1. Open **Internet on the ONU** over the LAN or Wi-Fi.
-2. Type the VLAN and the GPON password if the provider gave you them. Both may stay empty.
-3. Confirm that the provider's fiber is connected and press **Turn on the laser**. The page shows the registration from O1 to O5.
-4. Press **Wait for O5, connect and share**, with DHCP or with your PPPoE login.
-
-The serial number, the MAC and the laser calibration come from the unit's own flash. Every start checks the calibration twice. A fault turns the laser off, and only the listed causes allow a new attempt.
-
-### WAN image for bank 1
-
-This profile is the router with three additions. PPPoE runs on **LAN4** behind a modem in bridge mode, the receive-only fiber test starts at power-on with the laser blocked, and the settings typed in LuCI stay in flash. The installer writes it to bank 1. Bank 0 stays untouched. The GPON side does not register with the OLT, so a saved serial, MAC or SLID does not reach it yet.
-
-```sh
-bash openwrt/build.sh --wan
-python3 -B openwrt/wan.py
-bash openwrt/build.sh --wan --recheck
-UF_QEMU_SYSTEM_MIPS="$(command -v qemu-system-mips)" bash tests/vm/build-wan.sh
-```
-
-The build reads the panel login and the Wi-Fi passphrase from `private/installed`. The image contains the passphrase. **Never publish it.**
-
-- **Flash** — Linux sees only two windows: 64 KiB of bank 1, read-only, and two 64 KiB blocks at `0x1a10000` for the settings. The boot loader, bank 0, calibration and board data have no device. [uf-settings](wan/uf-settings.c) writes the blocks in turn, with a checksum, so a power cut keeps the previous values. Before it erases anything it must read this image's own header through the first window.
-- **Settings** — LuCI saves the values even while the fiber test holds the driver. They apply at once if the driver is idle, otherwise at the next power-on. The pages say which values exist and never show them. The values are not encrypted in flash.
-- **LAN4** — It leaves the LAN bridge and carries only the PPPoE session, untagged or on one VLAN.
-
-To install over the serial console, run `python3 -B openwrt/wan.py --install`. It refuses a bank 1 with unknown contents, reads everything back and selects bank 1 last. `--remove` selects bank 0 and blanks bank 1 and the settings. [test_wan_vm.py](../tests/vm/test_wan_vm.py) starts the packaged image on a virtual board with a flash chip and a simulated provider. It does not test the SPI controller, the switch or the radio.
-
-### Fiber image for bank 1
-
-This is the [fiber image](#fiber-image) made to stay in the device. Wi-Fi starts at power-on, and the settings and the data of the page **Internet** stay in flash. **The laser turns on by itself at power-on**, with the saved data, or without a VLAN and a GPON password when nothing is saved. The driver still blocks all light until the provider authorizes the ONU. The panel has no button to turn it off: unplug the fiber or the power for that.
+Wi-Fi starts at power-on, and the settings and the data of the page **Internet** stay in flash. **The laser turns on by itself at power-on**, with the saved data, or without a VLAN and a GPON password when nothing is saved. The driver still blocks all light until the provider authorizes the ONU. The panel has no button to turn it off: unplug the fiber or the power for that. The serial number, the MAC and the laser calibration come from the unit's own flash. Every start checks the calibration twice. A fault turns the laser off, and only the listed causes allow a new attempt.
 
 The first version started on a UF-WIFI, but it refused every order with error 67. The kernel had left the bus of the laser chip without its pins. The driver now connects them itself and checks the result. The corrected version has not run on the board yet.
 
-```sh
-bash openwrt/build.sh --fiber-bank
-python3 -B openwrt/fiber_bank.py
-UF_QEMU_SYSTEM_MIPS="$(command -v qemu-system-mips)" bash tests/vm/build-wan.sh --fiber
-```
+Linux reaches only a few windows of the flash: 64 KiB of bank 1 to recognize its own image, two blocks for the [settings](#wan-image-for-bank-1), the space for [programs and files](#programs-and-files-in-flash) and the bank itself for an [update](#update-from-the-panel). The boot loader, bank 0 and the unit's records are out of reach for writing.
 
-The build reads the panel login and the Wi-Fi passphrase from `private/installed`. The image contains the passphrase. **Never publish it.** The settings tool is the one of the [WAN image](#wan-image-for-bank-1). A third flash window holds [programs and files](#programs-and-files-in-flash). LAN4 is a normal LAN port here.
+After [installing](#4-install-in-bank-1) it:
 
-1. At the PC, with the fiber disconnected and the serial console connected, run `python3 -B openwrt/fiber_bank.py --install`. It accepts only a blank bank 1 or one of this project's images there, reads everything back and selects bank 1 last. Bank 0 stays untouched. If a transfer fails, the installed image stays the one that boots. If a new image does not work, install a working one the same way and the saved data stay. `--remove` returns to bank 0 and erases them.
-2. Take the device to the fiber. Join its Wi-Fi and open `https://192.168.58.1`.
-3. On **Internet**, type the VLAN, the GPON password and the PPPoE login that the provider gave you, and save. Saving turns the laser off and on again with the new data.
-4. Connect the fiber.
+1. Take the device to the fiber. Join its Wi-Fi and open `https://192.168.58.1`.
+2. On **Internet**, type the VLAN, the GPON password and the PPPoE login that the provider gave you, and save. Saving turns the laser off and on again with the new data.
+3. Connect the fiber.
 
 The router always reconnects by itself. The driver repeats its own attempts. If a protection ends them, for example the alarm for a burst that is too long, [uf-laser](fiber/uf-laser) turns the laser off, checks that it is off and starts again. It waits 10 seconds after the first failure, then longer, up to a minute, and never gives up. The pause is short again only after the line has worked for half a minute. While the chip does not confirm that it is off, no new attempt starts, only a new check.
 
@@ -456,21 +314,169 @@ The panel starts in English. **System / System / Language and Style** also offer
 
 `python3 tests/image/test_translation.py` finds a new text without a translation, a left-over one, a missing value or tag, and a text outside `_()`.
 
+## Connection to the internet
+
+[uf-ipoe](gpon/uf-ipoe) asks for the address, sets the route and the name servers, and starts the sharing. On the installed router it starts by itself with the data of the page **Internet**. On the [router image for the tests](#router-image-for-the-tests) you start it on the page **Internet on the ONU** or on the console.
+
+### DHCPv4 on the GPON interface
+
+The foreground command is `uf-ipoe {run|watch|await} {auto|untagged|VID}`. Use `run` or `watch` when a grant already exists. All modes require O5, known encryption state, a running guard and a clean interface before DHCP. The supervisor leaves the ONU identity and the transceiver unchanged.
+
+Before the first grant, run `uf-ipoe await auto`. Use `auto` only for a single service. For a known handoff, replace it with `untagged` or the provider's VID. The request holds one lock in RAM. It creates no VLAN, starts no DHCP client and leaves routes, DNS and forwarding unchanged while waiting.
+
+An unknown encryption flag delays startup. A blocked guard, a changed parent, a routing or resolver conflict, or an ambiguous automatic selection ends the wait. Two identical observations of an eligible binding, guard and handoffs at least one second apart move the request into `watch`. The supervisor rechecks the selected interface and authorization before starting DHCP.
+
+- `uf-ipoe watch auto` selects the only authorized service. If several exist, the client refuses to guess or probe. A single grant alone cannot identify which service the provider uses for internet.
+- `uf-ipoe run untagged` requests a lease directly on the already active `pon0`. The client leaves the parent up when it exits.
+- `uf-ipoe watch 303` selects an explicitly authorized VLAN in 1–4083. The client can reuse an idle interface or create a temporary one. It only removes a temporary VLAN it created after checking its parent, interface index, flags and address count. The boot VLAN 600 must already exist.
+
+When the provider's DHCP server starts late, `run` stops after one unsuccessful cycle. In `watch` mode, the same BusyBox client waits 15 seconds between cycles of up to four discovery packets, spaced three seconds apart. Retries stay on the authorized service while O5 remains valid. A local conflict, a malformed offer or a stopped DHCP process ends the session.
+
+On withdrawal, `run` clears the lease and exits. `watch` stops the old DHCP client, removes its address and route, restores the resolver and closes a tagged interface. It waits for a strictly newer generation on the same interfaces, keeping the lock. The VLAN worker retains the selected learned interface by VID and interface index until the supervisor exits. A change to another service stops automatic selection. Press Ctrl+C or send `SIGTERM` to stop a foreground client, including while waiting.
+
+The [driver](gpon/onu-ipoe.patch) exposes `/sys/class/net/pon0/onu_handoffs` as a read-only snapshot. After `handoffs=v1 generation=N`, each entry contains `VID:ifindex:up:carrier:ipv4_count:stale`. The first entry uses 0 for an authorized untagged service. Tagged entries follow in ascending order. Index 0 means the interface is absent. An inactive grant returns `handoffs=unavailable`. The existing `onu_wan` diagnostic still reports only VLAN 600.
+
+The supervisor checks the grant around the WAN reading and during lease installation. It validates the address, subnet, gateway, lease duration and DNS servers from BusyBox `udhcpc`. An existing default route or populated resolver blocks startup and recovery. The [management subnet filter](gpon/onu-management.patch) keeps the addresses of the LAN off the fiber.
+
+Before publishing the DNS settings, at renewal and while the lease is active, the MIPS [lease checker](gpon/uf-lease.c) checks the interface index, assigned IPv4 address and prefix. It asks the kernel which route would reach the gateway and each installed resolver, repeating the lookups in reverse order without forcing the source address or interface. The gateway and local resolvers must be directly reachable. Remote resolvers must use the leased gateway. A more specific route can break these checks even if the default route and resolver file are unchanged. It also requires a single default route, through this gateway and with the expected metric. The supervisor separately checks the lease expiry and the resolver contents.
+
+The authenticated page reads a temporary `/tmp/uf-ipoe/state` record. It only reports a configured lease when the generation, VID, interface index, carrier and IPv4 count agree with the live driver. These local route checks send no traffic. Establishing public internet access requires an independent end-to-end test.
+
+### PPPoE with a user name and password
+
+On the installed router, type the login on **Internet**. To start a session on the console of the test image, write the user name and the password on two lines of a private file:
+
+```sh
+mkdir -m 700 /tmp/uf-pppoe
+(umask 077; vi /tmp/uf-pppoe/login)
+UF_IPOE_ACCESS=pppoe uf-ipoe await auto
+```
+
+- **Login** — Each field accepts up to 63 printable ASCII characters without spaces. The file stays in RAM. The panel removes it when you stop the session. Neither field appears on a command line, in the page, in the service manager or in the state file.
+- **Session** — `pppd` runs over the granted service, tagged or untagged. It answers PAP or CHAP, whichever the server requests. The MTU is 1492 and the firewall limits TCP segments to 1452 bytes. IPv6 is not requested, and it is turned off on the GPON link while connected. Only the [fiber image for bank 1](#ipv6-for-the-lan) can ask for it.
+- **Retries** — In `watch` and `await` modes the ONU redials 2 seconds after the end of a session that worked for a minute. It waits 15 seconds after a shorter one, after a call without an answer, which ends after 9 seconds, and after the page itself hung up to turn the laser off. It waits 60 seconds after a refused login. The log has one line for a row of equal failures. `run` ends after one session. When the server renegotiates an open session, the ONU installs the address and the sharing again. If its check, once a second, meets the interface before pppd has finished, it redials instead. It also redials when the session is up but its address did not reach the supervisor within ten seconds, for example with a full `/tmp`. A DHCP client whose answer cannot be stored is stopped, so that the next start asks again. If the provider withdraws or renews the grant while the ONU installs an address, the ONU takes the change back and goes on with the next grant. When a DHCP renewal changes only the DNS servers, the ONU passes the new ones on to the LAN and keeps every connection.
+- **Isolation** — The GPON driver cannot inspect IPv4 inside PPPoE. [uf-ppp](gpon/uf-ppp) installs equivalent rules for `ppp-wan` before dialing and removes them after the interface is gone.
+
+PPPoE replaces only the DHCP step. It does not register the ONU with the OLT.
+
+### Sharing
+
+The [router supervisor](gpon/uf-router) keeps global IP forwarding off. It installs an IPv4 nftables table, enables forwarding only on `br-lan` and the selected PON or PPP interface, and masquerades client traffic from `192.168.58.2` through `192.168.58.254`, so devices with a fixed address work too. The return path requires tracked NAT traffic. The AP uses the LAN bridge. The PON remains outside that bridge. The address filter does not authenticate individual clients.
+
+The LAN DHCP server advertises `192.168.58.1` as the gateway and up to two upstream DNS servers during sharing. They stay on offer while the session is down, so that a device that renews then has internet again as soon as the session is back. Nothing is forwarded meanwhile. Stopping the supervisor restores management-only offers. LAN leases last two minutes. While sharing is closed, clients renew every 15 seconds, so they learn of other DNS servers and of the first opening soon. After a restart the server confirms the addresses that clients still hold. If it dies, `procd` starts it again after five seconds. The session and its connections go on meanwhile, and end only if the server stays away for a minute. The ONU does not run a DNS proxy.
+
+Established TCP and UDP connections use the nftables software fast path. It skips the forward chain, the routing lookup and the bridge in both directions. The GPON driver still checks the generation and VLAN of every frame. A connection enters with the first packet that the client sends after an answer, so a DNS question and its answer never do. A Wi-Fi network added on the panel takes part too, even during a session. Closing the service removes the fast path and its table. The kernel is built with `-O2`, and frames from the LAN are handed to the second core. In QEMU, 4,000 packets of 1,492 bytes took about 40% less time upstream and less than half downstream. That says nothing about the rate of the board.
+
+All devices together can hold 16,384 connections. The kernel's own choice for this RAM is 4,096, and one computer with file sharing can fill that for hours. No device could then open a page.
+
+The firewall permission expires within ten seconds without a refresh from the supervisor. A separate process looks every second and then closes the fast path, so a hung or killed supervisor does not leave it open. A supervisor that goes on after a stall opens the fast path again. If the process is killed abruptly, its client, route, DHCP options, lock and inactive rules remain until the next session, which removes them before it starts. The same happens if a command fails during the cleanup. Use the panel's stop action or `SIGTERM` for normal cleanup.
+
+The [fault test](../tests/image/test_sharing.py) runs the DHCP, PPPoE and LAN4 supervisors on a pretend board. In turn, each command fails, meets `SIGTERM` or meets `SIGKILL`. The LAN may never be forwarded without its rules, and the next start must work and leave nothing. `bash tests/run.sh` takes a sample of the commands and `--full` takes them all. See [test results](../docs/bench/RESULTS.md#router-profile).
+
+## WAN image for bank 1
+
+This image is for a router behind another modem. PPPoE runs on **LAN4** behind a modem in bridge mode, the receive-only fiber test starts at power-on with the laser blocked, and the settings typed in LuCI stay in flash. The installer writes it to bank 1. Bank 0 stays untouched. It does not register with the OLT, so a saved serial, MAC or SLID does not reach the GPON side.
+
+```sh
+bash openwrt/build.sh --wan
+python3 -B openwrt/wan.py
+bash openwrt/build.sh --wan --recheck
+UF_QEMU_SYSTEM_MIPS="$(command -v qemu-system-mips)" bash tests/vm/build-wan.sh
+```
+
+The build reads the panel login and the Wi-Fi passphrase from `private/installed`. The image contains the passphrase. **Never publish it.**
+
+- **Flash** — Linux sees only two windows: 64 KiB of bank 1, read-only, and two 64 KiB blocks at `0x1a10000` for the settings. The boot loader, bank 0, calibration and board data have no device. [uf-settings](wan/uf-settings.c) writes the blocks in turn, with a checksum, so a power cut keeps the previous values. Before it erases anything it must read this image's own header through the first window.
+- **Settings** — LuCI saves the values even while the fiber test holds the driver. They apply at once if the driver is idle, otherwise at the next power-on. The pages say which values exist and never show them. The values are not encrypted in flash.
+- **LAN4** — It leaves the LAN bridge and carries only the PPPoE session, untagged or on one VLAN.
+
+To install over the serial console, run `python3 -B openwrt/wan.py --install`. It refuses a bank 1 with unknown contents, reads everything back and selects bank 1 last. `--remove` selects bank 0 and blanks bank 1 and the settings. [test_wan_vm.py](../tests/vm/test_wan_vm.py) starts the packaged image on a virtual board with a flash chip and a simulated provider. It does not test the SPI controller, the switch or the radio.
+
+## Console
+
+The serial console needs no login. These commands exist in the installed image. None of them prints a password.
+
+| Command | What it shows or does |
+| --- | --- |
+| `uf-check` | Memory, Ethernet links and counters, radio and Wi-Fi |
+| `phy-status` | The four Ethernet PHYs |
+| `uf-gpon diagnose` | Summary of the GPON controller, see the [list of all readings](gpon/README.md#reading-the-output) |
+| `uf-gpon snapshot` | The same as JSON |
+| `uf-settings status` | Which settings are saved in flash |
+| `uf-settings erase` | Erases everything saved. Use it with `reboot` if you forgot the panel password |
+
+`uf-gpon` ends with status 2 when a reading is complete but the controller is not ready, and with 1 when it could not read.
+
+## Tests
+
+`bash tests/run.sh` needs no image. All other options need one, and never a router. Run them as an ordinary user, because the network tests live in private namespaces.
+
+| Command | What it runs | It also needs |
+| --- | --- | --- |
+| `bash tests/run.sh` | Source tests with invented data | GCC, `hexdump` |
+| `bash tests/run.sh --full` | Everything that runs on the PC, with the built image | nft, iproute2, unshare, dnsmasq |
+| `bash tests/run.sh --panel` | The [pages of the panel](#tests-of-the-panel) | `UF_QEMU_MIPS`, `stack/build.sh` |
+| `bash tests/run.sh --mips`, `--bridge` | [Programs on emulated MIPS](#optional-mips-emulation) | `UF_QEMU_MIPS`, the `--router` image |
+| `bash tests/run.sh --ipoe`, `--router` | [Internet client and sharing](#router-image-for-the-tests) | `UF_QEMU_MIPS`, the `--router` image |
+| `bash tests/run.sh --pppoe` | PPPoE on the virtual board, once `build-router.sh` has run | `UF_QEMU_SYSTEM_MIPS` |
+| `bash tests/run.sh --perf` | [Instructions per forwarded frame](#tuning-for-this-board) | `UF_QEMU_SYSTEM_MIPS` |
+| `bash tests/vm/build-wan.sh --fiber` | The installed image on a [virtual board](#tests-of-the-panel) | `UF_QEMU_SYSTEM_MIPS` |
+| `python3 -B tests/vm/test_vm.py` | The GPON driver in a [virtual kernel](#optional-virtual-kernel-test) | The router and the `--router` image, `UF_QEMU_MIPS`, `qemu-system-x86_64` |
+
+Set `UF_QEMU_MIPS` and `UF_QEMU_SYSTEM_MIPS` to the absolute paths of `qemu-mips-static` and `qemu-system-mips`.
+
+- `--full` sends [768 connections](../tests/image/test_flows.py) through the rules of the router on this computer's kernel. [Forwarded ports, paused devices and fixed addresses](../tests/image/test_lists.py) and the [guest network](../tests/image/test_guests.py) run the same way.
+- The [contents test](../tests/image/test_budget.py) checks built images for size, kernel options, leftover files, private data, tuning, links and script syntax. It never prints a password. It skips an image that was not built.
+- With Node.js installed, the [panel polling test](../tests/image/test_page.js) uses simulated requests and timers. It checks that Wi-Fi stops refreshing after startup and that a late response leaves a pending form alone.
+- The [offline checker](offline.py) checks the image and compares saved records. `python3 -B openwrt/offline.py --compare openwrt/examples/service.json` uses invented ones. With `--json` the result says `physical_trial: false`.
+
 ### Tests of the panel
 
 `bash tests/run.sh --panel` runs these parts with the programs from [stack/build.sh](stack/build.sh) and needs `UF_QEMU_MIPS`, as explained under [Optional MIPS emulation](#optional-mips-emulation).
 
 [test_fiber_bank_vm.py](../tests/vm/test_fiber_bank_vm.py) starts the packaged image on a virtual board with a flash chip, a simulated radio, a simulated driver and a simulated provider. It does not test the laser, the PON MAC, the switch or the real radio. With `lan` after its name it runs only the scenes of the devices, the ports and the backup, and with `system` only those of the undo and the restarts. `six`, `six-change` and `six-plain` run those of IPv6, whose provider and station are in [peer_six.h](../tests/vm/peer_six.h). `lock` runs those of the sign-in and WPA3, and `guard` attacks the protections of the Security page from inside. `open` floods and scans the router from outside, and tries PPTP, FTP, TFTP and UPnP. [test_guard.py](../tests/image/test_guard.py) and [test_upnp.py](../tests/image/test_upnp.py) check the same rules and the UPnP program in private network namespaces. With `guest` it runs those of the guest network, the hours and the channel, with three simulated stations that join by WPA2 and [send their own frames](../tests/vm/test_station_peer.c). [test_packages_vm.py](../tests/vm/test_packages_vm.py) adds programs from a small server of its own, and [test_files_vm.py](../tests/vm/test_files_vm.py) checks the file system in flash with power cuts, bad starts, an update, a full flash and an erasure. Their virtual chip has only 1.8 MB for it.
 
+### Router image for the tests
+
+The base of both images for bank 1, without flash, saved settings or a laser. Radio and internet start disabled. The programs that emulated MIPS runs come from it. **It cannot be installed.** The installer does not know it.
+
+The isolated network tests use Bubblewrap, iproute2, ethtool, dnsmasq, nft, unshare, nsenter and a static MIPS emulator, on a kernel with nftables, bridge, VLAN, connection tracking and IPv4 masquerade. The last command builds a separate minimal Malta kernel with four logical CPUs. It also routes [1,024 connections](../tests/vm/test_flows_vm.py) and checks PPPoE against a [simulated server](../tests/vm/test_pppoe_peer.c), including a [difficult one](../tests/vm/test_pppoe_faults_vm.py): two servers, lost and refused answers, silence, forged hangups, other packet sizes and new addresses.
+
+```sh
+bash openwrt/build.sh --router
+python3 -B openwrt/router.py
+UF_QEMU_MIPS="$(command -v qemu-mips-static)" bash tests/run.sh --ipoe
+UF_QEMU_MIPS="$(command -v qemu-mips-static)" bash tests/run.sh --router
+UF_QEMU_SYSTEM_MIPS="$(command -v qemu-system-mips)" bash tests/vm/build-router.sh
+```
+
+The output is `work/uf-wifi-build/router/UF-WIFI-ROUTER-TEST.uImage`. The [router checker](router.py) verifies the kernel configuration, addresses, device tree, nftables libraries, scripts and boot policy. The simulated service has no provider VLAN: 303, 600 and 4083 are test values.
+
+The [test](../tests/image/test_ipoe.py) starts two isolated Linux networks inside Bubblewrap. The extra administrative capability in the private user namespace allows the second network namespace. Each network starts with only loopback. A virtual Ethernet pair carries untagged traffic or VLAN 303, 4083 or 600 to a local DHCP, DNS and HTTP server. The harness supplies synthetic driver attributes and reads the actual link and address state. It checks the kernel route, resolves a test name with the MIPS client and retrieves a page from a reserved test address. No packets go to a public resolver or website.
+
+Allow several minutes for the VLAN 600 tests. The test pauses the provider before the first lease and again during a two-minute lease, keeping the GPON grant unchanged. It checks that the old address, route and DNS settings disappear before access resumes. Separate trials change the route to a resolver, withdraw the grant or replace it directly. The test also checks that old grants, late DHCP callbacks and a competing supervisor cannot restart the old session.
+
+To exercise the kernel driver with the same client, install the [virtual kernel test dependencies](#optional-virtual-kernel-test) and run this separate test.
+
+```sh
+UF_QEMU_MIPS="$(command -v qemu-mips-static)" python3 -B tests/vm/test_vm.py --ipoe
+```
+
+The [diskless guest](../tests/vm/guest_ipoe.h) runs the packaged `uf-ipoe` unchanged on a temporary RAM filesystem. The MIPS shell and DHCP client use the guest driver's live sysfs readings. Native guest `ip` configures the network. The packaged MIPS `uf-lease` checks the resulting routes via netlink. On slower hosts, add `--native-tools` to `--ipoe` to use native text and file utilities in the guest. The shell, `udhcpc`, `uf-lease`, grant checks, packet checks and deadlines stay the same. The guest first checks that the client refuses an idle service. Only the client configures the WAN. An isolated peer serves DHCP and DNS. The test sends UDP in both directions and opens a TCP connection to the address returned by DNS, outside the local subnet.
+
+The guest starts `await untagged` before provisioning. It checks the pending state, a silent DHCP peer, the original resolver and the absence of routes to the gateway and DNS server. After authorization, the guest checks DHCP, DNS, TCP and cleanup on untagged `pon0` and a newly created `pon0.303` while VLAN 600 stays down. On VLAN 600 the guest tests `run` through signal loss, supply loss and a switch isolation fault. It tests `watch auto` through a watchdog timeout. Each withdrawal must stop traffic, remove the address and default route, restore the resolver and preserve the management route. The host compares packet counts from both Linux interfaces with TX descriptor completions and accepted RX frames.
+
+After the watchdog timeout, the guest holds the upstream peer's test VLAN down while measuring stale frame rejection on the shared RX ring. It checks that the peer's transmitted packet count does not change in this interval. The ONU supervisor keeps running independently. After the peer reopens, the same supervisor must obtain a different IPv4 address and DNS server on a newer grant. The guest checks DNS and two-way TCP traffic over the new route, sends `SIGTERM` and verifies cleanup. Runs with `--ipoe` cannot use the capture, replay or export options.
+
 ### Optional MIPS emulation
 
-After building the image, install Bubblewrap and a static big-endian MIPS user-mode emulator on a Linux host with unprivileged user namespaces. Run as an ordinary user. If the emulator is outside the search path, set `UF_QEMU_MIPS` to its absolute path.
+After building the `--router` image, install Bubblewrap and a static big-endian MIPS user-mode emulator on a Linux host with unprivileged user namespaces. Run as an ordinary user. If the emulator is outside the search path, set `UF_QEMU_MIPS` to its absolute path.
 
 ```sh
 UF_QEMU_MIPS="$(command -v qemu-mips-static)" bash tests/run.sh --mips
 ```
 
-The suite runs in a separate user and network namespace. The guest sees UID 0 for local ubus access and temporary directories for runtime files. The tests use the verified image's BusyBox shell, UCI, jsonfilter, ucode, ubus daemon and client. The [GPON tests](../tests/driver/test_mips.py) use synthetic driver files and a private Unix socket. The [Wi-Fi and Ethernet tests](../tests/image/test_wifi.py) simulate radio, bridge, netifd and link responses. This checks userspace behavior without booting the kernel or transmitting frames.
+The suite runs in a separate user and network namespace. The guest sees UID 0 for local ubus access and temporary directories for runtime files. The tests use the image's BusyBox shell, UCI, jsonfilter, ucode, ubus daemon and client. The [GPON tests](../tests/driver/test_mips.py) use synthetic driver files and a private Unix socket. The [Wi-Fi and Ethernet tests](../tests/image/test_wifi.py) simulate radio, bridge, netifd and link responses. This checks userspace behavior without booting the kernel or transmitting frames.
 
 To exercise Linux bridge address changes, packet forwarding and DHCP, install iproute2 with `/usr/bin/ip`, `awk` and a host-native `dnsmasq`. Use the same unprivileged account.
 
@@ -513,11 +519,11 @@ The [OMCI matrix](gpon/omci_history.py) covers a fresh O5 after the last data se
 
 The [descriptor observer](../tests/vm/guest_descriptors.h) records the GMAC control words before and after each ownership change for those same requests. The [decoder](gpon/descriptor_history.py) checks all 168 descriptors against the queue selection, ordered MIB steps, message lengths and ring positions before writing a file. A capture with `mib=v2` from before the observer was added can still reproduce its seven original outputs. Requesting `--descriptors` requires the extra observations.
 
-Without `--capture`, the host record and console live in the temporary test directory. Normal cleanup removes both. If an interruption leaves the completed pair there, use the two original paths explicitly with `--replay HOST CONSOLE` and new export filenames. An interruption before the host records the digest leaves the console available for diagnosis only. This option requires the current RAM CRC, the same absolute console path, exactly one completion followed by guest power-down, and all the normal checks. It rejects partial runs. Both input files must be local files up to 64 KiB each. Private logs stay on the test PC. This check establishes consistency of a local run only.
+Without `--capture`, the host record and console live in the temporary test directory. Normal cleanup removes both. If an interruption leaves the completed pair there, use the two original paths explicitly with `--replay HOST CONSOLE` and new export filenames. An interruption before the host records the digest leaves the console available for diagnosis only. This option requires the CRC of the current image, the same absolute console path, exactly one completion followed by guest power-down, and all the normal checks. It rejects partial runs. Both input files must be local files up to 64 KiB each. Private logs stay on the test PC. This check establishes consistency of a local run only.
 
-The [endpoint export](gpon/endpoint_history.py) includes 44 Linux interface readings, the RAM CRC and a digest of the traffic JSON. Version 2 adds 14 route checks paired with the DNS records, four withdrawals and five pairs of rejected management routes. Version 3 also ties four shared RX checkpoints to the same run’s recovery archive. Version 4 adds 12 LAN application observations with monotonic times outside the PON traffic windows. Version 5 adds TCP counters for each of the 11 rounds. Version 6 also requires a management filter summary and a verified HTTPS response after every LAN exchange. Each run includes the counters for both base devices, `pon0` and `ufwan0`, before and after the IP exchange. The guest reads each pair twice around the DMA snapshot and keeps the same binding. It allows up to ten attempts to get stable counters at each boundary. A new error or drop, a counter regression or a disagreement with DMA invalidates the run. Prior drops outside the window are preserved. These counts include protocol traffic and cannot be substituted for application goodput. Older JSON and ZIP exports remain readable by the offline checker. Replaying a console through the current guest tests requires the route and shared RX observations as well. The offline reader still distinguishes v1 without route results and v2 without the late RX checkpoints.
+The [endpoint export](gpon/endpoint_history.py) includes 44 Linux interface readings, the CRC of the image and a digest of the traffic JSON. Version 2 adds 14 route checks paired with the DNS records, four withdrawals and five pairs of rejected management routes. Version 3 also ties four shared RX checkpoints to the same run’s recovery archive. Version 4 adds 12 LAN application observations with monotonic times outside the PON traffic windows. Version 5 adds TCP counters for each of the 11 rounds. Version 6 also requires a management filter summary and a verified HTTPS response after every LAN exchange. Each run includes the counters for both base devices, `pon0` and `ufwan0`, before and after the IP exchange. The guest reads each pair twice around the DMA snapshot and keeps the same binding. It allows up to ten attempts to get stable counters at each boundary. A new error or drop, a counter regression or a disagreement with DMA invalidates the run. Prior drops outside the window are preserved. These counts include protocol traffic and cannot be substituted for application goodput. Older JSON and ZIP exports remain readable by the offline checker. Replaying a console through the current guest tests requires the route and shared RX observations as well. The offline reader still distinguishes v1 without route results and v2 without the late RX checkpoints.
 
-The standalone [uf-route](gpon/uf-route.c) is built in `work/uf-wifi-build/` for MIPS. It stays outside the RAM image. The [reader](gpon/uf_ipv4_route.h) asks Linux to resolve the data peer and resolver using destination-only IPv4 lookups in both orders. It requires the expected interface, preferred source and next hop on the main routing table. An absent path requires a matching kernel reply with `ENETUNREACH` on every lookup. The program sends no application data, makes no name resolution request and installs no routes. The fixture supplies the DNS exchanges independently. See [preparation](../docs/bench/PREPARATION.md) for the supported network profile and interpretation.
+The standalone [uf-route](gpon/uf-route.c) is built in `work/uf-wifi-build/` for MIPS. It is not in the image. The [reader](gpon/uf_ipv4_route.h) asks Linux to resolve the data peer and resolver using destination-only IPv4 lookups in both orders. It requires the expected interface, preferred source and next hop on the main routing table. An absent path requires a matching kernel reply with `ENETUNREACH` on every lookup. The program sends no application data, makes no name resolution request and installs no routes. The fixture supplies the DNS exchanges independently. See [preparation](../docs/bench/PREPARATION.md) for the supported network profile and interpretation.
 
 The [scheduler export](gpon/scheduler_history.py) records the active generation, successful installations and restored reservations at four points. The final counters include upstream commands that reached the device before an error. Replaying a console requires each checkpoint between the matching service events and the shutdown summary between the GPIO and GMAC counters. The guest checks the kernel warning flag after module removal. For Linux 7.3 and newer, the [guest compatibility header](../tests/vm/guest_workqueue.h) selects the per-CPU queue for the watchdog in the guest transport object. The pinned MIPS kernel is built without this header. Files produced by earlier runs remain separate.
 
@@ -527,11 +533,11 @@ The [traffic fixture](../tests/vm/guest_path.h) queues both directions before dr
 
 The [driver test](../tests/vm/test_vm.py) compiles the native ONU code with a synthetic switch into a temporary x86-64 guest module. It boots a diskless QEMU guest without a NIC, runs the image's MIPS BusyBox and console editor, and checks the kernel interface through sysfs and `ip link`. Only the guest loads the module. The test checks the controls and teardown without emulating the physical RTL9607C.
 
-The [virtual optical bus](../tests/vm/guest_status_bus.h) deliberately requests a second client at the same address twice. The guest kernel may report two address collisions with error `-16`. The first client must stay registered. The test releases the last client before unloading the module, which also provides the adapter. A current console must include one `statusbus` result between the shutdown check and `rxstorage`. The physical masters remain disabled in the RAM image.
+The [virtual optical bus](../tests/vm/guest_status_bus.h) deliberately requests a second client at the same address twice. The guest kernel may report two address collisions with error `-16`. The first client must stay registered. The test releases the last client before unloading the module, which also provides the adapter. A current console must include one `statusbus` result between the shutdown check and `rxstorage`. No physical bus is used.
 
 The [status reader](gpon/uf_status_read.h) handles transient RTNL contention during address changes. It retries only an initial `read` returning `EBUSY`, up to ten attempts spaced 10 ms apart. Partial records, extra lines, open failures and all other errors stop the read. The [host and MIPS regression](../tests/driver/test_guest_status.c) exercises the retry limit and rejects partial observations. Commands, writes, preflight and loopback operations are never retried.
 
-The [diskless guest](../tests/vm/guest_status.h) uses this reader for a fixed list of ONU status files. In the candidate and router images, `uf-lease status` reads `onu_binding`, `onu_guard`, `onu_handoffs` and `onu_binding` again on `pon0`. It publishes three complete lines only when the two binding records match byte for byte. The supervisor also checks the generation in the handoff list.
+The [diskless guest](../tests/vm/guest_status.h) uses this reader for a fixed list of ONU status files. On the router, `uf-lease status` reads `onu_binding`, `onu_guard`, `onu_handoffs` and `onu_binding` again on `pon0`. It publishes three complete lines only when the two binding records match byte for byte. The supervisor also checks the generation in the handoff list.
 
 Run as an ordinary user with `qemu-system-x86_64`, `qemu-mips-static`, GNU cpio, iproute2, kmod, a C compiler, the OpenSSL development headers and libraries, and a readable x86-64 Linux kernel with matching build headers. It uses `/boot/vmlinuz-$(uname -r)` and `/lib/modules/$(uname -r)/build` by default. Set `UF_GUEST_KERNEL` to another installed kernel release if needed. The guest kernel needs module loading, regmap, the built-in I²C core (`CONFIG_I2C=y`), IRQ simulation (`CONFIG_IRQ_SIM=y`), IPv4, network namespaces, 802.1Q, Linux bridges and dummy Ethernet devices. For modular networking support the builder uses `modprobe --show-depends` to package the dependencies in the guest. The MIPS shell runs the image's VLAN worker. An x86-64 copy of `ip` handles the guest kernel's native-endian VLAN netlink attributes.
 
@@ -559,7 +565,7 @@ The `Guest verified GMAC TX stop and wake` check covers the shared TX port. The 
 
 Two independent Linux IP stacks exchange UDP and TCP payloads over `pon0`, `pon0.600` and the learned `pon0.303`. The test also checks the VLAN worker before and after replacing the service. Look for `Guest pon0.600 IP passed` eight times, `Guest pon0.303 IP passed`, `Guest verified VLAN learning` and `UF_ONU_VM_OK`. The third and fourth VLAN 600 runs surround an O5 signal loss and a new activation. The guest reuses OMCI transaction IDs, provisions the service again and rejects a late TX completion, an old RX request and a stale stream offer. Look for `Guest verified O5 recovery after LOS`. The fifth run requires a new generation after an illegal change to the encryption observation, a wrong RX decoder at publication and a changed TX GEM on refresh. The sixth verifies a new session after losing independent supply confirmation during O5 with outstanding DMA. The seventh follows a failed isolation audit and a fresh grant. Its supervision deadline expires with data and management DMA pending. The eighth tests a fresh grant after that outage. A final GEM readback fault exercises watchdog shutdown. The host checks eight `uf-gpon binding` captures against the provisioned service and verifies matching clear-service observations on all recovered grants. The guest has no external network connection.
 
-The [DHCP fixture](../tests/vm/guest_dhcp.h) runs the verified image's MIPS BusyBox `udhcpc` on `pon0.600`. The peer in another guest namespace serves a different IPv4 address in each of eight rounds. It checks the transaction ID, client MAC, selected server and requested address. A guest-only callback passes the lease to the native test, which configures the address and a temporary route through the advertised gateway to the advertised DNS resolver. For the four forced failures the route stays installed until the VLAN closes. A new socket must lose the route even while the previous IPv4 address remains. The fixture deletes just its own address and checks the interface again. Look for `Verified eight MIPS DHCP leases`. The board configuration leaves the WAN disabled.
+The [DHCP fixture](../tests/vm/guest_dhcp.h) runs the verified image's MIPS BusyBox `udhcpc` on `pon0.600`. The peer in another guest namespace serves a different IPv4 address in each of eight rounds. It checks the transaction ID, client MAC, selected server and requested address. A guest-only callback passes the lease to the native test, which configures the address and a temporary route through the advertised gateway to the advertised DNS resolver. For the four forced failures the route stays installed until the VLAN closes. A new socket must lose the route even while the previous IPv4 address remains. The fixture deletes just its own address and checks the interface again. Look for `Verified eight MIPS DHCP leases`.
 
 The [lease timer test](../tests/vm/guest_lease_timer.h) also keeps a client alive within the first grant. It checks the first unicast renewal and a replacement DNS resolver. The server then stops responding until the advertised 32-second lease has elapsed. The guest validates unicast and broadcast retries and checks the client's deconfiguration event separately from the nominal expiry. The guest removes its test route and address at deconfiguration and checks again for an empty, connected VLAN at expiry. The same client acquires a new address, checks DNS and explicitly releases it. This adds roughly a minute to the test.
 
@@ -575,7 +581,7 @@ The [queue routes](gpon/README.md#authorized-queue-routes) bind OMCI queue refer
 
 The [management grant tests](../tests/vm/guest_activation.h) use separate O5 sessions to inject 25 faults at two points in Configure_Port-ID. They require zero ACKs before enqueue and exactly one if the fault lands after enqueue. In both cases the gate must stay closed. Another session expires after word three. Fifteen sessions cover faults at gate opening and eleven exercise live failures, including a disagreement between the management reply count and shared TX occupancy. Four further sessions change the RX base, count, stride or shift during processing of a Set request. Two fail before the MIB changes and two after the change but before reply submission. All four suppress the reply and stop the channel. The 87 automatic O5 entries include these 81 failure trials. Six failures occur after RX opens but before TX admission completes. Four more exercise upstream feedback and shutdown during service. Two keep the claim until independent idle observations resolve the stop. The [DMA test](../tests/vm/guest_dma.h) also flips each of 159 bits after publication on separate management and data descriptors. It checks OWN before every return and checks an unmodified descriptor for each path. The controller now requires the owner to read the actual management admission, interrupt mask and engine idle state separately from the commands. The O5 count alone does not establish a working OMCC or an Ethernet service.
 
-After building, run `UF_QEMU_MIPS="$PWD/work/emulation/usr/bin/qemu-mips-static" python3 -B tests/driver/test_shared.py` from the repository root. The [register test](../tests/driver/test_shared.c) compiles the GMAC reader from the MIPS build and the shared-ring check for both the host and MIPS. It substitutes a register array for the bus. The same command runs [queue selection](../tests/driver/test_core.c), [service teardown](../tests/driver/test_release.c), [RX retirement](../tests/driver/test_omcc_ring.c) and [TX completion checks](../tests/driver/test_omcc_tx.c) on both architectures. The TX tests compile the pending-reply and descriptor checks from the driver, with a CPU-only model for socket-buffer length. The teardown harness uses the MIPS build source with memory-only callbacks to check that failed stop confirmation retains the CAM and VLAN entries. The RAM image provides `uf-gpon gmac` for a read-only comparison with the running driver.
+After building, run `UF_QEMU_MIPS="$PWD/work/emulation/usr/bin/qemu-mips-static" python3 -B tests/driver/test_shared.py` from the repository root. The [register test](../tests/driver/test_shared.c) compiles the GMAC reader from the MIPS build and the shared-ring check for both the host and MIPS. It substitutes a register array for the bus. The same command runs [queue selection](../tests/driver/test_core.c), [service teardown](../tests/driver/test_release.c), [RX retirement](../tests/driver/test_omcc_ring.c) and [TX completion checks](../tests/driver/test_omcc_tx.c) on both architectures. The TX tests compile the pending-reply and descriptor checks from the driver, with a CPU-only model for socket-buffer length. The teardown harness uses the MIPS build source with memory-only callbacks to check that failed stop confirmation retains the CAM and VLAN entries. The image provides `uf-gpon gmac` for a read-only comparison with the running driver.
 
 The activation tests inject elapsed deadlines during serial staging, while awaiting the next OLT message and around MAC updates. They check the switch and GTC masks, withhold three GPON interrupts through automatic O5 entry and deliver the delayed interrupts after watchdog processing. The host checks four `uf-gpon gtc` snapshots and the guest verifies that only one FIFO dequeue occurred at each step.
 
@@ -585,7 +591,7 @@ The [startup fault matrix](../tests/vm/fixture.c) corrupts or omits individual G
 
 Three invalid timing settings stop attachment before any power request. Four injected faults exercise the final inhibit check before power, loss of supply feedback, startup expiry and loss of inhibition before profile staging. The [host and MIPS supply tests](../tests/driver/test_supply.c) use a deterministic clock for 28 settling scenarios and 28 shutdown scenarios per architecture. The [protection trace](examples/protection.json) uses independent synthetic times to exercise the offline comparison. Its seven trials record both power-off readings and separate reaction time from the controller's shutdown interval.
 
-The optional [lane adapter](gpon/rtl9607c_lane.c) rechecks the controller's supply and inhibit feedback during the simulated reset. It requires fresh observations and bounds every phase by the original startup deadline. The [guest](../tests/vm/guest_lane.h) must reject seven faults after each of the three writes and at the final sample, plus a completed reset outside O2. The passive RAM kernel excludes both the adapter and the writer. Electrical lock sensing, exclusive physical lane ownership and board timing still need qualification.
+The optional [lane adapter](gpon/rtl9607c_lane.c) rechecks the controller's supply and inhibit feedback during the simulated reset. It requires fresh observations and bounds every phase by the original startup deadline. The [guest](../tests/vm/guest_lane.h) must reject seven faults after each of the three writes and at the final sample, plus a completed reset outside O2. Electrical lock sensing, exclusive physical lane ownership and board timing still need qualification.
 
 The optional [receiver check](gpon/rtl9607c_receiver.c) compares the board's independent reference, lock, signal, module alarm and inhibit feedback with two samples of the lane, MAC, raw signal fields and burst settings. The [guest](../tests/vm/guest_activation.h) verifies that qualification leaves interrupt history intact. A separate test injects each transient LOS, LOF and LOM with and without IRQ delivery. The dispatcher must preserve the simultaneous LAN latch in all six cases. Both local suites exercise the [receiver](../tests/driver/test_receiver.c) and [reset](../tests/driver/test_lane.c) using RAM inputs, without a kernel build.
 
@@ -593,7 +599,7 @@ The [optional calibration adapter](gpon/rtl8290_calibration.h) binds a qualified
 
 The guest also drives the delayed worker before an IRQ exists. It checks expiration during profile transfer, while waiting for a start and on the start path itself. The 24 post-reset fault cases include four optical banks, eight SMBus errors, isolation, timeout, loss of TX inhibition, five port settings, a foreign membership in row 4095, an indirect read error, expiry halfway through the VLAN table and IRQ polarity drift. Two O2 checks expire the session deadline before and during a supervision pass. In O5 the guest holds RTNL and verifies rejection of new data and OMCC requests before the worker can run. The host checks the fault log from `uf-gpon guard` through O2, O5, recovery and a final failed shutdown. Look for `Verified first fault, phase, trip counts and persistent restart block.` The restart block lasts for the lifetime of this controller.
 
-For each simulated failure the guest records the binding, protection state, GTC events and both management and data DMA counters before, during and after withdrawal. The host checks all four sequences with the [offline comparison](offline.py). The v4 record links each outage to its preceding DHCP grant and the next one. It checks the same VLAN interface while active, withdrawn, paused after cleanup and active again. In both v3 and v4 a revoked data descriptor remains outstanding during each simulated fault. The host checks that the descriptor was discarded before new traffic. A probe during each outage must increment the inactive counter, and accepted RX frames must stay constant between the outage and the quiet post-activation sample. The checker still accepts v2 without data RX counters and v1 without either data counter group. Each active capture must agree with a separate synthetic GEM observation. The guest exercises 15 readback failures at each of four points, missing reader behavior and a live state change. Its [optional reader](gpon/rtl9607c_gem.h) checks a pair of independent, timed observations against the reserved queues and the direct RX and TX associations. The guest also tests 38 faults on a published route. The passive image has no board source for this indication.
+For each simulated failure the guest records the binding, protection state, GTC events and both management and data DMA counters before, during and after withdrawal. The host checks all four sequences with the [offline comparison](offline.py). The v4 record links each outage to its preceding DHCP grant and the next one. It checks the same VLAN interface while active, withdrawn, paused after cleanup and active again. In both v3 and v4 a revoked data descriptor remains outstanding during each simulated fault. The host checks that the descriptor was discarded before new traffic. A probe during each outage must increment the inactive counter, and accepted RX frames must stay constant between the outage and the quiet post-activation sample. The checker still accepts v2 without data RX counters and v1 without either data counter group. Each active capture must agree with a separate synthetic GEM observation. The guest exercises 15 readback failures at each of four points, missing reader behavior and a live state change. Its [optional reader](gpon/rtl9607c_gem.h) checks a pair of independent, timed observations against the reserved queues and the direct RX and TX associations. The guest also tests 38 faults on a published route. The board has no source for this indication.
 
 The guest moves a separate Ethernet peer, `uflan0`, into a fresh network namespace for each LAN test. It sends UDP payloads to `ufpeer0` through the shared receive ring. The reverse path uses a simulated Ethernet link in the [guest module](../tests/vm/fixture.c). Each application checks the contents and sizes of eight datagrams in each direction, alternating 64 and 1,472 bytes. The guest checks for queued duplicates and requires unchanged PON ingress counters and binding. It runs this sequence before each fault, during withdrawal and after recovery. These are discrete application samples. They do not cover continuous availability, the switch's physical ports or the hardware transmit engine.
 
@@ -601,151 +607,6 @@ The [IP test](../tests/vm/ip.c) checks both sides of the IPv4 MTU boundary with 
 
 The v5 endpoint export adds three TCP_INFO snapshots per socket, represented as two sets of deltas on each path. [TCP accounting](gpon/tcp_history.py) checks the unique bytes sent, acknowledged and received, the retransmissions and the data and control segment counts from both ends. It matches the times to the application loads and the interface totals to DMA. The CSV contains 44 rows with the generation, phase and direction. Use the [recorded example](../tests/data/tcp-endpoints.log) to check units. The guest has a 1500-byte IPv4 MTU and compares segment counts on a path without aggregation. The command rejects exports v1 to v4, which do not have these counters.
 
-The [optional driver patch](gpon/onu-management.patch) filters outer IPv4 and Ethernet/IPv4 ARP traffic to and from the dedicated 192.168.58.0/24 management network on the PON service. It assumes a disjoint service subnet. It runs in the test module and the IPoE candidate, and builds in the separate MIPS board object. The recorded RAM image remains unchanged. The guest checks 120 synthetic frames in memory, including non-linear buffers, native frames and both inline and metadata VLAN tags. This test does not address IPv6, tunnels or physical switch isolation.
+The [optional driver patch](gpon/onu-management.patch) filters outer IPv4 and Ethernet/IPv4 ARP traffic to and from the dedicated 192.168.58.0/24 management network on the PON service. It assumes a disjoint service subnet. It runs in the test module and in all images. The guest checks 120 synthetic frames in memory, including non-linear buffers, native frames and both inline and metadata VLAN tags. This test does not address IPv6, tunnels or physical switch isolation.
 
-The guest runs the image's MIPS px5g and uhttpd with an ephemeral test certificate. The [client](../tests/vm/guest_https.h) connects from a separate namespace to 192.168.58.1 over the emulated copper port. It verifies the local certificate and the test name `uf-wifi-ram`, then checks the static LuCI page against the packaged bytes. It uses no CGI, login or external DNS. The pinned px5g emitted a 16-byte address for the original IPv4 SAN. IP identity verification failed and remains an open issue for that image. The v6 timings include namespace setup, UDP and the complete HTTPS check.
-
-## 3. Prepare a bench session
-
-**Keep the fiber disconnected.** Use only a verified board revision, a previously validated UART connection and the original power supply. Do not power the board from the USB serial adapter or handle an exposed board while it is energized. This project does not establish the electrical state of the optical transmitter.
-
-The USB serial adapter must have a stable symlink under `/dev/serial/by-id/` pointing to a `ttyUSB` character device. Set `UF_SERIAL` to the full symlink path of the verified adapter. The loader needs exclusive serial access, `fuser` and the `sb` command from lrzsz. The console uses 115200 baud, 8N1 and no flow control.
-
-For an interactive terminal on Linux, install pySerial and run `python3 scripts/console.py` from the repository root with one CP2102 attached. It uses UTF-8, filters ANSI control sequences and marks decoding failures with `[RX error]`. Opening the terminal sends no keystrokes. It does not identify the attached board. Exit with Ctrl+] before using a loader or USB helper.
-
-**Use the next command only at the idle `9607C/9603C#` U-Boot prompt.** Close other serial programs first. Do not run this command against a Linux shell.
-
-```sh
-python3 -B openwrt/gpon/guarded.py boot-ram
-```
-
-The [loader](boot.py) checks the U-Boot version, memory map and autostart setting. It transfers the image with YMODEM, checks the header and RAM CRC, and boots from RAM. A normal restart without interrupting U-Boot returns to the installed firmware. This bench unit uses bank 0 and has no second bootable image. See the [recovery notes](../docs/bench/RECOVERY.md). Do not use this file with sysupgrade or the vendor updater.
-
-## 4. Inspect the running board
-
-For a local check with no host helper, use the board console after booting the RAM image. Leave the fiber disconnected and the radio off.
-
-```sh
-uf-check
-uf-gpon init-check
-uf-gpon test-reset
-uf-gpon diagnose
-uf-gpon snapshot
-```
-
-`uf-gpon init-check` reads the actual lane 0 mode and MAC reset flags. The [startup guide](gpon/README.md#check-the-startup-state) explains how to interpret each reading. The separate `test-reset` command runs controller initialization entirely in memory with synthetic input. The CPU test checks five phase deadlines, three updates without a reported change and six unstable assertion readings. The [shared register reader](gpon/rtl9607c_gpon.h) rejects empty reads and unexpected positive bus status before a snapshot or an assignment can be confirmed. Its success can coincide with `RST_DONE=0` on the physical controller. The [GPON test plan](gpon/README.md#testing-the-reset-writer) includes the optional host check and failure cases.
-
-The GPON summary and JSON snapshot each request a fresh reading. Exit status 2 means the reader could not confirm MAC readiness. The driver withholds downstream fields in that case.
-
-Leave the radio disabled for the guarded diagnostics. Use `status` only after the matching RAM image has booted. These commands operate from the host.
-
-```sh
-python3 -B openwrt/gpon/guarded.py status --save
-python3 -B openwrt/gpon/features.py --live
-```
-
-The status check compares the live device tree, pin ownership and GPIO mask with the expected values before taking three readings. It saves parsed readings under `private/reports/`. Exit status 2 indicates incomplete or unstable GPON readings. See the [field guide](gpon/README.md) for interpretation.
-
-- Add `--init-check` to the status command to check lane 0 mode and compare the reset flags against each sample. The host saves the mode with `--save` and returns status 2 for a non-GPON or unstable mode.
-- Add `--ubus load` to the status command once per boot to verify and start the optional service bundled in the RAM image. Use `--ubus check` for later comparisons. The service omits the optional lane mode.
-- Add `--ethernet` only with a single direct Ethernet cable to the PC and `UF_NIC` set to that dedicated interface. The test checks the learned port and IPv6 link-local addresses before sending three local pings. It compares both endpoints’ interface indices, carrier transitions and packet, error and drop counters across the interval. The interval includes other local traffic. No addresses, DHCP settings or routes are changed. With `--save`, the report keeps Ethernet counters and the test outcome separately from the optical status, even when the local exchange fails. `python3 -B openwrt/offline.py --ports lan1.json lan2.json lan3.json lan4.json` checks saved reports for distinct ports, matching image, stable link masks and complete local exchanges.
-- Omit `--live` from the feature inventory to inspect only the image on the host.
-
-To compare clock settings and transmitter controls without driving the pins, run `python3 -B openwrt/gpon/controls.py --digital --save` on the host. It compares three settings with the arguments found in both factory startup routines. The [clock and transmitter checks](gpon/README.md#clock-and-transmitter-checks) explain how to interpret differences. A successful digital read cannot establish GPON clock lock or optical power.
-
-### GPON serial and MAC
-
-Use the [native ONU driver](gpon/README.md#native-onu-identity) at the OpenWrt board console with the fiber disconnected, Wi-Fi off and terminal logging disabled. It has no stock firmware dependency.
-
-```sh
-uf-gpon identity set
-uf-gpon identity status
-uf-gpon identity test
-```
-
-The prompts take the assigned ONU serial first and the `pon0` MAC second. Add `serial` or `mac` after `set` to change just one. Use `uf-gpon identity restore` to return to the boot defaults. Console edits are staged in RAM. On this installed bench unit, save from the PC with `python3 -B openwrt/gpon/native_id.py save` or use the [persistent editor](../docs/bench/BENCH-GUIDE.md). The test simulates serial assignment and ranging while the link stays down.
-
-To use the [PC editor](gpon/README.md#edit-from-the-bench-pc) instead, close the terminal on the serial port and run `python3 -B openwrt/gpon/native_id.py set` on the host. The PC verifies the RAM image, board and driver before asking for the two values.
-
-For a [read-only hardware check](gpon/README.md#check-the-controller-and-test-the-serial), run `uf-gpon activation-check`. It shows the lane, reset, clock and burst settings. Expect exit status 2 even after a successful read. This build cannot register or carry traffic on fiber.
-
-### RX and TX in RAM
-
-The [local frame test](gpon/README.md#test-rx-and-tx) requires build `f4bf1f71` or a later build containing `onu_loopback`. The earlier identity image `cd8d87dd` lacks this test. With fiber disconnected and the new image already running, close the serial terminal and run `python3 -B openwrt/gpon/native_id.py rx-tx` from the PC. Leave the serial and MAC unset if you only want to test frame handling. Expect three frames and 3,092 bytes in each direction inside the driver.
-
-### Local identity
-
-After a RAM boot, use the board console with logging and local echo disabled. The [identity editor](uf-id) prompts for each value with echo off. Keep passwords, provider credentials and subscriber identifiers out of these fields.
-
-```sh
-uf-id set serial
-uf-id set label
-uf-id status
-```
-
-| Field | What changes | Accepted input |
-| --- | --- | --- |
-| `serial` | Inventory tag for this session only | 1–40 ASCII letters, digits, periods, underscores or hyphens |
-| `label` | Local description of the unit | 1–32 of the same characters, plus internal spaces |
-| `lan-mac` | Linux bridge `br-lan`, immediately | Locally administered unicast MAC, six colon-separated hex pairs |
-| `ap-mac` | Local Wi-Fi access point on its next start | A separate locally administered unicast MAC |
-| `ssid` | Local network name on the next AP start | Same format as `label`. Use a name distinct from the WDS uplink |
-
-The inventory fields leave the factory serial and the ONU identity unchanged. They have no effect on provider registration. The image keeps the profile under `/root/.uf-id` in RAM with owner-only permissions. A reboot discards it. The image verifier rejects any build containing that directory.
-
-Use `uf-id set FIELD` to enter a value and `uf-id clear FIELD` to remove it. Replace `FIELD` with a name from the table. Both `uf-id status` and `uf-check` hide values. Use `uf-id get FIELD` only at a private console to print an override. An active AP advertises its SSID and MAC over the air.
-
-**Stop Wi-Fi with `uf-ap off` before editing any network field.** To change or restore the LAN MAC, start with all four Ethernet ports disconnected. Leave the fiber disconnected. Skip this test if a port is in use. The following commands generate an address, check the result and restore the original address.
-
-```sh
-uf-id random lan-mac
-uf-id status
-uf-id clear lan-mac
-```
-
-The editor reads the address back from Linux after each change. Clearing `lan-mac` restores the address saved before the first edit, even after several changes. If another process changed the bridge address, the editor stops.
-
-For a custom access point, run `uf-id set ssid` and optionally `uf-id random ap-mac`. Start either Wi-Fi mode below from the console. The controller checks the SSID and any requested AP MAC during startup. Stopping Wi-Fi keeps these preferences. To return to the defaults, stop Wi-Fi and clear each field you set with `uf-id clear ssid` or `uf-id clear ap-mac`.
-
-## 5. Test Wi-Fi separately
-
-The [radio profile](wifi/wireless) starts disabled and contains no key. It uses Brazil's regulatory domain, 2.4 GHz, HT20 and WPA2-CCMP. Only use the profile where those settings are permitted. Live GPON diagnostics require the radio to remain disabled.
-
-| Board console command | Action |
-| --- | --- |
-| `uf-check` | Report memory, Ethernet carrier, speed, duplex, packet and error counts, radio checks and Wi-Fi status |
-| `phy-status` | Read the four Ethernet PHYs |
-| `uf-ap check` | Check the MT7603 identity, calibration data and bridge |
-| `uf-ap on` | Start the local AP on channel 1 for a wired uplink |
-| `uf-ap repeat` | Start a WDS station and the local AP on the upstream channel |
-| `uf-ap status` | Check the AP, bridge membership and any WDS association without printing upstream details |
-| `uf-ap off` | Stop both interfaces, remove their generated configuration files and restore the keyless profile |
-
-Use the board console with logging and local echo disabled. Both modes use the same radio and bridge. Run `uf-ap off` before changing modes. The controller keeps the active profile in RAM with owner-only permissions. It attempts to restore the disabled profile on startup errors, timeout or interruption.
-
-### Ethernet uplink
-
-Before any upstream bridge or repeater test, stop the local DHCP and HTTPS services with `/etc/init.d/uf-luci stop` over the UART and check that `pidof dnsmasq` returns no PID. Disconnect the upstream network before rebooting. Then use one LAN cable to an upstream router that provides DHCP, DNS and internet access. Run `uf-ap on` and enter a new passphrase for the local AP. Its default network name is `UFiber-AP`.
-
-The [host helper](activate.py) is optional for wired mode. It uses `uf-ap on --default` and stops before sending the passphrase if you configured a custom SSID or AP MAC. It expects a private, owner-only file at `private/UFiber-AP.txt` containing one line starting with `Wi-Fi password`, two spaces and a 12–63 character key made of ASCII letters, digits, underscores or hyphens. Keep this file private. You can use the board prompt instead to avoid saving the key.
-
-### Experimental WDS uplink
-
-Use an isolated test access point you control. It must accept four-address stations, use WPA2-PSK with CCMP and share a fixed channel and compatible beacon interval with the UF-WIFI. Ordinary Wi-Fi client support alone is insufficient. The upstream router provides DHCP.
-
-**Keep every LAN port disconnected throughout this test.** The bridge has no spanning tree protection. The controller checks all four carriers during startup and on request with `uf-ap status`. It does not monitor cables continuously after startup.
-
-Run `uf-ap repeat` on the board and enter these four values when prompted. Never put passphrases in a command line, report or issue.
-
-| Prompt | Accepted input |
-| --- | --- |
-| Upstream network | 1–32 ASCII letters, digits, periods, underscores, hyphens or internal spaces. Choose a name different from the local AP |
-| Channel | Fixed 2.4 GHz channel from 1 to 11 |
-| Upstream WPA2 passphrase | 8–63 ASCII letters, digits, spaces or characters from `._-!@#%+=` |
-| New local AP passphrase | 12–63 ASCII letters, digits, underscores or hyphens. Use a different key |
-
-The controller allows up to 40 polls for the AP and station. It checks the selected network, channel, association, WPA2-CCMP, four-address mode and membership of both interfaces in `br-lan`. A successful status only confirms the local link.
-
-To check forwarding, join the local AP from a separate test client with cellular data disabled. Confirm it receives a lease from the upstream router, reaches that router and resolves a hostname. Test internet access only if the isolated network provides it. If the station associates but the client receives no lease, check WDS support at the upstream AP. Run `uf-ap off` and confirm `uf-ap status` reports Wi-Fi disabled when finished.
-
-Read the [bench report](../docs/bench/RESULTS.md) before interpreting a link, visible SSID or driver response as a successful connectivity test.
+The guest runs the image's MIPS px5g and uhttpd with an ephemeral test certificate. The [client](../tests/vm/guest_https.h) connects from a separate namespace to 192.168.58.1 over the emulated copper port. It verifies the local certificate and its test name, then checks the static LuCI page against the packaged bytes. It uses no CGI, login or external DNS. The v6 timings include namespace setup, UDP and the complete HTTPS check.

@@ -22,13 +22,12 @@ import wan
 
 class Native(unittest.TestCase):
     def test_nested_profiles(self):
-        import fiber
         import fiber_bank
 
         def current():
             return {key: getattr(router, key) for key in router.BASE_PROFILE}
         with wan.identity():
-            for other in (wan, fiber_bank, fiber):
+            for other in (wan, fiber_bank):
                 with self.assertRaisesRegex(ValueError, 'interrupted'):
                     with other.identity():
                         self.assertEqual(current(), {**router.BASE_PROFILE, **other.OWN})
@@ -327,8 +326,8 @@ sleep() {{ slept=$((slept + $1)); }}
 
     def test_archive_fits_the_kernel_decoder(self):
         """One block with CRC32 and an 8 MiB window, which the checker finds."""
-        filters = re.findall(r'filter=(\S*?);? *(?:fi)?$', (HERE/'build.sh').read_text(), re.M)
-        self.assertEqual(filters, ['dict=1MiB', 'preset=9e,dict=8MiB,lp=2,lc=2'])
+        filters = re.findall(r'filter=(\S*)$', (HERE/'build.sh').read_text(), re.M)
+        self.assertEqual(filters, ['preset=9e,dict=8MiB,lp=2,lc=2'])
         cpio = b'070701' + bytes(range(256)) * 4096
         for value in filters:
             packed = sp.run(['xz', '--check=crc32', '--lzma2='+value, '-c'], input=cpio, capture_output=True, check=True).stdout
@@ -343,7 +342,7 @@ class Image(unittest.TestCase):
     def setUpClass(cls):
         cls.files = wan.verified_files()
         cls.blob = (wan.ROOT/wan.FILENAME).read_bytes()
-        cls.tree = (wan.ROOT/wan.image.TREE.name).read_bytes()
+        cls.tree = (wan.ROOT/wan.image.TREE).read_bytes()
 
     def test_file_is_private(self):
         self.assertEqual(stat.S_IMODE((wan.ROOT/wan.FILENAME).stat().st_mode), 0o600)
@@ -373,7 +372,7 @@ class Image(unittest.TestCase):
             with self.assertRaises(ValueError):
                 wan.check_tree(self.tree.replace(before, after))
         with self.assertRaises(ValueError):
-            wan.check_tree(wan.image.TREE.read_bytes())
+            wan.check_tree(wan.image.BOARD.read_bytes())
 
     def test_kernel_has_no_other_flash_writer(self):
         kernel, _ = self.enter_check()

@@ -35,7 +35,7 @@ def address():
 def exercise(lab):
     root = lab/'guest'
     root.mkdir()
-    extract_tools(root, candidate=os.environ.get('UF_CANDIDATE') == '1')
+    extract_tools(root)
     for directory in ('var/run', 'root', 'sys/class/net/br-lan/bridge', 'proc',
                       'etc/config', 'usr/share/uf-wifi'):
         (lab/directory).mkdir(parents=True)
@@ -74,9 +74,9 @@ ip() {
     original = address()
     for _ in range(2):
         previous = address()
-        candidate = '02:' + os.urandom(5).hex(':')
-        run('set',candidate)
-        if address() != candidate or address() == previous:
+        chosen = '02:' + os.urandom(5).hex(':')
+        run('set',chosen)
+        if address() != chosen or address() == previous:
             raise RuntimeError('Bridge override did not match')
     run('clear')
     if address() != original:
@@ -178,7 +178,7 @@ def dhcp(dev, mac, xid, expect=True, *, servers=(), again=None):
 
 
 def recover_ap(lab, peer, mac, lease, check_traffic):
-    """Replace the radio and netifd only. Run both candidate commands in MIPS ash."""
+    """Replace the radio and netifd only. Run both commands in MIPS ash."""
     from test_wifi import GUEST, RADIO_STATUS
 
     root = lab/'guest'
@@ -254,7 +254,7 @@ wifi() {
     assert events.read_text().splitlines()[3:] == ['down radio0', 'up radio0', 'down radio0', 'reload']
     run('uf-recover')
     assert len(events.read_text().splitlines()) == 7
-    print('Candidate AP recovered bridge membership and DHCP, then rolled back a lost restart acknowledgement.')
+    print('AP recovered bridge membership and DHCP, then rolled back a lost restart acknowledgement.')
 
 
 def service_test(lab):
@@ -464,10 +464,9 @@ def service_test(lab):
             unicast_matrix()
             duplex_matrix('after')
             concurrent_matrix('after', ports[:-1])
-            if os.environ.get('UF_CANDIDATE') == '1':
-                recover_ap(lab, peers['ap0'], macs['ap0'], leases['ap0'], unicast_matrix)
-                assert dhcp(peers['lan1'], macs['lan1'], 304) == leases['lan1']
-                flood('lan1', members - {'lan1', 'ap0'})
+            recover_ap(lab, peers['ap0'], macs['ap0'], leases['ap0'], unicast_matrix)
+            assert dhcp(peers['lan1'], macs['lan1'], 304) == leases['lan1']
+            flood('lan1', members - {'lan1', 'ap0'})
             flood('pon0', set())
             dhcp(peers['pon0'], macs['pon0'], 205, expect=False)
             assert daemon.poll() is None

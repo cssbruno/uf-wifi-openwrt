@@ -15,7 +15,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from common import EXAMPLES, GPON
-import candidate
+import shared
 import router
 
 PRIVATE = ['unshare', '--user', '--map-root-user', '--net']
@@ -345,7 +345,7 @@ class Worker(unittest.TestCase):
                 path = root/name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(text+'\n')
-            source = candidate.vlan_worker().replace('/sys/class/net', 'net').replace('/tmp/uf-luci', 'run')
+            source = shared.vlan_worker().replace('/sys/class/net', 'net').replace('/tmp/uf-luci', 'run')
             source = source.replace('/proc/net/vlan/config', 'table')
             functions = source[:source.rindex('\nwhile :; do\n')+1]
             steps = '''reconcile || exit 3

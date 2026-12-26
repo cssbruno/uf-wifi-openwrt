@@ -1813,7 +1813,7 @@ class ReplayTests(unittest.TestCase):
             verify.assert_called_once_with(self.output)
             capture.assert_called_once_with(self.output, '1234abcd')
             trials[0]['crc32'] = 'ffffffff'
-            with self.assertRaisesRegex(RuntimeError, 'RAM image changed'):
+            with self.assertRaisesRegex(RuntimeError, 'The image changed'):
                 test_vm.replay_guest(self.host, self.guest)
             capture.assert_called_once()
         # A success marker by itself cannot satisfy the guest checks.

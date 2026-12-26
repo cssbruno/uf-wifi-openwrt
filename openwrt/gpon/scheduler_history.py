@@ -164,7 +164,7 @@ def check_guest(output):
 
 
 def export(output, crc):
-    """Call only after validating the complete guest against the RAM image."""
+    """Call only after validating the complete guest against the image."""
     rows = _rows(output)
     sid = _sid_rows(output, _check(rows)[1])
     data = _data_rows(output, sid)
