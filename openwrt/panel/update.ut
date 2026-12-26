@@ -1,0 +1,83 @@
+{#
+ SPDX-License-Identifier: GPL-2.0-only
+-#}
+{%
+const image = require('luci.controller.ufupdate');
+const page = dispatcher.build_url('admin/system/update'), url = dispatcher.build_url('admin/system/update/apply');
+const now = image.state(), busy = now in [ 'writing', 'done' ], broken = now === 'broken';
+const old = busy || broken ? null : image.running();
+// After a write that did not end the file is still there.
+const ready = busy ? null : found ?? (broken ? image.waiting() : null);
+// Longer than the restart takes, so that the panel answers when the page returns.
+const wait = 150;
+include('header');
+%}
+<div class="uf" data-page-url="{{ page }}">
+<div class="uf-title"><h2>{{ _('Update') }}</h2></div>
+{% if (feedback): %}
+<div role="status" class="alert-message {{ feedback[0] ? 'success' : 'error' }}">{{ entityencode(feedback[1]) }}</div>
+{% elif (now === 'refused'): %}
+<div role="status" class="alert-message error">{{ entityencode(image.problem()) }} {{ _('Nothing was changed.') }}</div>
+{% endif %}
+{% if (broken): %}
+<div role="alert" class="alert-message error">{{ _('The update did not end, and the flash holds no whole image now. The router still works, from its memory. Do not turn it off and do not restart it before an update ends well.') }}</div>
+{% endif %}
+{% if (busy): %}
+<section class="cbi-section" id="uf-writing" role="status" data-state="{{ now }}">
+<h3>{{ _('The router is updating') }}</h3>
+<p><strong>{{ _('Do not unplug the router.') }}</strong> {{ _('Without power now, only the serial cable brings it back. It restarts by itself at the end.') }}</p>
+{% const part = now === 'done' ? 100 : image.percent(); %}
+<div class="cbi-progressbar" title="{{ part }}%"><div style="width:{{ part }}%"></div></div>
+<noscript><meta http-equiv="refresh" content="5; url={{ page }}"></noscript>
+</section>
+<section class="cbi-section" role="status" data-restart="{{ wait }}" hidden>
+<h3 class="ic i-power">{{ _('The router is restarting') }}</h3>
+<p>{{ _('This takes about two minutes. Until then there is no internet, no Wi-Fi and no panel. Do not unplug the router.') }}</p>
+<p data-left hidden>{{ _('Back to the panel in <strong></strong>.') }}</p>
+<p data-away hidden>{{ _('This device is not connected to the router\'s network yet. Connect it again.') }}</p>
+<div class="uf-buttons"><a class="btn" href="/">{{ _('Open the panel') }}</a>
+<small>{{ _('Use this after two minutes. The browser may warn about the certificate again, because the router makes a new one at every start. Then sign in.') }}</small></div>
+</section>
+{% else %}
+{% if (ready): %}
+<section class="cbi-section" id="uf-confirm">
+<h3>{{ _('The file is good') }}</h3>
+<table class="table">
+<tr class="tr"><td class="td">{{ _('In the router') }}</td><td class="td">{{ ready.old ?? _('No whole image') }}</td></tr>
+<tr class="tr"><td class="td">{{ _('In the file') }}</td><td class="td"><strong>{{ ready.crc }}</strong> · {{ ready.size }}</td></tr>
+</table>
+<p>{{ _('The settings, your programs and your files stay. An older image may not understand settings from a newer one, so save a copy on the Backup page first.') }}</p>
+<div class="alert-message warning">{{ _('The update takes a few minutes, and then the router restarts. If the power fails meanwhile, only the serial cable brings the router back.') }}</div>
+<form action="{{ url }}" method="post">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<input type="hidden" name="crc" value="{{ ready.crc }}">
+<label class="uf-check"><input name="sure" type="checkbox" value="yes" required> {{ _('I will not unplug the router until it is back') }}</label>
+<div class="uf-buttons"><button class="btn cbi-button-negative important" name="action" value="write">{{ _('Update now') }}</button>
+{% if (!broken): %}<a class="btn" href="{{ page }}">{{ _('Cancel') }}</a>{% endif %}</div>
+</form>
+</section>
+{% endif %}
+{% if (!ready || broken): %}
+<section class="cbi-section" id="uf-choose">
+<h3>{{ broken ? _('Another file') : _('New image') }}</h3>
+<p>{{ _('Choose the file UF-WIFI-FIBER-BANK1.uImage on this device. The router checks it first and changes nothing before you confirm.') }}</p>
+{% if (old): %}
+<p>{{ sprintf(_('Image in the router now: %s.'), '<strong>' + old + '</strong>') }}</p>
+{% endif %}
+<form id="uf-image" action="{{ url }}" method="post" data-most="10223616">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<input type="hidden" name="action" value="check">
+<input type="hidden" name="parts" value="0">
+<div class="uf-pair"><div><label for="image">{{ _('File') }}</label><input id="image" type="file" accept=".uImage" required></div></div>
+<p id="uf-upload-needed">{{ _('Enable JavaScript and reload this page to send the image.') }}</p>
+<div class="uf-buttons"><button class="btn cbi-button-action important" disabled>{{ _('Send and check') }}</button></div>
+<div id="uf-sent" hidden><div class="cbi-progressbar" title="0%"><div style="width:0%"></div></div></div>
+<div id="uf-lost" class="alert-message error" role="alert" hidden>{{ _('The file did not arrive. Check the connection to the router and try again.') }}</div>
+</form>
+</section>
+{% endif %}
+{% endif %}
+</div>
+<script src="{{ resource }}/uf-page.js?v={{ pkgs_update_time }}"></script>
+<script src="{{ resource }}/uf-update.js?v={{ pkgs_update_time }}"></script>
+{% include('footer') %}

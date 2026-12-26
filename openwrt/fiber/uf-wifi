@@ -1,0 +1,248 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# The guest network and the hours without Wi-Fi, next to the settings of the
+# standard page. Guests have a
+# bridge of their own. The table below keeps them away from the router and the
+# LAN, and is there before the first of them can join. Whether they reach the
+# internet is up to the owner of the session, see uf-lists.
+set -uf
+umask 077
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+dir=/tmp/uf-wifi
+opts=/tmp/uf-router
+net=/sys/class/net
+config=/etc/config/wireless
+
+say() { logger -t uf-wifi "$1"; }
+
+# Only DHCP reaches the router. A radio outside its bridge reaches nothing.
+guard() {
+    nft -f - <<'RULES'
+table ip uf_guest
+delete table ip uf_guest
+table ip uf_guest {
+    chain input {
+        type filter hook input priority filter - 10; policy accept;
+        iifname "br-guest" udp sport 68 udp dport 67 accept
+        iifname "br-guest" drop
+        iifname "phy0-ap*" drop
+    }
+    chain forward {
+        type filter hook forward priority filter - 10; policy accept;
+        iifname "br-guest" goto leaving
+        oifname "br-guest" goto coming
+        iifname "phy0-ap*" drop
+    }
+    chain leaving {
+        ip daddr 192.168.58.0/23 drop
+        oifname "pon0*" accept
+        oifname "ppp-wan" accept
+        drop
+    }
+    chain coming {
+        ip saddr 192.168.58.0/23 drop
+        iifname "pon0*" accept
+        iifname "ppp-wan" accept
+        drop
+    }
+    chain outside {
+        type filter hook postrouting priority 200; policy accept;
+        oifname "pon0*" ip saddr 192.168.59.0/24 drop
+        oifname "ppp-wan" ip saddr 192.168.59.0/24 drop
+    }
+}
+RULES
+}
+
+guarded() { nft list table ip uf_guest > /dev/null 2>&1; }
+
+# What counts here from the settings. Only whole words are compared.
+settings() {
+    radio= guest= network= mode= alone= off= timed= plan=
+    while IFS= read -r line; do
+        case "$line" in
+            wireless.guest=wifi-iface) guest=1 ;;
+            "wireless.guest.network='guest'") network=1 ;;
+            "wireless.guest.mode='ap'") mode=1 ;;
+            "wireless.guest.isolate='1'") alone=1 ;;
+            "wireless.guest.disabled='1'") off=1 ;;
+            wireless.guest.timed=*) timed=1 ;;
+            wireless.radio0=wifi-device) radio=1 ;;
+            "wireless.radio0.disabled='1'") radio=off ;;
+            wireless.plan.hours=*) plan=${line#*=} plan=${plan#?} plan=${plan%?} ;;
+        esac
+    done <<EOF
+$(uci -q show wireless)
+EOF
+    [ "$radio" != off ] || radio=
+    case "$plan" in
+        [0-7][0-9a-f][0-2][0-9][0-5][0-9][0-2][0-9][0-5][0-9]) ;;
+        *) plan= ;;
+    esac
+}
+
+# Whether the clock is in the hours without Wi-Fi. They look like the daily
+# hours of a device, see uf-lists: two hex digits for the days, Monday first,
+# and two times. A range over midnight belongs to its first day.
+within() {
+    day=$(date +%u%H%M)
+    case "$day" in [1-7][0-2][0-9][0-5][0-9]) ;; *) return 1 ;; esac
+    clock=1${day#?} day=${day%????} times=${plan#??}
+    from=1${times%????} to=1${times#????} days=$((0x${plan%????????}))
+    today=$((days >> (day - 1) & 1)) before=$((days >> (day + 5) % 7 & 1))
+    if [ "$from" -lt "$to" ]; then
+        [ "$today" = 1 ] && [ "$clock" -ge "$from" ] && [ "$clock" -lt "$to" ]
+    else
+        { [ "$today" = 1 ] && [ "$clock" -ge "$from" ]; } || { [ "$before" = 1 ] && [ "$clock" -lt "$to" ]; }
+    fi
+}
+
+radio() { ubus call network.wireless "$1" '{"device":"radio0"}'; }
+
+# The radio rests from the start of the hours to their end. The saved settings
+# stay as they are. Someone may need the Wi-Fi in between: after a restart, new
+# hours or the button "Turn on now" it stays on until the next ones begin. A
+# restart that was planned is nobody's wish for Wi-Fi, so it goes off again.
+#   out   outside the hours       off   inside, and the radio is off
+#   new   not known yet           skip  inside, and the radio stays on
+hours() {
+    state=new old= next= fresh=
+    [ -e "$dir/hours" ] || fresh=1
+    read -r state old 2>/dev/null < "$dir/hours"
+    # Still without the clock since the power-on, or the first look after it.
+    [ "$state" != new ] || [ "$plan" != "$old" ] || fresh=1
+    if [ "$plan" != "$old" ]; then
+        [ "$state" != off ] || next=up
+        state=new
+    fi
+    if [ -n "$plan" ] && [ -e /tmp/uf-clock ]; then
+        if ! within; then
+            [ "$state" != off ] || next=up
+            state=out
+        elif [ "$state" = out ]; then
+            next=down state=off
+        elif [ "$state" = new ]; then
+            state=skip
+            [ -z "$fresh" ] || ! /usr/libexec/uf-restart was-planned || next=down state=off
+        fi
+    fi
+    # Written first: a radio that is off must be known to be off by the hours.
+    echo "$state $plan" > "$dir/hours.new" && mv "$dir/hours.new" "$dir/hours" || return 0
+    case "$next" in
+        down) say 'Wi-Fi off, as its daily hours say' ;;
+        up) say 'Wi-Fi on again'; radio up ;;
+    esac
+    # Other changes to the settings may have started it again.
+    [ "$state" = off ] || return 0
+    radio=
+    [ "$next" != down ] && [ ! -e "$net/phy0-ap0" ] || radio down
+}
+
+# The end of a guest network with a time limit, in seconds since power-on. It
+# is not in flash, so a restart ends it too.
+in_time() {
+    [ -n "$timed" ] || return 0
+    read -r until 2>/dev/null < "$dir/until" || return 1
+    case "$until" in ''|*[!0-9]*) return 1 ;; esac
+    read -r now _ < /proc/uptime && [ "${now%%.*}" -lt "$until" ]
+}
+
+# A provider that gives out the same addresses comes first.
+clash() {
+    ip -4 addr show | awk '/^[0-9]/ { name=$2 }
+        name != "br-guest:" && / 192\.168\.59\./ { found=1 }
+        END { exit !found }'
+}
+
+# The process that gives the addresses, if it belongs to this bridge.
+serving() {
+    read -r pid index 2>/dev/null < "$dir/server" && [ "$index" = "$1" ] &&
+    read -r name 2>/dev/null < "/proc/$pid/comm" && [ "$name" = dnsmasq ]
+}
+
+stop_serving() {
+    read -r pid 2>/dev/null < "$opts/guest.pid" &&
+    read -r name 2>/dev/null < "/proc/$pid/comm" && [ "$name" = dnsmasq ] &&
+    tr '\0' ' ' < "/proc/$pid/cmdline" | grep -q -- '--interface=br-guest' && kill "$pid"
+    rm -f "$opts/guest.pid" "$dir/server"
+}
+
+serve() {
+    stop_serving
+    # The owner of the session writes the same file for the LAN and this one.
+    [ -s "$opts/options-guest" ] || printf '3\n6\n58,15\n' > "$opts/options-guest" || return 1
+    chmod 644 "$opts/options-guest" || return 1
+    dnsmasq -C /dev/null --port=0 --bind-dynamic --interface=br-guest --except-interface=lo \
+        --dhcp-range=192.168.59.100,192.168.59.249,255.255.255.0,2m --dhcp-optsfile="$opts/options-guest" \
+        --pid-file="$opts/guest.pid" --dhcp-authoritative --quiet-dhcp --dhcp-leasefile=/tmp/dhcp.guests || return 1
+    read -r pid < "$opts/guest.pid" && echo "$pid $1" > "$dir/server"
+}
+
+switch() { ubus call network.interface "$1" '{"interface":"guest"}'; }
+
+close_guests() {
+    [ -e "$net/br-guest" ] || [ -e "$opts/guest.pid" ] || return 0
+    say "Guest network off${1:+: $1}"
+    switch down
+    stop_serving
+}
+
+guests() {
+    reason=
+    if [ -z "$radio" ] || [ -z "$guest" ] || [ -z "$network" ] || [ -z "$mode" ] || [ -z "$alone" ] || [ -n "$off" ]; then
+        close_guests
+    elif ! in_time; then
+        close_guests 'its time is over'
+    elif clash; then
+        close_guests 'the provider uses the same addresses'
+        reason=clash
+    elif ! guarded && ! guard; then
+        close_guests 'no protection'
+        reason=guard
+    else
+        if [ ! -e "$net/br-guest" ]; then
+            say 'Guest network on'
+            switch up
+            for try in 1 2 3 4 5; do
+                ip -4 addr show dev br-guest 2>/dev/null | grep -q ' 192\.168\.59\.1/24 ' && break
+                sleep 1
+            done
+        fi
+        index=
+        read -r index 2>/dev/null < "$net/br-guest/ifindex"
+        [ -z "$index" ] || serving "$index" || serve "$index" || reason=server
+    fi
+    echo "$reason" > "$dir/problem"
+}
+
+step() (
+    exec 9> "$dir/lock" && flock 9 || exit 1
+    # The radio belongs to uf-start until it says how it went.
+    read -r state 2>/dev/null < /tmp/uf-start || exit 0
+    case "$state" in *starting) exit 0 ;; esac
+    settings
+    if [ "${1:-}" = on ]; then
+        read -r state old 2>/dev/null < "$dir/hours" && [ "$state" = off ] || exit 0
+        echo "skip $old" > "$dir/hours"
+        say 'Wi-Fi on again, as asked on the page'
+        radio up
+    fi
+    hours 9>&-
+    guests 9>&-
+)
+
+mkdir "$dir" 2>/dev/null
+[ -d "$dir" ] && [ ! -L "$dir" ] || exit 1
+case "${1:-}" in
+    run)
+        guard || say 'The kernel did not take the protection of the guest network'
+        while :; do
+            step
+            sleep 10
+        done ;;
+    # After a change on the page.
+    apply) ubus call network reload; step ;;
+    # The rest of the hours without Wi-Fi does not count.
+    on) step on ;;
+    *) echo 'Usage: uf-wifi run | apply | on' >&2; exit 2 ;;
+esac

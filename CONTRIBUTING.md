@@ -24,12 +24,12 @@ Include the board revision, the image CRC32 or SHA-256, what you expected and wh
 Run the source tests, which need no board or downloads:
 
 ```sh
-bash scripts/test.sh
+bash tests/run.sh
 python3 -B scripts/check_backlog.py
-python3 -B scripts/test_backlog.py
+python3 -B tests/tools/test_backlog.py
 ```
 
-After changing the image, also run `bash scripts/test.sh --full`. See [build and run](openwrt/README.md) for the emulated tests.
+After changing the image, also run `bash tests/run.sh --full`. See [build and run](openwrt/README.md) for the emulated tests.
 
 Start new source files with `SPDX-License-Identifier: GPL-2.0-only`. By contributing, you agree to license your work under GPL-2.0-only. See [licensing](docs/LICENSING.md).
 
@@ -38,4 +38,4 @@ Start new source files with `SPDX-License-Identifier: GPL-2.0-only`. By contribu
 - Put project documents under [docs/](docs/README.md). Component guides stay next to their code.
 - Update `BACKLOG.md` and `BACKLOG.csv` together. The checker compares them word for word.
 - Keep the line numbers in `ROADMAP.md` stable, because the backlog links to them.
-- After editing `BENCH-GUIDE.md` or `ROADMAP.md`, rebuild the kit with `python3 -B scripts/bench_kit.py`. Record its new size and SHA-256 in the current report. Then run `python3 -B scripts/check_backlog.py --artefatos`. This needs a built image.
+- After editing `BENCH-GUIDE.md` or `ROADMAP.md`, rebuild the kit with `python3 -B scripts/bench_kit.py`. This needs a built image.

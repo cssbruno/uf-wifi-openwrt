@@ -1,0 +1,368 @@
+#!/usr/bin/ucode
+// SPDX-License-Identifier: GPL-2.0-only
+// The programs that the owner adds on the Software page. They live in flash, see
+// uf-root, so a restart needs neither the internet nor this file. The settings
+// store has their names and changed settings too, for "Undo" and for a copy.
+//
+// "again" stands while the installed programs may differ from the wanted ones:
+// during an order, so that a power cut only delays it, after an update of the
+// image, and after the store changed.
+const fs = require('fs');
+const uci = require('uci');
+const work = '/tmp/uf-packages/';
+const home = '/etc/uf-packages/', wanted = home + 'wanted', field = home + 'field', again = home + 'again';
+const state = work + 'state', lists = work + 'lists', origin = '/rom';
+const day = 86400, spare = 320 << 10;	// Flash that stays free
+const label = /^[A-Za-z0-9][A-Za-z0-9+._-]*$/, most = 24;
+const expanded = 256 << 10;		// Maximum JSON size that a restart can read
+
+function put(path, body, mode) {
+    fs.unlink(path + '.new');
+    let out = fs.open(path + '.new', 'wx', mode ?? 0600);
+    if (!out) return false;
+    let done = out.write(body);
+    return out.close() && done == length(body) && fs.rename(path + '.new', path);
+}
+
+function parsed(text) {
+    try { return json(text); } catch (e) { return null; }
+}
+
+const world = () => split(fs.readfile('/etc/apk/world') ?? '', '\n');
+const added = () => filter(world(), name => length(name) && name !== 'uf-wifi');
+// apk writes its list of wishes before the one of what is there, and the power can go in between.
+const present = () => map(match(fs.readfile('/lib/apk/db/installed') ?? '', /(^|\n)P:([^\n]+)/g) ?? [], x => x[2]);
+const names = () => filter(split(trim(fs.readfile(wanted) ?? ''), '\n'), name => length(name));
+const named = (name) => type(name) == 'string' && length(name) <= 64 && match(name, label);
+
+// Every word that comes here is one of ours or a checked name.
+function piped(errors, ...command) {
+    let from = fs.popen(join(' ', command) + ' 2>' + errors + ' </dev/null 9>&-', 'r'), text = from?.read('all') ?? '';
+    let code = from ? from.close() : -1;
+    return { code, text };
+}
+
+const run = (...command) => piped('&1', ...command);
+const apk = (...rest) => run('apk', '--wait', '60', '--no-progress', ...rest);
+const ask = (...rest) => parsed(piped('/dev/null', 'apk', 'query', '--format', 'json', ...rest).text) ?? [];
+
+function free() {
+    let x = match(run('df -k /overlay').text, / ([0-9]+) +[0-9]+% /);
+    return x ? +x[1] * 1024 : 0;
+}
+
+// Flash wears out, so nothing is written twice.
+const renew = (path, body) => fs.readfile(path) === body || put(path, body);
+const want = (list) => renew(wanted, length(list) ? join('\n', list) + '\n' : '');
+
+function missing(list, here) {
+    list ??= names();
+    if (!length(list)) return [];
+    here ??= added();
+    let there = present();
+    return filter(list, name => index(here, name) < 0 || index(there, name) < 0);
+}
+
+function settle() {
+    let here = added(), list = names();
+    if (length(here) == length(list) && !length(missing(list, here))) fs.unlink(again);
+}
+
+// What went wrong, as a word that the page turns into a sentence.
+function cause(text) {
+    let x;
+    if (match(text, /[^a-z](kernel|kmod-[^ ]*)[^a-z]/)) return [ 'kernel' ];
+    if (x = match(text, /trying to overwrite ([^ ]+) owned by ([^ ]+)-[0-9]/)) return [ 'file', '/' + x[1] ];
+    if (index(text, 'no such package') >= 0) return [ 'unknown' ];
+    if (index(text, 'UNTRUSTED') >= 0 || index(text, 'BAD signature') >= 0) return [ 'signature' ];
+    if (match(text, /(No space left|ENOSPC)/)) return [ 'space', '0', '' + free() ];
+    if (index(text, 'uf-wifi-1[') >= 0 || index(text, 'breaks:') >= 0) return [ 'version' ];
+    if (match(text, /(fetch|temporary|timed? out|remote server|IO ERROR|unavailable|connection)/i)) return [ 'network' ];
+    return [ 'other', substr(trim(text), -600) ];
+}
+
+function kept() {
+    let from = fs.popen('uf-settings get packages 2>/dev/null', 'r'), text = trim(from?.read('all') ?? '');
+    return from?.close() === 0 ? text : '';
+}
+
+// "Undo", a restored copy and an erased store change the field, and count after a restart.
+function moved(before) {
+    let now = kept();
+    // A store that does not answer looks like an empty field.
+    return now !== (before.code ?? '') && (length(now) || system('uf-settings status > /dev/null 2>&1') === 0);
+}
+
+// The settings that differ from the ones that a program came with, and the
+// ones that it made itself. What belongs to the image is not looked at.
+function changed() {
+    let found = {}, own = fs.lsdir(origin + '/etc/config') ?? [], given = {};
+    for (let path in fs.glob('/lib/apk/packages/*.conffiles_static'))
+        for (let line in split(fs.readfile(path) ?? '', '\n')) {
+            let x = split(trim(line), ' ');
+            if (length(x) == 2) given[x[0]] = x[1];
+        }
+    let paths = { ...given };
+    for (let name in fs.lsdir('/etc/config')) if (index(own, name) < 0) paths['/etc/config/' + name] ??= '';
+    for (let path, sum in paths) {
+        let info = fs.lstat(path);
+        if (substr(path, 0, 5) !== '/etc/' || match(path, /[.]apk-new$/) || info?.type !== 'file') continue;
+        let body = fs.readfile(path);
+        if (body == null || (length(sum) && require('digest').sha256(body) === sum)) continue;
+        found[path] = [ info.mode & 0777, b64enc(body) ];
+    }
+    return found;
+}
+
+const mark = (content) => require('digest').sha256(join('\n',
+    [ ...content.names, ...map(sort(keys(content.files)), path => path + ' ' + join(' ', content.files[path])) ]));
+
+// False means too large for a copy. On an error (null), keep the previous copy.
+function pack(content) {
+    let text = sprintf('%J', content);
+    if (length(text) > expanded) return false;
+    if (!put(work + 'pack', text)) return null;
+    let from = fs.popen('gzip -9 -c < ' + work + 'pack', 'r'), body = from?.read('all');
+    fs.unlink(work + 'pack');
+    if (from?.close() !== 0 || !length(body)) return null;
+    let code = b64enc(body);
+    return length(code) > 4095 ? false : code;
+}
+
+function unpack(code) {
+    let body = b64dec(code);
+    if (!body || !put(work + 'pack', body)) return null;
+    let from = fs.popen('gzip -d -c < ' + work + 'pack 2>/dev/null', 'r'), text = from?.read(expanded + 1);
+    fs.unlink(work + 'pack');
+    return from?.close() === 0 && length(text) <= expanded ? parsed(text) : null;
+}
+
+// 'saved' says what reached the store: all, only the names, or nothing.
+function store() {
+    let list = names(), files = length(list) ? changed() : {}, before = parsed(fs.readfile(field)) ?? {};
+    // Programs that are not here yet must not lose their settings.
+    if (fs.stat(again) && length(list)) for (let path, file in before.files) files[path] ??= file;
+    let content = { names: list, files }, sum = mark(content);
+    if (before.sum === sum) return before.saved ?? 'all';
+    if (moved(before)) return 'restart';
+    let saved = 'all', code = length(list) ? pack(content) : '';
+    if (code === false) {
+        saved = 'names';
+        code = pack({ names: list, files: {} });
+    }
+    if (type(code) !== 'string') return 'nothing';
+    if (code !== (before.code ?? '')) {
+        let out = fs.popen('/usr/libexec/uf-saved set 2>/dev/null 9>&-', 'w');
+        let line = 'packages=' + code + '\n', sent = out?.write(line);
+        if (!out || out.close() !== 0 || sent !== length(line)) return 'nothing';
+    }
+    put(field, sprintf('%J', { sum, code, saved, files: fs.stat(again) ? files : {} }));
+    return saved;
+}
+
+// What came with the image, by the versions that uf-wifi asks for.
+function builtin(name) {
+    let ours = ask('--from', 'installed', '--fields', 'name,depends', 'uf-wifi')[0]?.depends ?? [];
+    return length(filter(ours, need => split(need, '=')[0] === name)) > 0;
+}
+
+// Without a password for root, SSH and every other login would let anyone on
+// the network in. It gets the one of the panel.
+function password() {
+    let c = uci.cursor(), hash = null;
+    c.foreach('rpcd', 'login', s => { if (s.username === 'admin') hash = s.password; });
+    if (!match(hash ?? '', /^\$6\$[.\/0-9A-Za-z]{1,16}\$[.\/0-9A-Za-z]{86}$/)) hash = '*';
+    let text = fs.readfile('/etc/shadow') ?? '';
+    let body = replace(text, /^root:[^:]*:/, () => 'root:' + hash + ':');
+    return body === text || put('/etc/shadow', body, 0600);
+}
+
+function update() {
+    let done = apk('update');
+    // Some lists may be missing for a moment. Each one that came has a line, and one is enough to go on.
+    if (done.code !== 0 && !match(done.text, /(^|\n) \[/)) return cause(done.text);
+    put(lists, '' + time());
+    return null;
+}
+
+const old = () => +(fs.readfile(lists) ?? 0) < time() - day;
+
+function install(list) {
+    let before = world(), trial = apk('add', '--simulate', ...list);
+    if (trial.code !== 0) return cause(trial.text);
+    if (match(trial.text, /\) (Upgrading|Downgrading|Purging|Replacing|Reinstalling) /)) return [ 'version' ];
+    let more = map(match(trial.text, /\) Installing ([^ ]+) /g) ?? [], x => x[1]), size = 0;
+    if (length(more)) for (let item in ask('--from', 'repositories', '--fields', 'name,installed-size', ...filter(more, named)))
+        size += item['installed-size'] ?? 0;
+    // The file system packs programs to about half.
+    let room = max(0, free() - spare);
+    if (size / 2 > room) return [ 'space', '' + int(size / 2), '' + room ];
+    if (!password()) return [ 'other', 'shadow' ];
+    let done = apk('add', ...list);
+    if (done.code === 0) return null;
+    // Half a program is worse than none.
+    let why = cause(done.text);
+    let half = filter(list, name => index(before, name) < 0);
+    if (length(half)) apk('del', ...half);
+    return why;
+}
+
+function remove(name) {
+    let done = apk('del', name);
+    return done.code === 0 ? null : cause(done.text);
+}
+
+// New pages of LuCI, and what they may read.
+function refresh() {
+    run('rm -f /tmp/luci-indexcache*');
+    run('/etc/init.d/rpcd reload');
+}
+
+function tell(order, name, result, saved) {
+    put(state, sprintf('%J', { order, name, result, saved, time: time() }));
+}
+
+function order(what, name, list) {
+    let result = null, saved = 'all';
+    tell(what, name, 'busy');
+    if (what !== 'update' && moved(parsed(fs.readfile(field)) ?? {})) result = [ 'restart' ];
+    else if (what === 'update') result = update();
+    else if (what === 'install') {
+        if (builtin(name)) result = [ 'part' ];
+        else if (old()) result = update();
+        if (!result) {
+            put(again, '');
+            if (index(list, name) < 0) want([ ...list, name ]);
+            result = install([ name ]);
+            if (result) want(list);
+        }
+    } else {
+        put(again, '');
+        want(filter(list, x => x !== name));
+        // One that did not come back only leaves the list.
+        if (index(world(), name) >= 0) result = remove(name);
+        if (result) want(list);
+    }
+    settle();
+    if (what !== 'update' && !result) {
+        saved = store();
+        refresh();
+    }
+    tell(what, name, result ?? 'done', saved);
+}
+
+// Make the installed programs the wanted ones. One that is gone from the servers
+// must not keep the others away.
+function restore() {
+    let pause = 30, result, failed = {};
+    let lock = fs.open(work + 'lock', 'w', 0600);
+    if (!lock?.lock('x')) exit(3);
+    // What a power cut left behind.
+    run("find /overlay/upper -name '.apk.*' -type f -exec rm -f '{}' +");
+    let wanted_now = names();
+    for (let name in added()) if (index(wanted_now, name) < 0) {
+        result = remove(name);
+        if (result) warn('uf-packages: ' + name + ' was not removed: ' + join(' ', result) + '\n');
+    }
+    // This finishes a removal, and changes nothing else without the servers.
+    apk('add');
+    settle();
+    if (!length(missing())) {
+        refresh();
+        return;
+    }
+    tell('restore', null, 'waiting');
+    lock.lock('u');
+    while (!fs.stat('/tmp/uf-clock')) sleep(5000);
+    let list;
+    for (;;) {
+        if (!lock.lock('x')) exit(3);
+        // Another order may have resolved the missing packages while we waited.
+        list = missing();
+        if (!length(list)) break;
+        tell('restore', null, 'busy');
+        result = update();
+        if (!result) break;
+        tell('restore', null, 'waiting');
+        lock.lock('u');
+        sleep(pause * 1000);
+        pause = min(pause * 2, 900);
+    }
+    if (length(list) && install(list)) for (let name in list) {
+        let why = install([ name ]);
+        if (why) {
+            failed[name] = why;
+            warn('uf-packages: ' + name + ' did not come back: ' + join(' ', why) + '\n');
+        }
+    }
+    settle();
+    refresh();
+    put(state, sprintf('%J', { order: 'restore', result: 'done', failed, saved: 'all', time: time() }));
+    warn(sprintf('uf-packages: %d of %d programs are back\n', length(list) - length(failed), length(list)));
+}
+
+// The store has another list than the last one from here.
+function adopt(code) {
+    let saved = length(code) ? unpack(code) : null, list = [];
+    if (length(code) && type(saved?.names) != 'array') {
+        // Nothing that works goes away because of it.
+        warn('uf-packages: the saved list was refused\n');
+        return put(field, sprintf('%J', { code, saved: 'all' }));
+    }
+    if (saved) list = slice(filter(saved.names, named), 0, most);
+    let files = type(saved?.files) == 'object' ? saved.files : {};
+    for (let path, file in files) {
+        let body = b64dec(file?.[1]), folder = fs.dirname(path);
+        // Nothing of the image is replaced.
+        if (body == null || type(file[0]) != 'int' || !match(path, /^\/etc\/[A-Za-z0-9_][A-Za-z0-9_.\/-]*$/) || index(path, '..') >= 0 ||
+            fs.lstat(origin + path) || (fs.lstat(path)?.type ?? 'file') !== 'file') continue;
+        for (let i = 5; i < length(folder); i++) if (substr(path, i, 1) === '/') fs.mkdir(substr(path, 0, i), 0755);
+        fs.mkdir(folder, 0755);
+        if (fs.readfile(path) !== body) put(path, body, file[0] & 0777);
+    }
+    put(again, '');
+    want(list);
+    put(field, sprintf('%J', { sum: mark({ names: list, files }), code, files, saved: 'all' }));
+    settle();
+}
+
+function boot() {
+    let before = parsed(fs.readfile(field)) ?? {};
+    fs.mkdir('/etc/uf-packages', 0700);
+    password();
+    if (moved(before)) return adopt(kept());
+    // Programs also come and go without the page.
+    if (!fs.stat(again)) want(added());
+    if (length(missing())) put(again, '');
+    store();
+}
+
+fs.mkdir('/tmp/uf-packages', 0700);
+let own = fs.lstat('/tmp/uf-packages');
+if (own?.type !== 'directory' || own.uid || own.perm.group_write || own.perm.other_write) exit(1);
+
+let action = ARGV[0], name = ARGV[1];
+// Nothing is installed into RAM. The store keeps its list for the next start.
+if (action !== 'password' && trim(fs.readfile('/etc/uf-files') ?? '') !== 'flash') exit(5);
+switch (action) {
+case 'boot': boot(); break;
+case 'restore': restore(); break;
+case 'password': exit(password() ? 0 : 1);
+case 'store':
+case 'update':
+case 'install':
+case 'remove':
+    let one = action === 'install' || action === 'remove';
+    if (one && (!named(name) || name === 'uf-wifi')) exit(2);
+    let lock = fs.open(work + 'lock', 'w', 0600);
+    if (!lock?.lock(action === 'store' ? 'x' : 'xn')) exit(3);
+    if (action === 'store') exit(length(names()) && store() !== 'all' ? 1 : 0);
+    let list = one ? names() : null;
+    if (action === 'install' && length(list) >= most) exit(4);
+    if (action === 'remove' && index(list, name) < 0) exit(2);
+    order(action, name, list);
+    break;
+default:
+    warn('Usage: uf-packages boot | restore | store | password | update | install NAME | remove NAME\n');
+    exit(2);
+}

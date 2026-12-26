@@ -26,6 +26,7 @@ def offline():
     _, raw = image.verified_image()
     cfg = zlib.decompress(raw[raw.index(b'IKCFG_ST\x1f\x8b')+8:],31).decode().splitlines()
     files = read_cpio(get_initramfs(raw))
+    check('usr/sbin/wpad' in files, 'Missing usr/sbin/wpad in image')
     return dict(kernel={k: 'CONFIG_'+k+'=y' in cfg for k in OPTIONS},
                 programs={k: k in files for k in TOOLS},
                 wpad_sha256=hashlib.sha256(files['usr/sbin/wpad'][1]).hexdigest())

@@ -1,0 +1,14 @@
+{#
+ SPDX-License-Identifier: GPL-2.0-only
+ Instead of the answer to a form that waited too long for another one, see panel.py.
+-#}
+{%
+const from = http.getenv('UF_FROM') ?? 'status/overview';
+include('header');
+%}
+<div class="uf">
+<div class="uf-title"><h2>{{ _('One moment') }}</h2></div>
+<div role="status" class="alert-message error">{{ _('The router is still working on another change. Nothing from this form was saved. Wait a few seconds and try again.') }}</div>
+<p><a class="btn" href="{{ dispatcher.build_url('admin', ...split(from, '/')) }}">{{ _('Back') }}</a></p>
+</div>
+{% include('footer') %}

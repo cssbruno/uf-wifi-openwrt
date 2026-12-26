@@ -1,0 +1,190 @@
+--- a/ufgpon.uc
++++ b/ufgpon.uc
+@@ -1,5 +1,6 @@
+ // LuCI controller. No shell, user-selected path, arbitrary UCI or remote ubus.
+ const fs = require('fs');
++const saved = require('luci.ufsaved');
+ const pon = '/sys/class/net/pon0/';
+ const secret = '/tmp/uf-luci/slid';
+ const settings = '/tmp/uf-luci/vlans';
+@@ -226,6 +227,10 @@
+     if (!grant) return 'No reading';
+     return +x[6] ? 'IPv4 addresses on the interface · ' + x[6] : 'No IPv4 address';
+ }
++function ready(raw) {
++    return !!match(raw, /^rtl9607c-onu-v1 serial=(configured|unset) mac=(configured|random) mode=0x1f rst_done=0 soft_rst=0 driver_tx=disabled registration=unsupported$/);
++}
++
+ function status() {
+     let raw = read('onu_status');
+     let mode = read('onu_profile');
+@@ -241,7 +246,7 @@
+         manual: policy[0] == 'manual', extra: valid ? join(', ', extra) : '',
+         devices: valid && devices[0] == '600' && vlan_list(devices, 17) ?
+             join(', ', devices) : 'Waiting for confirmation',
+-        ready: !!match(raw, /^rtl9607c-onu-v1 serial=(configured|unset) mac=(configured|random) mode=0x1f rst_done=0 soft_rst=0 driver_tx=disabled registration=unsupported$/),
++        ready: ready(raw),
+         sn: !!match(raw, / serial=configured /), mac: !!match(raw, / mac=configured /),
+         optics: optical_profile(),
+         guard: guard(),
+@@ -257,7 +262,7 @@
+         tx: match(raw, / driver_tx=disabled /) ? 'Disabled' : 'Not confirmed',
+         vlan: !!match(fs.readfile('/proc/net/vlan/config') ?? '', /(^|\n)pon0\.600\s*\|\s*600\s*\|\s*pon0(\n|$)/),
+         observed: observed_vlans(sample),
+-        slid: fs.stat(secret)?.size == 10
++        slid: fs.stat(secret)?.size == 10, saved: saved.state()
+     };
+ }
+ 
+@@ -298,16 +303,34 @@
+     let action = http.formvalue('action');
+     if (action === 'vlans')
+         return configure_vlans(http.formvalue('policy'), http.formvalue('extra'));
+-    if (action === 'forget')
+-        return fs.unlink(secret) || !fs.stat(secret) ? [true, 'SLID removed.'] : [false, 'Could not erase the SLID.'];
+-    if (!status().ready)
+-        return [false, busy];
++    let forget = { 'forget-serial': 'serial', 'forget-mac': 'mac', 'forget-slid': 'slid' }[action ?? ''];
++    if (forget) {
++        if (!saved.save({ [forget]: '' }))
++            return [false, 'Could not erase. The value is still saved.'];
++        if (forget == 'slid')
++            fs.unlink(secret);
++        return [true, forget == 'slid' ? 'SLID erased.' :
++            'Erased. The value in use only changes when the router is turned off and on.'];
++    }
++    if (action === 'erase-all') {
++        if (http.formvalue('sure') !== 'yes')
++            return [false, 'Tick the confirmation to erase everything.'];
++        if (!saved.erase())
++            return [false, 'Could not erase all the data. Try again.'];
++        fs.unlink(secret);
++        return [true, 'All saved data was erased. What is already in use stays until the router is turned off.'];
++    }
++    // Saving never depends on the driver. The fiber test keeps it busy.
+     if (action === 'slid') {
+-        if (!store_slid(http.formvalue('slid')))
++        let value = http.formvalue('slid');
++        if (!store_slid(value))
+             return [false, 'Check the SLID format. The previous value was kept.'];
+-        return [true, 'SLID stored in RAM until reboot. No data was sent to the OLT.'];
++        return saved.save({ slid: value }) ? [true, 'SLID saved. No data was sent to the OLT.'] :
++            [false, 'Could not save. The SLID only lasts until the router is turned off.'];
+     }
+     if (action === 'mode') {
++        if (!ready(read('onu_status')))
++            return [false, busy];
+         let mode = http.formvalue('mode');
+         if ((mode !== 'auto' && mode !== 'bench') || !write('onu_profile', mode) || read('onu_profile') !== mode)
+             return [false, 'The driver did not confirm the selected mode.'];
+@@ -336,13 +359,22 @@
+                 if (mac == lc(address))
+                     return [false, 'The MAC is already reserved by another interface.'];
+     }
+-    let request = sn && mac ? 'both ' + sn + ' ' + mac : sn ? 'serial ' + sn : 'mac ' + mac;
+-    if (!write('onu_identity', request))
+-        return [false, 'The driver refused the change. Check whether the MAC is in use.'];
+-    let actual = split(read('onu_identity'), ' ');
+-    if (length(actual) != 2 || (sn && actual[0] != sn) || (mac && actual[1] != mac) || read('address') != actual[1])
+-        return [false, 'Not confirmed by the driver. Check the state before trying again.'];
+-    return [true, 'Data confirmed by the driver in RAM.'];
++    let fields = {};
++    if (sn) fields.serial = sn;
++    if (mac) fields.mac = mac;
++    let kept = saved.save(fields), used = false;
++    if (ready(read('onu_status'))) {
++        let request = sn && mac ? 'both ' + sn + ' ' + mac : sn ? 'serial ' + sn : 'mac ' + mac;
++        let sent = write('onu_identity', request);
++        let actual = sent ? split(read('onu_identity'), ' ') : null;
++        used = sent && length(actual) == 2 && (!sn || actual[0] == sn) && (!mac || actual[1] == mac) &&
++            read('address') == actual[1];
++    }
++    if (!kept)
++        return [false, used ? 'Could not save. The data only lasts until the router is turned off.' :
++            'Could not save. The previous data was kept.'];
++    return [true, used ? 'Data saved and already in use on the router.' :
++        'Data saved. Turn the router off and on to use it.'];
+ }
+ 
+ return {
+--- a/gpon.ut
++++ b/gpon.ut
+@@ -1,6 +1,7 @@
+ {%
+  const state = require('luci.controller.ufgpon').status();
+  const url = dispatcher.build_url('admin/network/gpon/apply');
++ const kept = (v) => state.saved == null ? 'Router memory not responding' : v ? 'Saved on the router, value hidden' : 'Nothing saved';
+  include('themes/bootstrap/header');
+ %}
+ <main id="maincontent" class="container uf">
+@@ -8,7 +9,7 @@
+ {% if (feedback): %}
+ <div role="status" class="alert-message {{ feedback[0] ? 'success' : 'error' }}">{{ entityencode(feedback[1]) }}</div>
+ {% endif %}
+-<div class="alert-message warning"><strong>Not registered with the OLT</strong> · Optical calibration pending. Keep the fiber disconnected.</div>
++<div class="alert-message warning"><strong>Not registered with the OLT</strong> · The laser stays blocked. The fiber is only for the <a href="/fiber.html">receive test</a>.</div>
+ <section class="cbi-section">
+ <h3>ONU status</h3>
+ <dl>
+@@ -46,7 +47,7 @@
+ <dt>Startup profile</dt><dd>{{ state.profile ? 'Loaded from flash' : 'No confirmed profile' }}</dd>
+ </dl>
+ </section>
+-<p class="uf-note">Changes last until reboot. The profile stored on the board stays intact.</p>
++<p class="uf-note">Serial, MAC and SLID stay saved without power. VLANs and OLT mode last until the router is turned off. The factory profile stays intact.</p>
+ <section class="cbi-section">
+ <h3>WAN VLANs</h3>
+ <p>Verified interfaces · <strong>{{ entityencode(state.devices) }}</strong></p>
+@@ -66,13 +67,20 @@
+ </section>
+ <section class="cbi-section">
+ <h3>Identification</h3>
++<p>This data does not reach the provider yet, because the laser is still blocked.</p>
+ <form action="{{ url }}" method="post" autocomplete="off">
+-<input type="hidden" name="token" value="{{ ctx.authtoken }}"><input type="hidden" name="action" value="identity">
++<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+ <div class="uf-pair">
+-<div><label for="sn">GPON serial</label><input id="sn" name="sn" maxlength="16" spellcheck="false" placeholder="{{ state.sn ? 'Configured' : 'No serial' }}"><small>4 characters and 8 hex digits or 16 hex digits</small></div>
+-<div><label for="mac">WAN MAC</label><input id="mac" name="mac" maxlength="17" spellcheck="false" placeholder="{{ state.mac ? 'Configured' : 'Automatic' }}"><small>6 pairs of hex digits</small></div>
++<div><label for="sn">GPON serial</label><input id="sn" name="sn" maxlength="16" spellcheck="false" placeholder="{{ state.sn ? 'Configured' : 'No serial' }}"><small>4 characters and 8 hex digits or 16 hex digits</small><small>{{ kept(state.saved?.serial) }}</small></div>
++<div><label for="mac">WAN MAC</label><input id="mac" name="mac" maxlength="17" spellcheck="false" placeholder="{{ state.mac ? 'Configured' : 'Automatic' }}"><small>6 pairs of hex digits</small><small>{{ kept(state.saved?.mac) }}</small></div>
+ </div>
+-<div class="uf-row"><span>Leave blank any field you want to keep.</span><button class="btn cbi-button-apply" {{ state.ready ? '' : 'disabled' }}>Apply data</button></div>
++<div class="uf-row"><span>Leave blank any field you want to keep.</span>
++<button class="btn cbi-button-apply" name="action" value="identity">Save</button>
++{% if (state.saved?.serial): %}<button class="btn cbi-button-remove" name="action" value="forget-serial">Erase serial</button>{% endif %}
++{% if (state.saved?.mac): %}<button class="btn cbi-button-remove" name="action" value="forget-mac">Erase MAC</button>{% endif %}</div>
++{% if (!state.ready): %}
++<small>The fiber test is using the driver. What you save takes effect when the router is turned off and on.</small>
++{% endif %}
+ </form>
+ </section>
+ <section class="cbi-section">
+@@ -87,14 +95,22 @@
+ </form>
+ </section>
+ <section class="cbi-section">
+-<h3>Bench SLID</h3>
++<h3>SLID</h3>
+ <form action="{{ url }}" method="post" autocomplete="off">
+ <input type="hidden" name="token" value="{{ ctx.authtoken }}">
+-<label for="slid">{{ state.slid ? 'Stored in memory · value hidden' : 'No stored value' }}</label>
++<label for="slid">{{ kept(state.saved?.slid) }}</label>
+ <div class="uf-row"><input id="slid" name="slid" type="password" autocomplete="new-password" maxlength="20" placeholder="10 characters or 20 hex digits">
+-<button class="btn cbi-button-apply" name="action" value="slid" {{ state.ready ? '' : 'disabled' }}>Store in RAM</button>
+-{% if (state.slid): %}<button class="btn cbi-button-remove" name="action" value="forget">Erase</button>{% endif %}</div>
+-<small>Use 10 ASCII characters without spaces or 20 hex digits. The value is not sent to the OLT.</small>
++<button class="btn cbi-button-apply" name="action" value="slid">Save</button>
++{% if (state.saved?.slid || state.slid): %}<button class="btn cbi-button-remove" name="action" value="forget-slid">Erase</button>{% endif %}</div>
++<small>Use 10 characters without spaces or accents, or 20 hex digits. The value is not sent to the OLT yet.</small>
++</form>
++</section>
++<section class="cbi-section">
++<h3>Erase all saved data</h3>
++<form action="{{ url }}" method="post">
++<input type="hidden" name="token" value="{{ ctx.authtoken }}">
++<div class="uf-row"><label for="sure"><input id="sure" name="sure" type="checkbox" value="yes" required> Erase serial, MAC, SLID, username, password and VLAN</label>
++<button class="btn cbi-button-remove" name="action" value="erase-all">Erase everything</button></div>
+ </form>
+ </section>
+ <footer>OpenWrt 25.12.6 · LuCI {{ version.luciversion }}</footer>

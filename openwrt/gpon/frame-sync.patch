@@ -1,0 +1,86 @@
+Loss of multiframe sync (LOM) with a good signal. The frame counter may then
+stand still or jump, and G.984.3 keeps the ONU in service. The watchdog took
+that for a dead receiver and ended the session. For the router images only,
+because the recorded passive image compiles these files too. Checked by
+tests/driver/test_fuzz.py.
+---
+--- a/rtl9607c_controller.h
++++ b/rtl9607c_controller.h
+@@ -88,6 +88,8 @@
+ 	bool requested, running, owns_masks, staged, routed, hold_required, power_fault;
+ 	bool backlog; /* The receive queue can still hold messages. */
+ 	bool jumped; /* The OLT's frame counter went back at the last sample. */
++	bool lom, resync; /* the last sample had no multiframe sync, and its counter does not count */
++	u64 lom_ns; /* when that began, zero once the counter has run again */
+ 	u32 glitches; /* alarms that were over before anyone could look */
+ 	u64 light_ns; /* the last pass that found the line in order */
+ 	/* Disable_Serial_Number outlives the session and the attachment. Until
+--- a/rtl9607c_rxtx.c
++++ b/rtl9607c_rxtx.c
+@@ -246,6 +246,7 @@
+ 	    ((id >> 8) & 255) != c->state.id)
+ 		return -ENOLINK;
+ 	c->io.sample_frame = s.frame;
++	c->io.lom = s.lom;
+ 	return c->io.hold_required ? check_hold(c) : check_deadlines(c);
+ }
+ 
+@@ -741,6 +742,27 @@
+ 	uf_ctl_clear_session(c);
+ }
+ 
++/* Without multiframe sync the counter may stand still or jump, while frames
++ * and grants go on. G.984.3 keeps the ONU in service. The first counter with
++ * sync is only a new reference. A receiver that hangs can look the same, so
++ * after this time the counter has to run again, whatever the alarm says. */
++#define UF_LOM_LIMIT_NS (10ULL * NSEC_PER_SEC)
++
++static bool frame_unknown(struct uf_controller *c)
++{
++	u64 now = ktime_get_boottime_ns();
++	bool resync = c->io.resync;
++
++	if (c->io.lom && !c->io.lom_ns)
++		c->io.lom_ns = now;
++	if (!c->io.lom_ns || now - c->io.lom_ns >= UF_LOM_LIMIT_NS)
++		return false;
++	c->io.resync = c->io.lom;
++	if (c->io.lom || resync)
++		c->io.jumped = false;
++	return c->io.lom || resync;
++}
++
+ /* Compare only periodic samples. Two reads on the IRQ path may quite
+  * legitimately land in the same frame. Account for 30-bit rollover. */
+ static int check_progress(struct uf_controller *c)
+@@ -753,11 +775,15 @@
+ 
+ 	if (err)
+ 		return err;
+-	advance = (c->io.sample_frame - c->io.last_frame) & UF_FRAME_MASK;
+-	/* An OLT may restart its counter once. It must run from there on. */
+-	if (!advance || (advance > UF_FRAME_MASK / 2 && c->io.jumped))
+-		return uf_guard_trip(c, UF_TRIP_FRAME, -ENOLINK);
+-	c->io.jumped = advance > UF_FRAME_MASK / 2;
++	if (!frame_unknown(c)) {
++		advance = (c->io.sample_frame - c->io.last_frame) & UF_FRAME_MASK;
++		/* An OLT may restart its counter once. It must run from there on. */
++		if (!advance || (advance > UF_FRAME_MASK / 2 && c->io.jumped))
++			return uf_guard_trip(c, UF_TRIP_FRAME, -ENOLINK);
++		c->io.jumped = advance > UF_FRAME_MASK / 2;
++		if (!c->io.lom && !c->io.jumped)
++			c->io.lom_ns = 0;
++	}
+ 	c->io.last_frame = c->io.sample_frame;
+ 	err = dispatch_gtc(c, true);
+ 	if (!err)
+@@ -993,7 +1019,8 @@
+ 	if (err)
+ 		goto fail;
+ 	c->io.light_ns = ktime_get_boottime_ns();
+-	c->io.jumped = false;
++	c->io.jumped = c->io.resync = false;
++	c->io.lom_ns = 0;
+ 	if (c->io.olt_disabled) {
+ 		c->state.phase = UF_STOP;
+ 		err = commit_silence(c, UF_STANDBY, UF_STOP);

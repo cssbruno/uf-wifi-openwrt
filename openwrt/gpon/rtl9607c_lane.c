@@ -2,7 +2,10 @@
 /* Optional controller adapter. No device binding or board timings. */
 #include <linux/netdevice.h>
 #include <linux/rtnetlink.h>
+#include <linux/regmap.h>
 #include "rtl9607c_controller.h"
+#define UF_MAC_STARTUP
+#include "rtl9607c_mac.h"
 #include "rtl9607c_lane.h"
 
 struct uf_lane_window {
@@ -109,6 +112,118 @@ static int uf_lane_wait(void *ctx, u64 end)
 	return uf_lane_call(w, end, w->owner.wait);
 }
 
+/* The register side of the steps after the reset, under the same window. */
+struct uf_lane_bus {
+	struct uf_lane_window *window;
+	struct regmap *map;
+	unsigned int reg, seen;		/* the last reading, to name a refusal */
+};
+
+static int uf_lane_bus_read(void *ctx, unsigned int reg, unsigned int *value)
+{
+	struct uf_lane_bus *b = ctx;
+
+	int err = regmap_read(b->map, reg, value);
+
+	b->reg = reg;
+	b->seen = err ? 0 : *value;
+	return err;
+}
+
+static int uf_lane_bus_update(void *ctx, unsigned int reg, unsigned int mask, unsigned int value)
+{
+	struct uf_lane_bus *b = ctx;
+	bool changed = false;
+
+	return regmap_update_bits_check(b->map, reg, mask, value, &changed);
+}
+
+static int uf_lane_bus_write(void *ctx, unsigned int reg, unsigned int value)
+{
+	struct uf_lane_bus *b = ctx;
+
+	return regmap_write(b->map, reg, value);
+}
+
+static int uf_lane_bus_hold(void *ctx)
+{
+	struct uf_lane_bus *b = ctx;
+
+	return uf_lane_hold(b->window);
+}
+
+/* The factory polls the ready flag of the lane for up to 200 ms before it
+ * frees the clock. Without the flag it keeps the forced clock, and the
+ * checks before any transmission here refuse that clock. So a lane that
+ * never gets ready counts as a missing signal, and the session may retry. */
+#define UF_LANE_READY_NS	(200 * NSEC_PER_MSEC)
+
+static int uf_lane_ready(struct uf_lane_bus *b, u64 end)
+{
+	u64 start = ktime_get_boottime_ns();
+	unsigned int word;
+	int err;
+
+	for (;;) {
+		err = uf_word(b, uf_lane_bus_read, UF_MAC_LANE, &word);
+		if (err || (word & UF_MAC_LANE_UP))
+			return err;
+		if (ktime_get_boottime_ns() - start >= UF_LANE_READY_NS)
+			return -ETIMEDOUT;
+		err = uf_lane_sample(b->window, end);
+		if (err)
+			return err;
+	}
+}
+
+/* The loss that preceded the first frame is latched. Discard it once the
+ * level is clear, and then ask for the level again. */
+static int uf_lane_frames(struct uf_lane_bus *b, u64 end)
+{
+	unsigned int good = 0, word;
+	int err;
+
+	do {
+		err = uf_lane_sample(b->window, end);
+		if (!err)
+			err = uf_word(b, uf_lane_bus_read, UF_DS_STATUS, &word);
+		if (!err && (word & (UF_DS_LOSS | UF_DS_LOM))) {
+			good = 0;
+		} else if (!err && !good++) {
+			err = uf_word(b, uf_lane_bus_read, UF_DS_DELTA, &word);
+			/* Nor may a burst alarm from the set-up count later. */
+			if (!err)
+				err = uf_word(b, uf_lane_bus_read, UF_US_DELTA, &word);
+		}
+	} while (!err && good < 3);
+	return err;
+}
+
+static int uf_lane_configure(struct uf_lane_window *w, struct regmap *map, u64 end)
+{
+	static const struct uf_mac_ops ops = {
+		.read = uf_lane_bus_read, .update = uf_lane_bus_update,
+		.write = uf_lane_bus_write, .hold = uf_lane_bus_hold,
+	};
+	struct uf_lane_bus b = { .window = w, .map = map };
+	int err = uf_mac_setup(&b, &ops);
+
+	if (err) {
+		netdev_err(w->ctl->net.pon, "PON MAC setting refused at %06x, reads %08x: %d\n",
+			   b.reg, b.seen, err);
+		return err;
+	}
+	err = uf_lane_ready(&b, end);
+	if (!err)
+		err = uf_mac_release(&b, &ops);
+	if (!err)
+		err = uf_lane_frames(&b, end);
+	/* The ready flag can also go away again before the clock is freed. */
+	if ((err == -ETIMEDOUT || err == -ENOLINK) && !w->ctl->io.trip_latched)
+		return uf_guard_trip(w->ctl, UF_TRIP_SIGNAL, -ENOLINK);
+	return err ?: uf_mac_standby(&b, &ops);
+}
+
 int uf_lane_prepare(struct uf_controller *c, struct regmap *map,
 		    struct uf_reset_tx *tx, const struct uf_reset_guard *guard,
 		    const struct uf_lane_ops *ops)
@@ -135,12 +250,17 @@ int uf_lane_prepare(struct uf_controller *c, struct regmap *map,
 	if (window.start_end < policy.deadline)
 		policy.deadline = window.start_end;
 	err = uf_init_mac(tx, map, &policy, &guarded, &sample);
+	/* The same missing signal, seen before the clock was handed over. */
+	if (err == -ETIMEDOUT && tx->flow.lane_attempts &&
+	    tx->clock_effect == UF_CLOCK_UNCHECKED && !c->io.trip_latched)
+		return uf_guard_trip(c, UF_TRIP_SIGNAL, -ENOLINK);
 	if (err)
 		return err;
 	/* Raw LOS flags include polarity and enable bits. The board's
 	 * qualify() and the GTC check still have to approve the signal. */
 	if (tx->effect != UF_COMPLETION_SEEN || !sample.valid || !sample.ready ||
-	    sample.state != UF_STANDBY)
+	    (sample.state != UF_INITIAL && sample.state != UF_STANDBY))
 		return uf_stop(&tx->flow, -ENOLINK);
-	return 0;
+	err = uf_lane_configure(&window, map, policy.deadline);
+	return err ? uf_stop(&tx->flow, err) : 0;
 }

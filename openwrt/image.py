@@ -64,7 +64,7 @@ def check_image(data, dtb):
     tail = decoder.unused_data
     check(tail[:4] == struct.pack('<I',len(kernel)) and not any(tail[4:]), 'ZBOOT size footer')
     check(len(kernel)%32 == 0 and KERNEL+len(kernel)+len(dtb) < LOAD, 'DTB destination')
-    config = zlib.decompress(kernel[kernel.index(b'IKCFG_ST\x1f\x8b')+8:],31).decode().splitlines()
+    config = set(zlib.decompress(kernel[kernel.index(b'IKCFG_ST\x1f\x8b')+8:],31).decode().splitlines())
     for feature in ('RTL9607C_GPON_MONITOR','DEBUG_FS','RTL960X','NET_DSA_RTL960X','NET_RTL960X_GMAC','BRIDGE','MAC80211',
                     'CFG80211_REQUIRE_SIGNED_REGDB','CFG80211_USE_KERNEL_REGDB_KEYS',
                     'MT7603E','MAC80211_DEBUGFS','PCIE_REALTEK','PHY_RTK_PCIEPHY','VLAN_8021Q',
@@ -138,13 +138,20 @@ def check_image(data, dtb):
     return kernel
 
 
+def zboot_entry(elf):
+    """Read e_entry from the big-endian ELF32 wrapper."""
+    with elf.open('rb') as stream:
+        stream.seek(24)
+        return int.from_bytes(stream.read(4), 'big')
+
+
 def build(linux, source_dtb, output):
     image_path = output / IMAGE.name
     tree_path = output / TREE.name
     wrapper = (linux/'arch/mips/boot/vmlinuz.bin').read_bytes()
     dtb = source_dtb.read_bytes()
     elf = linux/'vmlinuz'
-    check(int.from_bytes(elf.read_bytes()[24:28],'big') == LOAD, 'zboot entry')
+    check(zboot_entry(elf) == LOAD, 'zboot entry')
     sections = subprocess.check_output(['readelf','-SW',elf],text=True)
     match = re.search(r'\.appended_dtb\s+NOBITS\s+([0-9a-f]+)',sections)
     check(match and int(match[1],16) == LOAD+len(wrapper), 'wrapper DTB symbol')

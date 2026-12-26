@@ -1,0 +1,78 @@
+The attribute onu_offers of pon0: the VLANs that the OLT names in its stored
+connections, and the GEM ports for other priorities that are not carried. For
+messages to the owner. For the router images only. Applied after
+port-filter.patch. The content comes from rtl9607c_offers.h, checked by
+tests/driver/test_fuzz.py.
+---
+--- a/rtl9607c_onu.c
++++ b/rtl9607c_onu.c
+@@ -11,6 +11,7 @@
+ #include <linux/inetdevice.h>
+ #include <linux/netdevice.h>
+ #include <linux/rtnetlink.h>
++#include <linux/slab.h>
+ #include <linux/sysfs.h>
+ #include <net/dsa.h>
+ #include "rtl9607c_gpon.h"
+@@ -18,6 +19,7 @@
+ #include "rtl9607c_dma.h"
+ #include "onu_activation.h"
+ #include "rtl9607c_channel.h"
++#include "rtl9607c_offers.h"
+ #include "onu_storage.h"
+ #include "rtl9607c_management.h"
+ 
+@@ -497,6 +499,45 @@ out:
+ }
+ static DEVICE_ATTR(onu_provision, 0400, onu_provision_show, NULL);
+ 
++/* What the OLT configured, also without a service. It grants nothing, and
++ * has no identity or key, so any user may read it. */
++static ssize_t onu_offers_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	struct net_device *ndev = to_net_dev(dev);
++	struct uf_onu *onu = netdev_priv(ndev);
++	const struct uf_channel *ch;
++	struct uf_offers *offers;
++	unsigned int i;
++	int n = uf_onu_lock(ndev), at;
++
++	if (n)
++		return n;
++	ch = onu->provider->channel;
++	if (!ch->epoch || ch->fault || !ch->operational || !ch->profile.tconts) {
++		rtnl_unlock();
++		return sysfs_emit(buf, "offers=unavailable\n");
++	}
++	offers = kmalloc(sizeof(*offers), GFP_KERNEL);
++	if (!offers) {
++		rtnl_unlock();
++		return sysfs_emit(buf, "offers=unavailable\n");
++	}
++	uf_links_offers(&ch->links, &ch->path, offers);
++	rtnl_unlock();
++	n = sysfs_emit(buf, "offers=v1 connections=%u open=%u vlans=", offers->connections, offers->open);
++	at = n;
++	for (i = 1; i < 4095; i++)
++		if (offers->vid[i / 32] & BIT(i % 32))
++			n += sysfs_emit_at(buf, n, "%s%u", n > at ? "," : "", i);
++	n += sysfs_emit_at(buf, n, "%s lost=", n > at ? "" : "-");
++	for (i = 0; i < offers->lost; i++)
++		n += sysfs_emit_at(buf, n, "%s%u", i ? "," : "", offers->gem[i]);
++	n += sysfs_emit_at(buf, n, "%s\n", offers->lost ? "" : "-");
++	kfree(offers);
++	return n;
++}
++static DEVICE_ATTR_RO(onu_offers);
++
+ /* Report only the current Ethernet grant. No register access, subscriber
+  * identity, raw OMCI frames or key material. RTNL pins all path fields. */
+ static ssize_t onu_binding_show(struct device *dev, struct device_attribute *attr, char *buf)
+@@ -840,6 +881,7 @@ static struct attribute *uf_onu_attrs[] = {
+ 	&dev_attr_onu_ingress.attr,
+ 	&dev_attr_onu_gtc.attr,
+ 	&dev_attr_onu_provision.attr,
++	&dev_attr_onu_offers.attr,
+ 	&dev_attr_onu_binding.attr,
+ 	&dev_attr_onu_wan.attr,
+ 	&dev_attr_onu_handoffs.attr,

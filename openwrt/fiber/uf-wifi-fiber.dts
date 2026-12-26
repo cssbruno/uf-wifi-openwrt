@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The bench board plus the laser: its three control pins and its bus.
+// Nothing drives them before an order. Bank 0 keeps every other reservation.
+#include "../uf-wifi.dts"
+
+&gpio0 {
+	// Fixed, so that every other reference keeps the number of the bench tree.
+	phandle = <0x100>;
+	// GPIO 2, 4 and 30 belong to the owner of the fiber line.
+	gpio-reserved-ranges = <0 2>, <3 1>, <8 2>;
+};
+
+// GPIO 0 and 1. The owner adds the RTL8290 itself, once the chip is awake.
+&i2c_mst1 {
+	status = "okay";
+
+	i2c@0 {
+		reg = <0>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		clock-frequency = <100000>;
+	};
+};
+
+&switch0 {
+	txdis-gpios = <&gpio0 2 GPIO_ACTIVE_HIGH>;
+	txpwr-gpios = <&gpio0 4 GPIO_ACTIVE_LOW>;
+	chip-gpios = <&gpio0 30 GPIO_ACTIVE_HIGH>;
+	// The packet buffer of the PON side and its clock. The base tree lists
+	// only the reset of the switch, which no driver asserts.
+	resets = <&soc_init_rst 0>, <&ip_en_rst1 5>, <&ip_en_rst1 25>;
+	reset-names = "switch", "ponpbo", "ponpbo2";
+};

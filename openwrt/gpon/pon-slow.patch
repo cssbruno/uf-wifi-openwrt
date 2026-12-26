@@ -1,0 +1,115 @@
+A slow upstream, for the router images only. The limit of one second on a
+frame in the ring also closed a service that was working: 512 frames of 1,526
+bytes need longer than that below 6.3 Mbit/s. Now only a ring that returns no
+frame for that long is stuck. An OMCI answer has the same limit and waits
+behind the data, so a line that needs more than 400 ms for the frames in the
+ring gets a smaller share of it. Faster lines keep the whole share.
+---
+--- a/rtl9607c_dma.h
++++ b/rtl9607c_dma.h
+@@ -377,7 +377,10 @@
+ 	bool (*receive)(struct net_device *, u32, struct sk_buff *);
+ 	struct uf_service_vlans vlans;
+ 	u64 timeout_ns;
++	u64 moved_ns; /* last return of a frame */
+ 	u32 generation, sid, rx_sid;
++	u32 room; /* frames that may wait now, up to the share of the ring */
++	bool refused; /* room was too small since the ring was half empty */
+ 	bool failed;
+ };
+ 
+@@ -419,17 +422,46 @@
+ 
+ /* Deadlines increase in posting order within one generation. Monitor
+  * the oldest PON slot even when copper or OMCI is at the ring tail.
++ * A slow upstream still returns frames, and each one starts the time anew.
+  * A timeout closes the service but never transfers buffer ownership. */
+ static inline bool uf_gmac_data_failed(struct uf_gmac_tx_ring *r, u64 now)
+ {
+ 	if (r->data.pon && !r->data.failed && r->data_pending &&
+-	    now >= r->slot[r->oldest_data].deadline_ns) {
++	    now >= r->slot[r->oldest_data].deadline_ns &&
++	    now >= r->data.moved_ns + r->data.timeout_ns) {
+ 		uf_gmac_count(&r->counts.faults);
+ 		WRITE_ONCE(r->data.failed, true);
+ 	}
+ 	return r->data.failed;
+ }
+ 
++/* A returned frame tells how long the line takes for all that is waiting.
++ * An OMCI answer on the same ring has a second in all, so keep this below
++ * 400 ms. Grow while the sender finds no room and the wait is short. */
++#define UF_GMAC_DATA_FEW 32U
++#define UF_GMAC_DATA_START 128U
++#define UF_GMAC_DATA_WAIT 400
++static inline void uf_gmac_data_pace(struct uf_gmac_tx_ring *r, u64 deadline_ns, u64 now)
++{
++	struct uf_gmac_data_binding *b = &r->data;
++	u64 waited = now + b->timeout_ns - deadline_ns;
++	u64 target = UF_GMAC_DATA_WAIT * NSEC_PER_MSEC;
++
++	b->moved_ns = now;
++	if (waited >= target && b->room > UF_GMAC_DATA_FEW) {
++		/* Keep division off the fast path and 32-bit on MIPS. A delay
++		 * beyond four seconds is already past the service timeout. */
++		u32 usec = waited > (u64)~0U ? ~0U : (u32)waited / 1000U;
++		WRITE_ONCE(b->room, clamp(r->data_pending * UF_GMAC_DATA_WAIT * 1000U / usec,
++					  UF_GMAC_DATA_FEW, b->room));
++		b->refused = false;
++	} else if (r->data_pending < b->room / 2) {
++		b->refused = false;
++	} else if (b->refused && waited < target / 2 && b->room < r->data_limit) {
++		WRITE_ONCE(b->room, b->room + 1);
++	}
++}
++
+ /* One reclaim pass, zeroed by the caller. The first PON slot samples the
+  * clock and the service for all of them. The answer only separates
+  * completed from discarded in the counters. */
+@@ -476,7 +508,7 @@
+  * cache writeback. Only uf_gmac_tx_place() decides. */
+ static inline bool uf_gmac_tx_data_full(const struct uf_gmac_tx_ring *r)
+ {
+-	return READ_ONCE(r->data_pending) >= r->data_limit ||
++	return READ_ONCE(r->data_pending) >= READ_ONCE(r->data.room) ||
+ 	       !uf_gmac_lan_space(READ_ONCE(r->head), READ_ONCE(r->tail), r->count,
+ 				  READ_ONCE(r->pending), !!READ_ONCE(r->omcc.owner));
+ }
+@@ -551,7 +583,7 @@
+ 			return -ESTALE;
+ 		if (r->pending >= UF_OMCC_DEPTH)
+ 			return -EBUSY;
+-	} else if (uf_gmac_tx_lan_full(r) || (generation && r->data_pending >= r->data_limit)) {
++	} else if (uf_gmac_tx_lan_full(r) || (generation && r->data_pending >= r->data.room)) {
+ 		return -EBUSY;
+ 	}
+ 	if (slot->skb)
+@@ -658,6 +690,8 @@
+ 			pass->live = r->data.pon && r->data.live(r->data.pon, pass->now);
+ 		}
+ 		uf_gmac_data_failed(r, pass->now);
++		if (generation == r->data.generation)
++			uf_gmac_data_pace(r, slot->deadline_ns, pass->now);
+ 	}
+ 	/* The device only read the buffer. */
+ 	dma_unmap_single_attrs(r->dev, slot->dma, skb->len, DMA_TO_DEVICE,
+@@ -1091,6 +1125,7 @@
+ 			.pon = pon, .live = live, .generation = s->generation,
+ 			.receive = receive, .rx_sid = s->rx_sid,
+ 			.timeout_ns = (u64)timeout_ms * NSEC_PER_MSEC,
++			.room = min(UF_GMAC_DATA_START, r->data_limit),
+ 			.sid = s->tx_sid, .vlans = s->vlans,
+ 		};
+ 	}
+@@ -1256,8 +1291,10 @@
+ 			err = -ENOLINK;
+ 		else
+ 			err = mapped ?: uf_gmac_tx_place(r, skb, dma, NULL, generation, now);
+-		if (err == -EBUSY)
++		if (err == -EBUSY) {
+ 			uf_gmac_count(&r->counts.busy);
++			b->refused = true;
++		}
+ 		else if (err == -EIO || err == -ERANGE)
+ 			uf_gmac_count(&r->counts.faults);
+ 	}

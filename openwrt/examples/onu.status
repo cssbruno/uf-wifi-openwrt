@@ -1,0 +1,1 @@
+binding=v1 epoch=2 revision=4 generation=9 state=5 onu_id=42 omcc_gem=427 alloc_id=1451 tcont=32769 gem=1724 queue_us=32770 queue_ds=35 omci=basic encrypted=0 untagged=1 vlans=202,303,600,4083

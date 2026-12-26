@@ -1,0 +1,122 @@
+#!/bin/sh
+# Start the receive-only test at power-on and publish its report as a web page.
+# The kernel test keeps the laser blocked. This script cannot lift a block.
+set -u
+umask 022
+node=/sys/kernel/debug/uf_receive
+page=/www/fiber.html
+key=/etc/uf-field/passphrase
+log=/tmp/uf-field.log
+wifi=/tmp/uf-field.wifi
+
+read_report() { cat "$node" 2>/dev/null; }
+order() { echo "$1" 2>/dev/null > "$node"; }
+uptime_s() { cut -d. -f1 /proc/uptime; }
+note() { echo "$(uptime_s) s  $*" >> "$log"; }
+
+# The access point only shows the page. The test does not depend on it.
+start_wifi() {
+    for try in 1 2 3; do
+        if uf-ap on --default < "$key" > "$wifi.tmp" 2>&1; then
+            echo 'Wi-Fi: on' > "$wifi"
+            return
+        fi
+        [ "$try" = 3 ] || sleep 10
+    done
+    echo 'Wi-Fi: failed to start, use a LAN cable' > "$wifi"
+}
+
+# Without a cable the address can appear late, and the web server gives up
+# after a few tries. Start it again once the access point is running.
+check_page() {
+    sleep 5
+    netstat -ltn 2>/dev/null | grep -q '192.168.58.1:443 ' || /etc/init.d/uf-luci restart
+}
+
+field() {
+    # Value of "$1=" in the report, or nothing.
+    case "$report" in *" $1="*) ;; *) return ;; esac
+    value=${report#*" $1="}
+    value=${value%%[!a-zA-Z0-9.-]*}
+    echo "$value"
+}
+
+headline() {
+    case "$signal" in
+        receiving) echo "RECEIVING GPON FRAMES, $power dBm" ;;
+        light-no-frames) echo "LIGHT, NO FRAMES YET, $power dBm" ;;
+        frames-not-counting) echo "ALIGNED, COUNTER STILL, $power dBm" ;;
+        no-frames-ignoring-los) echo "SEARCHING WITHOUT THE LIGHT SIGNAL, $power dBm" ;;
+        no-light) [ "$power" = none ] && echo 'NO LIGHT' || echo "NO LIGHT SIGNAL, BUT $power dBm MEASURED" ;;
+        *) echo 'TEST NOT RUNNING' ;;
+    esac
+}
+
+publish() {
+    {
+        echo '<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="4">'
+        echo '<meta name="viewport" content="width=device-width"><title>Fiber test</title>'
+        echo "<h1>$(headline)</h1><p>Best so far: ${best:-none} dBm. ${heard:-No GPON frames so far.} On for $(uptime_s) s. $(cat "$wifi" 2>/dev/null)</p>"
+        echo "<pre style=\"white-space:pre-wrap\">$report"
+        echo
+        tail -n 60 "$log"
+        echo '</pre>'
+    } > "$page.tmp" && mv -f "$page.tmp" "$page"
+}
+
+start_test() {
+    for try in 1 2 3 4 5 6 7 8 9 10; do
+        report=$(read_report) || { sleep 1; continue; }
+        # One start per power-on. A restarted script only reads.
+        [ "$report" = 'receive=not-run' ] || return
+        order receive-laser-blocked && { note 'test started'; return; }
+        sleep 2
+    done
+    note 'test did not start'
+}
+
+# Seconds in the current state decide the two extra receive attempts.
+react() {
+    case "$signal" in
+        light-no-frames)
+            if [ "$relocked" = 0 ] && [ "$held" -ge 45 ]; then
+                relocked=1
+                order relock && note 'second lane start' || note 'second lane start refused'
+            fi ;;
+        no-light)
+            if [ "$held" -ge 60 ]; then order ignore-los && note 'searching without the light signal'; fi ;;
+        no-frames-ignoring-los)
+            if [ "$held" -ge 20 ]; then order use-los && note 'using the light signal again'; fi ;;
+    esac
+}
+
+main() {
+    : > "$log"
+    signal= power=none best= heard= last= since=0 relocked=0 minute=0
+    echo 'Wi-Fi: starting' > "$wifi"
+    { start_wifi; check_page; } &
+    for try in $(seq 1 30); do [ -e "$node" ] && break; sleep 1; done
+    sleep "${settle:-10}"
+    start_test
+    while :; do
+        # The driver answers busy while it takes a sample.
+        if report=$(read_report); then
+            signal=$(field signal) power=$(field rx_dbm) best=$(field best_dbm)
+            power=${power:-none} now=$(uptime_s)
+            if [ "$signal" != "$last" ]; then
+                since=$now last=$signal minute=$now
+                note "${signal:-no report}  $power dBm"
+            elif [ $((now - minute)) -ge 60 ]; then
+                minute=$now
+                note "${signal:-no report}  $power dBm"
+            fi
+            held=$((now - since))
+            [ "$signal" != receiving ] || heard="GPON frames received at $now s."
+            publish
+            react
+        fi
+        sleep 2
+    done
+}
+
+[ "${1:-}" = library ] || main

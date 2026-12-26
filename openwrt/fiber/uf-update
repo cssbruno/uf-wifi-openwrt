@@ -1,0 +1,32 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Write the image that the page Update received and checked, then restart with
+# it. CRC is the checksum that the owner agreed to, and "again" comes after a
+# write that did not end. "state" says how it went, with the number of this
+# program while it works:
+#   writing  refused (nothing was written)  broken (the flash holds no whole image)  done
+# uf-restart does nothing while it says "writing" or "broken": the image in RAM
+# is then the only one that works.
+set -u
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+work=/tmp/uf-update
+
+say() { echo "$1" > "$work/state.new" && mv "$work/state.new" "$work/state"; }
+
+case "$#:${1:-}:${3:-again}" in
+    2:write:again|3:write:again) again=${3:-} ;;
+    *) echo 'Usage: uf-update write CRC [again]' >&2; exit 2 ;;
+esac
+: > "$work/progress"
+say "writing $$" || exit 1
+uf-image write "$work/image" "$2" $again > "$work/progress" 2> "$work/error"
+case "$?:$again" in
+    0:*)
+        say done
+        logger -t uf-update 'The new image is in flash. Restarting.'
+        exec /usr/libexec/uf-restart now ;;
+    1:) say refused ;;
+    *) say broken ;;
+esac
+logger -t uf-update "$(cat "$work/error")"
+exit 1

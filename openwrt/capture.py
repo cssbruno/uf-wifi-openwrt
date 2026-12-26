@@ -28,8 +28,8 @@ def serial_port(port, *, transmit):
     try:
         fd = os.open(port, access | os.O_NOCTTY | os.O_NONBLOCK)
     except PermissionError as error:
-        mode = 'leitura e escrita' if transmit else 'leitura'
-        raise ValueError(f'Sem permissão de {mode} na porta serial {port}.') from error
+        mode = 'reading and writing' if transmit else 'reading'
+        raise ValueError(f'No permission for {mode} on serial port {port}.') from error
     try:
         if not os.isatty(fd):
             raise ValueError("Expected a serial TTY")
@@ -82,6 +82,8 @@ def capture(fd, output, seconds, report=None):
     pending = MARKERS.copy()
     tail = b''
     seen = False
+    size = output.tell()
+    flush_at = 0
     while (remaining := end-time.monotonic()) > 0:
         if not select.select([fd], [], [], remaining)[0]:
             break
@@ -92,7 +94,9 @@ def capture(fd, output, seconds, report=None):
         if not packet:
             break
         output.write(packet)
+        size += len(packet)
         if report:
+            progress = not seen
             if not seen:
                 report('Serial input detected')
                 seen = True
@@ -101,10 +105,17 @@ def capture(fd, output, seconds, report=None):
             for needle in list(pending):
                 if needle in window:
                     report(pending.pop(needle))
+                    progress = True
             tail = window[-64:]
-            output.flush()
-        if output.tell() >= 4 * 1024 * 1024:
+            # Keep milestones visible without forcing a write for each byte.
+            now = time.monotonic()
+            if progress or now >= flush_at:
+                output.flush()
+                flush_at = now + 1
+        if size >= 4 * 1024 * 1024:
             break
+    if seen:
+        output.flush()
 
 
 def new_log(directory):

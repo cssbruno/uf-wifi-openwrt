@@ -58,6 +58,17 @@ struct uf_gtc {
 	unsigned int superframe;
 };
 
+/* The driver links one copy of the four long snapshot readers, from
+ * rtl9607c_regs.c. The host tests and the separate reset writer keep
+ * their own, so that neither depends on the driver. */
+#if !defined(__KERNEL__) || defined(UF_REGS_LOCAL)
+#define UF_REGS static inline
+#else
+#define UF_REGS_SHARED
+#ifdef UF_REGS_BODY
+#define UF_REGS
+#endif
+#endif
 typedef int (*uf_read_fn)(void *ctx, unsigned int reg, unsigned int *val);
 
 /* Only decode a value already read from GPON_RESET. No reset commands. */
@@ -110,7 +121,11 @@ struct uf_startup {
  * Neither the lane's analog bank nor any optical control is sampled.
  * Publish nothing on a failed or inconsistent observation.
  */
-static inline int uf_startup_read(void *ctx, uf_read_fn read, struct uf_startup *out)
+#ifdef UF_REGS_SHARED
+int uf_startup_read(void *ctx, uf_read_fn read, struct uf_startup *out);
+#endif
+#ifdef UF_REGS
+UF_REGS int uf_startup_read(void *ctx, uf_read_fn read, struct uf_startup *out)
 {
 	unsigned int version, before, after, first, last;
 	int err;
@@ -143,6 +158,7 @@ static inline int uf_startup_read(void *ctx, uf_read_fn read, struct uf_startup 
 	};
 	return 0;
 }
+#endif
 
 /* Three separate fixed digital queries. The analog page, interrupt
  * latches, indirect engines and PON NIC blocks remain out of scope.
@@ -275,7 +291,11 @@ static inline int uf_read_switch(void *ctx, uf_read_fn read, struct uf_switch *o
  * PLOAM queues, transmit controls or any indirect access engine.
  * ONU_STATE is a software-controlled field, not proof of registration.
  */
-static inline int uf_read_gtc(void *ctx, uf_read_fn read, struct uf_gtc *out)
+#ifdef UF_REGS_SHARED
+int uf_read_gtc(void *ctx, uf_read_fn read, struct uf_gtc *out);
+#endif
+#ifdef UF_REGS
+UF_REGS int uf_read_gtc(void *ctx, uf_read_fn read, struct uf_gtc *out)
 {
 	struct uf_gtc s = { 0 };
 	unsigned int v, state, los, check;
@@ -335,6 +355,7 @@ static inline int uf_read_gtc(void *ctx, uf_read_fn read, struct uf_gtc *out)
 	*out = s;
 	return 0;
 }
+#endif
 
 /* A single read-only preflight. Bracket the digital sample with clock
  * reads. Never inspect downstream state on an off lane or a pending MAC.
@@ -345,7 +366,11 @@ struct uf_preflight {
 	unsigned int digital, stop, force125, burst, observed, state;
 };
 
-static inline int uf_preflight_read(void *ctx, uf_read_fn read, struct uf_preflight *out)
+#ifdef UF_REGS_SHARED
+int uf_preflight_read(void *ctx, uf_read_fn read, struct uf_preflight *out);
+#endif
+#ifdef UF_REGS
+UF_REGS int uf_preflight_read(void *ctx, uf_read_fn read, struct uf_preflight *out)
 {
 	struct uf_preflight p = { 0 };
 	struct uf_startup end;
@@ -390,6 +415,7 @@ static inline int uf_preflight_read(void *ctx, uf_read_fn read, struct uf_prefli
 	*out = p;
 	return 0;
 }
+#endif
 
 /* Only a provisioned controller may request this check. Keep both IDs
  * private. The same ID must still be selected in both directions at O5.

@@ -1,0 +1,28 @@
+Close what a tagging row covers when this ONU cannot follow the row. Such a
+row left two gaps in an inventory with several connections, so a later row
+that the OLT's table never reaches could still grant its VLAN. Found by
+tests/driver/test_fuzz.c. For the router images only, because the recorded
+passive image compiles this header too.
+---
+--- a/rtl9607c_bridge.h
++++ b/rtl9607c_bridge.h
+@@ -418,13 +418,18 @@
+ 				 * session. It grants nothing. What it names stays closed
+ 				 * to later rows, unless its priority is never sent. */
+ 				word = uf_be32(b->rule[i] + 4);
++				/* A row for untagged frames ignores its other fields, except
++				 * the Ethertype. No later row applies to any of them. */
++				if (!pass && b->rule[i][0] >> 4 == 15 && word >> 28 == 15 && !(word & 15) &&
++				    (word != 0xf8000000 || uf_be32(b->rule[i]) != 0xf8000000))
++					plain = 1;
+ 				id = (word >> 15) & 0x1fff;
+ 				if (pass || b->rule[i][0] >> 4 != 15 || word >> 28 == 15 ||
+ 				    (word >> 28 && word >> 28 < 8))
+ 					continue;
+ 				if (id == UF_ANY_VID)
+ 					tagged = 1;
+-				else if (!uf_vid_listed(&out->to, id))
++				else
+ 					uf_vid_add(&out->not, id);
+ 				continue;
+ 			}

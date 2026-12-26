@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Sourced by the services of the fiber. One line per change of the connection,
+# in RAM. The shell writes it alone, and nothing here can fail or wait: with a
+# full /tmp the line is lost and the connection goes on. Only fixed words and
+# numbers come here, never an address, a name or a login.
+notes=0
+
+note() {
+    # The clock may still be wrong, the uptime never is. A line begins and ends
+    # by itself, so one that was cut short does not spoil the next.
+    [ -d /tmp/uf-events ] || mkdir -m 0700 /tmp/uf-events 2>/dev/null || :
+    { read -r noted _ < /proc/uptime && printf '\n%s %s .' "$noted" "$*" >> /tmp/uf-events/new; } 2>/dev/null || :
+    notes=$((notes + 1))
+    [ "$notes" -lt 16 ] || tidy
+    return 0
+}
+
+# Sort the lines into the history, beside the caller.
+tidy() {
+    notes=0
+    ( trap - EXIT; exec /usr/libexec/uf-events ) </dev/null >/dev/null 2>&1 9>&- &
+    return 0
+}

@@ -1,0 +1,154 @@
+{
+  "protection": "v3",
+  "source": "simulation",
+  "crc32": "ad9a5e23",
+  "limits_us": {
+    "settling_min": 60,
+    "startup_max": 1200,
+    "shutdown_max": 70
+  },
+  "controller": {
+    "settle_us": 65,
+    "startup_timeout_ms": 1,
+    "shutdown_timeout_us": 50
+  },
+  "uncertainty_us": 2,
+  "trials": {
+    "start": {
+      "guard_before": "guard=idle last=none phase=0 trips=0",
+      "guard_after": "guard=idle last=none phase=0 trips=0",
+      "same_boot": true,
+      "independent_feedback": true,
+      "inhibit_continuous": true,
+      "events": [
+        {"event": "idle", "us": 0, "powered": false, "tx_inhibited": true},
+        {"event": "power_requested", "us": 20, "powered": false, "tx_inhibited": true},
+        {"event": "power_present", "us": 45, "powered": true, "tx_inhibited": true},
+        {"event": "profile_started", "us": 120, "powered": true, "tx_inhibited": true},
+        {"event": "profile_checked", "us": 145, "powered": true, "tx_inhibited": true},
+        {"event": "stop_started", "us": 164, "powered": true, "tx_inhibited": true},
+        {"event": "turn_off", "us": 170, "powered": true, "tx_inhibited": true},
+        {"event": "cutoff_observed", "us": 185, "powered": false, "tx_inhibited": true},
+        {"event": "off", "us": 195, "powered": false, "tx_inhibited": true}
+      ]
+    },
+    "reset": {
+      "guard_before": "guard=idle last=none phase=0 trips=0",
+      "guard_after": "guard=idle last=none phase=0 trips=0",
+      "same_boot": true,
+      "independent_feedback": true,
+      "inhibit_continuous": true,
+      "events": [
+        {"event": "idle", "us": 0, "powered": false, "tx_inhibited": true},
+        {"event": "power_requested", "us": 20, "powered": false, "tx_inhibited": true},
+        {"event": "power_present", "us": 45, "powered": true, "tx_inhibited": true},
+        {"event": "profile_started", "us": 120, "powered": true, "tx_inhibited": true},
+        {"event": "profile_checked", "us": 145, "powered": true, "tx_inhibited": true},
+        {"event": "reset", "us": 170, "powered": true, "tx_inhibited": true},
+        {"event": "profile_rechecked", "us": 195, "powered": true, "tx_inhibited": true},
+        {"event": "stop_started", "us": 214, "powered": true, "tx_inhibited": true},
+        {"event": "turn_off", "us": 220, "powered": true, "tx_inhibited": true},
+        {"event": "cutoff_observed", "us": 235, "powered": false, "tx_inhibited": true},
+        {"event": "off", "us": 245, "powered": false, "tx_inhibited": true}
+      ]
+    },
+    "i2c_error": {
+      "guard_before": "guard=idle last=none phase=0 trips=0",
+      "guard_after": "guard=idle last=profile phase=0 trips=1",
+      "same_boot": true,
+      "independent_feedback": true,
+      "inhibit_continuous": true,
+      "events": [
+        {"event": "idle", "us": 0, "powered": false, "tx_inhibited": true},
+        {"event": "power_requested", "us": 20, "powered": false, "tx_inhibited": true},
+        {"event": "power_present", "us": 45, "powered": true, "tx_inhibited": true},
+        {"event": "profile_started", "us": 120, "powered": true, "tx_inhibited": true},
+        {"event": "i2c_error", "us": 145, "powered": true, "tx_inhibited": true},
+        {"event": "stop_started", "us": 164, "powered": true, "tx_inhibited": true},
+        {"event": "turn_off", "us": 170, "powered": true, "tx_inhibited": true},
+        {"event": "cutoff_observed", "us": 185, "powered": false, "tx_inhibited": true},
+        {"event": "off", "us": 195, "powered": false, "tx_inhibited": true}
+      ]
+    },
+    "power_loss": {
+      "guard_before": "guard=idle last=profile phase=0 trips=1",
+      "guard_after": "guard=idle last=supply phase=0 trips=2",
+      "same_boot": true,
+      "independent_feedback": true,
+      "inhibit_continuous": true,
+      "events": [
+        {"event": "idle", "us": 0, "powered": false, "tx_inhibited": true},
+        {"event": "power_requested", "us": 20, "powered": false, "tx_inhibited": true},
+        {"event": "power_present", "us": 45, "powered": true, "tx_inhibited": true},
+        {"event": "profile_started", "us": 120, "powered": true, "tx_inhibited": true},
+        {"event": "power_loss", "us": 145, "powered": false, "tx_inhibited": true},
+        {"event": "stop_started", "us": 164, "powered": false, "tx_inhibited": true},
+        {"event": "turn_off", "us": 170, "powered": false, "tx_inhibited": true},
+        {"event": "cutoff_observed", "us": 185, "powered": false, "tx_inhibited": true},
+        {"event": "off", "us": 195, "powered": false, "tx_inhibited": true}
+      ]
+    },
+    "dma_before_reset": {
+      "guard_before": "guard=idle last=none phase=0 trips=0",
+      "guard_after": "guard=idle last=dma phase=0 trips=1",
+      "same_boot": true,
+      "independent_feedback": true,
+      "inhibit_continuous": true,
+      "events": [
+        {"event": "idle", "us": 0, "powered": false, "tx_inhibited": true},
+        {"event": "power_requested", "us": 20, "powered": false, "tx_inhibited": true},
+        {"event": "power_present", "us": 45, "powered": true, "tx_inhibited": true},
+        {"event": "profile_started", "us": 120, "powered": true, "tx_inhibited": true},
+        {"event": "profile_checked", "us": 145, "powered": true, "tx_inhibited": true},
+        {"event": "dma_failure", "us": 170, "powered": true, "tx_inhibited": true},
+        {"event": "stop_started", "us": 176, "powered": true, "tx_inhibited": true},
+        {"event": "turn_off", "us": 182, "powered": true, "tx_inhibited": true},
+        {"event": "cutoff_observed", "us": 192, "powered": false, "tx_inhibited": true},
+        {"event": "off", "us": 202, "powered": false, "tx_inhibited": true}
+      ]
+    },
+    "dma_after_reset": {
+      "guard_before": "guard=idle last=none phase=0 trips=0",
+      "guard_after": "guard=idle last=dma phase=0 trips=1",
+      "same_boot": true,
+      "independent_feedback": true,
+      "inhibit_continuous": true,
+      "events": [
+        {"event": "idle", "us": 0, "powered": false, "tx_inhibited": true},
+        {"event": "power_requested", "us": 20, "powered": false, "tx_inhibited": true},
+        {"event": "power_present", "us": 45, "powered": true, "tx_inhibited": true},
+        {"event": "profile_started", "us": 120, "powered": true, "tx_inhibited": true},
+        {"event": "profile_checked", "us": 145, "powered": true, "tx_inhibited": true},
+        {"event": "reset", "us": 170, "powered": true, "tx_inhibited": true},
+        {"event": "profile_rechecked", "us": 195, "powered": true, "tx_inhibited": true},
+        {"event": "dma_failure", "us": 205, "powered": true, "tx_inhibited": true},
+        {"event": "stop_started", "us": 211, "powered": true, "tx_inhibited": true},
+        {"event": "turn_off", "us": 217, "powered": true, "tx_inhibited": true},
+        {"event": "cutoff_observed", "us": 227, "powered": false, "tx_inhibited": true},
+        {"event": "off", "us": 237, "powered": false, "tx_inhibited": true}
+      ]
+    },
+    "dma_before_o2": {
+      "guard_before": "guard=idle last=none phase=0 trips=0",
+      "guard_after": "guard=idle last=dma phase=0 trips=1",
+      "same_boot": true,
+      "independent_feedback": true,
+      "inhibit_continuous": true,
+      "events": [
+        {"event": "idle", "us": 0, "powered": false, "tx_inhibited": true},
+        {"event": "power_requested", "us": 20, "powered": false, "tx_inhibited": true},
+        {"event": "power_present", "us": 45, "powered": true, "tx_inhibited": true},
+        {"event": "profile_started", "us": 120, "powered": true, "tx_inhibited": true},
+        {"event": "profile_checked", "us": 145, "powered": true, "tx_inhibited": true},
+        {"event": "reset", "us": 170, "powered": true, "tx_inhibited": true},
+        {"event": "profile_rechecked", "us": 195, "powered": true, "tx_inhibited": true},
+        {"event": "isolation_checked", "us": 207, "powered": true, "tx_inhibited": true},
+        {"event": "dma_failure", "us": 218, "powered": true, "tx_inhibited": true},
+        {"event": "stop_started", "us": 224, "powered": true, "tx_inhibited": true},
+        {"event": "turn_off", "us": 230, "powered": true, "tx_inhibited": true},
+        {"event": "cutoff_observed", "us": 240, "powered": false, "tx_inhibited": true},
+        {"event": "off", "us": 250, "powered": false, "tx_inhibited": true}
+      ]
+    }
+  }
+}

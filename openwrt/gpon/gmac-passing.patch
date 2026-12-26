@@ -1,0 +1,46 @@
+Write back only the headers of a frame that passes through, for the router
+images only. passing.patch in the kernel tells how far the CPU can have written.
+---
+--- a/rtl9607c_dma.h
++++ b/rtl9607c_dma.h
+@@ -540,18 +540,26 @@ static inline int uf_gmac_tx_unbind(stru
+ }
+ 
+ /* Writes the cache back, so Ethernet producers call it before taking the
+- * lock they share. A mapping alone gives the device nothing. */
++ * lock they share. A mapping alone gives the device nothing. A frame that
++ * only passed through still lies in memory as the receive ring left it. Only
++ * its headers can wait in the cache. */
+ static inline int uf_gmac_tx_map(struct device *dev, struct sk_buff *skb, dma_addr_t *dma)
+ {
++	u32 written;
++
+ 	if (!skb || skb_is_nonlinear(skb))
+ 		return -EINVAL;
+-	*dma = dma_map_single(dev, skb->data, skb->len, DMA_TO_DEVICE);
++	written = skb_written(skb);
++	*dma = dma_map_single_attrs(dev, skb->data, skb->len, DMA_TO_DEVICE,
++				    written < skb->len ? DMA_ATTR_SKIP_CPU_SYNC : 0);
+ 	if (dma_mapping_error(dev, *dma))
+ 		return -EIO;
+ 	if (upper_32_bits(*dma)) {
+ 		dma_unmap_single(dev, *dma, skb->len, DMA_TO_DEVICE);
+ 		return -ERANGE;
+ 	}
++	if (written < skb->len)
++		dma_sync_single_for_device(dev, *dma, written, DMA_TO_DEVICE);
+ 	return 0;
+ }
+ 
+--- a/rtl960x_gmac.c
++++ b/rtl960x_gmac.c
+@@ -429,6 +429,9 @@ static int rtl960x_gmac_rx(struct rtl960
+ 		}
+ 		skb_reserve(skb, RX_HEADROOM + RX_SHIFT);	/* HW wrote the frame at buf + 2 */
+ 		__skb_put(skb, len);
++		/* The transmit path then knows what the CPU left alone. */
++		BUILD_BUG_ON(RX_HEADROOM != NET_SKB_PAD || RX_SHIFT != NET_IP_ALIGN);
++		skb->ring_frame = 1;
+ 		skb->dev = dev;
+ 		/* The stale mark of this slot lasts until the rearm below. */
+ 		if (!uf_gmac_ingress_receive(&priv->management, index, skb)) {

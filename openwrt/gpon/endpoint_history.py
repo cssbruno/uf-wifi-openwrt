@@ -42,7 +42,7 @@ def _route_windows(output):
     lines = output.splitlines()
     selected = [i for i, line in enumerate(lines) if line.startswith((b'fib=', b'fallback='))]
     anchors = [b'Guest kept PON VLANs outside the bridge and rejected reserved and stacked links.']
-    anchors.extend(b'Recovery ' + fault + b' durante onu binding=unavailable'
+    anchors.extend(b'Recovery ' + fault + b' during onu binding=unavailable'
                    for fault in (b'signal', b'supply', b'isolation', b'watchdog'))
     expected = []
     for i, line in enumerate(lines):
@@ -82,10 +82,10 @@ def _lan_windows(output):
         raise ValueError('Incomplete LAN application history')
     rows = []
     for n, cause in enumerate((b'signal', b'supply', b'isolation', b'watchdog'), 1):
-        anchors = (b'Recovery ' + cause + b' antes onu binding=v1 ',
+        anchors = (b'Recovery ' + cause + b' before onu binding=v1 ',
                    b'fallback=v1 phase=' + cause + b' ',
                    f'rxfailover=v1 old={n} copper={2*n}'.encode())
-        for i, phase, anchor in zip(selected[3*n-3:3*n], (b'antes', b'durante', b'depois'),
+        for i, phase, anchor in zip(selected[3*n-3:3*n], (b'before', b'during', b'after'),
                                     anchors, strict=True):
             if not lines[i-1].startswith(anchor) or not lines[i].startswith(b'lanudp=v1 '):
                 raise ValueError('LAN probe outside its recovery phase')
@@ -120,8 +120,8 @@ def _check_lan(rows, samples, intervals, management=None):
                 raise ValueError('Unbounded LAN observation')
             previous = samples[i-1]
             last = max(intervals[i-1][1], previous.get('closed', previous['dns'][-1][0]))
-            expected.append((sample['fault'], 'antes', last, intervals[i][0]))
-            for phase in ('durante', 'depois'):
+            expected.append((sample['fault'], 'before', last, intervals[i][0]))
+            for phase in ('during', 'after'):
                 expected.append((sample['fault'], phase, sample['closed'], intervals[i+1][0]))
     if len(expected) != 12 or len(rows) != 12:
         raise ValueError('Expected three LAN probes for each outage')
@@ -156,7 +156,7 @@ def _check(rows, traffic, summary, routes=None, lan=None, management=None, excha
     stamp = 0
     totals = []
     intervals = []
-    for n, (sample, run) in enumerate(zip(samples, summary['rodadas'], strict=True)):
+    for n, (sample, run) in enumerate(zip(samples, summary['rounds'], strict=True)):
         dev = sample['dev']
         counters = []
         for j, row in enumerate(rows[4*n:4*n+4]):
@@ -188,7 +188,7 @@ def _check(rows, traffic, summary, routes=None, lan=None, management=None, excha
                 first = now
             previous[interface] = index, values
             counters.append(values)
-        up, down = run['descritores_tx'], run['quadros_rx']
+        up, down = run['tx_descriptors'], run['rx_frames']
         for side, interface in enumerate(('pon0', 'ufwan0')):
             before, after = counters[side], counters[side+2]
             if before[2:] != after[2:]:
@@ -218,7 +218,7 @@ def _failovers(rows, series, crc):
         if line != f'rxfailover=v1 old={i} copper={2*i}'.encode():
             raise ValueError('Late RX or copper counter changed')
         before, idle, restored = (offline._counters('ingress', trial[part]['ingress'])
-                                  for part in ('antes', 'durante', 'depois'))
+                                  for part in ('before', 'during', 'after'))
         if (before['stale'] != idle['stale'] or idle['inactive'] != before['inactive'] + 1 or
                 restored != dict(idle, stale=idle['stale'] + 1)):
             raise ValueError('Shared RX counters disagree with the recovery archive')
@@ -253,12 +253,12 @@ def read_export(raw, crc, traffic, series=None, *, tcp=None, management=None):
     report, issues = offline.compare_traffic(traffic, crc, series)
     if issues:
         raise ValueError('Inconsistent guest traffic records')
-    split = 1 + len(report['rodadas']) * 4
+    split = 1 + len(report['rounds']) * 4
     if version == 'v1':
         return _check(lines[1:-1], traffic, report)
     if version in ('v3', 'v4', 'v5', 'v6'):
         first_web = -14 if version == 'v6' else -1
-        first_tcp = first_web - (len(report['rodadas']) if version in ('v5', 'v6') else 0)
+        first_tcp = first_web - (len(report['rounds']) if version in ('v5', 'v6') else 0)
         stop = first_tcp - (12 if version != 'v3' else 0)
         _failovers(lines[stop-4:stop], series, crc)
         exchanges = []

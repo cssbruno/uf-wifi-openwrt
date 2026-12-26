@@ -1,0 +1,73 @@
+Less work around the cache instructions for a DMA buffer, for the router images
+only. The kernel worked out the length of a line, its multiples and a division
+again for every buffer and both cache levels. This CPU has lines of 32 bytes.
+The same instructions run on the same lines, in the same order.
+---
+--- a/arch/mips/include/asm/r4kcache.h
++++ b/arch/mips/include/asm/r4kcache.h
+@@ -367,4 +367,19 @@ __BUILD_BLAST_CACHE_NODE(s, scache, Inde
+ __BUILD_BLAST_CACHE_NODE(s, scache, Index_Writeback_Inv_SD, Hit_Writeback_Inv_SD, 64)
+ __BUILD_BLAST_CACHE_NODE(s, scache, Index_Writeback_Inv_SD, Hit_Writeback_Inv_SD, 128)
+ 
++/* One hit operation on every line of 32 bytes in a range that is not empty.
++ * Each instruction holds the offset of its line, and nothing is divided. */
++static __always_inline void blast_lines32(const unsigned int op, unsigned long start,
++					  unsigned long end)
++{
++	unsigned long addr = start & ~31UL, last = (end - 1) & ~31UL;
++
++	for (; addr + 15 * 32 <= last; addr += 16 * 32)
++		cache_unroll(16, kernel_cache, op, addr, 32);
++	for (; addr + 3 * 32 <= last; addr += 4 * 32)
++		cache_unroll(4, kernel_cache, op, addr, 32);
++	for (; addr <= last; addr += 32)
++		cache_op(op, addr);
++}
++
+ #endif /* _ASM_R4KCACHE_H */
+--- a/arch/mips/mm/c-r4k.c
++++ b/arch/mips/mm/c-r4k.c
+@@ -785,6 +785,8 @@ static void r4k_dma_cache_wback_inv(unsi
+ 	 */
+ 	if (!r4k_op_needs_ipi(R4K_INDEX) && size >= dcache_size) {
+ 		r4k_blast_dcache();
++	} else if (cpu_dcache_line_size() == 32) {
++		blast_lines32(Hit_Writeback_Inv_D, addr, addr + size);
+ 	} else {
+ 		R4600_HIT_CACHEOP_WAR_IMPL;
+ 		blast_dcache_range(addr, addr + size);
+@@ -855,6 +857,8 @@ static void r4k_dma_cache_inv(unsigned l
+ 
+ 	if (!r4k_op_needs_ipi(R4K_INDEX) && size >= dcache_size) {
+ 		r4k_blast_dcache();
++	} else if (cpu_dcache_line_size() == 32) {
++		blast_lines32(Hit_Invalidate_D, addr, addr + size);
+ 	} else {
+ 		R4600_HIT_CACHEOP_WAR_IMPL;
+ 		blast_inv_dcache_range(addr, addr + size);
+--- a/arch/mips/mm/sc-mips.c
++++ b/arch/mips/mm/sc-mips.c
+@@ -26,7 +26,10 @@
+  */
+ static void mips_sc_wback_inv(unsigned long addr, unsigned long size)
+ {
+-	blast_scache_range(addr, addr + size);
++	if (cpu_scache_line_size() == 32)
++		blast_lines32(Hit_Writeback_Inv_SD, addr, addr + size);
++	else
++		blast_scache_range(addr, addr + size);
+ }
+ 
+ /*
+@@ -39,7 +42,10 @@ static void mips_sc_inv(unsigned long ad
+ 
+ 	cache_op(Hit_Writeback_Inv_SD, addr & almask);
+ 	cache_op(Hit_Writeback_Inv_SD, (addr + size - 1) & almask);
+-	blast_inv_scache_range(addr, addr + size);
++	if (lsize == 32)
++		blast_lines32(Hit_Invalidate_SD, addr, addr + size);
++	else
++		blast_inv_scache_range(addr, addr + size);
+ }
+ 
+ static void mips_sc_enable(void)

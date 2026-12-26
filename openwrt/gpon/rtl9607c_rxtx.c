@@ -12,6 +12,7 @@
 #include <linux/swab.h>
 #include "rtl9607c_controller.h"
 #include "rtl9607c_dma.h"
+#include "rtl9607c_mac.h"
 
 #define TOP_MASK        0x700040
 #define DS_DELTA        0x701000
@@ -29,6 +30,7 @@
 #define TX_SN           (6U << 8)
 #define TX_PUBLISH      BIT(0)
 #define RX_BUDGET       32
+#define EVENT_PASSES 4
 
 static int port_read(struct uf_controller *c, unsigned int reg, unsigned int *value)
 {
@@ -37,7 +39,7 @@ static int port_read(struct uf_controller *c, unsigned int reg, unsigned int *va
 
 /* Also called under GMAC and OMCC spinlocks. Zero is disarmed, -1 is
  * expired. A late worker must never reopen a session a reader rejected. */
-bool uf_supervision_current(struct uf_controller *c)
+bool uf_supervision_at(struct uf_controller *c, u64 now)
 {
 	atomic64_t *deadline = &c->io.supervision_end_ns;
 	s64 end;
@@ -46,10 +48,39 @@ bool uf_supervision_current(struct uf_controller *c)
 		end = atomic64_read(deadline);
 		if (end <= 0)
 			return false;
-		if (ktime_get_boottime_ns() < end)
+		if (now < end)
 			return true;
 	} while (atomic64_cmpxchg(deadline, end, -1) != end);
 	return false;
+}
+
+bool uf_supervision_current(struct uf_controller *c)
+{
+	return uf_supervision_at(c, ktime_get_boottime_ns());
+}
+
+/* Called without RTNL. An expired limit already stops data and OMCI. Do
+ * not leave the light on until whoever holds RTNL is done. Removing the
+ * supply, the readback and the record remain with uf_rxtx_halt(). */
+static void uf_optics_cut(struct uf_controller *c)
+{
+	if (smp_load_acquire(&c->io.running) && !uf_supervision_current(c) && c->io.line.cut)
+		c->io.line.cut(c->io.line.cut_ctx);
+}
+
+/* Detach cancels the workers while holding RTNL, so never block on it.
+ * Wait a bounded time, and only while the caller is still wanted. */
+bool uf_rtnl_poll(struct uf_controller *c, const bool *wanted)
+{
+	ktime_t end = ktime_add_ms(ktime_get(), 20);
+
+	while (!rtnl_trylock()) {
+		uf_optics_cut(c);
+		if (!READ_ONCE(*wanted) || ktime_after(ktime_get(), end))
+			return false;
+		usleep_range(200, 500);
+	}
+	return true;
 }
 
 static s64 supervision_end(struct uf_controller *c, u64 now)
@@ -110,6 +141,17 @@ static int check_deadlines(struct uf_controller *c)
 	if (end && c->gtc.now(c) >= end)
 		return uf_guard_trip(c, UF_TRIP_ACTIVATION, -ETIMEDOUT);
 	return 0;
+}
+
+/* A lost signal also fails qualify(). Record the real cause first. */
+static int check_light(struct uf_controller *c)
+{
+	unsigned int ds;
+	int err = port_read(c, UF_DS_STATUS, &ds);
+
+	if (!err && (ds & UF_DS_LOSS))
+		err = uf_guard_trip(c, UF_TRIP_SIGNAL, -ENOLINK);
+	return err;
 }
 
 static int qualify_line(struct uf_controller *c)
@@ -188,9 +230,12 @@ int uf_rxtx_check(struct uf_controller *c)
 	err = uf_omcc_health(c);
 	if (err)
 		return uf_guard_trip(c, UF_TRIP_OMCC, err);
+	err = check_light(c);
+	if (err)
+		return err;
 	err = qualify_line(c);
 	if (!err)
-		err = uf_channel_sample(c, c->gtc.read, &s);
+		err = uf_channel_stable(c, c->gtc.read, &s);
 	if (!err)
 		err = port_read(c, UF_UPSTREAM_ID, &id);
 	if (err)
@@ -249,7 +294,7 @@ int uf_rxtx_prepare(void *ctx, unsigned long long epoch, const struct uf_auto_sn
 	int err;
 
 	ASSERT_RTNL();
-	if (epoch != c->io.epoch || !epoch || c->io.staged || !c->gtc.expires ||
+	if (epoch != c->io.epoch || !epoch || c->io.staged || c->io.olt_disabled || !c->gtc.expires ||
 	    c->state.phase != UF_STANDBY || c->state.id != UF_UNASSIGNED)
 		return -ESTALE;
 	if (p->data[0] != 0xff01 || (p->data[5] & ~3U) != 4 || (p->data[5] & 3) == 3)
@@ -279,6 +324,78 @@ int uf_rxtx_prepare(void *ctx, unsigned long long epoch, const struct uf_auto_sn
 	return 0;
 }
 
+/* An order of the OLT ends the session. The parser has already left the
+ * phase, so record the one in which the order arrived. */
+static int olt_order(struct uf_controller *c, const struct uf_activation *old,
+		     enum uf_trip reason)
+{
+	bool first = !c->io.trip_latched;
+	int err = uf_guard_trip(c, reason, -EPROTO);
+
+	if (first && c->io.last_trip == reason)
+		c->io.trip_phase = old->phase;
+	return err;
+}
+
+static int mac_read(void *ctx, unsigned int reg, unsigned int *value)
+{
+	return port_read(ctx, reg, value);
+}
+
+static int mac_update(void *ctx, unsigned int reg, unsigned int mask, unsigned int value)
+{
+	struct uf_controller *c = ctx;
+
+	return regmap_update_bits(c->map, reg, mask, value);
+}
+
+static int mac_hold(void *ctx)
+{
+	return check_hold(ctx);
+}
+
+/* In O5 the light stays on. Each write only needs the line as it was. */
+static int mac_live(void *ctx)
+{
+	return uf_rxtx_check(ctx);
+}
+
+/* The OLT follows the length of the fiber as it warms up. The factory writes
+ * the delay between two bursts. Blocking the laser would cost more than ten
+ * frames, and an OLT may give up an ONU after four. */
+static int commit_delay(struct uf_controller *c, const struct uf_activation *old)
+{
+	static const struct uf_mac_ops ops = {
+		.read = mac_read, .update = mac_update, .hold = mac_live,
+	};
+	int err = uf_mac_timing(c, &ops, old, &c->state);
+
+	return err ?: uf_rxtx_check(c);
+}
+
+/* O7: the OLT silenced this serial number. The receiver keeps running with
+ * the block asserted, because only the OLT can lift the order. The session
+ * then goes on in O2 as after a start. The MAC has no ONU-ID in both. */
+static int commit_silence(struct uf_controller *c, unsigned int from, unsigned int to)
+{
+	unsigned int ds, us;
+	int err;
+
+	if (!c->io.hold_required || c->io.staged || c->omcc.active || c->gtc.expires)
+		return -EPROTO;
+	err = check_hold(c);
+	if (!err)
+		err = port_read(c, UF_STATE, &ds);
+	if (!err)
+		err = port_read(c, UF_UPSTREAM_ID, &us);
+	if (err)
+		return err;
+	if ((ds & 0xff0f) != (UF_UNASSIGNED << 8 | from) || (us & 0xff00) != UF_UNASSIGNED << 8)
+		return -ESTALE;
+	err = regmap_update_bits(c->map, UF_STATE, 0xff0f, UF_UNASSIGNED << 8 | to);
+	return err ?: uf_rxtx_check(c);
+}
+
 /* Reconcile the two hardware identifiers while the PHY holds output.
  * Only the downstream parser can propose a new ID, and only in response
  * to the matching OLT assignment. No public setter for ONU-ID or O5.
@@ -287,9 +404,19 @@ int uf_rxtx_prepare(void *ctx, unsigned long long epoch, const struct uf_auto_sn
 static int commit_phase(struct uf_controller *c, const struct uf_activation *old)
 {
 	const struct uf_activation *next = &c->state;
+	static const struct uf_mac_ops ops = {
+		.read = mac_read, .update = mac_update, .hold = mac_hold,
+	};
 	unsigned int before, after, us, ds;
 	int err;
 
+	if (old->phase == UF_STOP && next->phase == UF_STANDBY)
+		return commit_silence(c, UF_STOP, UF_STANDBY);
+	/* Everything goes dark first. The session returns only to listen. */
+	if (next->phase == UF_STOP)
+		return olt_order(c, old, UF_TRIP_DISABLED);
+	if (old->phase >= UF_RANGING && next->phase == UF_STANDBY)
+		return olt_order(c, old, UF_TRIP_DEACTIVATED);
 	if (!c->io.staged || (old->phase != UF_OPERATION && !c->gtc.expires) ||
 	    next->phase < UF_SERIAL || next->phase > UF_OPERATION ||
 	    next->phase < old->phase || next->phase > old->phase + 1 ||
@@ -299,6 +426,8 @@ static int commit_phase(struct uf_controller *c, const struct uf_activation *old
 	    (next->phase >= UF_RANGING && next->id >= UF_SN_ALLOC) ||
 	    (old->phase != next->phase && old->phase >= UF_SERIAL && !old->requested))
 		return -EPROTO;
+	if (old->phase == UF_OPERATION && next->phase == UF_OPERATION && !c->io.hold_required)
+		return commit_delay(c, old);
 	before = (old->id << 8) | old->phase;
 	after = (next->id << 8) | next->phase;
 	uf_channel_flag(&c->gtc.operational, 0);
@@ -327,8 +456,19 @@ static int commit_phase(struct uf_controller *c, const struct uf_activation *old
 			err = port_read(c, UF_UPSTREAM_ID, &us);
 		if (err || (us & 0xff00) != (after & 0xff00))
 			return err ? err : -EIO;
+		/* The grants for ranging and for OMCI name the ONU-ID as
+		 * their Alloc-ID. The MAC answers only what is in its table. */
+		err = check_hold(c);
+		if (!err)
+			err = uf_tables_alloc(c->map, c->omcc.ops.tcont_slot, next->id);
+		if (err)
+			return err;
 	}
-	err = check_hold(c);
+	/* The state needs the burst header and the delay in place. Without
+	 * them no OLT can find the reply. */
+	err = uf_mac_timing(c, &ops, old, next);
+	if (!err)
+		err = check_hold(c);
 	if (!err && before != after)
 		err = regmap_update_bits(c->map, UF_STATE, 0xff0f, after);
 	if (!err)
@@ -350,37 +490,12 @@ static int commit_phase(struct uf_controller *c, const struct uf_activation *old
 	return err;
 }
 
-/* The deltas are read-to-clear, exactly once per pass. Request history
- * is evidence of a received request only. Never turn it into a software
- * grant or a TX completion. Reject an ambiguous activation history.
- */
-static int receive_events(struct uf_controller *c)
+static int drain_events(struct uf_controller *c)
 {
 	struct uf_activation old;
-	unsigned int ds, us, head, n, consumed;
+	unsigned int head, n, consumed, retries = 0;
 	int err;
 
-	err = uf_rxtx_check(c);
-	if (!err)
-		err = port_read(c, US_DELTA, &us);
-	if (!err)
-		err = port_read(c, DS_DELTA, &ds);
-	if (err)
-		return err;
-	if ((us & US_ALARMS) || (ds & UF_DS_LOSS))
-		return uf_guard_trip(c, UF_TRIP_SIGNAL, -ENOLINK);
-	if (c->state.phase == UF_SERIAL || c->state.phase == UF_RANGING) {
-		unsigned int required = c->state.phase == UF_SERIAL ? DS_SERIAL : DS_RANGE;
-
-		if (ds & required) {
-			if (!c->io.staged || (ds & (DS_SERIAL | DS_RANGE)) != required)
-				return -EPROTO;
-			c->state.requested = 1;
-			c->gtc.granted = c->state.phase;
-		}
-	}
-	if (!(ds & DS_REQUEST))
-		return 0;
 	for (n = 0; n < RX_BUDGET; n++) {
 		err = port_read(c, UF_RX_HEAD, &head);
 		if (err || (head & BIT(5)))
@@ -391,11 +506,14 @@ static int receive_events(struct uf_controller *c)
 		if (err != 1) {
 			if (err == -ETIMEDOUT && c->gtc.expires && check_deadlines(c))
 				return err;
-			/* Foreign or unsupported messages must not pin a FIFO.
-			 * A bus error with the same errno is never a parser skip.
-			 */
-			if (!c->gtc.fault && consumed != c->io.consumed &&
-			    (err == -ENOENT || (err == -EOPNOTSUPP && old.phase == UF_OPERATION)))
+			/* Foreign, repeated or unsupported messages must not pin
+			 * a FIFO. A bus error with the same errno is never a
+			 * parser skip. */
+			if (!c->gtc.fault && consumed != c->io.consumed && uf_channel_ignored(err))
+				continue;
+			/* An edge during the read took nothing from the FIFO. */
+			if (!c->gtc.fault && consumed == c->io.consumed && err == -EAGAIN &&
+			    retries++ < 3)
 				continue;
 			return err < 0 ? err : -EIO;
 		}
@@ -403,11 +521,75 @@ static int receive_events(struct uf_controller *c)
 		    old.extended != c->state.extended ||
 		    old.preamble_before != c->state.preamble_before ||
 		    old.preamble_after != c->state.preamble_after) {
-			/* Re-sample request history on the next level interrupt. */
-			return commit_phase(c, &old);
+			/* Re-sample request history before the next message. */
+			err = commit_phase(c, &old);
+			c->io.backlog = !err;
+			return err;
 		}
 	}
+	c->io.backlog = true;
 	return 0;
+}
+
+/* An alarm whose level is clear again was a disturbance. The service only
+ * survives it if the line was seen in order shortly before, because this
+ * thread can be late and the fiber could have been moved meanwhile. */
+static int check_glitch(struct uf_controller *c)
+{
+	int err = check_light(c);
+
+	if (err)
+		return err;
+	if (!c->io.light_ns || ktime_get_boottime_ns() - c->io.light_ns > UF_TO2_US * NSEC_PER_USEC)
+		return uf_guard_trip(c, UF_TRIP_SIGNAL, -ENOLINK);
+	if (c->io.glitches != U32_MAX)
+		c->io.glitches++;
+	return 0;
+}
+
+/* The deltas are read-to-clear, exactly once per pass. Request history
+ * is evidence of a received request only. Never turn it into a software
+ * grant or a TX completion. The bit of the other phase is old history: a
+ * transition takes longer than the OLT needs for its next request.
+ */
+static int receive_events(struct uf_controller *c)
+{
+	bool backlog = c->io.backlog;
+	unsigned int ds, us;
+	int err;
+
+	c->io.backlog = false;
+	err = uf_rxtx_check(c);
+	if (!err)
+		err = port_read(c, US_DELTA, &us);
+	if (!err)
+		err = port_read(c, DS_DELTA, &ds);
+	if (err)
+		return err;
+	/* Light outside its burst or for too long is no loss of signal. */
+	if (us & US_ALARMS)
+		return uf_guard_trip(c, UF_TRIP_BURST, -ENOLINK);
+	if (ds & UF_DS_LOSS) {
+		err = check_glitch(c);
+		if (err)
+			return err;
+	}
+	if (c->state.phase == UF_SERIAL || c->state.phase == UF_RANGING) {
+		unsigned int required = c->state.phase == UF_SERIAL ? DS_SERIAL : DS_RANGE;
+
+		if (ds & required) {
+			if (!c->io.staged)
+				return -EPROTO;
+			/* The first request and an Extended_Burst_Length of the
+			 * same pass have no known order. Accept both. */
+			c->state.fresh = !c->state.requested && c->state.phase == UF_SERIAL;
+			c->state.requested = 1;
+			c->gtc.granted = c->state.phase;
+		}
+	}
+	err = (ds & DS_REQUEST) || backlog ? drain_events(c) : 0;
+	c->state.fresh = 0;
+	return err;
 }
 
 static int check_mask(struct uf_controller *c, unsigned int reg, unsigned int mask)
@@ -437,6 +619,7 @@ static int set_mask(struct uf_controller *c, unsigned int reg, unsigned int mask
  * history alone on a foreign event or an inconsistent route. */
 static int dispatch_gtc(struct uf_controller *c, bool periodic)
 {
+	unsigned int pass = 0;
 	int pending, err;
 
 	ASSERT_RTNL();
@@ -452,12 +635,17 @@ static int dispatch_gtc(struct uf_controller *c, bool periodic)
 	pending = uf_irq_pending(c);
 	if (pending < 0)
 		return uf_guard_trip(c, UF_TRIP_IRQ, pending);
-	if (!pending)
+	if (!pending && !c->io.backlog)
 		return 0;
-	err = uf_irq_ack(c);
+	err = pending ? uf_irq_ack(c) : 0;
 	if (err)
 		return uf_guard_trip(c, UF_TRIP_IRQ, err);
-	err = receive_events(c);
+	/* A message left behind by a transition raises no new event. */
+	do {
+		err = receive_events(c);
+	} while (!err && c->io.backlog && ++pass < EVENT_PASSES);
+	if (!err)
+		c->io.light_ns = ktime_get_boottime_ns();
 	if (!err && periodic && c->io.polled != U32_MAX)
 		c->io.polled++;
 	return err;
@@ -509,7 +697,11 @@ static void uf_rxtx_halt(struct uf_controller *c)
 	}
 	if (!uf_supervision_current(c))
 		uf_guard_trip(c, UF_TRIP_WATCHDOG, -ETIMEDOUT);
+	/* The channel saw an alarm that no check recorded. Name the cause. */
+	if (c->gtc.fault && !c->io.trip_latched)
+		check_light(c);
 	WRITE_ONCE(c->io.running, false);
+	c->io.backlog = false;
 	atomic64_set(&c->io.supervision_end_ns, 0);
 	uf_channel_flag(&c->gtc.fault, 1);
 	uf_channel_flag(&c->gtc.operational, 0);
@@ -562,8 +754,10 @@ static int check_progress(struct uf_controller *c)
 	if (err)
 		return err;
 	advance = (c->io.sample_frame - c->io.last_frame) & UF_FRAME_MASK;
-	if (!advance || advance > UF_FRAME_MASK / 2)
+	/* An OLT may restart its counter once. It must run from there on. */
+	if (!advance || (advance > UF_FRAME_MASK / 2 && c->io.jumped))
 		return uf_guard_trip(c, UF_TRIP_FRAME, -ENOLINK);
+	c->io.jumped = advance > UF_FRAME_MASK / 2;
 	c->io.last_frame = c->io.sample_frame;
 	err = dispatch_gtc(c, true);
 	if (!err)
@@ -575,12 +769,14 @@ static int check_progress(struct uf_controller *c)
 	if (end <= 0 || now >= end ||
 	    atomic64_cmpxchg(deadline, end, supervision_end(c, now)) != end)
 		return uf_guard_trip(c, UF_TRIP_WATCHDOG, -ETIMEDOUT);
+	c->io.light_ns = now;
 	return 0;
 }
 
 static void next_check(struct uf_controller *c)
 {
-	unsigned long delay = msecs_to_jiffies(100);
+	/* Often enough to tell a disturbance from a loss, see check_glitch(). */
+	unsigned long delay = msecs_to_jiffies(50);
 	u64 end = c->io.start_deadline_ns;
 
 	if (end) {
@@ -594,7 +790,8 @@ static void next_check(struct uf_controller *c)
 		delay = end <= now ? 0 : min_t(u64, delay, nsecs_to_jiffies64(end - now));
 	}
 	if (c->io.running)
-		delay = min(delay, msecs_to_jiffies(c->io.line.supervision_timeout_ms / 2));
+		delay = c->io.backlog ? 0 :
+			min(delay, msecs_to_jiffies(c->io.line.supervision_timeout_ms / 2));
 	mod_delayed_work(system_wq, &c->io.timer, max(1UL, delay));
 }
 
@@ -603,7 +800,7 @@ static void watchdog(struct work_struct *work)
 	struct uf_controller *c = container_of(to_delayed_work(work),
 					      struct uf_controller, io.timer);
 
-	if (!rtnl_trylock()) {
+	if (!uf_rtnl_poll(c, &c->io.watching)) {
 		if (READ_ONCE(c->io.watching))
 			schedule_delayed_work(&c->io.timer, 1);
 		return;
@@ -638,9 +835,12 @@ static irqreturn_t uf_rxtx_irq(int irq, void *arg)
 		if (rtnl_trylock()) {
 			if (c->io.running && dispatch_gtc(c, false))
 				uf_rxtx_halt(c);
+			if (c->io.running && c->io.backlog)
+				mod_delayed_work(system_wq, &c->io.timer, 1);
 			rtnl_unlock();
 			break;
 		}
+		uf_optics_cut(c);
 		usleep_range(100, 200);
 	}
 	return IRQ_HANDLED;
@@ -732,12 +932,16 @@ int uf_rxtx_start(struct uf_controller *c, unsigned long long epoch)
 	if (!err)
 		err = check_hold(c);
 	if (!err)
+		err = uf_tables_clear(c->map, check_hold, c);
+	if (!err)
 		err = check_start_profile(c);
 	if (!err) {
 		err = uf_vlan_preflight_guarded(&c->net.bank, check_hold, c);
 		if (err)
 			err = uf_guard_trip(c, UF_TRIP_ISOLATION, err);
 	}
+	if (!err)
+		err = check_light(c);
 	if (!err)
 		err = qualify_line(c);
 	if (!err)
@@ -756,13 +960,19 @@ int uf_rxtx_start(struct uf_controller *c, unsigned long long epoch)
 		err = check_start_dma(c);
 	if (!err)
 		err = check_hold(c);
-	if (!err)
-		err = c->net.begin(c->net.pon, epoch);
+	if (!err) {
+		err = uf_ctl_begin(c, epoch);
+		/* No sync, not in O2, or a state that never settled. */
+		if (err == -ENOLINK || err == -EAGAIN)
+			err = uf_guard_trip(c, UF_TRIP_SIGNAL, err);
+	}
 	if (err)
 		goto fail;
 	c->io.epoch = epoch;
 	atomic64_set(&c->io.supervision_end_ns, supervision_end(c, ktime_get_boottime_ns()));
-	WRITE_ONCE(c->io.running, true);
+	c->io.backlog = false;
+	/* A reader without RTNL sees the new limit once it sees running. */
+	smp_store_release(&c->io.running, true);
 	err = uf_rxtx_check(c);
 	if (!err)
 		c->io.last_frame = c->io.sample_frame;
@@ -774,13 +984,22 @@ int uf_rxtx_start(struct uf_controller *c, unsigned long long epoch)
 	if (!err)
 		err = port_read(c, US_DELTA, &value);
 	if (!err && (value & US_ALARMS))
-		err = -ENOLINK;
+		err = uf_guard_trip(c, UF_TRIP_BURST, -ENOLINK);
 	if (!err)
 		err = port_read(c, DS_DELTA, &value);
-	if (!err && (value & (UF_DS_LOSS | DS_RANGE | DS_SERIAL)))
-		err = -ESTALE;
+	if (!err && (value & UF_DS_LOSS))
+		err = uf_guard_trip(c, UF_TRIP_SIGNAL, -ENOLINK);
+	/* Requests to other ONUs may be latched too. The read discards them. */
 	if (err)
 		goto fail;
+	c->io.light_ns = ktime_get_boottime_ns();
+	c->io.jumped = false;
+	if (c->io.olt_disabled) {
+		c->state.phase = UF_STOP;
+		err = commit_silence(c, UF_STANDBY, UF_STOP);
+		if (err)
+			goto fail;
+	}
 	err = check_hold(c);
 	if (err)
 		goto fail;

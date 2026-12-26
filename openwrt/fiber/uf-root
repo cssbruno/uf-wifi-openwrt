@@ -1,0 +1,166 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Keep what the owner changes in flash. The image stays as it is in RAM, and a
+# file system in flash lies over all of it: programs, settings, own files. If
+# that fails, the router still starts, from the image and its settings store.
+#
+# /etc/uf-files says how it went:
+#   flash  everything is kept     safe   left out, because three starts failed
+#   none   no answer from flash   other  flash could not be used
+# /overlay/image names the image of the last start. Without it the rest is
+# worth nothing and is erased: a deletion also works on a full flash.
+# /overlay/spare only takes up room. Without any, Linux would open the files
+# for reading only, so a start with a full flash uses that room and refills it.
+set -u
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+flash=/overlay
+spare=196608
+
+say() { echo "uf-root: $1" >&2; }
+
+attach() { mount -t jffs2 -o noatime mtd:uf-data "$flash" 2>/dev/null; }
+
+# Replace a small file at once, or not at all.
+keep() { echo "$2" > "$flash/$1.new" && mv "$flash/$1.new" "$flash/$1"; }
+
+# The image with the owner's files over it, and room to write.
+join() {
+    mkdir -p "$flash/upper" "$flash/work" /joined &&
+        mount -t overlay -o "noatime,lowerdir=$low,upperdir=$flash/upper,workdir=$flash/work" overlay /joined || return 1
+    while read -r _ where _ how _; do
+        [ "$where" != /joined ] || case ",$how," in *,ro,*) umount /joined; return 1 ;; esac
+    done < /proc/mounts
+}
+
+# After an update the new image's own files count. What stays: the owner's
+# settings and own files. The programs belong to the old image, so they go, and
+# uf-packages gets them again by their names. A power cut only repeats this.
+update() (
+    cd "$flash/upper" || exit 1
+    for list in lib/apk/packages/*.list; do
+        [ -f "$list" ] || continue
+        while read -r path; do
+            path=${path#/}
+            case "$path" in etc/init.d/*) rm -f -- "$path" ;; ''|etc/*|*..*) ;; *) [ -d "$path" ] || rm -f -- "$path" ;; esac
+        done < "$list"
+    done
+    rm -rf lib/apk
+    [ ! -s etc/uf-packages/wanted ] || : > etc/uf-packages/again
+    find . ! -type d | while read -r path; do
+        path=${path#./}
+        if [ ! -e "$low/$path" ] && [ ! -L "$low/$path" ]; then
+            # A mark that hides a file of the old image.
+            [ ! -c "$path" ] || rm -f -- "$path"
+            continue
+        fi
+        case "$path" in
+            etc/config/*|etc/crontabs/*|etc/rc.d/*|etc/uf-keep/*|etc/uf-packages/*) ;;
+            etc/passwd|etc/shadow|etc/group|etc/hosts|etc/ethers|etc/profile|etc/rc.local|etc/sysctl.conf) ;;
+            *) rm -f -- "$path" ;;
+        esac
+    done
+)
+
+# Prints the word for /etc/uf-files.
+open() {
+    uf-settings status > /dev/null 2>&1 && uf-settings tidy || { echo none; return; }
+    attach || { echo other; return; }
+    if [ ! -e "$flash/image" ] && [ -e "$flash/upper" ]; then
+        say 'Erasing programs and files, as ordered'
+        rm -rf "$flash/upper" "$flash/work"
+        sync
+        umount "$flash" && uf-settings wipe && attach || { echo none; return; }
+    fi
+    tries=
+    read -r tries 2>/dev/null < "$flash/tries"
+    case "$tries" in
+        1|2) ;;
+        3)  rm -f "$flash/tries"
+            sync
+            umount "$flash"
+            echo safe
+            return ;;
+        *) tries=0 ;;
+    esac
+    keep tries $((tries + 1)) || { rm -f "$flash/spare"; keep tries $((tries + 1)); }
+    now= new=
+    read -r now 2>/dev/null < "$flash/image"
+    read -r new < "$low/etc/uf-image"
+    if [ "$now" != "$new" ]; then
+        if [ -d "$flash/upper" ]; then
+            say 'New image, keeping settings and files'
+            update
+        fi
+        keep image "$new"
+    fi
+    join || { rm -f "$flash/spare"; join; } || { umount "$flash"; echo other; return; }
+    # Check only the file metadata. Reading the reserve would fetch 192 KiB
+    # from flash at every boot.
+    if [ -z "$(find "$flash/spare" -maxdepth 0 -type f -size "${spare}c" -print)" ]; then
+        rm -f "$flash/spare"
+        head -c "$spare" /dev/urandom > "$flash/spare"
+    fi 2>/dev/null
+    echo flash
+}
+
+# Keep the RAM root in place until the flash mount is ready. On either
+# failure it remains a valid switch_root target without the overlay.
+choose_root() {
+    if [ "$state" = flash ]; then
+        if mount -o move "$flash" /joined/overlay; then
+            if mount -o move "$low" /joined/rom; then
+                echo /joined
+                return
+            fi
+            umount /joined/overlay
+        fi
+        umount /joined
+        state=other
+        echo "$state" > "$low/etc/uf-files"
+    fi
+    say "Starting without the programs and files of the owner: $state"
+    echo "$low"
+}
+
+# In the first file system, before anything else runs. The argument is the
+# image, already copied to its place in RAM. Prints the root to start with.
+start() {
+    low=$1
+    [ -e /proc/mounts ] || mount -t proc proc /proc
+    [ -c /dev/mtd0 ] || mount -t devtmpfs dev /dev
+    # A flash that never answers must not keep the router from starting. To
+    # finish an erasure takes the longest, about a second for each block.
+    mkfifo /answer
+    open > /answer &
+    state=
+    read -r -t 180 state < /answer
+    state=${state:-none}
+    echo "$state" > "$low/etc/uf-files"
+    umount /dev 2>/dev/null
+    umount /proc
+    choose_root
+}
+
+# The start-up is good once the panel answers.
+good() {
+    [ -e "$flash/tries" ] || return 0
+    netstat -ltn 2>/dev/null | grep -q '192.168.58.1:443 ' && rm -f "$flash/tries"
+}
+
+# The next start-up does the work.
+erase() {
+    state=
+    read -r state < /etc/uf-files
+    if [ "$state" = flash ]; then
+        rm -f "$flash/image" && sync
+    else
+        uf-settings wipe-later
+    fi
+}
+
+case "$#:${1:-}" in
+    2:start) start "$2" ;;
+    1:good) good ;;
+    1:erase) erase ;;
+    *) echo 'Usage: uf-root good | erase' >&2; exit 2 ;;
+esac

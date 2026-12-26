@@ -1,0 +1,325 @@
+Receive path of the images that forward traffic, applied after gmac.patch.
+The ring holds bare buffers and the skb is built on arrival. An skb attached
+at refill time left the data cache long before its frame came. The header is
+prefetched, the frame counters change once per poll, and frames skip a GRO
+search that never matches a tagged frame. The loop returns the last slot of
+each batch to the device before entering the stack and skips empty batches.
+The interrupt handler reads its latch directly, like the mask and the doorbell.
+---
+--- a/rtl960x_gmac.c
++++ b/rtl960x_gmac.c
+@@ -68,6 +68,10 @@
+ #define RX_BUF_SIZE		1600
+ #define RX_SHIFT		2	/* HW writes the frame at buf + 2 bytes */
+ #define RX_MAX_FRAME_LEN	(RX_BUF_SIZE - RX_SHIFT)
++/* One buffer: headroom, the part that the HW writes, then the shared info. */
++#define RX_HEADROOM		NET_SKB_PAD
++#define RX_FRAG_SIZE		SKB_HEAD_ALIGN(RX_HEADROOM + RX_BUF_SIZE)
++#define RX_BATCH		8	/* frames per call into the stack */
+ #define TX_MIN_LEN		ETH_ZLEN
+ /* SW failure backstop if a TX completion interrupt is missed. */
+ #define TX_TIMER_DELAY		msecs_to_jiffies(10)
+@@ -91,7 +95,7 @@
+ 	/* RX ring */
+ 	struct uf_gmac_rx_desc *rx_ring;	/* RX_RING_SIZE entries */
+ 	dma_addr_t rx_ring_dma;
+-	struct sk_buff *rx_skb[RX_RING_SIZE];
++	void *rx_buf[RX_RING_SIZE];
+ 	dma_addr_t rx_buf_dma[RX_RING_SIZE];
+ 	u32 rx_head;
+ 
+@@ -164,55 +168,68 @@
+ 	regmap_write(priv->map32, GMAC_RCR, rcr);
+ }
+ 
+-static void rtl960x_gmac_free_rx(struct rtl960x_gmac *priv)
+-{
+-	int i;
+-
+-	for (i = 0; i < RX_RING_SIZE; i++) {
+-		if (!priv->rx_skb[i])
+-			continue;
+-		dma_unmap_single(priv->dma_dev, priv->rx_buf_dma[i], RX_BUF_SIZE,
+-				 DMA_FROM_DEVICE);
+-		dev_kfree_skb(priv->rx_skb[i]);
+-		priv->rx_skb[i] = NULL;
+-	}
+-}
++/* The ring holds bare buffers. The skb is built on arrival, from the per-CPU
++ * cache of freed ones. Attached here, it would wait a whole lap of the ring
++ * and leave the data cache long before its frame came. */
++static void *rtl960x_gmac_rx_alloc(struct rtl960x_gmac *priv, bool napi, dma_addr_t *dma)
++{
++	void *buf = napi ? napi_alloc_frag_align(RX_FRAG_SIZE, SMP_CACHE_BYTES) :
++			   netdev_alloc_frag_align(RX_FRAG_SIZE, SMP_CACHE_BYTES);
+ 
+-static int rtl960x_gmac_init_rings(struct rtl960x_gmac *priv)
+-{
+-	int i;
+-
+-	/* Populate RX ring with buffers; HW owns each filled descriptor. */
+-	for (i = 0; i < RX_RING_SIZE; i++) {
+-		struct sk_buff *skb;
+-		dma_addr_t dma;
+-
+-		skb = netdev_alloc_skb(priv->dev, RX_BUF_SIZE);
+-		if (!skb)
+-			goto err_free_rx_bufs;
+-
+-		dma = dma_map_single(priv->dma_dev, skb->data, RX_BUF_SIZE,
+-				     DMA_FROM_DEVICE);
+-		if (dma_mapping_error(priv->dma_dev, dma)) {
+-			dev_kfree_skb(skb);
+-			goto err_free_rx_bufs;
+-		}
+-
+-		priv->rx_skb[i] = skb;
+-		priv->rx_buf_dma[i] = dma;
+-		uf_gmac_ingress_rearm(&priv->management, i, dma, RX_BUF_SIZE);
+-	}
+-
+-	/* TX starts empty after allocation or a fenced stop. */
+-	priv->rx_head = 0;
+-	dma_wmb();
+-
+-	return 0;
+-
+-err_free_rx_bufs:
+-	rtl960x_gmac_free_rx(priv);
+-	return -ENOMEM;
+-}
++	/* Cache maintenance covers whole lines. The CPU owns both neighbours. */
++	BUILD_BUG_ON(!IS_ALIGNED(RX_HEADROOM, SMP_CACHE_BYTES) ||
++		     !IS_ALIGNED(RX_BUF_SIZE, SMP_CACHE_BYTES));
++	if (unlikely(!buf))
++		return NULL;
++	*dma = dma_map_page(priv->dma_dev, virt_to_page(buf), offset_in_page(buf) + RX_HEADROOM,
++			    RX_BUF_SIZE, DMA_FROM_DEVICE);
++	if (unlikely(dma_mapping_error(priv->dma_dev, *dma))) {
++		skb_free_frag(buf);
++		return NULL;
++	}
++	return buf;
++}
++
++static void rtl960x_gmac_free_rx(struct rtl960x_gmac *priv)
++{
++	int i;
++
++	for (i = 0; i < RX_RING_SIZE; i++) {
++		if (!priv->rx_buf[i])
++			continue;
++		dma_unmap_page(priv->dma_dev, priv->rx_buf_dma[i], RX_BUF_SIZE,
++			       DMA_FROM_DEVICE);
++		skb_free_frag(priv->rx_buf[i]);
++		priv->rx_buf[i] = NULL;
++	}
++}
++
++static int rtl960x_gmac_init_rings(struct rtl960x_gmac *priv)
++{
++	int i;
++
++	/* Populate RX ring with buffers; HW owns each filled descriptor. */
++	for (i = 0; i < RX_RING_SIZE; i++) {
++		dma_addr_t dma;
++		void *buf = rtl960x_gmac_rx_alloc(priv, false, &dma);
++
++		if (!buf)
++			goto err_free_rx_bufs;
++		priv->rx_buf[i] = buf;
++		priv->rx_buf_dma[i] = dma;
++		uf_gmac_ingress_rearm(&priv->management, i, dma, RX_BUF_SIZE);
++	}
++
++	/* TX starts empty after allocation or a fenced stop. */
++	priv->rx_head = 0;
++	dma_wmb();
++
++	return 0;
++
++err_free_rx_bufs:
++	rtl960x_gmac_free_rx(priv);
++	return -ENOMEM;
++}
+ 
+ static void rtl960x_gmac_init_hw(struct rtl960x_gmac *priv)
+ {
+@@ -297,72 +314,101 @@
+ 	writew(INTR_NAPI, priv->base + GMAC_IMR);
+ }
+ 
+-static int rtl960x_gmac_rx(struct rtl960x_gmac *priv, int budget)
+-{
+-	struct net_device *dev = priv->dev;
+-	int done = 0;
+-
+-	while (done < budget) {
+-		u32 index = priv->rx_head;
+-		struct sk_buff *skb, *new_skb;
+-		struct uf_gmac_rx snapshot;
+-		dma_addr_t new_dma;
+-		int len;
+-
+-		len = uf_gmac_ingress_done(&snapshot, &priv->management.ingress, index,
+-					   priv->rx_buf_dma[index], RX_MAX_FRAME_LEN);
+-		if (len == -EAGAIN)
+-			break;
+-		/* The LAN ring keeps the in-band DSA tag and Ethernet FCS.
+-		 * Never reinterpret short frames as management traffic. */
+-		if (len < 0 || len < ETH_ZLEN + ETH_FCS_LEN) {
+-			dev->stats.rx_errors++;
+-			goto rearm_same;
+-		}
+-
+-		len -= ETH_FCS_LEN;
+-
+-		new_skb = napi_alloc_skb(&priv->napi, RX_BUF_SIZE);
+-		if (!new_skb) {
+-			dev->stats.rx_dropped++;
+-			goto rearm_same;
+-		}
+-		/* HW adds the two bytes of alignment itself. */
+-		skb_reserve(new_skb, -NET_IP_ALIGN);
+-		new_dma = dma_map_single(priv->dma_dev, new_skb->data, RX_BUF_SIZE,
+-					 DMA_FROM_DEVICE);
+-		if (dma_mapping_error(priv->dma_dev, new_dma)) {
+-			dev_kfree_skb(new_skb);
+-			dev->stats.rx_dropped++;
+-			goto rearm_same;
+-		}
+-
+-		/* Good frame: swap the filled buffer out for the fresh one. */
+-		skb = priv->rx_skb[priv->rx_head];
+-		dma_unmap_single(priv->dma_dev, priv->rx_buf_dma[priv->rx_head],
+-				 RX_BUF_SIZE, DMA_FROM_DEVICE);
+-
+-		skb_reserve(skb, RX_SHIFT);	/* HW wrote the frame at buf + 2 */
+-		skb_put(skb, len);
+-		if (!uf_gmac_ingress_receive(&priv->management, priv->rx_head, skb)) {
+-			skb->protocol = eth_type_trans(skb, dev);
+-			dev_sw_netstats_rx_add(dev, len);
+-			napi_gro_receive(&priv->napi, skb);
+-		}
+-
+-		priv->rx_skb[priv->rx_head] = new_skb;
+-		priv->rx_buf_dma[priv->rx_head] = new_dma;
+-
+-rearm_same:
+-		uf_gmac_ingress_rearm(&priv->management, priv->rx_head,
+-				      priv->rx_buf_dma[priv->rx_head], RX_BUF_SIZE);
+-
+-		priv->rx_head = (priv->rx_head + 1) % RX_RING_SIZE;
+-		done++;
+-	}
+-
+-	return done;
+-}
++/* Counted once per poll. On 32 bits every update costs two barriers. */
++static void rtl960x_gmac_rx_count(struct net_device *dev, u32 packets, u32 bytes)
++{
++	struct pcpu_sw_netstats *stats = this_cpu_ptr(dev->tstats);
++
++	u64_stats_update_begin(&stats->syncp);
++	u64_stats_add(&stats->rx_packets, packets);
++	u64_stats_add(&stats->rx_bytes, bytes);
++	u64_stats_update_end(&stats->syncp);
++}
++
++static int rtl960x_gmac_rx(struct rtl960x_gmac *priv, int budget)
++{
++	struct net_device *dev = priv->dev;
++	u32 packets = 0, bytes = 0;
++	unsigned int batch = 0;
++	LIST_HEAD(ready);
++	int done = 0;
++
++	while (done < budget) {
++		u32 index = priv->rx_head;
++		void *buf = priv->rx_buf[index], *new_buf;
++		struct uf_gmac_rx snapshot;
++		struct sk_buff *skb;
++		dma_addr_t new_dma;
++		int len;
++
++		len = uf_gmac_ingress_done(&snapshot, &priv->management.ingress, index,
++					   priv->rx_buf_dma[index], RX_MAX_FRAME_LEN);
++		if (len == -EAGAIN)
++			break;
++		/* The LAN ring keeps the in-band DSA tag and Ethernet FCS.
++		 * Never reinterpret short frames as management traffic. */
++		if (len < 0 || len < ETH_ZLEN + ETH_FCS_LEN) {
++			dev->stats.rx_errors++;
++			goto rearm;
++		}
++		len -= ETH_FCS_LEN;
++
++		new_buf = rtl960x_gmac_rx_alloc(priv, true, &new_dma);
++		if (unlikely(!new_buf)) {
++			dev->stats.rx_dropped++;
++			goto rearm;
++		}
++
++		/* Good frame: swap the filled buffer out for the fresh one. */
++		dma_unmap_page(priv->dma_dev, priv->rx_buf_dma[index], RX_BUF_SIZE,
++			       DMA_FROM_DEVICE);
++		/* The header is not cached. Fetch it while the skb is built, and
++		 * never while the buffer may still go back to the device. */
++		net_prefetch(buf + RX_HEADROOM + RX_SHIFT);
++		priv->rx_buf[index] = new_buf;
++		priv->rx_buf_dma[index] = new_dma;
++
++		skb = napi_build_skb(buf, RX_FRAG_SIZE);
++		if (unlikely(!skb)) {
++			skb_free_frag(buf);
++			dev->stats.rx_dropped++;
++			goto rearm;
++		}
++		skb_reserve(skb, RX_HEADROOM + RX_SHIFT);	/* HW wrote the frame at buf + 2 */
++		__skb_put(skb, len);
++		skb->dev = dev;
++		/* The stale mark of this slot lasts until the rearm below. */
++		if (!uf_gmac_ingress_receive(&priv->management, index, skb)) {
++			skb->protocol = eth_type_trans(skb, dev);
++			packets++;
++			bytes += len;
++			/* A tagged frame has no GRO handler. Skip that search and
++			 * hand over the same batches as GRO would. */
++			list_add_tail(&skb->list, &ready);
++			batch++;
++		}
++
++rearm:
++		uf_gmac_ingress_rearm(&priv->management, index, priv->rx_buf_dma[index],
++				      RX_BUF_SIZE);
++		priv->rx_head = (index + 1) % RX_RING_SIZE;
++
++		/* Give the slot back before the stack processes a whole batch. */
++		if (batch == RX_BATCH) {
++			netif_receive_skb_list(&ready);
++			INIT_LIST_HEAD(&ready);
++			batch = 0;
++		}
++		done++;
++	}
++
++	if (batch)
++		netif_receive_skb_list(&ready);
++	if (packets)
++		rtl960x_gmac_rx_count(dev, packets, bytes);
++
++	return done;
++}
+ 
+ /* Reclaim TX descriptors the HW has finished with. Caller holds tx_lock and
+  * frees the finished frames after releasing it. */
+@@ -426,8 +471,7 @@
+ 	bool management = uf_gmac_rx_irq(&priv->management.poller);
+ 
+ 	/* A simultaneous Ethernet event still needs its normal ACK and poll. */
+-	regmap_read(priv->map16, GMAC_ISR, &status);
+-	status &= INTR_NAPI;
++	status = readw(priv->base + GMAC_ISR) & INTR_NAPI;
+ 
+ 	if (!status)
+ 		return management ? IRQ_HANDLED : IRQ_NONE;

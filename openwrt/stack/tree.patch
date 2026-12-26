@@ -1,0 +1,24 @@
+--- a/include/prereq-build.mk
++++ b/include/prereq-build.mk
+@@ -58,10 +58,6 @@
+ 		$(STAGING_DIR_HOST)/bin/g++ -x c++ -o $(TMP_DIR)/a.out - -lstdc++ && \
+ 		$(TMP_DIR)/a.out))
+ 
+-$(eval $(call RequireCHeader,ncurses.h, \
+-	Please install ncurses. (Missing libncurses.so or ncurses.h), \
+-	initscr(), -lncurses))
+-
+ $(eval $(call SetupHostCommand,git,Please install Git (git-core) >= 1.7.12.2, \
+ 	git --exec-path | xargs -I % -- grep -q -- --recursive %/git-submodule, \
+ 	git submodule --help | grep -- --recursive))
+--- a/tools/util-linux/Makefile
++++ b/tools/util-linux/Makefile
+@@ -22,7 +22,7 @@
+ 	-Dauto_features=disabled \
+ 	-Dbuild-hexdump=enabled \
+ 	-Dbuild-libuuid=enabled \
+-	-Dncurses=enabled \
++	-Dncurses=disabled \
+ 	-Dprogram-tests=false
+ 
+ $(eval $(call HostBuild))

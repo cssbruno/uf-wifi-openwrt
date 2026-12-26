@@ -1,4 +1,0 @@
-gmac=v1 source=qemu crc32=21d1b9a1
-rxirq=v1 refused=2 enabled=73 disabled=73 samples=1535 ack=50 shared=9 lan=37
-rxfence=v1 retained=6 confirmed=566
-rxring=v2 probes=26 retained=26 cursor=2 writes=206 bases=161 samples=3742

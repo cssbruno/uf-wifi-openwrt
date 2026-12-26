@@ -1,0 +1,37 @@
+#!/bin/sh /etc/rc.common
+START=97
+USE_PROCD=1
+
+# The operator's data saved in flash decide the service and the login. Without
+# them nothing starts. The client only waits while the laser is off.
+start_service() {
+    # Closed for IPv6 from the start-up on, also when it is not in use.
+    [ ! -e /proc/net/if_inet6 ] || /usr/libexec/uf-six rules || logger -t uf-six -p daemon.err 'The IPv6 firewall did not start.'
+    vlan=$(uf-settings get vlan 2>/dev/null) || return 0
+    # An empty VLAN on the page is saved as "untagged": take the only service.
+    [ "$vlan" != untagged ] || vlan=auto
+    access=dhcp six=0
+    [ "$(uf-settings get six 2>/dev/null)" != on ] || six=1
+    if uf-settings get user > /dev/null 2>&1; then
+        access=pppoe
+        /usr/libexec/uf-saved login || {
+            logger -t uf-ipoe -p daemon.err 'The saved PPPoE login could not be read.'
+            return 1
+        }
+    fi
+    procd_open_instance wan
+    procd_set_param command /usr/libexec/uf-online await "$vlan"
+    procd_set_param env UF_IPOE_ACCESS="$access" UF_IPOE_SIX="$six"
+    procd_set_param respawn 300 10 0
+    procd_set_param term_timeout 40
+    procd_set_param stdout 1
+    procd_set_param stderr 1
+    procd_close_instance
+    # On its own, so that a fault in IPv6 never touches the connection.
+    [ "$six" = 1 ] || return 0
+    procd_open_instance six
+    procd_set_param command /usr/libexec/uf-six run
+    procd_set_param respawn 300 10 0
+    procd_set_param term_timeout 20
+    procd_close_instance
+}

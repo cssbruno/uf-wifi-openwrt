@@ -21,13 +21,13 @@ CLASSES = {
     268: (0xfa80, 0xfa80, (2, 2, 1, 2, 2, 0, 2, 0, 2)),
     272: (0x8000, 0x8000, (2,)),
 }
-FIELDS = {'perfil_omci', 'inventario', 'tcont', 'ctp', 'gal', 'iw', 'solicitacoes'}
+FIELDS = {'omci_profile', 'inventory', 'tcont', 'ctp', 'gal', 'iw', 'requests'}
 OPERATIONS = ('get', 'set', 'create', 'delete', 'mib_upload', 'mib_upload_next', 'mib_reset')
 
 
 def word(value, low=0):
     if type(value) is not int or not low <= value <= 65535:
-        raise ValueError('Identificador OMCI inválido')
+        raise ValueError('Invalid OMCI identifier')
     return value
 
 
@@ -39,11 +39,11 @@ def readable_mask(entity, inventory):
 
 
 def check_profile(profile):
-    if (type(profile) is not dict or set(profile) != FIELDS or profile['perfil_omci'] != 'v1'
-            or profile['inventario'] not in ('ausente', 'basico', 'estendido')
-            or type(profile['solicitacoes']) is not list or not profile['solicitacoes']):
-        raise ValueError('Perfil OMCI inválido')
-    inventory = profile['inventario'] != 'ausente'
+    if (type(profile) is not dict or set(profile) != FIELDS or profile['omci_profile'] != 'v1'
+            or profile['inventory'] not in ('missing', 'basic', 'extended')
+            or type(profile['requests']) is not list or not profile['requests']):
+        raise ValueError('Invalid OMCI profile')
+    inventory = profile['inventory'] != 'missing'
     instances = {2: (0,), 5: (256,), 7: (0, 1), 256: (0,), 257: (0,),
                  262: (word(profile['tcont']),), 263: (1,)}
     for key, entity in (('ctp', 268), ('gal', 272), ('iw', 266)):
@@ -51,52 +51,53 @@ def check_profile(profile):
         instances[entity] = () if value is None else (word(value, int(entity != 268)),)
     issues = []
     if instances[266] and (not instances[268] or not instances[272]):
-        issues.append('A interligação Ethernet requer GEM CTP e GAL')
-    for i, row in enumerate(profile['solicitacoes'], 1):
-        if (type(row) is not dict or set(row) != {'formato', 'classe', 'instancia', 'operacao', 'mascara'}
-                or row['formato'] not in ('basico', 'estendido') or row['operacao'] not in OPERATIONS
-                or type(row['mascara']) is not str or not re.fullmatch('[0-9a-fA-F]{4}', row['mascara'])):
-            raise ValueError('Requisito OMCI inválido')
-        entity, instance = word(row['classe']), word(row['instancia'])
-        op, mask = row['operacao'], int(row['mascara'], 16)
+        issues.append('Ethernet interworking requires GEM CTP and GAL')
+    for i, row in enumerate(profile['requests'], 1):
+        if (type(row) is not dict or set(row) != {'format', 'class', 'instance', 'operation', 'mask'}
+                or row['format'] not in ('basic', 'extended') or row['operation'] not in OPERATIONS
+                or type(row['mask']) is not str or not re.fullmatch('[0-9a-fA-F]{4}', row['mask'])):
+            raise ValueError('Invalid OMCI request')
+        entity, instance = word(row['class']), word(row['instance'])
+        op, mask = row['operation'], int(row['mask'], 16)
         if bool(mask) != (op in ('get', 'set')):
-            raise ValueError('Máscara incompatível com a operação')
-        prefix = f'Pedido {i} · classe {entity} · '
-        ext = row['formato'] == 'estendido'
-        if ext and profile['inventario'] != 'estendido':
-            issues.append(prefix + 'Formato estendido indisponível')
+            raise ValueError('Mask does not match the operation')
+        prefix = f'Request {i} · class {entity} · '
+        ext = row['format'] == 'extended'
+        if ext and profile['inventory'] != 'extended':
+            issues.append(prefix + 'Extended format unavailable')
         if entity not in CLASSES:
-            issues.append(prefix + 'Classe sem implementação')
+            issues.append(prefix + 'Class not implemented')
             continue
         readable = readable_mask(entity, inventory)
         if not readable:
-            issues.append(prefix + 'Inventário da placa necessário')
+            issues.append(prefix + 'Board inventory required')
             continue
         if instance not in instances[entity]:
-            issues.append(prefix + 'Instância fora do perfil')
+            issues.append(prefix + 'Instance outside the profile')
         if op in ('create', 'delete'):
             if entity not in (266, 268, 272):
-                issues.append(prefix + 'Operação indisponível para a classe')
+                issues.append(prefix + 'Operation unavailable for the class')
         elif op.startswith('mib_'):
             if entity != 2:
-                issues.append(prefix + 'Operação de MIB exige classe 2')
+                issues.append(prefix + 'MIB operations require class 2')
         else:
             _, writable, widths = CLASSES[entity]
             if not inventory and entity in (256, 257):
                 writable = 0
             unsupported = mask & ~(readable if op == 'get' else writable)
             if unsupported:
-                issues.append(prefix + f'Atributos incompatíveis com {op} · {unsupported:04x}')
-            size = sum(n for j, n in enumerate(widths) if mask & (0x8000 >> j))
-            if op == 'get' and not ext and size > 25:
-                issues.append(prefix + 'Resposta Get básica excede 25 bytes de atributos')
-    return {'inventario': profile['inventario'], 'pedidos': len(profile['solicitacoes'])}, issues
+                issues.append(prefix + f'Attributes do not match {op} · {unsupported:04x}')
+            if op == 'get' and not ext:
+                size = sum(n for j, n in enumerate(widths) if mask & (0x8000 >> j))
+                if size > 25:
+                    issues.append(prefix + 'Basic Get response exceeds 25 bytes of attributes')
+    return {'inventory': profile['inventory'], 'requests': len(profile['requests'])}, issues
 
 
 def upload_rows(profile, active, fmt):
     """Mirror uf_mib_rows at Upload, before any later object changes."""
-    ext = fmt == 'estendido'
-    full = profile['inventario'] != 'ausente'
+    ext = fmt == 'extended'
+    full = profile['inventory'] != 'missing'
     rows = [(2, 0, 0x8000), (256, 0, 0xf600 if ext and full else 0xa000),
             (257, 0, 0xdf00 if ext and full else 0xc000), (262, profile['tcont'], 0xe000)]
     if 268 in active:
@@ -109,7 +110,7 @@ def upload_rows(profile, active, fmt):
         rows.append((272, profile['gal'], 0x8000))
     if 266 in active:
         rows.append((266, profile['iw'], 0xf300))
-    return [dict(classe=entity, instancia=instance, mascara=f'{mask:04x}')
+    return [{'class': entity, 'instance': instance, 'mask': f'{mask:04x}'}
             for entity, instance, mask in rows]
 
 
@@ -121,51 +122,51 @@ def check_sequence(profile):
     explicitly reported and can be useful in a short trace.
     """
     result, issues = check_profile(profile)
-    result.update(sequencia=[], leituras_mib=[])
+    result.update(sequence=[], mib_readings=[])
     if issues:
         return result, issues
     active = set()
     upload = None
     frozen = []
-    for number, row in enumerate(profile['solicitacoes'], 1):
-        entity, op, fmt = row['classe'], row['operacao'], row['formato']
-        entry = dict(row, pedido=number)
+    for number, row in enumerate(profile['requests'], 1):
+        entity, op, fmt = row['class'], row['operation'], row['format']
+        entry = dict(row, request=number)
         reason = None
         if op == 'mib_reset':
             active.clear()
             upload, frozen = None, []
         elif op == 'mib_upload':
             frozen = upload_rows(profile, active, fmt)
-            upload = dict(pedido=number, formato=fmt, linhas=len(frozen), lidas=0)
-            result['leituras_mib'].append(upload)
-            entry['linhas'] = len(frozen)
+            upload = dict(request=number, format=fmt, lines=len(frozen), read_count=0)
+            result['mib_readings'].append(upload)
+            entry['lines'] = len(frozen)
         elif op == 'mib_upload_next':
             if upload is None:
-                reason = 'Falta iniciar a leitura da MIB'
-            elif upload['formato'] != fmt:
-                reason = 'Formato diferente do início da leitura da MIB'
-            elif upload['lidas'] == len(frozen):
-                reason = 'Não há outra linha nesta leitura da MIB'
+                reason = 'The MIB upload was not started'
+            elif upload['format'] != fmt:
+                reason = 'Format differs from the start of the MIB upload'
+            elif upload['read_count'] == len(frozen):
+                reason = 'No further line in this MIB upload'
             else:
-                entry['linha'] = dict(frozen[upload['lidas']], indice=upload['lidas'])
-                upload['lidas'] += 1
+                entry['line'] = dict(frozen[upload['read_count']], index=upload['read_count'])
+                upload['read_count'] += 1
         elif op == 'create':
             if entity in active:
-                reason = 'Instância já criada'
+                reason = 'Instance already created'
             elif entity == 266 and not {268, 272} <= active:
-                reason = 'Criar o GEM CTP e o GAL antes da interligação Ethernet'
+                reason = 'Create the GEM CTP and the GAL before the Ethernet interworking'
             else:
                 active.add(entity)
         elif entity in (266, 268, 272):
             if entity not in active:
-                reason = 'Instância ainda não criada ou já removida'
+                reason = 'Instance not created yet or already deleted'
             elif op == 'delete':
                 if entity in (268, 272) and 266 in active:
-                    reason = 'Remover a interligação Ethernet antes da entidade referenciada'
+                    reason = 'Delete the Ethernet interworking before the entity it refers to'
                 else:
                     active.remove(entity)
         if reason:
-            issues.append(f'Pedido {number} · classe {entity} · {reason}')
-        entry.update(coerente=not reason, classes_dinamicas=sorted(active))
-        result['sequencia'].append(entry)
+            issues.append(f'Request {number} · class {entity} · {reason}')
+        entry.update(consistent=not reason, dynamic_classes=sorted(active))
+        result['sequence'].append(entry)
     return result, issues

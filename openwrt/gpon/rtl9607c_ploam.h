@@ -78,6 +78,19 @@ static inline int uf_rtl_unpack(const struct uf_ploam_words *in, int crc_ok,
 	return 0;
 }
 
+/* Acknowledge, G.984.3 9.2.4.9. The ONU-ID, message ID and first seven
+ * content bytes of the original message follow its own message ID. */
+static inline void uf_ploam_ack(const unsigned char m[12], unsigned int id,
+				struct uf_ploam_words *out)
+{
+	unsigned int i;
+
+	out->data[0] = (id << 8) | 9;
+	out->data[1] = (m[1] << 8) | m[0];
+	for (i = 2; i < UF_PLOAM_WORDS; i++)
+		out->data[i] = (m[2*i-3] << 8) | m[2*i-2];
+}
+
 int uf_activation_rx(struct uf_activation *a, const struct uf_ploam_words *in, int crc_ok);
 
 #endif

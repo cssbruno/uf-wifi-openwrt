@@ -1,0 +1,115 @@
+{
+  "format": "v1",
+  "source": "simulation",
+  "crc32": "ad9a5e23",
+  "epoch": 2,
+  "omcc_gem": 427,
+  "sid_omcc": 64,
+  "extended": true,
+  "rx": {
+    "positions": 8,
+    "step": 2048,
+    "offset": 2,
+    "readings": [
+      {
+        "base_matches": true,
+        "positions": 8,
+        "step": 2048,
+        "offset": 2
+      },
+      {
+        "base_matches": true,
+        "positions": 8,
+        "step": 2048,
+        "offset": 2
+      }
+    ]
+  },
+  "tx": {
+    "positions": 16,
+    "queue_api": 4,
+    "poll": 1
+  },
+  "samples": [
+    {
+      "direction": "rx",
+      "format": "basic",
+      "index": 0,
+      "omci_bytes": 48,
+      "dma_matches": true,
+      "fcs_in_buffer": false,
+      "omci_integrity": true,
+      "published": [
+        "80000800",
+        "00000000",
+        "00000000"
+      ],
+      "returned": [
+        "30000030",
+        "9ca00000",
+        "10050000"
+      ]
+    },
+    {
+      "direction": "tx",
+      "format": "basic",
+      "index": 0,
+      "omci_bytes": 48,
+      "dma_matches": true,
+      "fcs_in_buffer": false,
+      "omci_integrity": true,
+      "published": [
+        "b8800030",
+        "80200000",
+        "00b00040",
+        "00000000"
+      ],
+      "returned": [
+        "38800030",
+        "80200000",
+        "00b00040",
+        "00000000"
+      ]
+    },
+    {
+      "direction": "rx",
+      "format": "extended",
+      "index": 7,
+      "omci_bytes": 1980,
+      "dma_matches": true,
+      "fcs_in_buffer": false,
+      "omci_integrity": true,
+      "published": [
+        "c0000800",
+        "00000000",
+        "00000000"
+      ],
+      "returned": [
+        "700007bc",
+        "9ca00000",
+        "10050000"
+      ]
+    },
+    {
+      "direction": "tx",
+      "format": "extended",
+      "index": 15,
+      "omci_bytes": 22,
+      "dma_matches": true,
+      "fcs_in_buffer": false,
+      "omci_integrity": true,
+      "published": [
+        "f8800016",
+        "80200000",
+        "00b00040",
+        "00000000"
+      ],
+      "returned": [
+        "78800016",
+        "80200000",
+        "00b00040",
+        "00000000"
+      ]
+    }
+  ]
+}

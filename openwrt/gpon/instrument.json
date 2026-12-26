@@ -1,0 +1,36 @@
+{
+  "format": "instrument-v1",
+  "source": null,
+  "crc32": null,
+  "round": null,
+  "board": null,
+  "transceiver": null,
+  "calibration": null,
+  "olt": null,
+  "point": null,
+  "diagram": null,
+  "stop_criteria": null,
+  "bench_return": null,
+  "isolated": null,
+  "attenuation_db": null,
+  "instrument": null,
+  "model": null,
+  "certificate": null,
+  "valid_from": null,
+  "valid_until": null,
+  "measured_on": null,
+  "burst_meter": null,
+  "uncertainty_min_ns": null,
+  "rx": {
+    "min_dbm": null,
+    "max_dbm": null,
+    "uncertainty_min_db": null,
+    "window_min_ns": null
+  },
+  "tx": {
+    "min_dbm": null,
+    "max_dbm": null,
+    "uncertainty_min_db": null,
+    "window_min_ns": null
+  }
+}

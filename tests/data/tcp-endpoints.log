@@ -1,0 +1,95 @@
+endpoints=v5 source=qemu crc32=21d1b9a1 traffic_sha256=3a0481b5ce0d766274b31543b7a99b4a5f637cc53a61a5a69de1c0897c709ea8
+endpoint=v1 before pon0 pon0 index=6 rx=13 tx=20 rx_errors=0 tx_errors=0 rx_dropped=8 tx_dropped=1 ns=73699955085
+endpoint=v1 before pon0 ufwan0 index=4 rx=0 tx=1 rx_errors=0 tx_errors=0 rx_dropped=0 tx_dropped=0 ns=73700223305
+endpoint=v1 after pon0 pon0 index=6 rx=255 tx=269 rx_errors=0 tx_errors=0 rx_dropped=8 tx_dropped=1 ns=73827869226
+endpoint=v1 after pon0 ufwan0 index=4 rx=249 tx=243 rx_errors=0 tx_errors=0 rx_dropped=0 tx_dropped=0 ns=73828148797
+endpoint=v1 before pon0.600 pon0 index=6 rx=262 tx=272 rx_errors=0 tx_errors=0 rx_dropped=8 tx_dropped=1 ns=77062437096
+endpoint=v1 before pon0.600 ufwan0 index=4 rx=252 tx=250 rx_errors=0 tx_errors=0 rx_dropped=0 tx_dropped=0 ns=77062637767
+endpoint=v1 after pon0.600 pon0 index=6 rx=494 tx=528 rx_errors=0 tx_errors=0 rx_dropped=8 tx_dropped=1 ns=77119875168
+endpoint=v1 after pon0.600 ufwan0 index=4 rx=508 tx=482 rx_errors=0 tx_errors=0 rx_dropped=0 tx_dropped=0 ns=77120124788
+endpoint=v1 before pon0.303 pon0 index=6 rx=517 tx=563 rx_errors=0 tx_errors=0 rx_dropped=18 tx_dropped=4 ns=137894880677
+endpoint=v1 before pon0.303 ufwan0 index=4 rx=532 tx=502 rx_errors=0 tx_errors=0 rx_dropped=0 tx_dropped=0 ns=137895155245
+endpoint=v1 after pon0.303 pon0 index=6 rx=737 tx=812 rx_errors=0 tx_errors=0 rx_dropped=18 tx_dropped=4 ns=137973714442
+endpoint=v1 after pon0.303 ufwan0 index=4 rx=781 tx=722 rx_errors=0 tx_errors=0 rx_dropped=0 tx_dropped=0 ns=137973920781
+endpoint=v1 before pon0.600 pon0 index=6 rx=744 tx=815 rx_errors=0 tx_errors=0 rx_dropped=18 tx_dropped=4 ns=156692730379
+endpoint=v1 before pon0.600 ufwan0 index=4 rx=784 tx=729 rx_errors=0 tx_errors=0 rx_dropped=0 tx_dropped=0 ns=156692953672
+endpoint=v1 after pon0.600 pon0 index=6 rx=975 tx=1036 rx_errors=0 tx_errors=0 rx_dropped=18 tx_dropped=4 ns=156823090817
+endpoint=v1 after pon0.600 ufwan0 index=4 rx=1005 tx=960 rx_errors=0 tx_errors=0 rx_dropped=0 tx_dropped=0 ns=156823310681
+endpoint=v1 before pon0 pon0 index=6 rx=978 tx=1037 rx_errors=0 tx_errors=0 rx_dropped=18 tx_dropped=4 ns=157094814787
+endpoint=v1 before pon0 ufwan0 index=4 rx=1006 tx=963 rx_errors=0 tx_errors=0 rx_dropped=0 tx_dropped=0 ns=157095131580
+endpoint=v1 after pon0 pon0 index=6 rx=1198 tx=1286 rx_errors=0 tx_errors=0 rx_dropped=18 tx_dropped=4 ns=157131241060
+endpoint=v1 after pon0 ufwan0 index=4 rx=1255 tx=1183 rx_errors=0 tx_errors=0 rx_dropped=0 tx_dropped=0 ns=157131421433
+endpoint=v1 before pon0.600 pon0 index=6 rx=1208 tx=1303 rx_errors=0 tx_errors=0 rx_dropped=28 tx_dropped=7 ns=188819098872
+endpoint=v1 before pon0.600 ufwan0 index=4 rx=1258 tx=1190 rx_errors=0 tx_errors=0 rx_dropped=0 tx_dropped=0 ns=188819330222
+endpoint=v1 after pon0.600 pon0 index=6 rx=1428 tx=1524 rx_errors=0 tx_errors=0 rx_dropped=28 tx_dropped=7 ns=188875602039
+endpoint=v1 after pon0.600 ufwan0 index=4 rx=1479 tx=1410 rx_errors=0 tx_errors=0 rx_dropped=0 tx_dropped=0 ns=188875798312
+endpoint=v1 before pon0.600 pon0 index=6 rx=1433 tx=1527 rx_errors=0 tx_errors=0 rx_dropped=28 tx_dropped=7 ns=198933700314
+endpoint=v1 before pon0.600 ufwan0 index=4 rx=1482 tx=1415 rx_errors=0 tx_errors=0 rx_dropped=0 tx_dropped=4 ns=198933914995
+endpoint=v1 after pon0.600 pon0 index=6 rx=1653 tx=1748 rx_errors=0 tx_errors=0 rx_dropped=28 tx_dropped=7 ns=199000422665
+endpoint=v1 after pon0.600 ufwan0 index=4 rx=1703 tx=1635 rx_errors=0 tx_errors=0 rx_dropped=0 tx_dropped=4 ns=199000652813
+endpoint=v1 before pon0.600 pon0 index=6 rx=1662 tx=1751 rx_errors=0 tx_errors=0 rx_dropped=28 tx_dropped=7 ns=209072612961
+endpoint=v1 before pon0.600 ufwan0 index=4 rx=1706 tx=1642 rx_errors=0 tx_errors=0 rx_dropped=0 tx_dropped=4 ns=209072835567
+endpoint=v1 after pon0.600 pon0 index=6 rx=1884 tx=2000 rx_errors=0 tx_errors=0 rx_dropped=28 tx_dropped=7 ns=209146117699
+endpoint=v1 after pon0.600 ufwan0 index=4 rx=1955 tx=1864 rx_errors=0 tx_errors=0 rx_dropped=0 tx_dropped=4 ns=209146342568
+endpoint=v1 before pon0.600 pon0 index=6 rx=1889 tx=2003 rx_errors=0 tx_errors=0 rx_dropped=28 tx_dropped=7 ns=220476851415
+endpoint=v1 before pon0.600 ufwan0 index=4 rx=1958 tx=1869 rx_errors=0 tx_errors=0 rx_dropped=0 tx_dropped=8 ns=220477182164
+endpoint=v1 after pon0.600 pon0 index=6 rx=2109 tx=2224 rx_errors=0 tx_errors=0 rx_dropped=28 tx_dropped=7 ns=220538540103
+endpoint=v1 after pon0.600 ufwan0 index=4 rx=2179 tx=2089 rx_errors=0 tx_errors=0 rx_dropped=0 tx_dropped=8 ns=220538758358
+endpoint=v1 before pon0.600 pon0 index=6 rx=2114 tx=2227 rx_errors=0 tx_errors=0 rx_dropped=28 tx_dropped=7 ns=231052518440
+endpoint=v1 before pon0.600 ufwan0 index=4 rx=2182 tx=2094 rx_errors=0 tx_errors=0 rx_dropped=0 tx_dropped=12 ns=231052753446
+endpoint=v1 after pon0.600 pon0 index=6 rx=2334 tx=2448 rx_errors=0 tx_errors=0 rx_dropped=28 tx_dropped=7 ns=231115686570
+endpoint=v1 after pon0.600 ufwan0 index=4 rx=2403 tx=2314 rx_errors=0 tx_errors=0 rx_dropped=0 tx_dropped=12 ns=231115906852
+endpoint=v1 before pon0.600 pon0 index=6 rx=2339 tx=2451 rx_errors=0 tx_errors=0 rx_dropped=28 tx_dropped=7 ns=241094484361
+endpoint=v1 before pon0.600 ufwan0 index=4 rx=2406 tx=2319 rx_errors=0 tx_errors=0 rx_dropped=0 tx_dropped=16 ns=241094701736
+endpoint=v1 after pon0.600 pon0 index=6 rx=2595 tx=2672 rx_errors=0 tx_errors=0 rx_dropped=28 tx_dropped=7 ns=241163513151
+endpoint=v1 after pon0.600 ufwan0 index=4 rx=2627 tx=2575 rx_errors=0 tx_errors=0 rx_dropped=0 tx_dropped=16 ns=241163730200
+fallback=v1 phase=initial peer=refused dns=refused restored=2
+fib=v1 active pon0 stamp_ns=73758148403 index=6 peer=direct dns=gateway mgmt=separate lookups=8
+fib=v1 active pon0.600 stamp_ns=77101768719 index=7 peer=direct dns=gateway mgmt=separate lookups=8
+fib=v1 active pon0.600 stamp_ns=78149119929 index=7 peer=direct dns=gateway mgmt=separate lookups=8
+fib=v1 active pon0.600 stamp_ns=94211680576 index=7 peer=direct dns=gateway mgmt=separate lookups=8
+fib=v1 active pon0.600 stamp_ns=126435911405 index=7 peer=direct dns=gateway mgmt=separate lookups=8
+fib=v1 active pon0.303 stamp_ns=137956994679 index=18 peer=direct dns=gateway mgmt=separate lookups=8
+fib=v1 active pon0.600 stamp_ns=156773453186 index=7 peer=direct dns=gateway mgmt=separate lookups=8
+fib=v1 active pon0 stamp_ns=157114612379 index=6 peer=direct dns=gateway mgmt=separate lookups=8
+fib=v1 active pon0.600 stamp_ns=188859102986 index=7 peer=direct dns=gateway mgmt=separate lookups=8
+fib=v1 withdrawn los closed_ns=188880344804 peer=absent dns=absent lookups=8
+fallback=v1 phase=signal peer=refused dns=refused restored=2
+fib=v1 active pon0.600 stamp_ns=198969919811 index=7 peer=direct dns=gateway mgmt=separate lookups=8
+fib=v1 active pon0.600 stamp_ns=209125583822 index=7 peer=direct dns=gateway mgmt=separate lookups=8
+fib=v1 withdrawn supply closed_ns=209150278783 peer=absent dns=absent lookups=8
+fallback=v1 phase=supply peer=refused dns=refused restored=2
+fib=v1 active pon0.600 stamp_ns=220520075490 index=7 peer=direct dns=gateway mgmt=separate lookups=8
+fib=v1 withdrawn isolation closed_ns=220546709582 peer=absent dns=absent lookups=8
+fallback=v1 phase=isolation peer=refused dns=refused restored=2
+fib=v1 active pon0.600 stamp_ns=231097186112 index=7 peer=direct dns=gateway mgmt=separate lookups=8
+fib=v1 withdrawn watchdog closed_ns=231123252247 peer=absent dns=absent lookups=8
+fallback=v1 phase=watchdog peer=refused dns=refused restored=2
+fib=v1 active pon0.600 stamp_ns=241142320970 index=7 peer=direct dns=gateway mgmt=separate lookups=8
+rxfailover=v1 old=1 copper=2
+rxfailover=v1 old=2 copper=4
+rxfailover=v1 old=3 copper=6
+rxfailover=v1 old=4 copper=8
+lanudp=v1 signal before ns=186223414575 packets=8+8 bytes=6144+6144 duplicates=0
+lanudp=v1 signal during ns=190205877785 packets=8+8 bytes=6144+6144 duplicates=0
+lanudp=v1 signal after ns=196479995418 packets=8+8 bytes=6144+6144 duplicates=0
+lanudp=v1 supply before ns=206520505266 packets=8+8 bytes=6144+6144 duplicates=0
+lanudp=v1 supply during ns=210631345691 packets=8+8 bytes=6144+6144 duplicates=0
+lanudp=v1 supply after ns=217042610143 packets=8+8 bytes=6144+6144 duplicates=0
+lanudp=v1 isolation before ns=217780476340 packets=8+8 bytes=6144+6144 duplicates=0
+lanudp=v1 isolation during ns=221917091955 packets=8+8 bytes=6144+6144 duplicates=0
+lanudp=v1 isolation after ns=227804284685 packets=8+8 bytes=6144+6144 duplicates=0
+lanudp=v1 watchdog before ns=228485563844 packets=8+8 bytes=6144+6144 duplicates=0
+lanudp=v1 watchdog during ns=232544589178 packets=8+8 bytes=6144+6144 duplicates=0
+lanudp=v1 watchdog after ns=238431784350 packets=8+8 bytes=6144+6144 duplicates=0
+tcpacct=v1 pon0 index=6 begin=73728905702 split=73741524013 end=73756891325 seq_up=32768,32768,32768,0,0,23,23,46,46 seq_down=32768,32768,32768,0,0,23,23,46,46 duplex_up=131072,131072,131072,0,0,96,96,134,134 duplex_down=131072,131072,131072,0,0,96,96,128,128
+tcpacct=v1 pon0.600 index=7 begin=77065237161 split=77073436292 end=77101523668 seq_up=32768,32768,32768,0,0,23,23,46,46 seq_down=32768,32768,32768,0,0,23,23,46,46 duplex_up=131072,131072,131072,0,0,96,96,141,141 duplex_down=131072,131072,131072,0,0,96,96,118,118
+tcpacct=v1 pon0.303 index=18 begin=137903381844 split=137922226484 end=137956794633 seq_up=32768,32768,32768,0,0,23,23,46,46 seq_down=32768,32768,32768,0,0,23,23,46,46 duplex_up=131072,131072,131072,0,0,96,96,134,134 duplex_down=131072,131072,131072,0,0,96,96,106,106
+tcpacct=v1 pon0.600 index=7 begin=156715720525 split=156742657187 end=156772357748 seq_up=32768,32768,32768,0,0,23,23,46,46 seq_down=32768,32768,32768,0,0,23,23,46,46 duplex_up=131072,131072,131072,0,0,96,96,106,106 duplex_down=131072,131072,131072,0,0,96,96,117,117
+tcpacct=v1 pon0 index=6 begin=157098389624 split=157101722541 end=157114094024 seq_up=32768,32768,32768,0,0,23,23,46,46 seq_down=32768,32768,32768,0,0,23,23,46,46 duplex_up=131072,131072,131072,0,0,96,96,134,134 duplex_down=131072,131072,131072,0,0,96,96,106,106
+tcpacct=v1 pon0.600 index=7 begin=188821449487 split=188831870833 end=188858864774 seq_up=32768,32768,32768,0,0,23,23,46,46 seq_down=32768,32768,32768,0,0,23,23,46,46 duplex_up=131072,131072,131072,0,0,96,96,106,106 duplex_down=131072,131072,131072,0,0,96,96,106,106
+tcpacct=v1 pon0.600 index=7 begin=198936338213 split=198942754885 end=198969752751 seq_up=32768,32768,32768,0,0,23,23,46,46 seq_down=32768,32768,32768,0,0,23,23,46,46 duplex_up=131072,131072,131072,0,0,96,96,106,106 duplex_down=131072,131072,131072,0,0,96,96,106,106
+tcpacct=v1 pon0.600 index=7 begin=209077852862 split=209097384671 end=209124832888 seq_up=32768,32768,32768,0,0,23,23,46,46 seq_down=32768,32768,32768,0,0,23,23,46,46 duplex_up=131072,131072,131072,0,0,96,96,134,134 duplex_down=131072,131072,131072,0,0,96,96,108,108
+tcpacct=v1 pon0.600 index=7 begin=220480216091 split=220486963307 end=220519416466 seq_up=32768,32768,32768,0,0,23,23,46,46 seq_down=32768,32768,32768,0,0,23,23,46,46 duplex_up=131072,131072,131072,0,0,96,96,106,106 duplex_down=131072,131072,131072,0,0,96,96,106,106
+tcpacct=v1 pon0.600 index=7 begin=231057872603 split=231076999355 end=231096823809 seq_up=32768,32768,32768,0,0,23,23,46,46 seq_down=32768,32768,32768,0,0,23,23,46,46 duplex_up=131072,131072,131072,0,0,96,96,106,106 duplex_down=131072,131072,131072,0,0,96,96,106,106
+tcpacct=v1 pon0.600 index=7 begin=241100391863 split=241113904482 end=241141646810 seq_up=32768,32768,32768,0,0,23,23,46,46 seq_down=32768,32768,32768,0,0,23,23,46,46 duplex_up=131072,131072,131072,0,0,96,96,106,106 duplex_down=131072,131072,131072,0,0,96,96,142,142

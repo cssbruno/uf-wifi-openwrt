@@ -1,0 +1,459 @@
+// Fiber image for bank 1: one page for the laser and the operator's data.
+// The data stay in flash. The laser starts at power-on, and uf-laser keeps it on.
+const fs = require('fs');
+const saved = require('luci.ufsaved');
+const laser = require('luci.uflaser');
+const events = require('luci.ufevents');
+const words = require('luci.ufwords'), say = words.say;
+const client = '/etc/init.d/uf-ipoe';
+const store = '/usr/libexec/uf-saved';
+const in_use = '/sys/class/net/pon0/onu_identity';
+const guard = '/sys/class/net/pon0/onu_guard';
+const named = '/sys/class/net/pon0/onu_offers';
+const failure = '/tmp/uf-laser.failed';		// Why the last order did not turn the laser on
+const orders = '/tmp/uf-laser.lock';		// Held by whoever gives orders to the laser
+const outdated = '/tmp/uf-laser.changed';	// The internet client may still run with the data of before
+
+function vlan_name(key) {
+    return key == 'untagged' ? _('no VLAN') : 'VLAN ' + key;
+}
+
+function runs(name, instance) {
+    return !!ubus.call('service', 'list', { name })?.[name]?.instances?.[instance]?.running;
+}
+
+// One order at a time, for the page and for uf-laser. The kernel opens the lock
+// when its holder ends, in whatever way. Then uf-laser takes the line from
+// where it was left.
+function alone(work) {
+    let lock = fs.open(orders, 'w', 0600);
+    for (let i = 0; !lock?.lock('xn'); i++) {
+        if (!lock || i == 120) return [false, _('The router is still busy with another order. Try again in a few seconds.')];
+        sleep(100);
+    }
+    let result = work();
+    lock.lock('u');		// Also for a program that got it from here
+    lock.close();
+    return result;
+}
+
+// What does not end by itself, with the number of its step in summary().
+function fault(line, net) {
+    if (line?.state == 'off') {
+        let why = words.kept(fs.readfile(failure));
+        return why ? { step: 1, headline: _('The laser did not start'), text: why } : null;
+    }
+    if (line?.state == 'running' && line.phase == 7)
+        return { step: 2, headline: _('Blocked by the provider'), text: _('Blocked by the provider. Check the serial number (O7)') };
+    if ((line?.state == 'waiting' || line?.state == 'receiving') && line.restarts >= 2 &&
+        (line.cause ?? match(fs.readfile(guard) ?? '', / last=([a-z0-9_]+) /)?.[1]) == 'signal')
+        return { step: 2, headline: _('No light on the fiber'), text: _('No light on the fiber. Check the plug and the cable') };
+    if (line?.state == 'running' && line.phase == 5 && net.step == 'auth')
+        return { step: 3, headline: _('Username or password refused'), text: net.phase };
+    return null;
+}
+
+// Why an authorized line has no internet yet.
+function problem(net, data) {
+    if (!net.grant || net.phase) return null;
+    let names = map(net.grant.services, item => vlan_name(item.key));
+    if (data.vlan == 'untagged')
+        return length(names) > 1 ? sprintf(_('The provider delivered %s. Save the internet VLAN.'), join(', ', names)) : null;
+    return length(filter(net.grant.services, item => item.key === data.vlan)) ? null :
+        sprintf(_('The provider did not deliver VLAN %s. It delivered %s.'), data.vlan, join(', ', names) || _('no service'));
+}
+
+// Authorized, but no service opened. The driver tells which VLANs the provider
+// configured. That is for this text alone: only a grant opens a VLAN. The
+// provider takes a few seconds for its settings after each registration.
+function unserved(line, net, data) {
+    if (net.grant || line?.state != 'running' || line.phase != 5) return null;
+    let found = match(fs.readfile(named) ?? '', /^offers=v1 [a-z0-9= ]*open=0 vlans=([1-9][0-9]{0,3}(,[1-9][0-9]{0,3})*)( |\n)/)?.[1];
+    let vids = split(found ?? '', ',');
+    if (!found || index(vids, data.vlan) >= 0) return null;
+    let up = filter(events.read().list, item => item.code == 'line' && item.args[0] == 'up')[-1];
+    if (up && events.uptime() - up.last < 10) return null;
+    let more = length(vids) - 12;
+    let list = join(', ', slice(vids, 0, 12));
+    list = more > 0 ? sprintf(_('VLAN %s and %d more'), list, more) : 'VLAN ' + list;
+    return data.vlan == 'untagged' ? sprintf(_('The provider uses %s. Save the internet VLAN.'), list) :
+        sprintf(_('The provider does not offer VLAN %s. It uses %s.'), data.vlan, list);
+}
+
+// The way to the internet in the order it happens, for the page and the
+// overview. A level is good, busy, bad or idle.
+function summary(line, data, net, trouble, wrong, get_address) {
+    let lit = !!line?.on, stopped = line?.state == 'ended' || line?.state == 'stuck';
+    let registered = lit && !stopped && line.phase == 5;
+    let online = registered && net.step == 'active';
+    let steps = [
+        { name: _('Provider details'), level: !data ? 'bad' : data.vlan ? 'good' : 'idle',
+          text: !data ? _('Router memory not responding') : !data.vlan ? _('Nothing saved') :
+            (data.login ? 'PPPoE' : 'DHCP') + ', ' + (data.vlan == 'untagged' ? _('automatic VLAN') : 'VLAN ' + data.vlan) +
+            ', ' + (data.slid ? _('with GPON password') : _('no GPON password')) },
+        { name: _('Laser'), level: stopped ? 'bad' : lit ? 'good' : line ? 'idle' : 'bad',
+          text: !line ? _('Reading unavailable') : lit && !stopped ? _('On') : line.text },
+        { name: _('Registration with the provider'), level: registered ? 'good' : lit && !stopped ? 'busy' : 'idle',
+          text: lit && !stopped ? line.text + ' (O' + line.phase + ')' : _('Waits for the laser') },
+        { name: _('Internet'), level: online ? 'good' : trouble ? 'bad' : registered ? 'busy' : 'idle',
+          text: trouble ?? net.phase ?? (net.service?.running ? _('Starting') : _('Stopped')) }
+    ];
+    if (online) wrong = null;
+    if (wrong) {
+        steps[wrong.step].level = 'bad';
+        steps[wrong.step].text = wrong.text;
+    }
+    let level = online ? 'good' : wrong || stopped || trouble || !line ? 'bad' : lit ? 'busy' : 'idle';
+    return { steps, level, address: online ? get_address() : null,
+        headline: online ? _('Connected to the internet') : wrong ? wrong.headline : trouble ? _('The internet needs attention') :
+        stopped ? _('Connection interrupted') : !line ? _('Fiber driver not responding') :
+        data && !data.vlan ? _('Not set up yet') : lit ? _('Connecting') : _('Laser off') };
+}
+
+// The address on the internet side. Two kinds of it cannot be reached from
+// outside: the shared ones of RFC 6598 and the private ones.
+function wan_address() {
+    const nl = require('rtnl');
+    let found;
+    for (let item in nl.request(nl.const.RTM_GETADDR, nl.const.NLM_F_DUMP, { family: 2 }) ?? [])
+        if (item.dev == 'ppp-wan' || (!found && match(item.dev ?? '', /^pon0([.][0-9]+)?$/))) found = item.local ?? item.address;
+    let x = match(found ?? '', /^([0-9]+)[.]([0-9]+)[.][0-9]+[.][0-9]+/);
+    if (!x) return null;
+    let a = +x[1], b = +x[2];
+    return { ip: split(found, '/')[0], kind: a == 100 && b >= 64 && b < 128 ? 'shared' :
+        a == 10 || (a == 172 && b >= 16 && b < 32) || (a == 192 && b == 168) ? 'private' : 'public' };
+}
+
+// The driver does not answer while it raises or lowers the supply, so an order
+// of the owner waits. A page does not.
+function patient() {
+    let line = laser.status();
+    for (let i = 0; !line && i < 50; i++) {
+        sleep(100);
+        line = laser.status();
+    }
+    return line;
+}
+
+function status() {
+    let data = saved.state(), net = require('luci.controller.ufipoe').status(), line = laser.status();
+    if (line?.state == 'stuck') line.text = _('Stop not confirmed. Laser blocked. The router checks again within a minute');
+    let trouble = data?.vlan ? problem(net, data) ?? unserved(line, net, data) : null;
+    return { line, data, net, problem: trouble, summary: summary(line, data, net, trouble, fault(line, net), wan_address) };
+}
+
+// Fixed commands. A value leaves the flash through a pipe, for the driver
+// and for the page of the signed-in owner. It never enters a log.
+function stored(command) {
+    let from = fs.popen(command + ' 2>/dev/null', 'r');
+    let text = from?.read('all') ?? '';
+    from?.close();
+    return text;
+}
+
+const kept = (name) => trim(stored('uf-settings get ' + name));
+
+// 802.1p, from 0 to 7. The flash holds no 0.
+function priority(text) {
+    return text === '0' || text === '' ? '' : type(text) == 'string' && match(text, /^[1-7]$/) ? text : null;
+}
+
+// A name in the owner's own words, kept in hexadecimal.
+function label(text) {
+    text = trim(text ?? '');
+    if (type(text) != 'string' || length(text) > 80) return null;
+    for (let i = 0; i < length(text); i++)
+        if (ord(text, i) < 32 || ord(text, i) == 127) return null;
+    return hexenc(text);
+}
+
+const wrong_label = () => _('A VLAN name has up to 20 letters, numbers or symbols.');
+
+const uses = () => [_('Normal'), _('Background'), _('Better than normal'), _('Important'), _('Video'), _('Voice'), _('Network control'), _('Highest')];
+
+// The internet VLAN as its owner describes it. The number is in the state.
+const internet = () => ({ priority: kept('priority') || '0', name: hexdec(kept('label')) ?? '' });
+
+// IPv6 is off until the owner wants it. uf-six writes down how far it is.
+function six() {
+    if (kept('six') != 'on') return { on: false, text: _('Off') };
+    let phase = match(fs.readfile('/tmp/uf-six/state') ?? '', /^six=v1 phase=([a-z]+)\n$/)?.[1];
+    return { on: true, text: {
+        active: _('On'), asking: _('Asking the provider'), none: _('On, but the provider does not deliver it'),
+        failed: _('Could not start. The router keeps trying')
+    }[phase] ?? _('Waits for the internet') };
+}
+
+// The other VLANs. They stay out of the internet connection.
+function extras() {
+    let list = split(kept('vlans') || 'auto', ',');
+    return {
+        manual: shift(list) == 'manual',
+        list: map(list, item => {
+            let part = split(item, ':');
+            return { vid: part[0], priority: part[1], name: hexdec(part[2]) ?? '' };
+        })
+    };
+}
+
+// The one service of the provider, when the saved VLAN is another one. A VLAN
+// that the owner put on the list of the other ones is not for the internet.
+function offer(net, data) {
+    let only = net.grant?.services;
+    if (!data?.vlan || data.vlan == 'untagged' || length(only) != 1 || !problem(net, data)) return null;
+    let key = only[0].key;
+    if (key != 'untagged' && (!match(key, /^[1-9][0-9]{0,3}$/) || +key > 4083)) return null;
+    return length(filter(extras().list, item => item.vid === key)) ? null : key;
+}
+
+function save_extras() {
+    let mode = http.formvalue('policy'), text = mode, seen = [];
+    if (mode !== 'auto' && mode !== 'manual') return [false, _('Invalid VLAN option.')];
+    for (let i = 0; i < 8; i++) {
+        let vid = http.formvalue('vid' + i), name = label(http.formvalue('name' + i)), rank = priority(http.formvalue('priority' + i) ?? '');
+        if (vid == null || vid === '') {
+            if (name) return [false, _('A VLAN with a name needs a number.')];
+            continue;
+        }
+        if (type(vid) != 'string' || !match(vid, /^[1-9][0-9]{0,3}$/) || +vid > 4083)
+            return [false, _('Use VLAN numbers from 1 to 4083. The switch reserves the ones above.')];
+        if (index(seen, vid) >= 0) return [false, sprintf(_('VLAN %s is in the list twice.'), vid)];
+        if (vid === saved.state()?.vlan) return [false, sprintf(_('VLAN %s is the internet VLAN. Change it on the Internet page.'), vid)];
+        if (name == null) return [false, wrong_label()];
+        if (rank == null) return [false, _('The priority is a number from 0 to 7.')];
+        push(seen, vid);
+        text += ',' + vid + ':' + (rank || '0') + ':' + name;
+    }
+    if (!saved.save({ vlans: text }) || system([store, 'vlans'])) return [false, _('Could not save. The previous list was kept.')];
+    return [true, _('VLANs saved. The interfaces follow within five seconds.')];
+}
+
+function password() {
+    let raw = stored('uf-settings get slid-raw'), key = '';
+    if (length(raw) != 10) return null;
+    for (let i = 0; i < 10; i++) key += sprintf('%02x', ord(raw, i));
+    return key;
+}
+
+// What the provider sees: in use by the driver, and saved on the router. A
+// serial number that is empty was read and is not set.
+function identity() {
+    let now = match(fs.readfile(in_use) ?? '', /^([!-~]+) ([0-9a-f:]{17})\n$/);
+    let key = password(), slid = '';
+    if (key) {
+        slid = hexdec(replace(key, /(00)+$/, ''));
+        if (!match(slid, /^[!-~]+$/)) slid = key;
+    }
+    return {
+        serial: now?.[1] == '-' ? '' : now?.[1], mac: now?.[2], slid,
+        saved_serial: kept('serial'), saved_mac: kept('mac')
+    };
+}
+
+// The commands of a service succeed even when nothing starts.
+function client_runs(action) {
+    if (action || !runs('uf-ipoe', 'wan')) system([client, action ?? 'start']);
+    for (let i = 0; i < 15; i++) {
+        if (runs('uf-ipoe', 'wan')) return true;
+        sleep(200);
+    }
+    return false;
+}
+
+function client_restarts() {
+    if (!client_runs('restart')) return false;
+    fs.unlink(outdated);
+    return true;
+}
+
+// What the start-up could not read or hand to the driver gets another chance.
+// The laser never comes on with a serial number or MAC that is not the saved one.
+function prepared() {
+    let why;
+    for (let i = 0; i < 2; i++) {
+        if (i) system([store, 'boot']);
+        let data = saved.state(), id = identity();
+        if (data && (!data.serial || id.serial === id.saved_serial) && (!data.mac || id.mac === id.saved_mac))
+            return { data };
+        why = data ? say('The driver did not take the saved serial number or MAC. The laser is still off.') :
+            say('Router memory not responding.');
+    }
+    return { why };
+}
+
+// Turn on the laser with what is saved. Without details the ONU still
+// registers by its serial number.
+function start_laser() {
+    let ready = prepared(), data = ready.data;
+    if (!data) return [false, ready.why];
+    let key = data.slid ? password() : '';
+    if (key == null) return [false, say('Could not read the saved GPON password.')];
+    if (data.vlan && !(fs.stat(outdated) ? client_restarts() : client_runs()))
+        return [false, say('The internet client did not start. The laser is still off.')];
+    return laser.order('laser-on', !data.vlan || data.vlan == 'untagged' ? '' : data.vlan, key, 'yes', kept('priority'));
+}
+
+// The page tells a failure.
+function light() {
+    let done = start_laser();
+    if (done[0]) fs.unlink(failure);
+    else fs.writefile(failure, sprintf('%J\n', done[1]));
+    return done;
+}
+
+// One try of uf-laser, which holds the lock. A line that ended is closed first,
+// which also checks again that it is dark. The driver never opens one that is
+// not.
+function power_on() {
+    let line = laser.status(), result = [false, say('Fiber driver busy or unavailable.')];
+    if (line && line.on && line.state != 'ended' && line.state != 'stuck') return true;
+    if (line) {
+        if (line.on) result = laser.order('laser-off');
+        if (!line.on || result[0]) result = light();
+    }
+    print(words.english(result[1]), '\n');
+    return result[0];
+}
+
+// PPPoE closes its session while the line still works, or some operators
+// refuse the next login for minutes. The laser goes off within 2 s anyway.
+function hang_up() {
+    const link = '/sys/class/net/ppp-wan';
+    if (!fs.stat(link)) return;
+    // The client then does not call again at once, see uf-ppp.
+    fs.writefile('/tmp/uf-pppoe/hangup', '');
+    system(['killall', 'pppd']);
+    for (let i = 0; i < 20 && fs.stat(link); i++) sleep(100);
+}
+
+// The answer to an order, in the language of the page.
+const told = (done) => [done[0], words.read(done[1])];
+
+// The driver takes the VLAN and the password only with the order, so a change
+// turns the laser off and on again, but never one that did not confirm the order.
+function change(write, done, failed) {
+    let line = patient(), off = [false, _('Fiber driver busy or unavailable.')];
+    if (line?.on) {
+        hang_up();
+        off = told(laser.order('laser-off'));
+    } else if (line) {
+        off = [true];
+    }
+    if (!off[0]) return [false, off[1] + ' ' + _('Nothing was saved.')];
+    let result = write() ? [true, done] : [false, failed];
+    let on = told(light());
+    return on[0] ? result : [false, result[1] + ' ' + on[1] + ' ' + _('The router keeps trying.')];
+}
+
+// The data of the fields given replace the saved ones, and the connection
+// starts again with them.
+function apply_details(fields) {
+    let started = true;
+    events.note('owner', 'save');
+    let result = change(function() {
+        fs.writefile(outdated, '');
+        if (!saved.save(fields)) return false;
+        started = client_restarts();
+        return true;
+    }, _('Data saved. Connecting with it now.'),
+       _('Could not save. The previous data was kept.'));
+    return started ? result : [false, _('Data saved, but the internet client did not start.')];
+}
+
+function save() {
+    let typed = (name) => { let v = http.formvalue(name); return type(v) == 'string' ? trim(v) : v; };
+    let vlan = typed('vid'), slid = typed('slid'), access = http.formvalue('access');
+    if (vlan === '' || vlan == null) vlan = 'untagged';
+    else if (type(vlan) != 'string' || !match(vlan, /^[1-9][0-9]{0,3}$/) || +vlan > 4083)
+        return [false, _('The VLAN must be a number from 1 to 4083, or empty.')];
+    // That list would go on giving its priority to the internet.
+    if (length(filter(extras().list, item => item.vid === vlan)))
+        return [false, sprintf(_('VLAN %s is in the list of extra VLANs. Remove it on the GPON page first.'), vlan)];
+    let fields = { vlan, user: '', secret: '' };
+    // Fields that a form does not have keep their value.
+    let requested = http.formvalue('priority');
+    if (requested != null) {
+        fields.priority = priority(requested);
+        if (fields.priority == null) return [false, _('The priority is a number from 0 to 7.')];
+    }
+    let raw_label = http.formvalue('label');
+    if (raw_label != null) {
+        fields.label = label(raw_label);
+        if (fields.label == null) return [false, wrong_label()];
+    }
+    let six = http.formvalue('six');
+    if (six != null) {
+        fields.six = six;
+        if (fields.six !== '' && fields.six !== 'on') return [false, _('Invalid option.')];
+    }
+    if (access === 'pppoe' && typed('user') === '' && http.formvalue('secret') === '' && saved.state()?.login) {
+        // Both empty keep the saved login. The page never shows it.
+        delete fields.user;
+        delete fields.secret;
+    } else if (access === 'pppoe') {
+        for (let name in ['user', 'secret']) {
+            let v = name == 'user' ? typed(name) : http.formvalue(name);
+            if (type(v) != 'string' || !match(v, /^[!-~]+$/) || length(v) > 63)
+                return [false, _('Check the username and password. Use up to 63 letters, numbers or symbols, without spaces or accents.')];
+            fields[name] = v;
+        }
+    } else if (access !== 'dhcp') {
+        return [false, _('Choose how the provider delivers the internet.')];
+    }
+    // The page shows the saved password, so an empty field erases it.
+    if (slid === '') {
+        fields.slid = '';
+    } else if (type(slid) == 'string') {
+        // Shorter passwords are padded with zero bytes, as in the driver.
+        if (match(slid, /^[0-9A-Fa-f]{20}$/)) fields.slid = lc(slid);
+        else if (match(slid, /^[!-~]{1,10}$/)) {
+            fields.slid = '';
+            for (let i = 0; i < 10; i++) fields.slid += sprintf('%02x', i < length(slid) ? ord(slid, i) : 0);
+        } else return [false, _('The GPON password has up to 10 characters or 20 hex digits.')];
+    }
+    return apply_details(fields);
+}
+
+// The VLAN comes with the form, so that the button does what its page said.
+function use_vlan() {
+    let state = status(), key = offer(state.net, state.data);
+    if (!key || http.formvalue('vid') !== key)
+        return [false, _('The provider now delivers something else. Check the page again.')];
+    return apply_details({ vlan: key });
+}
+
+// Close the session and open it again. The laser and the registration stay.
+function reconnect() {
+    if (!saved.state()?.vlan) return [false, _('Fill in the provider details first.')];
+    events.note('owner', 'reconnect');
+    return client_runs('restart') ? [true, _('Connecting again. This takes a few seconds.')] :
+        [false, _('The internet client did not start.')];
+}
+
+function update(action) {
+    if (action === 'use-vlan') return use_vlan();
+    if (action === 'save') return save();
+    if (action === 'erase') {
+        events.note('owner', 'erase');
+        return change(function() {
+            system([client, 'stop']);
+            return saved.save({ vlan: '', priority: '', label: '', user: '', secret: '', slid: '', six: '' });
+        }, _('Provider details erased.'), _('Could not erase. Try again.'));
+    }
+    return [false, _('Invalid option.')];
+}
+
+// After a refusal the form shows again what was typed, except a password that
+// the page never shows.
+function answer(page, feedback) {
+    let form = feedback[0] ? null : (name) => { let v = http.formvalue(name); return type(v) == 'string' && name != 'secret' ? v : null; };
+    include(page, { feedback, form });
+}
+
+return {
+    answer, status, identity, power_on, uses, internet, six, extras, save_extras, reconnect,
+    offer: (state) => offer(state.net, state.data),
+    apply: function() {
+        answer('net', alone(() => update(http.formvalue('action'))));
+    }
+};

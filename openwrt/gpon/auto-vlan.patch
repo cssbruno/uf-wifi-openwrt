@@ -1,0 +1,52 @@
+An owner that states no VLAN gets the only one that the OLT names. Before,
+the empty field meant untagged frames alone, and a provider with one tagged
+service never connected. Untagged frames still come first. With VLANs on two
+connections, or two on one, the service stays closed. For the router images
+only. Applied after alloc-ids.patch. Checked by tests/driver/test_fuzz.py.
+---
+--- a/rtl9607c_links.h
++++ b/rtl9607c_links.h
+@@ -361,7 +361,11 @@ static inline const struct uf_me *uf_links_tags(const struct uf_links *l, const
+  * lists the VLAN, but the tagging table of the subscriber port drops it.
+  * Several OLTs provision exactly that and leave the tag to the router in
+  * the ONU. The vendor's software then takes the VLAN from its own settings
+- * and only the filter from the OLT. Do the same, for that one VLAN. */
++ * and only the filter from the OLT. Do the same, for that one VLAN.
++ *
++ * Without a VLAN from the owner, untagged frames count as granted, or else
++ * the only VLAN that the OLT names. That one also returns 1, so that
++ * uf_links_resolve() prefers untagged frames and takes no VLAN out of two. */
+ static inline int uf_links_judge(const struct uf_mib_profile *p, const struct uf_links *l,
+ 				 const struct uf_me *uni, const struct uf_me *ani,
+ 				 struct uf_bridge_mib *view, struct uf_path *path)
+@@ -393,18 +397,25 @@ static inline int uf_links_judge(const struct uf_mib_profile *p, const struct uf
+ 		i = uf_links_path(l, 266, pointer);
+ 		if (i != UF_LINKS && !l->path[i].passive) {
+ 			*path = l->path[i];
+-			if (!uf_bridge_derive(p, view, path) && uf_links_grants(path, vid))
+-				break;
++			if (!uf_bridge_derive(p, view, path)) {
++				if (uf_links_grants(path, vid))
++					break;
++				/* No VLAN from the owner: the only one that the OLT names. */
++				if (!vid && path->handoff == UF_HANDOFF_EXACT &&
++				    !path->grant.native && path->grant.count == 1)
++					return 1;
++			}
+ 		}
+-		if (!tags || !vid || !filter || !(uf_filter_kind(filter->value[24]) & 4))
++		if (!tags || !filter || !(uf_filter_kind(filter->value[24]) & 4))
+ 			return 0;
+ 		/* The table lets it through, so something else is in the way. */
+-		if (uf_vid_listed(&range.to, vid) || (range.any && !uf_vid_listed(&range.not, vid)))
++		if (vid ? uf_vid_listed(&range.to, vid) || (range.any && !uf_vid_listed(&range.not, vid)) :
++		    range.to.native || range.to.count || range.any)
+ 			return 0;
+ 	}
+ 	if (tags || !table)
+ 		return 2;
+-	if (path->handoff != UF_HANDOFF_EXACT)
++	if (!vid || path->handoff != UF_HANDOFF_EXACT)
+ 		return 0;
+ 	priority = uf_vlan_priority(&path->grant, vid);
+ 	memset(&path->grant, 0, sizeof(path->grant));

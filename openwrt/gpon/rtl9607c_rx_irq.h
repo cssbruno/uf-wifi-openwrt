@@ -10,12 +10,10 @@
 #include <linux/spinlock.h>
 #include "rtl9607c_dma.h"
 #endif
+#include "rtl9607c_queues.h"
 
-/* Byte offsets checked against rtl960x_gmac.h in the MIPS build.
- * ROK1 belongs to copper. No ISR1 bit is implied by an IMR0 bit.
- */
-#define UF_RX_IMR0 0xd0U
-#define UF_RX_ISR1 0xd8U
+/* The offsets are checked against rtl960x_gmac.h in the MIPS build.
+ * ROK1 belongs to copper. */
 #define UF_RX_ENABLE_QUEUES 0x3eU
 
 enum uf_rx_irq_policy {
@@ -73,10 +71,12 @@ static inline int uf_rx_source_masked(struct uf_rx_source *s)
 /* Call once in process context before publishing a zero-initialized
  * source. The GMAC owner must exclude resets, queue reuse and competing
  * writers until IRQ/NAPI teardown. The poller lock and map outlive s.
+ * A running ring latches events with no owner. A ring that never ran must
+ * not have one.
  */
 static inline int uf_rx_source_bind(struct uf_rx_source *s, struct device *dev,
 				    struct regmap *map, spinlock_t *lock,
-				    const struct uf_rx_irq_route *route)
+				    const struct uf_rx_irq_route *route, bool running)
 {
 	struct uf_rx_source probe;
 	unsigned long flags;
@@ -107,7 +107,7 @@ static inline int uf_rx_source_bind(struct uf_rx_source *s, struct device *dev,
 	if (rc != 1)
 		goto busy;
 	rc = uf_rx_source_pending(&probe);
-	if (rc)
+	if (rc < 0 || (rc && !running))
 		goto busy;
 	rc = uf_rx_source_masked(&probe);
 	if (rc != 1)
@@ -154,32 +154,17 @@ static inline int uf_rx_source_ack(struct uf_rx_source *s)
 	return rc < 0 ? rc : 0;
 }
 
-/* The owner reads independent, non-destructive hardware indicators under
- * the poller lock. Idle must mean that no outstanding DMA can reach RAM. */
-typedef int (*uf_rx_engine_read)(void *ctx, unsigned int *open, unsigned int *idle);
-
-static inline int uf_rx_source_stopped(struct uf_rx_source *s, struct uf_omcc_poller *p,
-				       uf_rx_engine_read sample, void *ctx)
+static inline int uf_rx_source_stopped(struct uf_rx_source *s, struct uf_omcc_poller *p)
 {
-	unsigned int open = 2, idle = 2;
 	unsigned long flags;
 	int rc = -EBUSY;
 
 	spin_lock_irqsave(&p->lock, flags);
-	if (p->enabled || p->armed || p->owner || p->interrupt)
-		goto out;
-	rc = uf_rx_source_masked(s);
-	if (rc != 1) {
-		if (!rc)
-			rc = -EBUSY;
-		goto out;
+	if (!p->enabled && !p->armed && !p->owner && !p->interrupt) {
+		rc = uf_rx_source_masked(s);
+		if (rc >= 0)
+			rc = rc ? 0 : -EBUSY;
 	}
-	rc = sample(ctx, &open, &idle);
-	if (rc > 0 || (!rc && (open > 1 || idle > 1)))
-		rc = -EIO;
-	else if (!rc && (open || !idle))
-		rc = -EBUSY;
-out:
 	spin_unlock_irqrestore(&p->lock, flags);
 	return rc;
 }
@@ -187,25 +172,26 @@ out:
 /* Call in process context after NAPI teardown. RTNL pins the association.
  * The owner keeps the GMAC IRQ registered and its handlers independent
  * of RTNL. Do not disable the shared LAN line or consume a pending event.
- * The caller still checks the storage binding and issues dma_rmb(). */
+ * This stops the CPU side only: a running ring keeps receiving. The caller
+ * still checks the storage binding and issues dma_rmb(). */
 static inline int uf_rx_source_fence(struct uf_rx_source *s, struct uf_omcc_poller *p,
-				     unsigned int irq, uf_rx_engine_read sample, void *ctx)
+				     unsigned int irq)
 {
 	int rc;
 
 	ASSERT_RTNL();
-	if (!s || !s->map || !p || s->lock != &p->lock || !sample || !irq)
+	if (!s || !s->map || !p || s->lock != &p->lock || !irq)
 		return -EINVAL;
 	if (irqs_disabled() || in_interrupt())
 		return -EWOULDBLOCK;
 	lockdep_assert_not_held(&p->lock);
 	if (!irq_get_irq_data(irq))
 		return -ENODEV;
-	rc = uf_rx_source_stopped(s, p, sample, ctx);
+	rc = uf_rx_source_stopped(s, p);
 	if (rc)
 		return rc;
 	synchronize_irq(irq);
-	return uf_rx_source_stopped(s, p, sample, ctx);
+	return uf_rx_source_stopped(s, p);
 }
 
 #endif

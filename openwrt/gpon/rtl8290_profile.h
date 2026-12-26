@@ -28,6 +28,10 @@
 struct uf_europa {
 	unsigned char a0[256], a2[256], a4[125];
 	unsigned char p0, p1, pavg;
+	/* Inputs of the start-up in rtl8290_start.h, never loaded as they are.
+	 * Bias and modulation, then receiver bias, one entry per kelvin. */
+	unsigned char laser[302], apd[151];
+	unsigned char dac, crossing, step, rx[2];
 };
 
 /* Logical inputs, never raw register writes. The board owner must hold an
@@ -426,7 +430,7 @@ static inline int uf_eu_file(void *ctx, uf_eu_read_fn read_block, unsigned int b
 				if (n < 12 || n > UF_EU_BLOCK - pos ||
 				    (type != 0x1985e001 && type != 0x1985e002 &&
 				     type != 0x19852003 && type != 0x19852004) ||
-				    uf_eu_word(p + 8) != uf_eu_crc(hdr, 8))
+				    (!pass && uf_eu_word(p + 8) != uf_eu_crc(hdr, 8)))
 					return -EBADMSG;
 				if (!(p[2] & 0x20))
 					continue;
@@ -437,8 +441,9 @@ static inline int uf_eu_file(void *ctx, uf_eu_read_fn read_block, unsigned int b
 				}
 				if (type != 0x1985e002)
 					continue;
+				/* Pass two is byte-identical to the checked snapshot. */
 				if (n < 68 || uf_eu_word(p + 48) != n - 68 ||
-				    uf_eu_word(p + 64) != uf_eu_crc(p, 60))
+				    (!pass && uf_eu_word(p + 64) != uf_eu_crc(p, 60)))
 					return -EBADMSG;
 				if (!pass || uf_eu_word(p + 12) != entries[0].ino)
 					continue;
@@ -480,6 +485,13 @@ static inline int uf_europa_load(void *ctx, uf_eu_read_fn read_block,
 	out->p0 = p[UF_EU_APC];
 	out->p1 = p[UF_EU_APC + 1];
 	out->pavg = p[UF_EU_APC + 2];
+	memcpy(out->laser, p + 1024, sizeof(out->laser));
+	memcpy(out->apd, p + 768, sizeof(out->apd));
+	out->dac = p[1349];
+	out->crossing = p[1370];
+	out->step = p[1385];
+	out->rx[0] = p[1386];
+	out->rx[1] = p[1387];
 	return 0;
 }
 #endif

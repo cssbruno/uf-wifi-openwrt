@@ -2,6 +2,8 @@
 #ifndef UF_RTL9607C_DATA_H
 #define UF_RTL9607C_DATA_H
 
+#include "rtl9607c_queues.h"
+
 /* ApolloPro protocol 4, on the wire between GMAC0 and the switch.
  * See the pinned OpenWrt net/dsa/tag_rtl8_4ap.c. The RX and TX formats
  * differ. Stream indices are 7 bits, distinct from 12-bit GEM port IDs.
@@ -11,6 +13,7 @@
 #define UF_PON_PORT 5
 #define UF_OMCI_SELECTOR 0xf021a0U
 #define UF_TRAFFIC_OMCI 4U
+#define UF_TRAFFIC_DECRYPT 0x10U
 
 /* A controller assignment, independent of the LuCI interface list and
  * the receive counters. The pinned RTL960x DSA driver reserves 4084..4094.
@@ -91,8 +94,10 @@ static inline int uf_queue_layout_equal(const struct uf_queue_layout *a,
 		a->traffic == b->traffic;
 }
 
+/* `tconts` consecutive T-CONT instances from `tcont` on. */
 static inline int uf_queue_routes_valid(const struct uf_queue_route *routes, unsigned int count,
-					unsigned int tcont, unsigned int reserved_sid)
+					unsigned int tcont, unsigned int tconts,
+					unsigned int reserved_sid)
 {
 	unsigned int i, j;
 
@@ -101,7 +106,7 @@ static inline int uf_queue_routes_valid(const struct uf_queue_route *routes, uns
 	for (i = 0; i < count; i++) {
 		const struct uf_queue_layout *r = &routes[i].layout;
 
-		if (r->tcont != tcont || r->ctp > 0xffff || r->upstream > 0xffff ||
+		if (r->tcont < tcont || r->tcont - tcont >= tconts || r->ctp > 0xffff || r->upstream > 0xffff ||
 		    r->downstream > 0xffff || r->us_descriptor > 0xffff || r->ds_descriptor > 0xffff ||
 		    r->rx_sid > UF_MAX_SID || r->tx_sid > UF_MAX_SID ||
 		    r->rx_sid == reserved_sid || r->tx_sid == reserved_sid ||
@@ -154,7 +159,11 @@ struct uf_gmac_rx {
 
 #define UF_9607C_OMCI_BYTES 48U
 #define UF_9607C_OMCI_MAX 1980U
-#define UF_9607C_OMCI_REASON 229U
+/* Stock takes four bytes off every received length, yet its OMCI program
+ * reads a CRC at bytes 44..47. The raw length of a 48-byte message can
+ * therefore be 48 or 52. Accept both and never use the extra bytes. */
+#define UF_9607C_OMCI_EXTRA 4U
+#define UF_9607C_OMCI_REASON UF_OMCC_REASON
 #define UF_9607C_OMCI_TX_QUEUE 4U
 #define UF_OMCC_DEPTH 8U
 #define UF_OMCC_MAX_RX 2048U
@@ -180,7 +189,8 @@ static inline int uf_gmac_mgmt_rx_size(const struct uf_gmac_rx *d, unsigned int 
 	 */
 	if ((d->opts1 & 0x39200000U) != 0x30000000U)
 		return -EBADMSG;
-	if ((extended ? len < 14 || len > UF_9607C_OMCI_MAX : len != UF_9607C_OMCI_BYTES) ||
+	if ((extended ? len < 14 || len > UF_9607C_OMCI_MAX + UF_9607C_OMCI_EXTRA :
+	     len != UF_9607C_OMCI_BYTES && len != UF_9607C_OMCI_BYTES + UF_9607C_OMCI_EXTRA) ||
 	    (d->opts1 & 0x3fffU) != len)
 		return -EMSGSIZE;
 	/* CPU-tag metadata only. Reject PTP and stripped S/C VLAN frames. */
@@ -217,7 +227,6 @@ static inline int uf_gmac_mgmt_tx(struct uf_gmac_tx_route *route, unsigned int s
 
 /* Host-side plan for the linear, one-buffer management path. No DMA
  * address or OWN bit. Only the ring owner may map and publish a buffer.
- * Bit 27 follows the archived sender and still needs board validation.
  */
 struct uf_gmac_tx_plan {
 	unsigned int opts1, opts2, opts3, opts4, next, poll;
@@ -241,9 +250,12 @@ static inline unsigned int uf_gmac_lan_space(unsigned int head, unsigned int tai
 	return available > reserve ? available - reserve : 0;
 }
 
-static inline unsigned int uf_gmac_tx_control(unsigned int len, int management, int last)
+/* One word for both users of the ring. The stock sender clears bits 27
+ * and 26 for stream 127, which leaves exactly the Ethernet value. */
+#define UF_GMAC_TX_CONTROL 0x30800000U
+static inline unsigned int uf_gmac_tx_control(unsigned int len, int last)
 {
-	return (management ? 0x38800000U : 0x30800000U) | len | (last ? 0x40000000U : 0);
+	return UF_GMAC_TX_CONTROL | len | (last ? 0x40000000U : 0);
 }
 
 /* NULL route selects the padded, in-band Ethernet path. Only a validated
@@ -278,7 +290,7 @@ static inline int uf_gmac_tx_plan_size(struct uf_gmac_tx_plan *out,
 	next = (head + 1) & (count - 1);
 	if (next == tail || (old_opts1 & 0x80000000U))
 		return -EBUSY;
-	out->opts1 = uf_gmac_tx_control(len, !!route, !next);
+	out->opts1 = uf_gmac_tx_control(len, !next);
 	out->opts2 = expected.opts2;
 	out->opts3 = expected.opts3;
 	out->next = next;
@@ -382,6 +394,7 @@ struct uf_gmac_omcc_tx {
 int uf_read_saved_profile(struct device *dev, unsigned char records[2][64]);
 struct net_device;
 struct uf_activation;
+struct uf_onu_serial;
 struct uf_channel;
 struct uf_grant_window;
 struct regmap;
@@ -428,6 +441,18 @@ struct uf_pon_service {
 	struct uf_service_vlans vlans;
 };
 
+/* Every member, by value. A new one changes the size and has to be added
+ * here, or a changed grant could keep the queues of the old one. */
+static_assert(sizeof(struct uf_pon_service) == 136);
+static inline bool uf_service_equal(const struct uf_pon_service *a, const struct uf_pon_service *b)
+{
+	return b && a->generation && a->generation == b->generation && a->epoch == b->epoch &&
+		a->revision == b->revision && a->lower == b->lower && a->onu_id == b->onu_id &&
+		a->alloc == b->alloc && a->gem == b->gem && a->encryption == b->encryption &&
+		a->rx_sid == b->rx_sid && a->tx_sid == b->tx_sid &&
+		uf_queue_layout_equal(&a->queues, &b->queues) && uf_vlans_equal(&a->vlans, &b->vlans);
+}
+
 /* Exclusive, drained, inactive service slots. The controller owns
  * arbitration across the entire CAM operation, not just a single word.
  * Traffic attributes are controller policy, never a user-provided flag.
@@ -435,13 +460,28 @@ struct uf_pon_service {
 struct uf_table_lease {
 	struct regmap *map;
 	unsigned int tcont_slot, traffic;
+	/* The Alloc-ID stays in its table as long as the OLT assigns it, with
+	 * or without a service. Whoever keeps the plan writes that entry. */
+	bool planned;
 };
+
+/* The table that decides which grants this side answers. Setting reads the
+ * slot back. Clearing also accepts an empty slot. */
+int uf_tables_alloc(struct regmap *map, unsigned int slot, unsigned int alloc);
+int uf_tables_unalloc(struct regmap *map, unsigned int slot);
+/* After a MAC reset and before any light: no Alloc-ID and no GEM port of
+ * an earlier session remains. check() runs between groups of slots. */
+int uf_tables_clear(struct regmap *map, int (*check)(void *), void *ctx);
 
 int uf_tables_install(const struct uf_table_lease *lease, const struct uf_pon_service *s);
 /* Issues CAM reads. Exclusive data reservation with both gates closed only. */
 int uf_tables_gated(const struct uf_table_lease *lease, const struct uf_pon_service *s);
 int uf_tables_remove(const struct uf_table_lease *lease, const struct uf_pon_service *s);
-int uf_tables_management(struct regmap *map, unsigned int sid, unsigned int gem);
+int uf_tables_management(struct regmap *map, unsigned int sid, unsigned int gem,
+			 unsigned int traffic);
+/* Change only the AES bit of the live management stream. */
+int uf_tables_decrypt(struct regmap *map, unsigned int sid, unsigned int gem,
+		      unsigned int from, unsigned int to);
 int uf_tables_data(const struct uf_table_lease *lease, const struct uf_pon_service *s);
 int uf_onu_check_service(struct net_device *ndev);
 
@@ -494,6 +534,10 @@ struct uf_pon_provider {
 	ssize_t (*gtc_status)(void *ctx, char *buf);
 	int (*resolve)(void *ctx, const unsigned char serial[8], struct uf_pon_service *out);
 	bool (*live)(void *ctx, unsigned int generation);
+	/* The same answer from the caller's boot-time sample, and the word
+	 * that every withdrawal clears, for checks that need no clock. */
+	bool (*live_at)(void *ctx, unsigned int generation, u64 now);
+	const unsigned int *online;
 	void (*retire)(void *ctx, unsigned int generation);
 	/* reserve() pins the session, masks the data streams and drains
 	 * the queues. Only return -EAGAIN for contention before any side
@@ -520,10 +564,8 @@ struct uf_pon_provider {
 	 */
 	struct uf_channel *channel;
 	struct uf_activation *activation;
-	int (*begin)(struct net_device *pon, unsigned long long epoch);
-	int (*receive)(struct uf_channel *, struct uf_activation *);
-	int (*grant)(struct uf_channel *, struct uf_activation *,
-		     const struct uf_grant_window *, unsigned int);
+	int (*begin)(struct net_device *pon, struct uf_onu_serial *serial);
+	void (*forget)(void *ctx);
 };
 #endif
 #endif

@@ -3,7 +3,7 @@ const fs = require('fs');
 const pon = '/sys/class/net/pon0/';
 const secret = '/tmp/uf-luci/slid';
 const settings = '/tmp/uf-luci/vlans';
-const busy = 'A via GPON não está disponível para edição. Confira o estado do driver.';
+const busy = 'The GPON lane is not available for editing. Check the driver state.';
 function read(name) {
     return trim(fs.readfile(pon + name) ?? '');
 }
@@ -13,48 +13,48 @@ function write(name, value) {
 function optical_profile() {
     let sample = match(read('onu_optics'), /^europa_v1 state=([a-z]+) calibration=unverified$/);
     switch (sample ? sample[1] : '') {
-    case 'matched': return 'Duas cópias conferidas em RAM';
-    case 'missing': return 'Cópia ausente';
-    case 'invalid': return 'Falha de integridade';
-    case 'mismatch': return 'Cópias divergentes';
-    case 'unsupported': return 'Formato incompatível';
-    default: return 'Leitura indisponível';
+    case 'matched': return 'Two copies verified in RAM';
+    case 'missing': return 'Copy missing';
+    case 'invalid': return 'Integrity failure';
+    case 'mismatch': return 'Copies differ';
+    case 'unsupported': return 'Unsupported format';
+    default: return 'Reading unavailable';
     }
 }
 // A recorded trip can belong to an earlier attempt in the same boot.
 // Display only the driver's closed set of codes, never the raw line.
 function guard() {
-    let unknown = { state: 'Sem leitura', last: 'Sem leitura' };
+    let unknown = { state: 'No reading', last: 'No reading' };
     let x = match(read('onu_guard'), /^guard=(idle|prepared|running|blocked) last=([a-z]+) phase=([0-7]) trips=(0|[1-9][0-9]{0,9})$/);
     if (!x || +x[4] > 4294967295 || (x[2] == 'none') != (x[4] == '0') ||
         (x[2] == 'none' && (x[3] != '0' || x[1] == 'blocked')) ||
         (x[2] == 'shutdown' && x[1] != 'blocked'))
         return unknown;
     let states = {
-        idle: 'Sem supervisão ativa', prepared: 'Aguardando partida',
-        running: 'Supervisão ativa', blocked: 'Reinício bloqueado · Desligamento sem confirmação'
+        idle: 'No active supervision', prepared: 'Waiting to start',
+        running: 'Supervision active', blocked: 'Restart blocked · Shutdown not confirmed'
     };
     let reasons = {
-        timeout: 'Prazo de partida esgotado', supply: 'Alimentação do transceptor',
-        activation: 'Prazo de ativação TO1 esgotado', irq: 'Interrupção GPON',
-        watchdog: 'Prazo de supervisão esgotado',
-        inhibit: 'Bloqueio de TX', profile: 'Transferência do perfil óptico',
-        lane: 'Preparação da via', qualify: 'Condições da via', signal: 'Alarme óptico',
-        frame: 'Contador de quadros', isolation: 'Isolamento do switch',
-        dma: 'Recepção DMA', omcc: 'Canal OMCC', data: 'Serviço de dados',
-        shutdown: 'Desligamento do transceptor'
+        timeout: 'Start time limit reached', supply: 'Transceiver power',
+        activation: 'TO1 activation time limit reached', irq: 'GPON interrupt',
+        watchdog: 'Supervision time limit reached',
+        inhibit: 'TX block', profile: 'Optical profile transfer',
+        lane: 'Lane preparation', qualify: 'Lane conditions', signal: 'Optical alarm',
+        frame: 'Frame counter', isolation: 'Switch isolation',
+        dma: 'DMA receive', omcc: 'OMCC channel', data: 'Data service',
+        shutdown: 'Transceiver shutdown'
     };
     if (x[2] == 'none')
-        return { state: states[x[1]], last: 'Nenhuma registrada' };
+        return { state: states[x[1]], last: 'None recorded' };
     if (index(keys(reasons), x[2]) < 0)
         return unknown;
-    let phase = x[3] == '0' ? 'fora da sessão' : 'O' + x[3];
+    let phase = x[3] == '0' ? 'outside a session' : 'O' + x[3];
     return { state: states[x[1]], last: reasons[x[2]] + ' · ' + phase + ' · Total ' + x[4] };
 }
 // Show a coherent digital snapshot only. Never infer optical power or
 // registration from the MAC state, overrides or the software TX flag.
 function preflight(raw) {
-    let unknown = { lane: 'Sem leitura', reset: 'Sem leitura', controls: 'Sem leitura' };
+    let unknown = { lane: 'No reading', reset: 'No reading', controls: 'No reading' };
     let s = match(raw, /^rtl9607c-onu-v1 serial=(configured|unset) mac=(configured|random) mode=(0x[01][0-9a-f]) rst_done=([01]) soft_rst=([01]) driver_tx=(disabled|enabled) registration=(unsupported|managed)$/);
     if (!s)
         return unknown;
@@ -75,14 +75,14 @@ function preflight(raw) {
         return unknown;
     let overrides = [];
     if (digi) {
-        if (digi[1] == '1') push(overrides, 'parada de clock selecionada');
-        if (digi[2] == '1') push(overrides, 'override de 125 MHz');
-        if (digi[3] == '1') push(overrides, 'override de rajada');
+        if (digi[1] == '1') push(overrides, 'clock stop selected');
+        if (digi[2] == '1') push(overrides, '125 MHz override');
+        if (digi[3] == '1') push(overrides, 'burst override');
     }
     return {
-        lane: lane == 'off' ? 'Desligada' : lane == 'gpon' ? 'Modo GPON selecionado' : 'Outro modo',
-        reset: reset == 'asserted' ? 'Em reset' : reset == 'complete' ? 'Concluído' : 'Sem confirmação',
-        controls: !digi ? 'Indisponíveis' : length(overrides) ? join(', ', overrides) : 'Sem parada ou override selecionado'
+        lane: lane == 'off' ? 'Off' : lane == 'gpon' ? 'GPON mode selected' : 'Other mode',
+        reset: reset == 'asserted' ? 'In reset' : reset == 'complete' ? 'Complete' : 'Not confirmed',
+        controls: !digi ? 'Unavailable' : length(overrides) ? join(', ', overrides) : 'No stop or override selected'
     };
 }
 function customer_vid(id) {
@@ -99,28 +99,28 @@ function vlan_list(ids, limit) {
 }
 function observed_vlans(sample) {
     if (sample == 'live=0 untagged=0 other=0')
-        return 'Aguardando serviço GPON';
+        return 'Waiting for GPON service';
     let x = match(sample, /^live=1 untagged=(0|[1-9][0-9]{0,9}) other=(0|[1-9][0-9]{0,9})(( [1-9][0-9]{0,3}=[1-9][0-9]{0,9}){0,8})$/);
     if (!x || +x[1] > 4294967295 || +x[2] > 4294967295)
-        return 'Sem leitura';
-    if (!x[3]) return 'Sem VLAN identificada';
+        return 'No reading';
+    if (!x[3]) return 'No VLAN identified';
     let ids = [], tags = [];
     for (let item in split(trim(x[3]), ' ')) {
         let pair = split(item, '=');
-        if (+pair[1] > 4294967295) return 'Sem leitura';
+        if (+pair[1] > 4294967295) return 'No reading';
         push(ids, pair[0]);
         push(tags, pair[0] + ' (' + pair[1] + ')');
     }
-    return vlan_list(ids, 8) ? join(', ', tags) : 'Sem leitura';
+    return vlan_list(ids, 8) ? join(', ', tags) : 'No reading';
 }
 // Only display a stable, complete grant from the same active generation.
 function binding(line, extended) {
-    let x = match(line, /^binding=v1 epoch=([1-9][0-9]{0,19}) revision=([1-9][0-9]{0,9}) generation=([1-9][0-9]{0,9}) estado=5 onu_id=([0-9]{1,3}) omcc_gem=([0-9]{1,4}) alloc_id=([0-9]{1,4}) tcont=([0-9]{1,5}) gem=([0-9]{1,4}) fila_us=([0-9]{1,5}) fila_ds=([0-9]{1,5}) omci=(basico|estendido) criptografado=([01?]) sem_tag=([01]) vlans=([-0-9,]{1,84})$/);
+    let x = match(line, /^binding=v1 epoch=([1-9][0-9]{0,19}) revision=([1-9][0-9]{0,9}) generation=([1-9][0-9]{0,9}) state=5 onu_id=([0-9]{1,3}) omcc_gem=([0-9]{1,4}) alloc_id=([0-9]{1,4}) tcont=([0-9]{1,5}) gem=([0-9]{1,4}) queue_us=([0-9]{1,5}) queue_ds=([0-9]{1,5}) omci=(basic|extended) encrypted=([01?]) untagged=([01]) vlans=([-0-9,]{1,84})$/);
     if (!x || (length(x[1]) == 20 && x[1] > '18446744073709551615') ||
         +x[2] > 4294967295 || +x[3] > 4294967295 || +x[4] > 253 ||
         +x[5] > 4095 || +x[6] > 4095 || +x[7] > 65535 || +x[8] > 4095 ||
         +x[9] > 65535 || +x[10] > 65535 || +x[5] == +x[8] ||
-        (+x[6] < 256 && +x[6] != +x[4]) || (!extended && x[11] == 'estendido'))
+        (+x[6] < 256 && +x[6] != +x[4]) || (!extended && x[11] == 'extended'))
         return null;
     for (let i = 4; i <= 10; i++)
         if (match(x[i], /^0[0-9]/)) return null;
@@ -131,25 +131,25 @@ function binding(line, extended) {
         if (!customer_vid(v) || +v <= last) return null;
         last = +v;
     }
-    if (+x[13]) push(vids, 'sem tag');
+    if (+x[13]) push(vids, 'untagged');
     return {
-        ids: 'ONU-ID ' + x[4] + ' · GEM de gerência ' + x[5] + ' · GEM de dados ' + x[8],
+        ids: 'ONU-ID ' + x[4] + ' · Management GEM ' + x[5] + ' · Data GEM ' + x[8],
         path: 'T-CONT ' + x[7] + ' · Alloc-ID ' + x[6],
-        queues: 'Envio ' + x[9] + ' · Recepção ' + x[10],
-        format: x[11] == 'estendido' ? 'OMCI estendido' : 'OMCI básico',
+        queues: 'Send ' + x[9] + ' · Receive ' + x[10],
+        format: x[11] == 'extended' ? 'Extended OMCI' : 'Basic OMCI',
         generation: +x[3], wan600: index(vids, '600') >= 0,
-        encryption: x[12] == '?' ? 'Sem confirmação' : +x[12] ? 'Ativa' : 'Inativa',
+        encryption: x[12] == '?' ? 'Not confirmed' : +x[12] ? 'Active' : 'Inactive',
         vlans: join(', ', vids)
     };
 }
 // The controller reports its own service state, never optical power or
 // registration at the far end. Reject torn snapshots and unknown text.
 function service(raw) {
-    let unknown = { omcc: 'Sem leitura', queues: 'Sem leitura', data: 'Sem leitura' };
+    let unknown = { omcc: 'No reading', queues: 'No reading', data: 'No reading' };
     let before = read('onu_binding');
     let line = read('onu_service');
     if (line == 'service=detached' && match(raw, / driver_tx=disabled registration=unsupported$/))
-        return { omcc: 'Sem controlador associado', queues: 'Inativas', data: 'Sem serviço' };
+        return { omcc: 'No controller attached', queues: 'Inactive', data: 'No service' };
     let x = match(line, /^service=(configured|waiting|fault) phase=([0-7]) omcc=([01]) ext=([01]) sync=(0|[1-9][0-9]{0,2}) rx=([0-8]) tx=([0-8]) tcont=([01]) gem=([01]) iw=([01]) lock=([01]) live=([01])$/);
     if (!x || +x[5] > 255 || !match(raw, / driver_tx=(enabled|disabled) registration=managed$/))
         return unknown;
@@ -159,13 +159,13 @@ function service(raw) {
         (live != !!match(raw, / driver_tx=enabled /)) || (+x[10] && !+x[9]) ||
         (live && (!ready || !+x[8] || !+x[9] || +x[11])))
         return unknown;
-    let stage = x[1] == 'fault' ? 'Falha na sessão' :
-        x[2] == '0' ? 'Aguardando ativação' : 'O' + x[2] + ' · Aguardando OMCC';
+    let stage = x[1] == 'fault' ? 'Session failure' :
+        x[2] == '0' ? 'Waiting for activation' : 'O' + x[2] + ' · Waiting for OMCC';
     if (ready)
-        stage = 'O5 · ' + (x[4] == '1' ? 'OMCI básico e estendido' : 'OMCI básico') + ' · MIB ' + x[5];
-    let data = !ready ? 'Sem serviço' : +x[11] ? 'Bloqueio administrativo' :
-        !+x[8] ? 'Aguardando T-CONT' : !+x[9] ? 'Aguardando GEM' :
-        live ? 'Interface de dados ativa' : 'GEM configurado, interface inativa';
+        stage = 'O5 · ' + (x[4] == '1' ? 'Basic and extended OMCI' : 'Basic OMCI') + ' · MIB ' + x[5];
+    let data = !ready ? 'No service' : +x[11] ? 'Administrative lock' :
+        !+x[8] ? 'Waiting for T-CONT' : !+x[9] ? 'Waiting for GEM' :
+        live ? 'Data interface active' : 'GEM configured, interface inactive';
     let grant = live && before == read('onu_binding') ? binding(before, +x[4]) : null;
     return { omcc: stage, queues: 'RX ' + x[6] + '/8 · TX ' + x[7] + '/8', data, grant };
 }
@@ -179,37 +179,37 @@ function counters(x) {
 }
 function gtc() {
     let x = counters(match(read('onu_gtc'), /^gtc=v1 o5=([0-9]+) to1=([0-9]+) polled=([0-9]+) irq_faults=([0-9]+)$/));
-    if (!x) return { phases: 'Sem leitura', events: 'Sem leitura' };
+    if (!x) return { phases: 'No reading', events: 'No reading' };
     return {
-        phases: 'Entradas em O5 ' + x[1] + ' · Prazos TO1 vencidos ' + x[2],
-        events: 'Eventos tratados pelo monitor ' + x[3] + ' · Falhas de interrupção ' + x[4]
+        phases: 'Entries into O5 ' + x[1] + ' · TO1 timeouts ' + x[2],
+        events: 'Events handled by the monitor ' + x[3] + ' · Interrupt faults ' + x[4]
     };
 }
 function dma() {
     let x = counters(match(read('onu_dma'), /^dma=v1 rx=([0-9]+) tx=([0-9]+) stalled=([0-9]+) stale=([0-9]+) recovered=([0-9]+) expired=([0-9]+)$/));
-    if (!x) return { totals: 'Sem leitura', events: 'Sem leitura' };
+    if (!x) return { totals: 'No reading', events: 'No reading' };
     return {
-        totals: 'RX aceitos ' + x[1] + ' · TX concluídos ' + x[2],
-        events: 'Fila cheia ' + x[3] + ' · Descartes por revisão ' + x[4] +
-                ' · Retomadas ' + x[5] + ' · Prazos vencidos ' + x[6]
+        totals: 'RX accepted ' + x[1] + ' · TX completed ' + x[2],
+        events: 'Queue full ' + x[3] + ' · Dropped by revision ' + x[4] +
+                ' · Resumed ' + x[5] + ' · Expired ' + x[6]
     };
 }
 function data_tx() {
     let x = counters(match(read('onu_data'), /^data=v1 posted=([0-9]+) completed=([0-9]+) discarded=([0-9]+) pending=([0-9]+) busy=([0-9]+) faults=([0-9]+)$/));
     // The ring has at most 2048 slots and must always leave one free.
     if (!x || +x[4] >= 2048 || min(4294967295, +x[2] + +x[3] + +x[4]) != +x[1])
-        return { totals: 'Sem leitura', events: 'Sem leitura' };
+        return { totals: 'No reading', events: 'No reading' };
     return {
-        totals: 'Publicados ' + x[1] + ' · Concluídos ' + x[2] + ' · Pendentes ' + x[4],
-        events: 'Descartados ' + x[3] + ' · Fila cheia ' + x[5] + ' · Falhas ' + x[6]
+        totals: 'Posted ' + x[1] + ' · Completed ' + x[2] + ' · Pending ' + x[4],
+        events: 'Discarded ' + x[3] + ' · Queue full ' + x[5] + ' · Faults ' + x[6]
     };
 }
 function ingress() {
     let x = counters(match(read('onu_ingress'), /^ingress=v1 accepted=([0-9]+) stale=([0-9]+) inactive=([0-9]+) rejected=([0-9]+)$/));
-    if (!x) return { totals: 'Sem leitura', drops: 'Sem leitura' };
+    if (!x) return { totals: 'No reading', drops: 'No reading' };
     return {
-        totals: 'Aceitos ' + x[1] + ' · Rejeitados ' + x[4],
-        drops: 'Sessão anterior ' + x[2] + ' · Serviço inativo ' + x[3]
+        totals: 'Accepted ' + x[1] + ' · Rejected ' + x[4],
+        drops: 'Previous session ' + x[2] + ' · Service inactive ' + x[3]
     };
 }
 function wan(grant) {
@@ -217,14 +217,14 @@ function wan(grant) {
     if (!x || +x[1] > 2147483647 || (!+x[1] && (+x[4] || +x[5] || +x[6])) ||
         (!+x[4] && +x[5]) || (!+x[2] && +x[3]) || (+x[7] && (+x[4] || !+x[6])) ||
         (grant && (grant.generation != +x[2] || grant.wan600 != !!+x[3])))
-        return 'Sem leitura';
-    if (!+x[1]) return 'Interface ausente';
-    if (+x[7]) return 'Reabertura bloqueada · IPv4 da sessão anterior';
+        return 'No reading';
+    if (!+x[1]) return 'Interface missing';
+    if (+x[7]) return 'Reopening blocked · IPv4 from the previous session';
     if (!+x[3] || !+x[5])
-        return +x[6] ? 'IPv4 mantido com a VLAN inativa' :
-            !+x[3] ? 'Sem autorização de serviço' : !+x[4] ? 'Interface desativada' : 'Sem enlace';
-    if (!grant) return 'Sem leitura';
-    return +x[6] ? 'Endereços IPv4 na interface · ' + x[6] : 'Sem endereço IPv4';
+        return +x[6] ? 'IPv4 kept while the VLAN is inactive' :
+            !+x[3] ? 'Service not authorized' : !+x[4] ? 'Interface disabled' : 'No link';
+    if (!grant) return 'No reading';
+    return +x[6] ? 'IPv4 addresses on the interface · ' + x[6] : 'No IPv4 address';
 }
 function status() {
     let raw = read('onu_status');
@@ -240,7 +240,7 @@ function status() {
     return {
         manual: policy[0] == 'manual', extra: valid ? join(', ', extra) : '',
         devices: valid && devices[0] == '600' && vlan_list(devices, 17) ?
-            join(', ', devices) : 'Aguardando confirmação',
+            join(', ', devices) : 'Waiting for confirmation',
         ready: !!match(raw, /^rtl9607c-onu-v1 serial=(configured|unset) mac=(configured|random) mode=0x1f rst_done=0 soft_rst=0 driver_tx=disabled registration=unsupported$/),
         sn: !!match(raw, / serial=configured /), mac: !!match(raw, / mac=configured /),
         optics: optical_profile(),
@@ -252,9 +252,9 @@ function status() {
         startup: preflight(raw),
         service: current, wan: wan(current.grant),
         mode, profile: !!match(read('onu_storage'), /^profile_v1 state=loaded generation=[1-9]/),
-        rx: channel == 'channel=unavailable' ? 'Canal indisponível' :
-            match(channel, /^channel=sampled /) ? 'Amostra disponível' : 'Sem leitura',
-        tx: match(raw, / driver_tx=disabled /) ? 'Desativado' : 'Sem confirmação',
+        rx: channel == 'channel=unavailable' ? 'Channel unavailable' :
+            match(channel, /^channel=sampled /) ? 'Sample available' : 'No reading',
+        tx: match(raw, / driver_tx=disabled /) ? 'Disabled' : 'Not confirmed',
         vlan: !!match(fs.readfile('/proc/net/vlan/config') ?? '', /(^|\n)pon0\.600\s*\|\s*600\s*\|\s*pon0(\n|$)/),
         observed: observed_vlans(sample),
         slid: fs.stat(secret)?.size == 10
@@ -275,23 +275,23 @@ function store_slid(value) {
 
 function configure_vlans(mode, extra) {
     if ((mode !== 'auto' && mode !== 'manual') || type(extra) != 'string' || length(extra) > 100)
-        return [false, 'Opção de VLAN inválida.'];
+        return [false, 'Invalid VLAN option.'];
     let ids = [];
     for (let id in split(replace(trim(extra), /[, ]+/g, ' '), ' ')) {
         if (!length(id) || id == '600')
             continue;
         if (!customer_vid(id))
-            return [false, 'Use números de 1 a 4083. O switch reserva os IDs de 4084 a 4094.'];
+            return [false, 'Use numbers from 1 to 4083. The switch reserves IDs 4084 to 4094.'];
         if (index(ids, id) < 0)
             push(ids, id);
     }
     if (length(ids) > 8)
-        return [false, 'Adicione até oito VLANs extras.'];
+        return [false, 'Add up to eight extra VLANs.'];
     let data = join(' ', [mode, ...ids]) + '\n';
     if (fs.writefile(settings + '.new', data) != length(data) ||
         !fs.rename(settings + '.new', settings))
-        return [false, 'Falha ao guardar a lista em RAM.'];
-    return [true, 'Lista recebida. Clique em Atualizar em cinco segundos para conferir as interfaces.'];
+        return [false, 'Could not store the list in RAM.'];
+    return [true, 'List received. Click Refresh in five seconds to check the interfaces.'];
 }
 
 function apply(http) {
@@ -299,30 +299,30 @@ function apply(http) {
     if (action === 'vlans')
         return configure_vlans(http.formvalue('policy'), http.formvalue('extra'));
     if (action === 'forget')
-        return fs.unlink(secret) || !fs.stat(secret) ? [true, 'SLID removido.'] : [false, 'Falha ao apagar o SLID.'];
+        return fs.unlink(secret) || !fs.stat(secret) ? [true, 'SLID removed.'] : [false, 'Could not erase the SLID.'];
     if (!status().ready)
         return [false, busy];
     if (action === 'slid') {
         if (!store_slid(http.formvalue('slid')))
-            return [false, 'Confira o formato do SLID. O valor anterior foi mantido.'];
-        return [true, 'SLID guardado em RAM até reiniciar. Nenhum dado foi enviado à OLT.'];
+            return [false, 'Check the SLID format. The previous value was kept.'];
+        return [true, 'SLID stored in RAM until reboot. No data was sent to the OLT.'];
     }
     if (action === 'mode') {
         let mode = http.formvalue('mode');
         if ((mode !== 'auto' && mode !== 'bench') || !write('onu_profile', mode) || read('onu_profile') !== mode)
-            return [false, 'O driver não confirmou o modo selecionado.'];
-        return [true, 'Modo da OLT atualizado em RAM.'];
+            return [false, 'The driver did not confirm the selected mode.'];
+        return [true, 'OLT mode updated in RAM.'];
     }
     if (action !== 'identity')
-        return [false, 'Ação desconhecida.'];
+        return [false, 'Unknown action.'];
     let sn = http.formvalue('sn'), mac = http.formvalue('mac');
     if (type(sn) != 'string' || type(mac) != 'string' || (!sn && !mac))
-        return [false, 'Informe pelo menos um dos dois campos.'];
+        return [false, 'Fill in at least one of the two fields.'];
     if (sn) {
         if (match(sn, /^[0-9A-Fa-f]{16}$/))
             sn = hexdec(substr(sn, 0, 8)) + substr(sn, 8);
         if (!match(sn, /^[a-zA-Z0-9]{4}[0-9A-Fa-f]{8}$/))
-            return [false, 'Confira o serial GPON.'];
+            return [false, 'Check the GPON serial.'];
         sn = substr(sn, 0, 4) + uc(substr(sn, 4));
     }
     if (mac) {
@@ -330,19 +330,19 @@ function apply(http) {
         if (match(mac, /^[0-9a-f]{12}$/))
             mac = join(':', map(match(mac, /../g), pair => pair[0]));
         if (!match(mac, /^[a-f0-9][02468ace](:[a-f0-9]{2}){5}$/) || mac == '00:00:00:00:00:00')
-            return [false, 'Use seis pares hexadecimais de um MAC unicast.'];
+            return [false, 'Use six hexadecimal pairs of a unicast MAC.'];
         for (let path in ['/root/.uf-id/lan-mac','/root/.uf-id/wan-mac','/root/.uf-id/ap-mac','/sys/class/ieee80211/phy0/macaddress'])
             for (let address in split(fs.readfile(path) ?? '', '\n'))
                 if (mac == lc(address))
-                    return [false, 'O MAC já está reservado por outra interface.'];
+                    return [false, 'The MAC is already reserved by another interface.'];
     }
     let request = sn && mac ? 'both ' + sn + ' ' + mac : sn ? 'serial ' + sn : 'mac ' + mac;
     if (!write('onu_identity', request))
-        return [false, 'O driver recusou a alteração. Verifique se o MAC está em uso.'];
+        return [false, 'The driver refused the change. Check whether the MAC is in use.'];
     let actual = split(read('onu_identity'), ' ');
     if (length(actual) != 2 || (sn && actual[0] != sn) || (mac && actual[1] != mac) || read('address') != actual[1])
-        return [false, 'Sem confirmação do driver. Confira o estado antes de repetir.'];
-    return [true, 'Dados confirmados pelo driver em RAM.'];
+        return [false, 'Not confirmed by the driver. Check the state before trying again.'];
+    return [true, 'Data confirmed by the driver in RAM.'];
 }
 
 return {

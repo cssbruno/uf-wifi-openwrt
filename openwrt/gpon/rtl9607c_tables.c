@@ -19,6 +19,7 @@
 #define COMPLETE  0x4000U
 #define HIT       0x2000U
 #define ID_MASK   0xfffU
+#define UF_ALLOC_SLOTS 32U
 
 /* Pinned rtl960x_dsa.c, rtl960x_port_set_isolation(). The UF-WIFI tree
  * has user ports 0..3 and CPU port 9. Bits 11..28 cover extension ports.
@@ -344,7 +345,7 @@ static bool valid(const struct uf_table_lease *lease, const struct uf_pon_servic
 	       (s->alloc >= 256 || s->alloc == s->onu_id) && s->gem <= ID_MASK &&
 	       s->rx_sid <= UF_MAX_SID && s->tx_sid <= UF_MAX_SID &&
 	       lease->tcont_slot < 32 &&
-	       ((lease->traffic == UF_TRAFFIC_OMCI && s->alloc == s->onu_id && s->rx_sid == s->tx_sid) ||
+	       (((lease->traffic & ~UF_TRAFFIC_DECRYPT) == UF_TRAFFIC_OMCI && s->alloc == s->onu_id && s->rx_sid == s->tx_sid) ||
 		(lease->traffic & ~0x11U) == 2);
 }
 
@@ -393,22 +394,90 @@ static int verify_field(struct regmap *map, unsigned int reg, unsigned int mask,
 	return value != ~0U && (value & mask) == expected ? 0 : -ESTALE;
 }
 
+static int cam_empty(struct regmap *map, unsigned int reg, unsigned int slot)
+{
+	int err = cam(map, reg, slot, CAM_READ, 0, false);
+
+	if (err != -EBUSY)
+		return err;
+	err = cam(map, reg, slot, CAM_CLEAR, 0, false);
+	return err ?: cam(map, reg, slot, CAM_READ, 0, false);
+}
+
+int uf_tables_alloc(struct regmap *map, unsigned int slot, unsigned int alloc)
+{
+	int err;
+
+	ASSERT_RTNL();
+	if (IS_ERR_OR_NULL(map) || slot >= UF_ALLOC_SLOTS || alloc >= ID_MASK)
+		return -EINVAL;
+	err = cam(map, ALLOC_CAM, slot, CAM_READ, alloc, true);
+	if (!err)
+		return 0;
+	if (err != -ENOENT && err != -ESTALE)
+		return err;
+	err = cam_empty(map, ALLOC_CAM, slot);
+	if (!err)
+		err = cam(map, ALLOC_CAM, slot, CAM_WRITE, alloc, false);
+	return err ?: cam(map, ALLOC_CAM, slot, CAM_READ, alloc, true);
+}
+
+int uf_tables_unalloc(struct regmap *map, unsigned int slot)
+{
+	ASSERT_RTNL();
+	if (IS_ERR_OR_NULL(map) || slot >= UF_ALLOC_SLOTS)
+		return -EINVAL;
+	return cam_empty(map, ALLOC_CAM, slot);
+}
+
+int uf_tables_clear(struct regmap *map, int (*check)(void *), void *ctx)
+{
+	unsigned int slot;
+	int err = 0;
+
+	ASSERT_RTNL();
+	for (slot = 0; !err && slot <= UF_MAX_SID; slot++) {
+		if (!(slot % 16))
+			err = check(ctx);
+		if (!err && slot < UF_ALLOC_SLOTS)
+			err = cam_empty(map, ALLOC_CAM, slot);
+		if (!err)
+			err = cam_empty(map, PORT_CAM, slot);
+	}
+	return err ?: check(ctx);
+}
+
 /* The scheduler owns the global PON_OMCI_CFG selector. Never rewrite
  * it to accommodate an inbound frame. The direct attributes can be
  * sampled while the data CAM is in use without launching a CAM command.
  */
-int uf_tables_management(struct regmap *map, unsigned int sid, unsigned int gem)
+int uf_tables_management(struct regmap *map, unsigned int sid, unsigned int gem,
+			 unsigned int traffic)
 {
 	int err;
 
-	if (IS_ERR_OR_NULL(map) || sid > UF_MAX_SID || gem > ID_MASK)
+	if (IS_ERR_OR_NULL(map) || sid > UF_MAX_SID || gem > ID_MASK ||
+	    (traffic & ~UF_TRAFFIC_DECRYPT) != UF_TRAFFIC_OMCI)
 		return -EINVAL;
 	err = verify_field(map, UF_OMCI_SELECTOR, UF_MAX_SID, sid);
 	if (!err)
-		err = verify_field(map, RX_ATTR + 4 * sid, 31, UF_TRAFFIC_OMCI);
+		err = verify_field(map, RX_ATTR + 4 * sid, 31, traffic);
 	if (!err)
 		err = verify_field(map, TX_GEM + 4 * sid, ID_MASK, gem);
 	return err;
+}
+
+int uf_tables_decrypt(struct regmap *map, unsigned int sid, unsigned int gem,
+		      unsigned int from, unsigned int to)
+{
+	int err = uf_tables_management(map, sid, gem, from);
+
+	if (err || from == to)
+		return err;
+	if ((to & ~UF_TRAFFIC_DECRYPT) != UF_TRAFFIC_OMCI)
+		return -EINVAL;
+	err = regmap_update_bits(map, RX_ATTR + 4 * sid, 31, to);
+	return err ? err : uf_tables_management(map, sid, gem, to);
 }
 
 static int verify_direct(const struct uf_table_lease *l, const struct uf_pon_service *s)
@@ -425,9 +494,14 @@ static int verify_direct(const struct uf_table_lease *l, const struct uf_pon_ser
  * directions usually use different stream indices. */
 int uf_tables_data(const struct uf_table_lease *l, const struct uf_pon_service *s)
 {
-	if (!valid(l, s) || l->traffic == UF_TRAFFIC_OMCI)
+	if (!valid(l, s) || (l->traffic & UF_TRAFFIC_OMCI))
 		return -EINVAL;
 	return verify_direct(l, s);
+}
+
+static bool kept(const struct uf_table_lease *l, const struct uf_pon_service *s)
+{
+	return l->planned || s->alloc == s->onu_id;
 }
 
 static int verify(struct regmap *map, const struct uf_table_lease *l,
@@ -437,9 +511,9 @@ static int verify(struct regmap *map, const struct uf_table_lease *l,
 
 	/* The implicit allocation is shared with management. Its CAM
 	 * entry must already exist, even before and after data service.
+	 * The same holds for an allocation that the plan keeps.
 	 */
-	err = cam(map, ALLOC_CAM, l->tcont_slot, CAM_READ, s->alloc,
-		  active || s->alloc == s->onu_id);
+	err = cam(map, ALLOC_CAM, l->tcont_slot, CAM_READ, s->alloc, active || kept(l, s));
 	if (!err)
 		err = cam(map, PORT_CAM, s->rx_sid, CAM_READ, s->gem, active);
 	if (!err && active)
@@ -450,7 +524,7 @@ static int verify(struct regmap *map, const struct uf_table_lease *l,
 int uf_tables_gated(const struct uf_table_lease *l, const struct uf_pon_service *s)
 {
 	ASSERT_RTNL();
-	if (!valid(l, s) || l->traffic == UF_TRAFFIC_OMCI ||
+	if (!valid(l, s) || (l->traffic & UF_TRAFFIC_OMCI) ||
 	    l->tcont_slot != s->queues.tcont_slot || l->traffic != s->queues.traffic ||
 	    s->rx_sid != s->queues.rx_sid || s->tx_sid != s->queues.tx_sid)
 		return -EINVAL;
@@ -469,7 +543,7 @@ int uf_tables_install(const struct uf_table_lease *l, const struct uf_pon_servic
 	 * already owned by an active OMCC must never be replaced.
 	 */
 	err = verify(map, l, s, false);
-	if (!err && s->alloc != s->onu_id)
+	if (!err && !kept(l, s))
 		err = cam(map, ALLOC_CAM, l->tcont_slot, CAM_WRITE, s->alloc, false);
 	if (!err)
 		err = cam(map, PORT_CAM, s->rx_sid, CAM_WRITE, s->gem, false);
@@ -494,7 +568,7 @@ int uf_tables_remove(const struct uf_table_lease *l, const struct uf_pon_service
 	err = verify(map, l, s, true);
 	if (!err)
 		err = cam(map, PORT_CAM, s->rx_sid, CAM_CLEAR, 0, false);
-	if (!err && s->alloc != s->onu_id)
+	if (!err && !kept(l, s))
 		err = cam(map, ALLOC_CAM, l->tcont_slot, CAM_CLEAR, 0, false);
 	return err ? err : verify(map, l, s, false);
 }

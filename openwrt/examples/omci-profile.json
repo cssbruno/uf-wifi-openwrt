@@ -1,0 +1,23 @@
+{
+  "omci_profile": "v1",
+  "inventory": "extended",
+  "tcont": 32769,
+  "ctp": 325,
+  "gal": 1,
+  "iw": 10,
+  "requests": [
+    {"format":"basic", "class":2, "instance":0, "operation":"mib_upload", "mask":"0000"},
+    {"format":"basic", "class":2, "instance":0, "operation":"mib_upload_next", "mask":"0000"},
+    {"format":"basic", "class":5, "instance":256, "operation":"get", "mask":"c000"},
+    {"format":"basic", "class":7, "instance":0, "operation":"get", "mask":"f000"},
+    {"format":"basic", "class":7, "instance":1, "operation":"get", "mask":"f000"},
+    {"format":"extended", "class":256, "instance":0, "operation":"get", "mask":"f600"},
+    {"format":"extended", "class":257, "instance":0, "operation":"get", "mask":"df00"},
+    {"format":"basic", "class":263, "instance":1, "operation":"get", "mask":"fe00"},
+    {"format":"basic", "class":262, "instance":32769, "operation":"set", "mask":"8000"},
+    {"format":"basic", "class":268, "instance":325, "operation":"create", "mask":"0000"},
+    {"format":"basic", "class":272, "instance":1, "operation":"create", "mask":"0000"},
+    {"format":"basic", "class":266, "instance":10, "operation":"create", "mask":"0000"},
+    {"format":"extended", "class":266, "instance":10, "operation":"get", "mask":"f300"}
+  ]
+}

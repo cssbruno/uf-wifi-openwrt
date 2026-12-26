@@ -1,0 +1,118 @@
+#!/bin/sh
+# Move the settings kept in flash to where this image uses them. Values pass
+# through pipes and private files, never through arguments, messages or logs.
+set -u
+umask 077
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+pon=/sys/class/net/pon0
+state=/tmp/uf-saved
+test=/sys/kernel/debug/uf_receive
+
+private_dir() {
+    mkdir "$1" 2>/dev/null
+    [ -d "$1" ] && [ ! -L "$1" ] && chmod 700 "$1"
+}
+
+# The panel shows this line. It says which values exist, never the values.
+publish() {
+    # A save or erase may already have finished. Never present the old
+    # login as current if reading its new status fails.
+    summary=$(uf-settings status 2>/dev/null) && [ -n "$summary" ] ||
+        summary='settings=v1 state=unavailable generation=0 serial=0 mac=0 slid=0 login=0 vlan=none'
+    snapshot=$(mktemp "$state.XXXXXX") || return 1
+    printf '%s\n' "$summary" > "$snapshot" && chmod 644 "$snapshot" &&
+        mv -f "$snapshot" "$state" && return 0
+    rm -f "$snapshot"
+    return 1
+}
+
+# The driver takes both only while the GPON side is still off. It also refuses
+# while the network is being configured, so it is asked again.
+identity() {
+    serial=$(uf-settings get serial 2>/dev/null)
+    mac=$(uf-settings get mac 2>/dev/null)
+    case "${serial:+s}${mac:+m}" in
+        '') return 0 ;;
+        s) request="serial $serial" ;;
+        m) request="mac $mac" ;;
+        *) request="both $serial $mac" ;;
+    esac
+    for try in 1 2 3 4 5 6 7 8; do
+        { printf '%s' "$request" > "$pon/onu_identity"; } 2>/dev/null
+        now_serial= now_mac=
+        { read -r now_serial now_mac < "$pon/onu_identity"; } 2>/dev/null
+        [ -n "$now_mac" ] && [ "${serial:-$now_serial}" = "$now_serial" ] &&
+            [ "${mac:-$now_mac}" = "$now_mac" ] && return 0
+        [ "$try" = 8 ] || sleep 1
+    done
+    return 1
+}
+
+complain() { logger -t uf-saved -p daemon.err "$1"; }
+
+slid() {
+    private_dir /tmp/uf-luci || return 1
+    if uf-settings get slid-raw > /tmp/uf-luci/slid.new 2>/dev/null; then
+        mv -f /tmp/uf-luci/slid.new /tmp/uf-luci/slid
+    else
+        rm -f /tmp/uf-luci/slid.new
+    fi
+}
+
+# The other VLANs, for their worker: the mode and the numbers in one line, then
+# "number:priority" of each. Names stay in flash. Only the panel reads them.
+vlans() (
+    kept=$(uf-settings get vlans 2>/dev/null) || exit 0
+    private_dir /tmp/uf-luci || exit 1
+    set -f
+    IFS=,
+    set -- $kept
+    unset IFS
+    ids=$1 marks=
+    shift
+    for entry; do
+        rest=${entry#*:}
+        ids="$ids ${entry%%:*}" marks="$marks ${entry%%:*}:${rest%%:*}"
+    done
+    printf '%s\n%s\n' "$ids" "${marks# }" > /tmp/uf-luci/vlans.new &&
+        mv -f /tmp/uf-luci/vlans.new /tmp/uf-luci/vlans
+)
+
+# User and password for pppd. Fails if none are saved.
+login() {
+    private_dir /tmp/uf-pppoe || return 1
+    rm -f /tmp/uf-pppoe/login.new
+    if uf-settings get user > /tmp/uf-pppoe/login.new 2>/dev/null &&
+       uf-settings get secret >> /tmp/uf-pppoe/login.new 2>/dev/null; then
+        mv -f /tmp/uf-pppoe/login.new /tmp/uf-pppoe/login
+    else
+        rm -f /tmp/uf-pppoe/login.new
+        return 1
+    fi
+}
+
+# The fiber test reads its calibration from the same flash once, when it
+# starts. Do not write at that moment.
+wait_test() {
+    for try in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+        grep -qs '^receive=not-run' "$test" || return 0
+        sleep 1
+    done
+}
+
+case "$#:${1:-}" in
+    1:boot)
+        publish
+        slid || complain 'SLID not restored.'
+        vlans || complain 'VLAN list not restored.'
+        identity || complain 'The driver did not take the saved serial or MAC.' ;;
+    1:login) login ;;
+    1:vlans) vlans ;;
+    1:set|1:erase)
+        wait_test
+        uf-settings "$1" > /dev/null
+        result=$?
+        publish
+        exit "$result" ;;
+    *) echo 'Usage: uf-saved boot | login | vlans | set | erase' >&2; exit 2 ;;
+esac

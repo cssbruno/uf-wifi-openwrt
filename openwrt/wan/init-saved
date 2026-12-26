@@ -1,0 +1,5 @@
+#!/bin/sh /etc/rc.common
+# Before pon0.600, the panel, the fiber test and PPPoE.
+START=94
+
+start() { /usr/libexec/uf-saved boot > /dev/console 2>&1; }

@@ -1,0 +1,101 @@
+VLAN rules of the OLT that were stored and then ignored. A filter on the
+subscriber port now narrows the grant, and a tagging table on the port of the
+GEM side closes it, because it has no equivalent here. One that passes every
+frame as it is does nothing. A filter that lists a
+VID from 4084 on is kept, without a grant for that VID. Refusing it made its
+connection look unfiltered. For the router images only. Applied after
+auto-vlan.patch. Checked by tests/driver/test_fuzz.py.
+---
+--- a/rtl9607c_bridge.h
++++ b/rtl9607c_bridge.h
+@@ -611,8 +611,10 @@ static inline unsigned int uf_me_refused(const struct uf_mib_profile *p,
+ 		UF_REFUSE(0x2000, v[25] > UF_FILTER_VIDS);
+ 		for (i = 0; (uf_filter_kind(v[24]) & 4) && i < v[25] && i < UF_FILTER_VIDS; i++) {
+ 			vid = uf_be16(v + 2 * i) & 4095;
+-			/* An OLT can fill in the second VID later. */
+-			UF_REFUSE(0x8000, (!vid && !p->tconts) || vid >= UF_DSA_FIRST_VID);
++			/* An OLT can fill in the second VID later. With several
++			 * connections keep the list, or this one would look
++			 * unfiltered. A VID that is not free here gets no grant. */
++			UF_REFUSE(0x8000, !p->tconts && (!vid || vid >= UF_DSA_FIRST_VID));
+ 		}
+ 		break;
+ 	case 130:
+@@ -946,7 +948,7 @@ static inline int uf_bridge_derive(const struct uf_mib_profile *p, const struct
+ 			uf_vid_add(&path->grant, range.to.vid[i]);
+ 	for (i = 0; (kind & 4) && i < filter->value[25] && i < UF_FILTER_VIDS; i++) {
+ 		id = uf_be16(filter->value + 2 * i) & 4095;
+-		if (!id)
++		if (!id || id >= UF_DSA_FIRST_VID)
+ 			continue;
+ 		if (uf_vid_listed(&range.to, id) || (range.any && !uf_vid_listed(&range.not, id)))
+ 			uf_vid_add(&path->grant, id);
+--- a/rtl9607c_links.h
++++ b/rtl9607c_links.h
+@@ -355,6 +355,39 @@ static inline const struct uf_me *uf_links_tags(const struct uf_links *l, const
+ 	return NULL;
+ }
+ 
++/* The subscriber port can have a VLAN filter of its own. Leave what both let
++ * through. Out of any VLAN, that is only the owner's. */
++static inline void uf_links_narrow(const struct uf_links *l, const struct uf_me *uni,
++				   unsigned int vid, struct uf_path *path)
++{
++	const struct uf_me *filter = uf_links_me(l, 84, uni->id);
++	const struct uf_service_vlans was = path->grant;
++	unsigned int i, id, kind;
++	int open = path->handoff == UF_HANDOFF_OPEN;
++
++	if (!filter || (!open && path->handoff != UF_HANDOFF_EXACT))
++		return;
++	kind = uf_filter_kind(filter->value[24]);
++	if (!(kind & 2)) {
++		path->handoff = UF_HANDOFF_EXACT;
++		memset(&path->grant, 0, sizeof(path->grant));
++	}
++	path->grant.native = was.native && (kind & 1) && ((kind & 2) || !open || !vid);
++	for (i = 0; (kind & 4) && i < filter->value[25] && i < UF_FILTER_VIDS; i++) {
++		id = uf_be16(filter->value + 2 * i) & 4095;
++		if (!id || id >= UF_DSA_FIRST_VID || uf_vid_listed(&was, id) == open ||
++		    (open && vid && id != vid))
++			continue;
++		uf_vid_add(&path->grant, id);
++		uf_vid_state(&path->grant, id, open ? path->priority : uf_vlan_priority(&was, id));
++	}
++	if (path->handoff != UF_HANDOFF_EXACT)
++		return;
++	path->priority = 0;
++	if (!path->grant.native && !path->grant.count)
++		path->handoff = UF_HANDOFF_WAIT;
++}
++
+ /* Judge one pair of ports. Return 2 when the MIB alone grants the VLAN.
+  *
+  * Return 1 when only the PON side does: the VLAN filter of the connection
+@@ -380,6 +413,18 @@ static inline int uf_links_judge(const struct uf_mib_profile *p, const struct uf
+ 		if (!mapper)
+ 			return 0;
+ 	}
++	/* A tagging table on this side has no equivalent here, unless it
++	 * passes every frame as it is, like the table of a new entity. */
++	for (i = 0; i < UF_LINK_MES; i++) {
++		if (!l->me[i].present || l->me[i].entity != 171 || l->me[i].value[0] ||
++		    uf_be16(l->me[i].value + 8) != ani->id)
++			continue;
++		uf_links_stage(l, 0, 0, view);
++		uf_links_place(l, view, UF_SLOT_TAGS, &l->me[i]);
++		if (uf_tag_range(p, view, &range) || !range.any || !range.to.native ||
++		    range.to.count || range.not.count)
++			return 0;
++	}
+ 	for (;; tags = NULL) {
+ 		uf_links_stage(l, 0, 0, view);
+ 		uf_links_place(l, view, UF_SLOT_BRIDGE, uf_links_me(l, 45, uf_be16(uni->value)));
+@@ -398,6 +443,7 @@ static inline int uf_links_judge(const struct uf_mib_profile *p, const struct uf
+ 		if (i != UF_LINKS && !l->path[i].passive) {
+ 			*path = l->path[i];
+ 			if (!uf_bridge_derive(p, view, path)) {
++				uf_links_narrow(l, uni, vid, path);
+ 				if (uf_links_grants(path, vid))
+ 					break;
+ 				/* No VLAN from the owner: the only one that the OLT names. */

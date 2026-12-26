@@ -1,0 +1,75 @@
+{
+  "format": "v2",
+  "source": "simulation",
+  "crc32": "ad9a5e23",
+  "sid_omcc": 64,
+  "slot_omcc": 0,
+  "routes": [
+    {
+      "tcont": 32769,
+      "ctp": 325,
+      "queue_us": 32770,
+      "queue_ds": 35,
+      "descriptor_us": 0,
+      "descriptor_ds": 0,
+      "sid_rx": 53,
+      "sid_tx": 87,
+      "slot": 17,
+      "traffic": 2,
+      "untagged": false,
+      "vlans": [
+        600
+      ],
+      "local_us": 11,
+      "selector_ds": 2,
+      "idle_us": 0,
+      "idle_ds": 0
+    },
+    {
+      "tcont": 32769,
+      "ctp": 325,
+      "queue_us": 32770,
+      "queue_ds": 35,
+      "descriptor_us": 0,
+      "descriptor_ds": 0,
+      "sid_rx": 53,
+      "sid_tx": 87,
+      "slot": 17,
+      "traffic": 2,
+      "untagged": true,
+      "vlans": [
+        202,
+        303,
+        600,
+        4083
+      ],
+      "local_us": 11,
+      "selector_ds": 2,
+      "idle_us": 0,
+      "idle_ds": 0
+    },
+    {
+      "tcont": 32769,
+      "ctp": 325,
+      "queue_us": 32770,
+      "queue_ds": 35,
+      "descriptor_us": 0,
+      "descriptor_ds": 0,
+      "sid_rx": 57,
+      "sid_tx": 88,
+      "slot": 17,
+      "traffic": 2,
+      "untagged": true,
+      "vlans": [
+        202,
+        303,
+        600,
+        4083
+      ],
+      "local_us": 29,
+      "selector_ds": 1,
+      "idle_us": 0,
+      "idle_ds": 0
+    }
+  ]
+}

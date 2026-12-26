@@ -1,0 +1,64 @@
+{#
+ SPDX-License-Identifier: GPL-2.0-only
+-#}
+{%
+const url = dispatcher.build_url('admin/system/backup/apply');
+const old = require('luci.controller.ufbackup').before();
+include('header');
+%}
+<div class="uf" data-page-url="{{ dispatcher.build_url('admin/system/backup') }}">
+<div class="uf-title"><h2>{{ _('Backup') }}</h2></div>
+{% if (feedback): %}
+<div role="status" class="alert-message {{ feedback[0] ? 'success' : 'error' }}">{{ entityencode(feedback[1]) }}</div>
+{% endif %}
+<section class="cbi-section" id="uf-save" data-part>
+<h3>{{ _('Save a copy') }}</h3>
+<p>{{ _('One text file with all the settings of this router: provider details, Wi-Fi, devices, ports, system settings and the panel password.') }}</p>
+<div class="alert-message warning">{{ _('Keep the file private. It holds the provider login and the Wi-Fi password in plain text. Do not send it to anyone.') }}</div>
+<form action="{{ url }}" method="post">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<input type="hidden" name="username" autocomplete="username" value="{{ entityencode(ctx.authuser, true) }}">
+<div class="uf-pair"><div><label for="password">{{ _('Panel password') }}</label>
+<input id="password" name="password" type="password" maxlength="64" autocomplete="current-password" required></div></div>
+<div class="uf-buttons"><button class="btn cbi-button-apply important" name="action" value="download">{{ _('Download') }}</button>
+<small>{{ _('Asked again because the file holds passwords.') }}</small></div>
+</form>
+</section>
+<section class="cbi-section" id="uf-restore" data-part>
+<h3>{{ _('Restore a copy') }}</h3>
+<p>{{ _('Replaces all the settings with the ones in the file. What the file does not have is erased. If anything in it is wrong, nothing changes.') }}</p>
+<form action="{{ url }}" method="post" autocomplete="off">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<div id="uf-pick" class="uf-pair" hidden><div><label for="pick">{{ _('File') }}</label><input id="pick" type="file" accept=".txt,text/plain"></div></div>
+<label for="file">{{ _('Contents of the file') }}</label>
+<textarea id="file" name="file" rows="5" maxlength="32768" spellcheck="false" autocomplete="off" autocapitalize="none" style="width:100%;box-sizing:border-box" required></textarea>
+<small>{{ _('Choose the file, or open it in a text editor and paste all of it here.') }}</small>
+<label class="uf-check"><input name="sure" type="checkbox" value="yes" required> {{ _('I want to replace the settings of this router') }}</label>
+<div class="uf-buttons"><button class="btn cbi-button-negative important" name="action" value="restore">{{ _('Restore') }}</button>
+<small>{{ _('The router uses the restored settings after a restart, and the panel password is again the one from when the copy was made.') }}</small></div>
+</form>
+</section>
+<section class="cbi-section" id="uf-undo" data-part>
+<h3>{{ _('Undo the last save') }}</h3>
+{% if (old && length(old.changes)): %}
+<p>{{ old.saved ? sprintf(_('Goes back to the settings from before the last save of %s.'), old.saved) : _('Goes back to the settings from before the last save.') }}{{ old.before ? ' ' + sprintf(_('They are from %s.'), old.before) : '' }} {{ _('This is what changes:') }}</p>
+<ul>
+{% for (let item in old.changes): %}
+<li><strong>{{ entityencode(item.label) }}</strong> {{ item.text }}</li>
+{% endfor %}
+</ul>
+<form action="{{ url }}" method="post">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<input type="hidden" name="seen" value="{{ old.seen }}">
+<label class="uf-check"><input name="sure" type="checkbox" value="yes" required> {{ _('I want these settings back') }}</label>
+<div class="uf-buttons"><button class="btn cbi-button-negative important" name="action" value="undo">{{ _('Undo the last save') }}</button>
+<small>{{ _('Doing it a second time returns to the settings of now.') }}</small></div>
+</form>
+{% else %}
+<p>{{ old ? _('The last save changed nothing.') : _('There is no earlier save to go back to.') }} {{ _('The router keeps one, and removes it when a password or other private data is erased.') }}</p>
+{% endif %}
+</section>
+</div>
+<script src="{{ resource }}/uf-page.js?v={{ pkgs_update_time }}"></script>
+<script src="{{ resource }}/uf-file.js?v={{ pkgs_update_time }}"></script>
+{% include('footer') %}

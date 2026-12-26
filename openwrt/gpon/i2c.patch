@@ -1,0 +1,30 @@
+Wait before the first look at BUSY, and take BUSY and FAIL from one reading.
+The bench tool, which read the laser chip of this board without a fault,
+always did both. On a related chip a reading clears FAIL, so a second one
+would take a missing answer for a good transfer. For the fiber images only.
+---
+--- a/drivers/i2c/busses/i2c-rtl9300.c
++++ b/drivers/i2c/busses/i2c-rtl9300.c
+@@ -337,14 +337,17 @@
+ 	if (ret)
+ 		return ret;
+ 
+-	ret = regmap_field_read_poll_timeout(i2c->fields[F_BUSY], val, !val, 100, 100000);
+-	if (ret)
+-		return ret;
++	/* The RTL9607C shows BUSY a moment after the trigger. A read before
++	 * that takes the transfer for finished, and its data for good.
++	 */
++	fsleep(100);
+ 
+-	ret = regmap_field_read(i2c->fields[F_I2C_FAIL], &val);
++	ret = regmap_read_poll_timeout(i2c->regmap, i2c->reg_base + RTL9607_I2C_IND_CMD,
++				       val, !(val & BIT(2)), 100, 100000);
+ 	if (ret)
+ 		return ret;
+-	if (val)
++	/* FAIL from the same reading, which may have cleared it. */
++	if (val & BIT(3))
+ 		return -EIO;
+ 
+ 	if (!xfer->write) {

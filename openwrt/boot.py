@@ -31,9 +31,9 @@ def require_idle(port, fuser='fuser'):
     except (OSError, subprocess.TimeoutExpired):
         result = None
     if result is not None and result.returncode == 0:
-        raise ValueError('Porta ocupada. Feche o outro terminal.')
+        raise ValueError('Port in use. Close the other terminal.')
     if result is None or result.returncode != 1 or result.stdout or result.stderr:
-        raise ValueError('Não foi possível conferir o uso da porta.')
+        raise ValueError('Could not check whether the port is in use.')
 
 
 PROMPT = b'9607C/9603C# '

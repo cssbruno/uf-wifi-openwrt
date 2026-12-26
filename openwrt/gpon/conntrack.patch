@@ -1,0 +1,53 @@
+Hash connections with HalfSipHash. The kernel used SipHash, which works on
+64-bit words, and a 32-bit processor needs several instructions for each step.
+It took 4,640 of the 17,300 instructions of the first packet of a connection.
+<linux/siphash.h> offers the short one, with a secret key too, for hash tables
+on 32-bit processors. Neither hash leaves the kernel. For the router images only.
+---
+--- a/net/netfilter/nf_conntrack_core.c
++++ b/net/netfilter/nf_conntrack_core.c
+@@ -205,13 +205,13 @@
+ unsigned int nf_conntrack_max __read_mostly;
+ EXPORT_SYMBOL_GPL(nf_conntrack_max);
+ seqcount_spinlock_t nf_conntrack_generation __read_mostly;
+-static siphash_aligned_key_t nf_conntrack_hash_rnd;
++static hsiphash_key_t nf_conntrack_hash_rnd __read_mostly;
+ 
+ static u32 hash_conntrack_raw(const struct nf_conntrack_tuple *tuple,
+ 			      unsigned int zoneid,
+ 			      const struct net *net)
+ {
+-	siphash_key_t key;
++	hsiphash_key_t key;
+ 
+ 	get_random_once(&nf_conntrack_hash_rnd, sizeof(nf_conntrack_hash_rnd));
+ 
+@@ -220,7 +220,7 @@
+ 	key.key[0] ^= zoneid;
+ 	key.key[1] ^= net_hash_mix(net);
+ 
+-	return siphash((void *)tuple,
++	return hsiphash((void *)tuple,
+ 			offsetofend(struct nf_conntrack_tuple, dst.__nfct_hash_offsetend),
+ 			&key);
+ }
+--- a/net/netfilter/nf_nat_core.c
++++ b/net/netfilter/nf_nat_core.c
+@@ -37,7 +37,7 @@
+ 
+ static struct hlist_head *nf_nat_bysource __read_mostly;
+ static unsigned int nf_nat_htable_size __read_mostly;
+-static siphash_aligned_key_t nf_nat_hash_rnd;
++static hsiphash_key_t nf_nat_hash_rnd __read_mostly;
+ 
+ struct nf_nat_hooks_net {
+ 	struct nf_hook_ops *nat_hook_ops;
+@@ -168,7 +168,7 @@
+ 	if (zone->dir == NF_CT_DEFAULT_ZONE_DIR)
+ 		combined.zone = zone->id;
+ 
+-	hash = siphash(&combined, sizeof(combined), &nf_nat_hash_rnd);
++	hash = hsiphash(&combined, sizeof(combined), &nf_nat_hash_rnd);
+ 
+ 	return reciprocal_scale(hash, nf_nat_htable_size);
+ }

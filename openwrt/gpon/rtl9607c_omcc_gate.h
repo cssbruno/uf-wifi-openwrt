@@ -6,11 +6,14 @@ struct uf_controller;
 
 /* RTNL only, outside both GMAC spinlocks. These operations belong to the
  * dedicated upstream OMCC stream. They must never gate the entire shared
- * GMAC, the LAN, data GEMs, or the transceiver. The board supplies actual
- * independent admission and DMA idle feedback, not a command echo. */
+ * GMAC, the LAN, data GEMs, or the transceiver. sense() reads the actual
+ * admission and rest state, not a command echo. The optional flush() runs
+ * after a confirmed close. It discards what the stream still holds and
+ * waits a bounded time. It may run again, and must not repeat a command. */
 struct uf_omcc_tx_control {
 	int (*set)(struct uf_controller *, bool);
 	int (*sense)(struct uf_controller *, unsigned int *, unsigned int *);
+	int (*flush)(struct uf_controller *);
 };
 
 struct uf_omcc_tx_gate {
@@ -48,6 +51,11 @@ static inline int uf_omcc_tx_close(struct uf_omcc_tx_gate *t, struct uf_controll
 		rc = t->control.set(c, false);
 		if (rc > 0)
 			rc = -EIO;
+	}
+	if (!rc && t->control.flush) {
+		observed = t->control.flush(c);
+		if (observed)
+			return observed < 0 ? observed : -EIO;
 	}
 	observed = uf_omcc_tx_sample(t, c, false);
 	if (!observed)

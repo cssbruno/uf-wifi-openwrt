@@ -1,0 +1,144 @@
+Upstream path of pon0, for the router images only. The admission rules stay
+the same: generation, stream, VLAN and deadline are decided under the GMAC lock.
+- Read the frame before the cache writeback, and decide on it under the lock.
+- Do not read OWN back from an empty slot, and leave one barrier to the doorbell.
+- Take the ring lock without the bottom half calls that the stack already made.
+- Let several CPUs prepare frames at once. They share only the ring.
+---
+--- a/rtl9607c_dma.h
++++ b/rtl9607c_dma.h
+@@ -556,9 +556,11 @@
+ 	}
+ 	if (slot->skb)
+ 		return -EBUSY;
++	/* An empty slot was never used, or reap() saw its OWN clear. Only the
++	 * publication below sets it again, so do not read the uncached word. */
+ 	err = uf_gmac_tx_plan_size(&plan, tx ? &tx->route : NULL, tx ? tx->sid : 0,
+ 			      skb->len, r->head, r->tail,
+-			      r->count, READ_ONCE(d->opts1), tx && tx->extended);
++			      r->count, 0, tx && tx->extended);
+ 	if (err)
+ 		return err;
+ 	*slot = (struct uf_gmac_tx_slot){ .skb = skb, .dma = dma, .generation = generation };
+@@ -579,8 +581,8 @@
+ 	d->opts3 = plan.opts3;
+ 	d->opts4 = plan.opts4;
+ 	dma_wmb();
++	/* The doorbell orders OWN before its own write. */
+ 	WRITE_ONCE(d->opts1, plan.opts1 | BIT(31));
+-	dma_wmb();
+ 	r->head = plan.next;
+ 	return 0;
+ }
+@@ -1166,6 +1168,45 @@
+ 	spin_unlock_bh(p->lock);
+ }
+ 
++/* What the GMAC lock still has to compare with the grant. */
++struct uf_gmac_data_key {
++	u32 stream;
++	u16 vid;
++};
++
++/* The half of uf_gmac_data_frame() that depends on the frame alone. Take it
++ * before the mapping, which drops the frame from the cache. Afterwards each
++ * look costs a trip to memory, and that under the shared lock. The headers
++ * are private to this skb since the switch tag went in. */
++static inline int uf_gmac_data_key(struct uf_gmac_data_key *key, const u8 *frame, u32 len)
++{
++	u16 proto;
++
++	if (len < ETH_ZLEN + UF_TAG_LEN || len > VLAN_ETH_FRAME_LEN + UF_TAG_LEN)
++		return -EINVAL;
++	if (get_unaligned_be32(frame + 12) != ((u32)ETH_P_REALTEK << 16 | 4 << 8 | BIT(UF_PON_PORT)))
++		return -EACCES;
++	key->stream = get_unaligned_be32(frame + 16);
++	key->vid = 0;
++	proto = get_unaligned_be16(frame + 20);
++	if (proto == ETH_P_8021Q) {
++		key->vid = get_unaligned_be16(frame + 22) & VLAN_VID_MASK;
++		proto = get_unaligned_be16(frame + 24);
++	} else if (len > ETH_FRAME_LEN + UF_TAG_LEN) {
++		return -EMSGSIZE;
++	}
++	return proto == ETH_P_8021Q || proto == ETH_P_8021AD ? -EACCES : 0;
++}
++
++/* The other half, against the binding that is current under the lock. */
++static inline int uf_gmac_data_granted(const struct uf_gmac_data_key *key,
++				       const struct uf_gmac_data_binding *b)
++{
++	/* KEEP, LEARN_DIS, PSEL and DIRTX, as in uf_tag_tx(). */
++	return b->sid <= UF_MAX_SID && key->stream == (0xb2 << 16 | b->sid) &&
++	       uf_vlan_permitted(&b->vlans, key->vid) ? 0 : -EACCES;
++}
++
+ /* Called from pon0 ndo_start_xmit. Consume the skb on every path. A
+  * successful place transfers ownership even if the subsequent kick fails.
+  * No lower qdisc can retain an unversioned PON packet across cutover.
+@@ -1175,7 +1216,8 @@
+ {
+ 	struct uf_gmac_tx_ring *r = p->ring;
+ 	struct uf_gmac_data_binding *b = &r->data;
+-	int mapped, err, rc;
++	struct uf_gmac_data_key key = {};
++	int refused = 0, mapped, err, rc;
+ 	dma_addr_t dma = 0;
+ 	bool empty;
+ 	u64 now;
+@@ -1183,15 +1225,22 @@
+ 	if (skb->dev != p->ndev || skb_is_gso(skb) || skb_vlan_tag_present(skb) ||
+ 	    skb->ip_summed == CHECKSUM_PARTIAL)
+ 		mapped = -EINVAL;
++	else if (uf_gmac_tx_data_full(r))
++		mapped = -EBUSY;
++	else if (skb_is_nonlinear(skb))
++		mapped = -EINVAL;
+ 	else
+-		mapped = uf_gmac_tx_data_full(r) ? -EBUSY : uf_gmac_tx_map(r->dev, skb, &dma);
+-	spin_lock_bh(p->lock);
++		mapped = refused = uf_gmac_data_key(&key, skb->data, skb->len);
++	if (!mapped)
++		mapped = uf_gmac_tx_map(r->dev, skb, &dma);
++	/* The stack calls ndo_start_xmit with bottom halves off. */
++	spin_lock(p->lock);
+ 	if (!pon || !generation || b->pon != pon || b->generation != generation)
+ 		err = -ESTALE;
+ 	else if (b->failed)
+ 		err = -ENOLINK;
+ 	else
+-		err = mapped ? 0 : uf_gmac_data_frame(skb->data, skb->len, b->sid, &b->vlans);
++		err = mapped ? refused : uf_gmac_data_granted(&key, b);
+ 	if (!err) {
+ 		/* An IRQ can revoke online without this lock. Take the clock
+ 		 * and the only full answer last, right before OWN. */
+@@ -1218,7 +1267,7 @@
+ 	}
+ 	/* A refused frame may be the last of its list. */
+ 	rc = more ? 0 : uf_gmac_data_kick(p);
+-	spin_unlock_bh(p->lock);
++	spin_unlock(p->lock);
+ 	if (skb) {
+ 		if (!mapped)
+ 			dma_unmap_single(r->dev, dma, skb->len, DMA_TO_DEVICE);
+--- a/rtl9607c_onu.c
++++ b/rtl9607c_onu.c
+@@ -1358,6 +1358,8 @@
+ 	struct net_device *lower = onu->service.lower;
+ 
+ 	netif_carrier_off(ndev);
++	/* No queue lock waits for a sender here. The RCU grace period of the
++	 * unregister below does, before anything that it reads goes away. */
+ 	netif_tx_disable(ndev);
+ 	uf_close_service_vlans(ndev, &onu->service.vlans);
+ 	netdev_rx_handler_unregister(lower);
+@@ -1588,6 +1590,9 @@
+ 	ndev->max_mtu = ETH_DATA_LEN;
+ 	ndev->sysfs_groups[0] = &uf_onu_group;
+ 	ndev->priv_flags |= IFF_DONT_BRIDGE | IFF_NO_QUEUE;
++	/* Producers on several CPUs share only the ring, under its own lock.
++	 * The queue lock would also cover the cache writeback before it. */
++	ndev->lltx = true;
+ 	ndev->netns_immutable = true;
+ 	netif_carrier_off(ndev);
+ 	eth_hw_addr_random(ndev);

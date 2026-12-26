@@ -1,0 +1,87 @@
+{
+  "format": "meter-v1",
+  "source": "simulation",
+  "round": "example-LOS-01",
+  "crc32": "ad9a5e23",
+  "instrument": "simulator",
+  "olt": "virtual",
+  "point": "fictitious",
+  "bench_return": "simulated",
+  "isolated": true,
+  "burst_meter": true,
+  "attenuation_db": "20.0",
+  "offset_ns": 10000,
+  "uncertainty_ns": 10,
+  "loss_ns": 278833586230,
+  "return_ns": 284341027321,
+  "readings": [
+    {
+      "order": 1,
+      "phase": "before",
+      "burst": 31,
+      "rx": {
+        "start_ns": 278831581230,
+        "end_ns": 278831591230,
+        "dbm": "-19.4",
+        "uncertainty_db": "0.2"
+      },
+      "tx": {
+        "start_ns": 278831681230,
+        "end_ns": 278831691230,
+        "dbm": "2.7",
+        "uncertainty_db": "0.1"
+      }
+    },
+    {
+      "order": 2,
+      "phase": "before",
+      "burst": 32,
+      "rx": {
+        "start_ns": 278832581230,
+        "end_ns": 278832591230,
+        "dbm": "-19.4",
+        "uncertainty_db": "0.2"
+      },
+      "tx": {
+        "start_ns": 278832681230,
+        "end_ns": 278832691230,
+        "dbm": "2.7",
+        "uncertainty_db": "0.1"
+      }
+    },
+    {
+      "order": 3,
+      "phase": "after",
+      "burst": 33,
+      "rx": {
+        "start_ns": 284356393595,
+        "end_ns": 284356403595,
+        "dbm": "-19.4",
+        "uncertainty_db": "0.2"
+      },
+      "tx": {
+        "start_ns": 284356493595,
+        "end_ns": 284356503595,
+        "dbm": "2.7",
+        "uncertainty_db": "0.1"
+      }
+    },
+    {
+      "order": 4,
+      "phase": "after",
+      "burst": 34,
+      "rx": {
+        "start_ns": 284357393595,
+        "end_ns": 284357403595,
+        "dbm": "-19.4",
+        "uncertainty_db": "0.2"
+      },
+      "tx": {
+        "start_ns": 284357493595,
+        "end_ns": 284357503595,
+        "dbm": "2.7",
+        "uncertainty_db": "0.1"
+      }
+    }
+  ]
+}

@@ -8,11 +8,11 @@ Connect a single computer directly to the LAN using DHCP. Open [LuCI](https://19
 
 ## Local diagnostics
 
-Under **Rede / GPON → VLANs da WAN**, add up to eight extra customer IDs in 1–4083. The kernel keeps PON VLANs outside the LAN bridge and closes them when the service ends. Automatic mode also creates separate VLAN interfaces for up to eight tags received from a live data service. The fixed VLAN 600 returns at boot. Extra manual IDs last until reboot.
+Under **Network / GPON → WAN VLANs**, add up to eight extra customer IDs in 1–4083. The kernel keeps PON VLANs outside the LAN bridge and closes them when the service ends. Automatic mode also creates separate VLAN interfaces for up to eight tags received from a live data service. The fixed VLAN 600 returns at boot. Extra manual IDs last until reboot.
 
 The [passive VLAN detector](../openwrt/gpon/README.md#gpon-wan-vlan-and-passive-detection) reports received service tags separately from the configured WAN VLAN 600. The [registration request handler](../openwrt/gpon/README.md#registration-request-handling) has a simulated credential source and scheduler only in the test guest. The real board remains offline.
 
-The [OLT selector](../openwrt/gpon/README.md#olt-mode) starts in **Auto**. The [common profile](../openwrt/gpon/README.md#common-baseline-profile) handles OMCI discovery, snapshots, reset and one bridged service. The virtual scheduler also enables [extended messages and bounded recovery](../openwrt/gpon/README.md#extended-messages-and-recovery). Use **Somente bancada** to block GPON session entry while retaining offline tests. Use the [USB save command](bench/BENCH-GUIDE.md) to persist the mode on this bench device. No OLT brand has been verified on fiber.
+The [OLT selector](../openwrt/gpon/README.md#olt-mode) starts in **Auto**. The [common profile](../openwrt/gpon/README.md#common-baseline-profile) handles OMCI discovery, snapshots, reset and one bridged service. The virtual scheduler also enables [extended messages and bounded recovery](../openwrt/gpon/README.md#extended-messages-and-recovery). Use **Bench only** to block GPON session entry while retaining offline tests. Use the [USB save command](bench/BENCH-GUIDE.md) to persist the mode on this bench device. No OLT brand has been verified on fiber.
 
 For [RX/TX loopback](../openwrt/gpon/README.md#test-rx-and-tx), run `python3 -B openwrt/gpon/native_id.py rx-tx` on the PC with the matching RAM image running and fiber disconnected. This checks three frames inside the driver. It does not measure optical power or test delivery through an OLT.
 
@@ -26,7 +26,7 @@ Run `uf-gpon test-reset` to exercise the [initialization code](../openwrt/gpon/r
 
 ## Local identity
 
-Run **`uf-gpon identity set`** on the OpenWrt RAM console to enter the technician-assigned GPON serial and `pon0` MAC. The [native driver](../openwrt/gpon/README.md#native-onu-identity) stages console edits in RAM and can test the serial against synthetic messages. On this board, use `python3 -B openwrt/gpon/native_id.py salvar` on the PC to save the active profile and verify it after restart. It leaves the link down. Only the separate [stock editor](../openwrt/gpon/README.md#stock-firmware-identity-editor) needs firmware 4.0.4.
+Run **`uf-gpon identity set`** on the OpenWrt RAM console to enter the technician-assigned GPON serial and `pon0` MAC. The [native driver](../openwrt/gpon/README.md#native-onu-identity) stages console edits in RAM and can test the serial against synthetic messages. On this board, use `python3 -B openwrt/gpon/native_id.py save` on the PC to save the active profile and verify it after restart. It leaves the link down. Only the separate [stock editor](../openwrt/gpon/README.md#stock-firmware-identity-editor) needs firmware 4.0.4.
 
 Use `uf-id set serial` and `uf-id set label` at the board console to tag a test unit. Run `uf-id status` to see which fields are set without displaying their values. These inventory fields have no effect on the factory serial or GPON registration.
 

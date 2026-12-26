@@ -26,6 +26,7 @@ struct uf_activation {
 	unsigned int remaining_us, eqd_bits;
 	unsigned int pre_delay; /* 32-byte units */
 	unsigned char id, power, requested;
+	unsigned char fresh; /* requested was set in this pass over the events */
 	unsigned char overhead[7]; /* guard, preamble parameters and delimiter */
 	unsigned char extended, preamble_before, preamble_after;
 };

@@ -1,0 +1,15 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-only
+START=98
+USE_PROCD=1
+
+# The board has no clock of its own, so every power-on starts at the date of
+# the image. Take the time from Brazil's public servers once the internet
+# works. Until then the client only asks again for their addresses.
+start_service() {
+    procd_open_instance
+    procd_set_param command /bin/busybox ntpd -n -p a.st1.ntp.br -p b.st1.ntp.br -p c.st1.ntp.br \
+        -p 0.openwrt.pool.ntp.org -S /usr/libexec/uf-clock
+    procd_set_param respawn 300 60 0
+    procd_close_instance
+}

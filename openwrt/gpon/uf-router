@@ -1,40 +1,95 @@
 # Sourced only by the RAM router's IPoE supervisor. Its session lock also
 # serializes changes to this table and the DHCP options on br-lan.
+# "wan" and "wan_idx" name the routed interface: the GPON link itself for
+# DHCP, or the PPP interface above it. "held" counts IPv4 on the GPON link.
 router_table=0
 router_lan=
 router_due=0
+router_guard=
+router_text=
+# Options 3 and 6 for the LAN without a gateway and without name servers.
+router_none='3
+6'
+router_known=$router_none
+router_gone=
+router_again=
 router_opts=/tmp/uf-router
 router_conf=/proc/sys/net/ipv4/conf
 
+# One line of a small file, without another program per check. The shell
+# reads byte by byte, and /proc/sys then gives only the first digit. That is
+# enough there to tell off from on.
+is() {
+    { read -r found || :; } 2>/dev/null < "$1" && [ "$found" = "$2" ]
+}
+
+# All the lines of a small file.
+holds() {
+    lines=
+    while IFS= read -r found; do lines="$lines$found
+"; done 2>/dev/null < "$1" && [ -z "$found" ] && [ "$lines" = "$2
+" ]
+}
+
 router_lan_ok() {
     [ -d "$net/br-lan/bridge" ] &&
-    [ "$(cat "$net/br-lan/ifindex")" = "$router_lan" ] &&
-    ip -4 addr show dev br-lan | awk '$1=="inet" {n++; if ($2=="192.168.58.1/24") ok=1}
-        END {exit n!=1 || !ok}'
+    is "$net/br-lan/ifindex" "$router_lan" &&
+    uf-lease only "$router_lan" 192.168.58.1/24
 }
 
 router_options() {
     if [ "$1" = on ]; then
-        printf '3,192.168.58.1\n6,%s%s\n' "$dns1" "${dns2:+,$dns2}"
+        router_text="3,192.168.58.1
+6,$dns1${dns2:+,$dns2}"
+        router_known=$router_text
     else
-        printf '3\n6\n'
+        # Renew every 15 s while closed, to learn soon of the next opening. Between
+        # two sessions the devices keep the gateway and the name servers. Without
+        # them they would go on offline after the internet is back. Nothing passes
+        # meanwhile, because the forward rules decide that.
+        router_text="$router_known
+58,15"
     fi
 }
 
 router_daemon() {
-    read -r router_pid < "$router_opts/dnsmasq.pid" || return 1
+    read -r router_pid 2>/dev/null < "$router_opts/dnsmasq.pid" || return 1
     case "$router_pid" in ''|0*|1|*[!0-9]*) return 1 ;; esac
-    [ "$(cat "/proc/$router_pid/comm")" = dnsmasq ]
+    is "/proc/$router_pid/comm" dnsmasq
+}
+
+# procd starts a dead dnsmasq again within seconds, and it then reads the same
+# options. Meanwhile nobody has to lose a connection.
+router_served() {
+    if router_daemon; then
+        router_gone=
+        return
+    fi
+    [ -n "$router_gone" ] || router_gone=$router_now
+    [ "$((router_now - router_gone))" -lt 60 ]
 }
 
 router_announce() {
     # dnsmasq reads this file again on HUP. Keep DNS service disabled on
     # the router and advertise the checked upstream resolvers directly.
-    router_options "$1" > "$router_opts/options.new" &&
+    router_options "$1" &&
+    printf '%s\n' "$router_text" > "$router_opts/options.new" &&
     chmod 644 "$router_opts/options.new" &&
     mv -f "$router_opts/options.new" "$router_opts/options" &&
     router_daemon &&
     kill -HUP "$router_pid"
+}
+
+# The last step of a supervisor. Without it no session will follow by itself.
+router_quit() {
+    [ "$router_known" != "$router_none" ] || return 0
+    router_known=$router_none
+    router_announce off || router_announce off || ! router_daemon || return 1
+    holds "$router_opts/options" "$router_text"
+}
+
+router_is_due() {
+    read -r router_now _ < /proc/uptime && [ "${router_now%%.*}" -ge "$router_due" ]
 }
 
 router_refresh() {
@@ -43,48 +98,148 @@ router_refresh() {
     read -r router_now _ < /proc/uptime || return 1
     router_now=${router_now%%.*}
     [ "$router_now" -lt "$router_due" ] && return 0
-    [ "$router_table" = 1 ] && router_lan_ok && same_link && router_daemon &&
-    [ "$(cat "$router_opts/options")" = "$(router_options on)" ] &&
-    [ "$(cat "$router_conf/br-lan/forwarding")" = 1 ] &&
-    [ "$(cat "$router_conf/$dev/forwarding")" = 1 ] || return 1
+    [ "$router_table" = 1 ] && router_lan_ok && same_link && router_served &&
+    router_options on && holds "$router_opts/options" "$router_text" &&
+    is "$router_conf/br-lan/forwarding" 1 &&
+    is "$router_conf/$wan/forwarding" 1 || return 1
     router_ttl=$((expires - router_now - 1))
     [ "$router_ttl" -gt 0 ] || return 1
     if [ "$router_ttl" -gt 10 ]; then router_ttl=10; fi
-    nft -f - <<EOF || return 1
-flush set ip uf_ipoe live
-add element ip uf_ipoe live { "$dev" timeout ${router_ttl}s }
-EOF
+    # The first permission starts the watch. Before that no connection can
+    # enter the fast path, and a slow start must not look like an expiry.
+    # A watch that has ended closed the fast path, because this process was
+    # held up for too long. Open it again behind a new watch.
+    if [ -z "$router_guard" ]; then
+        router_watch
+    elif ! kill -0 "$router_guard" 2>/dev/null; then
+        router_again=1
+        router_watch
+    fi
+    uf-lease allow "$wan_idx" "$router_ttl" || return 1
+    if [ -n "$router_again" ] && router_fast; then router_again=; fi
     router_due=$((router_now + 3))
+}
+
+router_slow() {
+    # Without the table every connection is back under the forward rules.
+    nft -f - <<EOF
+flush chain ip uf_ipoe quick
+destroy flowtable ip uf_ipoe fast
+EOF
+}
+
+router_fast() {
+    # One transaction, and it may find a part that is still there.
+    nft -f - <<EOF
+add flowtable ip uf_ipoe fast { hook ingress priority filter; devices = { $router_ports }; }
+flush chain ip uf_ipoe quick
+add rule ip uf_ipoe quick ip protocol { tcp, udp } flow add @fast
+EOF
+}
+
+router_watch() {
+    # A fast connection skips the forward chain, so the expiry of "live"
+    # alone would not reach it. A process of its own closes the fast path
+    # about a second after that expiry, even if the owner hangs or dies.
+    (
+        trap - EXIT INT TERM HUP
+        uf-lease live "$wan_idx" || :
+        for router_try in 1 2 3 4 5 6; do
+            router_slow && break
+            [ "$router_try" -lt 6 ] || break
+            # Without the table there is nothing left to close. The next one
+            # belongs to a later session with a watcher of its own.
+            router_tables=$(nft list tables) && case "$router_tables" in *uf_ipoe*) ;; *) break ;; esac
+            sleep 5
+        done
+    ) </dev/null >/dev/null 2>&1 &
+    router_guard=$!
+}
+
+router_reap() {
+    # A signal to this script ends "wait" early, while the client may still
+    # own its interface. Wait again until it is gone.
+    while :; do
+        router_code=0
+        wait "$1" || router_code=$?
+        [ "$router_code" -gt 128 ] && kill -0 "$1" 2>/dev/null || return 0
+    done
+}
+
+router_radio() {
+    # The radio driver receives and sends in threads of its own. Linux leaves
+    # a real-time thread, like the sender, on the CPU where it last ran, even
+    # behind the fiber's work on CPU 0. CPU 1 takes no packet interrupts. The
+    # receiver may use every CPU but 0.
+    for router_task in $(pgrep '^napi/phy0-'); do taskset -p e "$router_task"; done
+    for router_task in $(pgrep '^mt76-tx '); do taskset -p 2 "$router_task"; done
 }
 
 router_open() {
     [ "$router_table" = 0 ] && same_link && router_daemon &&
-    [ "$(cat "$router_opts/options")" = "$(router_options off)" ] &&
+    router_options off && holds "$router_opts/options" "$router_text" &&
     router_lan=$(cat "$net/br-lan/ifindex") && router_lan_ok &&
     [ "$(cat "$router_conf/br-lan/forwarding")" = 0 ] &&
-    [ "$(cat "$router_conf/$dev/forwarding")" = 0 ] || return 1
+    [ "$(cat "$router_conf/$wan/forwarding")" = 0 ] || return 1
+
+    # PPPoE leaves less room than the LAN MTU. Limit TCP segments in both
+    # directions. Peers often drop the ICMP errors that would fix this.
+    router_clamp=
+    if [ "$wan" != "$dev" ]; then
+        router_mss=$(($(cat "$net/$wan/mtu") - 40))
+        [ "$router_mss" -ge 536 ] && [ "$router_mss" -le 1452 ] || return 1
+        router_clamp="add rule ip uf_ipoe route tcp flags & (syn | rst) == syn tcp option maxseg size > $router_mss tcp option maxseg size set $router_mss"
+    fi
+
+    # Established TCP and UDP skip most of the stack in both directions. The
+    # ports need no link yet. The pattern also takes a Wi-Fi network that is
+    # added later. The GPON driver still checks every frame.
+    router_ports="${dev%%.*}, \"phy0-ap*\""
+    for router_port in $(ls "$net/br-lan/brif"); do
+        case "$router_port" in "${dev%%.*}"|phy0-ap*) continue ;; esac
+        router_ports="$router_ports, $router_port"
+    done
 
     # One transaction. "create" must refuse an existing table. The set
-    # starts empty and both interfaces are matched by index and name.
+    # starts empty. The rules for forwarded packets match both interfaces by
+    # index only: a removed interface's index does not come back, and the
+    # supervisor checks the names. "goto" matches a client's packet once, and
+    # what "up" does not accept still meets the policy of "route".
     nft -f - <<EOF || return 1
 create table ip uf_ipoe
-add set ip uf_ipoe live { type ifname; flags timeout; timeout 10s; }
+add set ip uf_ipoe live { type iface_index; flags timeout; timeout 10s; }
 add chain ip uf_ipoe ingress { type filter hook input priority filter; policy accept; }
 add rule ip uf_ipoe ingress iifname "pon0*" ip saddr 192.168.58.0/24 drop
 add rule ip uf_ipoe ingress iifname "pon0*" ip daddr 192.168.58.0/24 drop
-add rule ip uf_ipoe ingress iif $idx iifname "$dev" udp sport 67 udp dport 68 accept
-add rule ip uf_ipoe ingress iif $idx iifname "$dev" ct state established,related accept
+add rule ip uf_ipoe ingress iif $wan_idx iifname "$wan" udp sport 67 udp dport 68 accept
+add rule ip uf_ipoe ingress iif $wan_idx iifname "$wan" ct state established,related accept
 add rule ip uf_ipoe ingress iifname "pon0*" drop
+add chain ip uf_ipoe quick
+add chain ip uf_ipoe up
+add flowtable ip uf_ipoe fast { hook ingress priority filter; devices = { $router_ports }; }
 add chain ip uf_ipoe route { type filter hook forward priority filter; policy drop; }
-add rule ip uf_ipoe route iif $router_lan iifname "br-lan" oif $idx oifname @live ip saddr 192.168.58.100-192.168.58.149 ip daddr != 192.168.58.0/24 ct state new,established,related accept
-add rule ip uf_ipoe route iif $idx iifname @live oif $router_lan oifname "br-lan" ip saddr != 192.168.58.0/24 ip daddr 192.168.58.100-192.168.58.149 ct status snat ct state established,related accept
+$router_clamp
+add rule ip uf_ipoe route iif $router_lan oif @live ip saddr 192.168.58.2-192.168.58.254 ip daddr != 192.168.58.0/24 goto up
+add rule ip uf_ipoe up ct state established jump quick
+add rule ip uf_ipoe quick ip protocol { tcp, udp } flow add @fast
+add rule ip uf_ipoe up ct state new,established,related accept
+add rule ip uf_ipoe route iif @live oif $router_lan ip saddr != 192.168.58.0/24 ip daddr 192.168.58.2-192.168.58.254 ct status snat ct state established,related accept
 add chain ip uf_ipoe translate { type nat hook postrouting priority srcnat; policy accept; }
-add rule ip uf_ipoe translate oif $idx oifname @live ip saddr 192.168.58.100-192.168.58.149 masquerade
+add rule ip uf_ipoe translate oif $wan_idx ip saddr 192.168.58.2-192.168.58.254 masquerade
 EOF
     router_table=1
     router_due=0
-    check_service 1 1 && lease_current && router_lan_ok &&
-    echo 1 > "$router_conf/$dev/forwarding" &&
+    router_again=
+    # One interrupt serves the whole Ethernet port. The second core takes the
+    # frames from the LAN, so that both directions do not share one thread.
+    [ ! -e /sys/devices/system/cpu/cpu3 ] ||
+        { echo c > "$net/eth0/queues/rx-0/rps_cpus"; } 2>/dev/null || :
+    # So does the Wi-Fi, whose interrupt would join the fiber's on CPU 0.
+    router_irq=$(sed -n 's/^ *\([0-9]*\):.* mt7603e$/\1/p' /proc/interrupts) || :
+    [ -z "$router_irq" ] || { echo 4 > "/proc/irq/$router_irq/smp_affinity"; } 2>/dev/null || :
+    [ ! -e /sys/devices/system/cpu/cpu3 ] || router_radio >/dev/null 2>&1 || :
+    check_service 1 "$held" && lease_current && router_lan_ok &&
+    echo 1 > "$router_conf/$wan/forwarding" &&
     echo 1 > "$router_conf/br-lan/forwarding" &&
     router_announce on && router_refresh
 }
@@ -94,13 +249,25 @@ router_close() {
     router_error=0
     # Revoke first, even if a link or the LAN daemon has disappeared.
     nft flush set ip uf_ipoe live || router_error=1
+    # The watcher stays until the fast path is gone. This process can still
+    # be killed, or nft can fail.
+    if router_slow; then
+        [ -z "$router_guard" ] || kill "$router_guard" 2>/dev/null || :
+        router_guard=
+    else
+        router_error=1
+    fi
     if [ "$(cat "$net/br-lan/ifindex")" = "$router_lan" ]; then
         echo 0 > "$router_conf/br-lan/forwarding" || router_error=1
     else
         router_error=1
     fi
-    if same_link; then
-        echo 0 > "$router_conf/$dev/forwarding" || router_error=1
+    if [ "$wan" != "$dev" ]; then
+        # pppd can remove the interface and its forwarding flag at any time.
+        { echo 0 > "$router_conf/$wan/forwarding"; } 2>/dev/null ||
+            [ ! -e "$net/$wan" ] || router_error=1
+    elif same_link; then
+        echo 0 > "$router_conf/$wan/forwarding" || router_error=1
     else
         router_error=1
     fi
@@ -109,6 +276,9 @@ router_close() {
     if [ "$router_error" = 0 ]; then
         nft delete table ip uf_ipoe && router_table=0 || router_error=1
     fi
-    router_announce off || router_error=1
+    # Clients then ask more often, and the next opening needs this.
+    # A dnsmasq that is not running reads the file when it starts.
+    router_announce off || router_announce off || ! router_daemon || router_error=1
+    holds "$router_opts/options" "$router_text" || router_error=1
     return "$router_error"
 }

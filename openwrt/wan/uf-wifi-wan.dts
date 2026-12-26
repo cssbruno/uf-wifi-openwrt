@@ -1,0 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The bench board plus the two flash windows of the settings.
+#include "../uf-wifi.dts"
+#include "flash.dtsi"

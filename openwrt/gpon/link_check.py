@@ -35,6 +35,11 @@ def learned(table, port, address):
                data[6] + (data[12] << 8) == port for row in table.splitlines())
 
 
+def bridge_entries(cmd, address):
+    # Filter on the board so a busy bridge doesn't fill the serial console.
+    return cmd(f"""hexdump -v -e '16/1 "%02x" "\\n"' /sys/class/net/br-lan/brforward | grep '^{address.hex()}'""")
+
+
 def ip_json(*args):
     p = subprocess.run(['ip','-j','-6',*args],capture_output=True,timeout=5,check=True)
     return json.loads(p.stdout)
@@ -143,7 +148,7 @@ def test_link(cmd, *, sample=None):
     addr = bytes.fromhex((SYS/'address').read_text().strip().replace(':',''))
     check(len(addr)==6 and any(addr) and not addr[0]&1, 'Invalid PC MAC address.')
     port = int(field(cmd, lan+'/brport/port_no', rb'0x[0-9a-f]+'),16)
-    entries = cmd("""hexdump -v -n 1024 -e '16/1 "%02x" "\\n"' /sys/class/net/br-lan/brforward""")
+    entries = bridge_entries(cmd, addr)
     check(learned(entries,port,addr), 'The switch has not learned the PC address on this port. No pings sent.')
     target = endpoint(cmd('cat /proc/net/if_inet6'))
     mac = field(cmd, 'br-lan/address', rb'(?:[0-9a-f]{2}:){5}[0-9a-f]{2}')

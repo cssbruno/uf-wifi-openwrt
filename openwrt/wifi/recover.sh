@@ -95,9 +95,9 @@ same_profile || fail 'Profile changed. No recovery attempted.'
 rollback=1
 if [ "$mode" = repeat ]; then no_cables || fail 'LAN link conflicts with WDS.'; fi
 check_radio
-if (show_status) >/dev/null 2>&1; then
-    show_status
+if report=$(show_status 2>/dev/null); then
     same_profile || fail 'Profile changed during recovery.'
+    printf '%s\n' "$report"
     rollback=0
     exit 0
 fi
@@ -118,9 +118,9 @@ wifi up radio0 >/dev/null
 while [ "$wait_seconds" -gt 0 ]; do
     sleep 1
     unchanged
-    if (show_status) >/dev/null 2>&1; then
-        show_status
+    if report=$(show_status 2>/dev/null); then
         unchanged
+        printf '%s\n' "$report"
         rollback=0
         exit 0
     fi

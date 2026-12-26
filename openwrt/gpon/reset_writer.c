@@ -3,6 +3,7 @@
  * linking it into the switch driver. The executable uses a RAM regmap only.
  */
 #ifdef __KERNEL__
+#define UF_REGS_LOCAL
 #include <linux/errno.h>
 #include <linux/regmap.h>
 #else

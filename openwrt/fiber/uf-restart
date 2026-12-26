@@ -1,0 +1,115 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Restart the router in good order: "now" from the page, or "plan DDhhmm" as
+# the owner chose it, with the days as in settings.h, Monday first. With
+# "was-planned" it tells uf-wifi whether the last one was the planned one.
+set -u
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+. /usr/libexec/uf-note
+link=/sys/class/net/ppp-wan
+store=/dev/mtd1
+
+# The settings tool holds this lock while it reads or writes the flash. Kept
+# until the end, it lets no save begin that the restart would cut.
+quiet() {
+    [ -e "$store" ] || return 0
+    exec 8< "$store"
+    for second in $(seq "$1"); do
+        flock -n 8 && return 0
+        sleep 1
+    done
+    exec 8<&-
+    return 1
+}
+
+# While a new image is on its way to flash, only the one in RAM works. The
+# flash is quiet by then, so no update can begin after this.
+updating() {
+    word=
+    read -r word _ 2>/dev/null < /tmp/uf-update/state
+    case "$word" in writing|broken) return 0 ;; esac
+    return 1
+}
+
+# The provider should hear the end of a PPPoE session. Some refuse the next
+# login for minutes otherwise. The client does not call again, see uf-ppp.
+leave() {
+    if [ -e "$link" ]; then
+        : > /tmp/uf-pppoe/hangup
+        killall pppd
+        for second in 1 2 3; do
+            [ -e "$link" ] || break
+            sleep 1
+        done
+    fi
+    reboot
+}
+
+# Minutes since the planned time, if the plan has that day. The argument is a
+# weekday from 1 to 7, the hour and the minute, each in two digits or one.
+since() {
+    day=$1 passed=$((${2#0} * 60 + ${3#0} - at))
+    [ "$passed" -ge 0 ] || passed=$((passed + 1440)) day=$(((day + 5) % 7 + 1))
+    [ $((days >> (day - 1) & 1)) = 1 ]
+}
+
+# "DDhhmm" in numbers.
+parse() {
+    case "$1" in
+        00????|??2[4-9]??) return 1 ;;
+        [0-7][0-9a-f][0-2][0-9][0-5][0-9]) ;;
+        *) return 1 ;;
+    esac
+    rest=${1#??}
+    days=$((0x${1%????})) minute=${rest#??} rest=${rest%??}
+    at=$((${rest#0} * 60 + ${minute#0}))
+}
+
+# From the planned time to this start of the router, by a clock that is right.
+began() {
+    seconds
+    since $(date -d "@$(($(date +%s) - now))" '+%u %H %M')
+}
+
+seconds() { read -r now _ < /proc/uptime && now=${now%%.*}; }
+
+case "$#:${1:-}" in
+    1:now)
+        sleep 2         # The page goes out first
+        # Nothing takes this long. Then the owner's word counts.
+        quiet 30 || logger -t uf-restart 'The flash is still busy. Restarting anyway.'
+        updating && { logger -t uf-restart 'No restart: the flash holds no whole image.'; exit 1; }
+        leave ;;
+    2:plan)
+        parse "$2" || exit 2
+        seconds
+        fresh=
+        [ "$now" -ge 600 ] || fresh=1
+        while :; do
+            sleep 30
+            # Only the time from the internet counts.
+            [ -e /tmp/uf-clock ] || continue
+            seconds
+            # The history starts again with the router. Say why it did.
+            if [ -n "$fresh" ]; then
+                fresh=
+                if began && [ "$passed" -lt 13 ]; then
+                    note restart planned
+                fi
+            fi
+            # Two hours of work come before it, also when the clock goes back
+            # one hour, so it never comes twice.
+            [ "$now" -ge 7200 ] || continue
+            since $(date '+%u %H %M') && [ "$passed" -lt 10 ] || continue
+            quiet 1 || continue
+            updating && { exec 8<&-; continue; }
+            logger -t uf-restart 'Planned restart.'
+            leave
+            exit
+        done ;;
+    # A person can restart it too, minutes after the time. Unless the flash was
+    # busy, the planned one comes right after it.
+    1:was-planned)
+        plan=$(uf-settings get restart 2>/dev/null) && parse "$plan" && began && [ "$passed" -lt 4 ] ;;
+    *) echo 'Usage: uf-restart now | plan DDhhmm | was-planned' >&2; exit 2 ;;
+esac

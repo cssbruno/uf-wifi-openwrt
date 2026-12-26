@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The boot flash, limited to these windows. The whole chip, the boot loader,
+// bank 0 and the unit's own records stay unreachable.
+
+&spi0 {
+	// The boot loader already uses these pins for the flash. Record them
+	// under a name that no driver reads, so that Linux changes nothing.
+	/delete-property/ pinctrl-0;
+	/delete-property/ pinctrl-names;
+	ubnt,boot-pins = <&pinmux_spi &pinmux_spi_qio>;
+	status = "okay";
+
+	flash@0 {
+		compatible = "jedec,spi-nor";
+		reg = <0>;
+		spi-max-frequency = <50000000>;
+
+		flash_windows: partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			// First block of the running image, to prove the addressing. The
+			// fiber image has all of it, to replace it, see fiber/uf-image.c.
+			bank_window: partition@1030000 {
+				label = "uf-bank1";
+				reg = <0x1030000 0x10000>;
+				read-only;
+			};
+
+			// Two settings blocks, after the image and before the records.
+			partition@1a10000 {
+				label = "uf-settings";
+				reg = <0x1a10000 0x20000>;
+			};
+		};
+	};
+};

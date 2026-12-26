@@ -1,0 +1,105 @@
+{
+  "format": "v1",
+  "source": "qemu",
+  "crc32": "ad9a5e23",
+  "traffic_sha256": "32b59565c047fca70da76c6cc1f1059e30e45c27d0732b2b9ef7f9e3fda9e129",
+  "series_sha256": "6fc323205a9dcd9b04d0838c070f8865bd10f5c14e77f97ba40c6b43881851dc",
+  "epoch": 198,
+  "generation": 11,
+  "start_ns": 278832046041,
+  "withdrawal_ns": 278836812985,
+  "network_ns": 292496715215,
+  "events": [
+    {
+      "event": "los",
+      "ns": 278833596230,
+      "value": 1025,
+      "sample_ns": 0,
+      "superframe": 0
+    },
+    {
+      "event": "ack",
+      "ns": 278833721964,
+      "value": 1,
+      "sample_ns": 0,
+      "superframe": 0
+    },
+    {
+      "event": "up",
+      "ns": 278833777051,
+      "value": 0,
+      "sample_ns": 278833755425,
+      "superframe": 2230670
+    },
+    {
+      "event": "down",
+      "ns": 278833802459,
+      "value": 1,
+      "sample_ns": 0,
+      "superframe": 0
+    },
+    {
+      "event": "hold",
+      "ns": 278834155769,
+      "value": 1,
+      "sample_ns": 0,
+      "superframe": 0
+    },
+    {
+      "event": "off",
+      "ns": 278834175358,
+      "value": 0,
+      "sample_ns": 0,
+      "superframe": 0
+    },
+    {
+      "event": "stopped",
+      "ns": 278836259318,
+      "value": 2,
+      "sample_ns": 0,
+      "superframe": 0
+    },
+    {
+      "event": "return",
+      "ns": 284340106167,
+      "value": 1,
+      "sample_ns": 0,
+      "superframe": 0
+    },
+    {
+      "event": "o2",
+      "ns": 284346141874,
+      "value": 2,
+      "sample_ns": 284345329134,
+      "superframe": 2274762
+    },
+    {
+      "event": "o3",
+      "ns": 284346620112,
+      "value": 3,
+      "sample_ns": 284346535659,
+      "superframe": 2274772
+    },
+    {
+      "event": "o4",
+      "ns": 284346939836,
+      "value": 4,
+      "sample_ns": 284346893658,
+      "superframe": 2274775
+    },
+    {
+      "event": "o5",
+      "ns": 284347271046,
+      "value": 5,
+      "sample_ns": 284347235730,
+      "superframe": 2274777
+    },
+    {
+      "event": "service",
+      "ns": 284355408595,
+      "value": 12,
+      "sample_ns": 0,
+      "superframe": 0
+    }
+  ]
+}

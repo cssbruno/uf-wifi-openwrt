@@ -64,18 +64,13 @@ static inline bool uf_rx2_registered(const struct uf_rx2 *b)
  * Still insist on the allocation that belonged to the original GMAC. */
 static inline bool uf_rx2_storage(const struct uf_rx2 *b)
 {
-	const struct uf_rx_storage *s = &b->storage;
-	const struct uf_gmac_omcc_rx *r = b->port->rx;
-
-	return r && r == s->ring && r->desc == s->desc && r->data == s->data &&
-	       r->base == s->layout.base && r->buffers == s->buffers &&
-	       r->count == s->layout.count && r->stride == s->layout.stride &&
-	       r->shift == s->layout.shift;
+	return uf_rx_storage_matches(&b->storage, b->port->rx);
 }
 
-/* Check the exact, inactive coherent allocation outside the IRQ lock.
- * Two idle observations precede this check. On release the caller also
- * synchronizes the handler. Never erase evidence or assume ownership
+/* Check the exact allocation outside the IRQ lock, after two observations
+ * of a closed gate. On release the caller also synchronizes the handler.
+ * A ring that never ran holds only zeros. One that runs belongs to the
+ * GMAC's worker, and must still have its own layout. Never assume that
  * merely because the software owner and epoch were cleared. */
 static int uf_rx2_clean(const struct uf_rx2 *b)
 {
@@ -85,7 +80,11 @@ static int uf_rx2_clean(const struct uf_rx2 *b)
 	ASSERT_RTNL();
 	if (!uf_rx2_storage(b) || !uf_gmac_omcc_rx_valid(r))
 		return -ESTALE;
-	if (r->owner || r->epoch || r->head || r->held_revision || r->gem)
+	if (r->owner || r->epoch || r->held_revision || r->gem)
+		return -EBUSY;
+	if (r->running)
+		return uf_gmac_omcc_rx_intact(r);
+	if (r->head)
 		return -EBUSY;
 	dma_rmb();
 	if (memchr_inv(s->desc, 0, s->layout.count * sizeof(*s->desc)) ||
@@ -110,7 +109,8 @@ bool uf_rx2_bound(struct uf_rx2 *b, struct uf_controller *c)
 }
 
 /* Probe only. Neither a stale event nor an ambiguous admission state may
- * be repaired by the new owner. Check both sides of the status read. */
+ * be repaired by the new owner. A running ring must still have the layout
+ * that was published for it, and its latch holds dropped frames. */
 static inline int uf_rx2_quiet(const struct uf_rx2 *b, struct uf_rx_gate *gate)
 {
 	const struct uf_ring2 *q = gate->ring;
@@ -136,19 +136,21 @@ static inline int uf_rx2_quiet(const struct uf_rx2 *b, struct uf_rx_gate *gate)
 			rc = -ESTALE;
 			break;
 		}
-		if (state.gate_open || !state.irq_masked || !state.idle) {
+		if (state.gate_open || !state.irq_masked) {
 			rc = -EBUSY;
 			break;
 		}
-		rc = uf_ring2_format(q, &layout);
+		rc = q->port->rx->running ? uf_ring2_snapshot_locked(q, &layout) : 0;
 		if (rc)
 			break;
 		rc = uf_rx_source_pending(q->source);
-		if (rc) {
-			if (rc > 0)
-				rc = -EBUSY;
+		if (rc < 0)
+			break;
+		if (rc && !q->port->rx->running) {
+			rc = -EBUSY;
 			break;
 		}
+		rc = 0;
 		if (!uf_rx2_storage(b)) {
 			rc = -ESTALE;
 			break;
@@ -181,11 +183,12 @@ static int uf_rx2_claim_ring(struct uf_rx2 *b, struct uf_controller *c, struct n
 
 	ASSERT_RTNL();
 	if (!b || !c || !lower || !gate || !gate->ring || !gate->ring->source ||
-	    !route || route->enable != UF_RING2_ENABLE || !c->switch_irq ||
+	    !route || route->enable != UF_RING2_ENABLE || route->pending != UF_RING2_PENDING ||
+	    !c->switch_irq ||
 	    gate->policy != UF_GATE_ISOLATED_RX2 || !uf_gate_route_valid(gate))
 		return -EINVAL;
 	if (b->owner || c->net.conduit || c->omcc.poller || c->omcc.rx ||
-	    gate->ring->source->map || gate->uncertain)
+	    gate->ring->source->map || gate->uncertain || gate->admitted)
 		return -EBUSY;
 	p = rtl9607c_gmac_data_port(lower);
 	dev = lower->dev.parent;
@@ -206,9 +209,6 @@ static int uf_rx2_claim_ring(struct uf_rx2 *b, struct uf_controller *c, struct n
 	if (!r && !format)
 		return -ESTALE;
 	ring = *gate->ring;
-	if (!uf_ring2_readers(&ring) || ring.encoding != UF_RING2_COUNT_MINUS_ONE ||
-	    !uf_ring2_profile(&ring, format ? format->count : r->count))
-		return -EINVAL;
 	irq = platform_get_irq(to_platform_device(dev), 0);
 	if (irq <= 0)
 		return irq ?: -ENODEV;
@@ -222,7 +222,7 @@ static int uf_rx2_claim_ring(struct uf_rx2 *b, struct uf_controller *c, struct n
 	if (rc)
 		return rc;
 	map = dev_get_regmap(dev, "32-bit");
-	rc = uf_rx_source_bind(&source, dev, map, &p->poller.lock, route);
+	rc = uf_rx_source_bind(&source, dev, map, &p->poller.lock, route, r && r->running);
 	if (rc)
 		return rc;
 	if (r != p->rx || (r && !rtl9607c_gmac_rx_owned(lower)))
@@ -259,14 +259,6 @@ static int uf_rx2_claim_ring(struct uf_rx2 *b, struct uf_controller *c, struct n
 		.gate = gate, .ring = gate->ring, .source = gate->ring->source,
 		.irq = irq, .pending = route->pending, .irq_data = data, .registration = registration,
 	};
-	/* The board can reuse its input profile after bind. The active gate
-	 * and the final DMA fence always use the exact layout we probed. */
-	if (ring.feedback) {
-		next.original_ring = gate->ring;
-		next.feedback = *ring.feedback;
-		next.reserved_ring = ring;
-		ring.feedback = &next.feedback;
-	}
 	ring.source = &source;
 	probe = *gate;
 	probe.ring = &ring;
@@ -286,10 +278,6 @@ static int uf_rx2_claim_ring(struct uf_rx2 *b, struct uf_controller *c, struct n
 		return rc;
 	*gate->ring->source = source;
 	*b = next;
-	if (b->original_ring) {
-		b->reserved_ring.feedback = &b->feedback;
-		b->ring = gate->ring = &b->reserved_ring;
-	}
 	return 0;
 }
 
@@ -381,7 +369,7 @@ int uf_rx2_readback(struct uf_rx2 *b, struct uf_controller *c, struct uf_rx_layo
 
 /* RX only. The caller still gates TX and controls the physical inhibit.
  * A broken route, missing IRQ or lost carrier must not prevent closing
- * the original device. Never redirect a close onto replacement hardware. */
+ * the original ring. Never redirect a close onto replacement hardware. */
 int uf_rx2_gate(struct uf_rx2 *b, struct uf_controller *c, bool open)
 {
 	int rc;
@@ -465,7 +453,7 @@ int uf_rx2_halt(struct uf_rx2 *b, struct uf_controller *c)
 
 /* Roll back an opening before the first IRQ is enabled. Unlike an
  * ordinary close, the new NAPI context is still attached. The controller
- * drains it on fault and checks DMA idle separately before reuse. */
+ * drains it on fault before anyone reuses the ring. */
 static void uf_rx2_abort_open(struct uf_rx2 *b, struct uf_controller *c)
 {
 	struct uf_omcc_poller *p = &b->port->poller;
@@ -513,24 +501,9 @@ static int uf_rx2_duplex(struct uf_controller *c, bool enable)
 	return rc;
 }
 
-static inline int uf_rx2_engine(void *ctx, unsigned int *open, unsigned int *idle)
-{
-	struct uf_rx2 *b = ctx;
-	struct uf_rx_state state;
-	int rc = uf_gate_state_locked(b->gate, &state);
-
-	if (rc)
-		return rc;
-	if (!state.irq_masked)
-		return -EBUSY;
-	*open = state.gate_open;
-	*idle = state.idle;
-	return 0;
-}
-
 static inline int uf_rx2_sync(struct uf_rx2 *b)
 {
-	return uf_rx_source_fence(b->source, &b->port->poller, b->irq, uf_rx2_engine, b);
+	return uf_rx_source_fence(b->source, &b->port->poller, b->irq);
 }
 
 int uf_rx2_fenced(struct uf_rx2 *b, struct uf_controller *c)
@@ -540,68 +513,6 @@ int uf_rx2_fenced(struct uf_rx2 *b, struct uf_controller *c)
 	if (!rc)
 		rc = uf_rx2_sync(b);
 	return rc ?: uf_rx2_check(b, c);
-}
-
-/* A completion can latch after a fault has stopped the poller. Only the
- * still-attached owner of that epoch may retire it, before detach. A new
- * attachment and unbind must always refuse a pending source. Never clear a
- * second edge or retry an uncertain write within the same epoch. */
-int uf_rx2_retire_irq(struct uf_rx2 *b, struct uf_controller *c, u64 epoch)
-{
-	struct uf_omcc_poller *p;
-	struct uf_gmac_omcc_rx *r;
-	struct uf_rx_state state;
-	unsigned long flags;
-	int rc;
-
-	ASSERT_RTNL();
-	if (!epoch || !c || c->io.epoch != epoch || c->gtc.epoch != epoch ||
-	    !uf_rx2_bound(b, c))
-		return -ESTALE;
-	if (b->retired_irq_epoch == epoch)
-		return -EALREADY;
-	if (!c->gtc.automatic || !c->gtc.fault || c->gtc.operational || c->io.running ||
-	    c->io.power_fault || c->io.staged || c->io.monitor.inhibited || c->online ||
-	    c->state.phase != UF_INITIAL || c->omcc.active || c->queues.accepting)
-		return -EBUSY;
-	rc = uf_rx2_check(b, c);
-	if (rc)
-		return rc;
-	r = c->omcc.rx;
-	p = c->omcc.poller;
-	if (r->owner || r->epoch || r->head || r->held_revision || r->gem)
-		return -EBUSY;
-	rc = uf_rx2_fenced(b, c);
-	if (rc)
-		return rc;
-	dma_rmb();
-	if (memchr_inv(r->desc, 0, r->count * sizeof(*r->desc)))
-		return -EBUSY;
-	spin_lock_irqsave(&p->lock, flags);
-	rc = uf_rx2_state(b, c, &state);
-	if (rc)
-		goto out;
-	if (state.gate_open || !state.irq_masked || !state.idle ||
-	    p->owner || p->enabled || p->armed || p->interrupt || r->owner ||
-	    r->epoch || !uf_omcc_rx_bound(c)) {
-		rc = -EBUSY;
-		goto out;
-	}
-	rc = uf_rx2_pending(b, c);
-	if (rc == 1) {
-		b->retired_irq_epoch = epoch;
-		rc = uf_rx2_ack(b, c);
-		if (!rc) {
-			rc = uf_rx2_pending(b, c);
-			if (rc > 0)
-				rc = -EBUSY;
-		}
-	} else if (!rc) {
-		rc = -EAGAIN;
-	}
-out:
-	spin_unlock_irqrestore(&p->lock, flags);
-	return rc;
 }
 
 /* The controller passes only itself to the management callbacks. Pin
@@ -690,53 +601,66 @@ static int uf_rx2_ops_fenced(struct uf_controller *c)
 	return rc;
 }
 
-static int uf_rx2_gmac_sense(struct uf_controller *c, unsigned int *open, unsigned int *idle)
+/* The management stream itself. RTNL pins the reservation across the
+ * switch accesses. After detach the old route is gone, but a pending close
+ * still owns its bit. */
+static struct uf_rx2 *uf_rx2_stream(struct uf_controller *c)
 {
 	struct uf_rx2 *b;
 
 	ASSERT_RTNL();
 	b = uf_rx2_claim(c);
-	if (!uf_rx2_identity(b, c))
-		return -ESTALE;
-	return uf_tx_feedback_read(b->ring, &b->tx_feedback, b->feedback_sid, open, idle);
+	return uf_rx2_identity(b, c) && uf_omcc_sid_valid(&b->upstream, c) ? b : NULL;
 }
 
-/* Only the optional SID backend uses these wrappers. RTNL pins the
- * reservation across the switch accesses and independent board read. */
 static int uf_rx2_sid_set(struct uf_controller *c, bool enable)
 {
-	struct uf_rx2 *b;
+	struct uf_rx2 *b = uf_rx2_stream(c);
 
-	ASSERT_RTNL();
-	b = uf_rx2_claim(c);
-	if (!uf_rx2_identity(b, c) || !b->sense_tx)
+	if (!b)
 		return -ESTALE;
 	if (enable && (!uf_rx2_bound(b, c) || !uf_rx2_attached(b, c) ||
 		       c->omcc.service.tx_sid != b->upstream.sid ||
 		       c->omcc.service.rx_sid != b->upstream.sid ||
 		       c->omcc.service.alloc != c->omcc.service.onu_id))
 		return -ESTALE;
+	b->drained = false;
 	return uf_omcc_sid_command(&b->upstream, c, enable);
+}
+
+/* Rest is only known for a closed stream. An open one reports idle as 0
+ * and gets no page count command, so a live check stays read-only. */
+static int uf_rx2_stream_sense(const struct uf_rx2 *b, const struct uf_omcc_sid *p,
+			       unsigned int *open, unsigned int *idle)
+{
+	int rc = uf_pon_sid_valid(p->map, p->sid);
+
+	if (rc < 0)
+		return rc;
+	*open = rc;
+	*idle = 0;
+	if (rc)
+		return 0;
+	spin_lock_bh(b->tx_lock);
+	rc = uf_pon_idle(p->map, p->sid, b->tx_ring->pending);
+	spin_unlock_bh(b->tx_lock);
+	if (rc < 0)
+		return rc;
+	*idle = rc;
+	return 0;
 }
 
 static int uf_rx2_sid_sense(struct uf_controller *c, unsigned int *open, unsigned int *idle)
 {
-	struct uf_rx2 *b;
+	struct uf_rx2 *b = uf_rx2_stream(c);
 	unsigned int admitted = 2, stopped = 2;
 	int rc;
 
-	ASSERT_RTNL();
-	b = uf_rx2_claim(c);
-	if (!uf_rx2_identity(b, c) || !b->sense_tx || !uf_omcc_sid_valid(&b->upstream, c))
+	if (!b)
 		return -ESTALE;
-	rc = b->sense_tx(c, &admitted, &stopped);
-	if (rc)
-		return rc < 0 ? rc : -EIO;
-	if (admitted > 1 || stopped > 1)
-		return -EIO;
-	/* After detach the old route is gone. A pending close still owns
-	 * its bit and must report a busy engine until both sources agree. */
-	rc = uf_omcc_sid_path(&b->upstream, c, admitted, admitted && !b->tx.closing);
+	rc = uf_rx2_stream_sense(b, &b->upstream, &admitted, &stopped);
+	if (!rc)
+		rc = uf_omcc_sid_path(&b->upstream, c, admitted, admitted && !b->tx.closing);
 	if (!rc) {
 		*open = admitted;
 		*idle = stopped;
@@ -744,35 +668,68 @@ static int uf_rx2_sid_sense(struct uf_controller *c, unsigned int *open, unsigne
 	return rc;
 }
 
+/* Our own limit. Eight management frames need microseconds. */
+#define UF_RX2_REST_US 20000
+
+/* After the stream is confirmed closed: discard what its queue holds, then
+ * wait for the GMAC to return the last descriptors. A timeout leaves the
+ * stream closing, and no later call issues a second drain. */
+static int uf_rx2_sid_flush(struct uf_controller *c)
+{
+	struct uf_rx2 *b = uf_rx2_stream(c);
+	unsigned int open, idle;
+	ktime_t end;
+	int rc;
+
+	if (!b)
+		return -ESTALE;
+	rc = uf_omcc_sid_path(&b->upstream, c, false, false);
+	if (!rc && !b->drained)
+		rc = uf_pon_drain_queue(b->upstream.map, uf_omcc_sid_queue(&b->upstream), &b->drained);
+	if (rc)
+		return rc;
+	end = ktime_add_us(ktime_get(), UF_RX2_REST_US);
+	for (;;) {
+		bool last = ktime_after(ktime_get(), end);
+
+		rc = uf_rx2_sid_sense(c, &open, &idle);
+		if (rc)
+			return rc;
+		if (open)
+			return -EIO;
+		if (idle)
+			return 0;
+		if (last)
+			return -ETIMEDOUT;
+		usleep_range(10, 20);
+	}
+}
+
 static bool uf_rx2_same_tx(const struct uf_rx2 *b, const struct uf_rx2_service *service)
 {
 	const struct uf_omcc_sid *p = service->upstream;
-	const struct uf_tx_feedback *f = service->tx_feedback;
-	typeof(service->tx.sense) sense = f ? uf_rx2_gmac_sense : service->tx.sense;
 
 	if (!b->tx.control.set)
 		return true;
-	if (f && (b->feedback_sid != service->sid || !uf_tx_feedback_same(&b->tx_feedback, f)))
-		return false;
 	if (!p)
 		return !b->upstream.map && b->tx.control.set == service->tx.set &&
-		       b->tx.control.sense == sense;
-	return b->tx.control.set == uf_rx2_sid_set && b->tx.control.sense == uf_rx2_sid_sense &&
-	       b->sense_tx == sense && b->upstream.policy == p->policy &&
+		       b->tx.control.sense == service->tx.sense &&
+		       b->tx.control.flush == service->tx.flush;
+	return b->tx.control.set == uf_rx2_sid_set && b->upstream.policy == p->policy &&
 	       b->upstream.map == p->map && b->upstream.sid == p->sid &&
 	       b->upstream.tcont_slot == p->tcont_slot && b->upstream.local_us == p->local_us;
 }
 
-/* Probe the candidate before installing the callback. A failed probe
- * must not replace the observation source of a previous reservation. */
-static int uf_rx2_probe_feedback(struct uf_rx2 *b, struct uf_controller *c,
-				 const struct uf_tx_feedback *f, unsigned int sid)
+/* Probe the candidate before installing it. A failed probe must not
+ * replace the stream of a previous reservation. */
+static int uf_rx2_probe_stream(struct uf_rx2 *b, struct uf_controller *c,
+			       const struct uf_omcc_sid *p)
 {
 	unsigned int open, idle;
 	int rc = uf_rx2_tx_check(b, c, false);
 
 	if (!rc)
-		rc = uf_tx_feedback_read(b->ring, f, sid, &open, &idle);
+		rc = uf_rx2_stream_sense(b, p, &open, &idle);
 	if (rc)
 		return rc;
 	if (open || !idle)
@@ -788,14 +745,13 @@ int uf_rx2_management(struct uf_rx2 *b, struct uf_controller *c,
 {
 	const struct uf_rx_layout *layout;
 	struct uf_omcc_tx_gate tx;
-	struct uf_tx_feedback feedback = {};
 	int rc;
 
 	ASSERT_RTNL();
 	if (!b || !service || !out || !c || out == &c->omcc.ops ||
-	    !!service->tx.set == !!service->upstream || !!service->tx.sense == !!service->tx_feedback ||
+	    !!service->tx.set == !!service->upstream || !!service->tx.sense == !!service->upstream ||
+	    (service->tx.flush && service->upstream) ||
 	    service->tx.set == uf_rx2_sid_set || service->tx.sense == uf_rx2_sid_sense ||
-	    service->tx.sense == uf_rx2_gmac_sense ||
 	    !uf_gmac_mgmt_reason(service->rx_reason) || service->sid > UF_MAX_SID ||
 	    service->tcont_slot >= 32 || !service->completion_timeout_ms || !service->rx_timeout_ms)
 		return -EINVAL;
@@ -815,28 +771,19 @@ int uf_rx2_management(struct uf_rx2 *b, struct uf_controller *c,
 				  service->upstream->sid != service->sid ||
 				  service->upstream->tcont_slot != service->tcont_slot))
 		return -EINVAL;
+	/* The rest state is read under the GMAC transmit lock. */
+	if (service->upstream && regmap_might_sleep(service->upstream->map))
+		return -ENODEV;
 	tx = (struct uf_omcc_tx_gate){ .control = service->tx };
-	if (service->tx_feedback) {
-		feedback = *service->tx_feedback;
-		rc = uf_rx2_probe_feedback(b, c, &feedback, service->sid);
-		tx.control.sense = uf_rx2_gmac_sense;
-	} else {
-		rc = uf_rx2_tx_idle(b, c, &tx);
-	}
+	rc = service->upstream ? uf_rx2_probe_stream(b, c, service->upstream) :
+				 uf_rx2_tx_idle(b, c, &tx);
 	if (rc)
 		return rc;
 	if (service->upstream) {
-		rc = uf_omcc_sid_path(service->upstream, c, false, false);
-		if (rc)
-			return rc;
 		b->upstream = *service->upstream;
-		b->sense_tx = tx.control.sense;
-		tx.control.set = uf_rx2_sid_set;
-		tx.control.sense = uf_rx2_sid_sense;
-	}
-	if (service->tx_feedback) {
-		b->tx_feedback = feedback;
-		b->feedback_sid = service->sid;
+		tx.control = (struct uf_omcc_tx_control){
+			.set = uf_rx2_sid_set, .sense = uf_rx2_sid_sense, .flush = uf_rx2_sid_flush,
+		};
 	}
 	b->tx = tx;
 	layout = &b->storage.layout;
@@ -919,7 +866,7 @@ static bool uf_rx2_offer_current(struct uf_controller *c, const struct uf_pon_se
 	struct uf_pon_service active;
 
 	return s && c->net.resolve && !c->net.resolve(c, c->state.serial.bytes, &active) &&
-	       uf_qmap_same(&active, s);
+	       uf_service_equal(&active, s);
 }
 
 static bool uf_rx2_authorized(struct uf_qmap *q, const struct uf_pon_service *s)
@@ -934,6 +881,57 @@ static int uf_rx2_reserve(void *ctx, const struct uf_pon_service *s, struct uf_t
 	struct uf_rx2_data *d = uf_rx2_data_get(ctx, true);
 
 	return d ? uf_qmap_acquire(&d->queues, ctx, s, lease, uf_rx2_authorized) : -ESTALE;
+}
+
+/* Both directions of the reserved data path, as the chip and the LAN
+ * receive path have them now. Never consult a command or the offer. */
+static int uf_rx2_data_engine(void *ctx, unsigned int tx_sid, struct uf_queue_sample *v)
+{
+	struct uf_controller *c = ctx;
+	struct uf_rx2_data *d = uf_rx2_data_get(c, false);
+	struct uf_rx2 *b;
+	int rc;
+
+	if (!d)
+		return -ESTALE;
+	b = uf_rx2_claim(c);
+	rc = uf_pon_sid_valid(d->queues.map, tx_sid);
+	if (rc < 0)
+		return rc;
+	v->tx_enabled = rc;
+	rc = 0;
+	spin_lock_bh(b->tx_lock);
+	v->rx_enabled = !b->port->ingress.closed;
+	v->rx_idle = !v->rx_enabled;
+	if (!v->tx_enabled)
+		rc = uf_pon_idle(d->queues.map, tx_sid, b->tx_ring->data_pending);
+	spin_unlock_bh(b->tx_lock);
+	if (rc < 0)
+		return rc;
+	v->tx_idle = rc;
+	return 0;
+}
+
+static int uf_rx2_data_receive(void *ctx, bool open)
+{
+	struct uf_controller *c = ctx;
+	struct uf_rx2_data *d = uf_rx2_data_get(c, open);
+
+	if (!d || !d->queues.pinned)
+		return -ESTALE;
+	return uf_gmac_data_admit(uf_rx2_claim(c)->port, open);
+}
+
+/* The queue is closed. Issue its only drain. The waiting for descriptors
+ * and pages stays with uf_qmap_drain, which has the owner's time limit. */
+static int uf_rx2_data_flush(void *ctx, unsigned int queue)
+{
+	struct uf_rx2_data *d = uf_rx2_data_get(ctx, false);
+	bool issued;
+
+	if (!d || !d->queues.pinned)
+		return -ESTALE;
+	return uf_pon_drain_queue(d->queues.map, queue, &issued);
 }
 
 /* The stage remains pinned until drop, including the checks after
@@ -951,7 +949,7 @@ static int uf_rx2_data_sense(void *ctx, struct uf_queue_sample *out)
 	b = uf_rx2_claim(c);
 	if (!uf_rx2_bound(b, c))
 		return -ESTALE;
-	rc = uf_data_feedback_read(b->ring, &d->feedback, &b->tx_feedback, c, &sample);
+	rc = uf_data_feedback_read(&d->feedback, c, uf_rx2_data_engine, &sample);
 	if (rc)
 		return rc;
 	if (uf_rx2_data_get(c, false) != d || !d->queues.pinned || !uf_rx2_bound(b, c))
@@ -1044,21 +1042,27 @@ int uf_rx2_attach_queues(struct uf_rx2 *b, struct uf_status_claim *status, struc
 	ASSERT_RTNL();
 	if (!p || p->policy != UF_QMAP_GPON_EXCLUSIVE || !p->claim || !p->drop ||
 	    !uf_qmap_drain_valid(&p->drain) ||
-	    !!p->observe == !!p->data_feedback || p->observe == uf_rx2_data_sense ||
-	    !p->receive || !p->gem || !p->interval_ns || !service ||
+	    !!p->observe == !!p->data_feedback || !!p->receive == !!p->data_feedback ||
+	    p->observe == uf_rx2_data_sense || p->receive == uf_rx2_data_receive ||
+	    !!p->gem != !!p->interval_ns || !service ||
 	    !scheduler || scheduler->reserve || scheduler->publish || scheduler->read_queues ||
 	    scheduler->read_encryption || scheduler->quiesce || scheduler->release ||
 	    scheduler->management || p->count != scheduler->route_count ||
-	    !uf_qmap_profile_valid(scheduler->routes, p->pairs, p->count, scheduler->tcont, service->sid))
+	    !uf_qmap_profile_valid(scheduler->routes, p->pairs, p->count, scheduler->tcont,
+				  uf_tcont_count(scheduler->inventory), service->sid))
+		return -EINVAL;
+	if (scheduler->optics &&
+	    !uf_supervision_fits(scheduler->optics->supervision_timeout_ms, p->drain.timeout_us))
 		return -EINVAL;
 	if (!uf_rx2_bound(b, c) || p->lower != b->lower || !p->map ||
 	    p->map != c->map || p->map != c->net.bank.map)
 		return -ESTALE;
 	if (uf_rx2_data_busy(b) || c->net.conduit || c->net.bank.generation || c->net.bank.blocked)
 		return -EBUSY;
-	if (p->data_feedback &&
-	    !uf_data_feedback_valid(p->data_feedback, b->ring->feedback, service->tx_feedback))
+	if (p->data_feedback && !uf_data_feedback_valid(p->data_feedback))
 		return -EINVAL;
+	if (p->data_feedback && regmap_might_sleep(p->map))
+		return -ENODEV;
 	if (service->upstream) {
 		unsigned int i;
 
@@ -1074,9 +1078,11 @@ int uf_rx2_attach_queues(struct uf_rx2 *b, struct uf_status_claim *status, struc
 		d->feedback = *p->data_feedback;
 	d->queues = (struct uf_qmap){
 		.policy = p->policy, .owner = c, .lower = p->lower, .map = p->map,
-		.count = p->count, .observe = p->data_feedback ? uf_rx2_data_sense : p->observe,
-		.receive = p->receive, .drain = p->drain,
-		.claim = p->claim, .drop = p->drop,
+		.count = p->count, .drain = p->drain, .claim = p->claim, .drop = p->drop,
+		.planned = p->planned,
+		.observe = p->data_feedback ? uf_rx2_data_sense : p->observe,
+		.receive = p->data_feedback ? uf_rx2_data_receive : p->receive,
+		.flush = p->data_feedback ? uf_rx2_data_flush : NULL,
 	};
 	d->queues.routes = kmemdup(scheduler->routes, array_size(p->count, sizeof(*scheduler->routes)),
 				   GFP_KERNEL);
@@ -1091,7 +1097,8 @@ int uf_rx2_attach_queues(struct uf_rx2 *b, struct uf_status_claim *status, struc
 	request.routes = d->queues.routes;
 	request.reserve = uf_rx2_reserve;
 	request.read_queues = uf_rx2_read_queues;
-	request.read_encryption = uf_rx2_read_gem;
+	/* Without a reader only an UNKNOWN encryption state is offered. */
+	request.read_encryption = p->gem ? uf_rx2_read_gem : NULL;
 	request.publish = uf_rx2_publish_data;
 	request.quiesce = uf_rx2_quiesce;
 	request.release = uf_rx2_release;
@@ -1100,8 +1107,108 @@ int uf_rx2_attach_queues(struct uf_rx2 *b, struct uf_status_claim *status, struc
 		uf_rx2_data_free(d);
 		return rc;
 	}
+	/* Nothing is bound yet. Start closed, as the first reserve expects. */
+	uf_gmac_data_admit(b->port, !p->data_feedback);
 	uf_rx2_data_free(b->data);
 	b->data = d;
+	return 0;
+}
+
+int uf_rx2_route(struct uf_rx2 *b, struct uf_controller *c, const struct uf_queue_route *route,
+		 const struct uf_qmap_pair *pair)
+{
+	struct uf_rx2_data *d;
+
+	ASSERT_RTNL();
+	if (!b || !c || !route || !pair)
+		return -EINVAL;
+	d = uf_rx2_data_get(c, true);
+	if (!d || b != uf_rx2_claim(c))
+		return -ESTALE;
+	if (d->queues.count != 1 ||
+	    !uf_qmap_profile_valid(route, pair, 1, c->gtc.tcont, uf_tcont_count(&c->gtc.profile),
+				   c->omcc.ops.sid))
+		return -EINVAL;
+	if (b->upstream.map && route->layout.tcont_slot / 8 == b->upstream.tcont_slot / 8 &&
+	    pair->local_us == b->upstream.local_us)
+		return -EACCES;
+	if (d->queues.pinned || d->queues.held.generation || c->net.bank.generation ||
+	    netif_running(c->net.pon) || c->net.live(c, c->stream.generation))
+		return -EBUSY;
+	/* Private copies since attachment, and every reader holds RTNL. */
+	*(struct uf_queue_route *)d->queues.routes = *route;
+	*(struct uf_qmap_pair *)d->queues.pairs = *pair;
+	return 0;
+}
+
+/* Whether the closed stream is at rest, asked three times under the lock
+ * that every producer takes. Pages that are left get one more drain. */
+static int uf_rx2_data_rest(struct uf_rx2 *b, const struct uf_qmap *q)
+{
+	bool issued;
+	int pass, rc;
+
+	for (pass = 0; pass < 3; pass++) {
+		spin_lock_bh(b->tx_lock);
+		rc = b->tx_ring->data.pon || b->tx_ring->data_pending ? -EBUSY :
+		     uf_pon_idle(q->map, q->held.tx_sid, 0);
+		spin_unlock_bh(b->tx_lock);
+		if (!rc)
+			rc = pass ? -EBUSY : uf_pon_drain_queue(q->map, uf_qmap_upstream(q), &issued);
+		if (rc < 0)
+			return rc;
+	}
+	return 0;
+}
+
+/* A drain that took too long, or a lost transfer, leaves the last service
+ * reserved, and nothing may use it. Finish that stop here, where the line is
+ * detached and dark. Each step only closes, and reads back what it did. One
+ * that fails leaves everything reserved for the next attempt. The entries of
+ * the Alloc-ID and GEM tables stay, because every start clears them all. */
+static int uf_rx2_settle(struct uf_rx2 *b, struct uf_controller *c)
+{
+	struct uf_vlan_bank *bank = &c->net.bank;
+	struct uf_qmap *q = &b->data->queues;
+	const struct uf_pon_service *s = &q->held;
+	int rc;
+
+	ASSERT_RTNL();
+	if (!q->blocked || !q->pinned || !s->generation || !q->flush || !q->drop || q->owner != c ||
+	    !q->map || q->map != c->map || q->map != bank->map)
+		return -EBUSY;
+	if (c->net.conduit || c->io.running || c->io.watching || c->io.monitor.inhibited ||
+	    netif_running(c->net.pon) || (bank->generation && bank->generation != s->generation))
+		return -EBUSY;
+	rc = uf_switch_close(c->map, &c->fabric);
+	if (!rc)
+		rc = uf_gmac_data_admit(b->port, false);
+	if (!rc)
+		rc = uf_qmap_write(q, uf_qmap_field(UF_QMAP_VALID, s->tx_sid, 1), 0);
+	if (!rc)
+		rc = uf_rx2_data_rest(b, q);
+	if (!rc)
+		rc = uf_qmap_write(q, uf_qmap_field(UF_QMAP_DS, s->rx_sid, 2), q->pair.parked_ds);
+	if (!rc)
+		rc = uf_qmap_write(q, uf_qmap_field(UF_QMAP_US, s->tx_sid, 7), q->pair.parked_us);
+	if (rc)
+		return rc;
+	/* Rows that are already back at the word of the LAN stay untouched. */
+	bank->grant = s->vlans;
+	bank->generation = s->generation;
+	rc = uf_vlan_remove(bank, s);
+	if (rc)
+		return rc;
+	/* No VLAN at all may still have the fiber port. */
+	bank->blocked = false;
+	rc = uf_vlan_preflight(bank) ?: uf_qmap_status(q->drop(c, s));
+	if (rc) {
+		bank->blocked = true;
+		return rc;
+	}
+	q->held = (struct uf_pon_service){};
+	q->pinned = q->live = q->stopped = q->blocked = false;
+	netdev_info(c->net.pon, "The data path of the last session is confirmed closed\n");
 	return 0;
 }
 
@@ -1114,8 +1221,13 @@ int uf_rx2_unbind(struct uf_rx2 *b, struct uf_controller *c)
 	ASSERT_RTNL();
 	if (!uf_rx2_bound(b, c))
 		return -ESTALE;
-	if (uf_rx2_data_busy(b) || c->net.conduit || c->omcc.poller || c->omcc.rx)
+	if (c->net.conduit || c->omcc.poller || c->omcc.rx)
 		return -EBUSY;
+	if (uf_rx2_data_busy(b)) {
+		rc = uf_rx2_settle(b, c);
+		if (rc)
+			return rc;
+	}
 	/* A withdrawn service can still have mappings owned by the shared
 	 * TX ring. Do not release RX2 on the strength of OMCC idle alone. */
 	spin_lock_bh(b->tx_lock);
@@ -1144,8 +1256,8 @@ int uf_rx2_unbind(struct uf_rx2 *b, struct uf_controller *c)
 	xa_erase(&uf_rx2_claims, (unsigned long)c);
 	synchronize_rcu();
 	uf_rx2_data_free(b->data);
-	if (b->original_ring)
-		b->gate->ring = b->original_ring;
+	/* The LAN path returns to its state without an RX2 owner. */
+	uf_gmac_data_admit(b->port, true);
 	*b->source = (struct uf_rx_source){};
 	*b = (struct uf_rx2){};
 	return 0;

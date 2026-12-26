@@ -1,0 +1,43 @@
+{
+  "format": "v1",
+  "source": "simulation",
+  "crc32": "ad9a5e23",
+  "kernel_before": "a0eb86ada3df04673c6dbb7887c96478c5128724867de0b4a27c60be0c46b6ae",
+  "kernel_after": "a0eb86ada3df04673c6dbb7887c96478c5128724867de0b4a27c60be0c46b6ae",
+  "same_boot": true,
+  "samples": [
+    {
+      "profile": "matched",
+      "mode": "0x1f",
+      "rst_done": 0,
+      "soft_rst": 0,
+      "clock_stop": 0,
+      "override125": 1,
+      "burst_override": 1
+    },
+    {
+      "profile": "matched",
+      "mode": "0x1f",
+      "rst_done": 0,
+      "soft_rst": 0,
+      "clock_stop": 0,
+      "override125": 1,
+      "burst_override": 1
+    },
+    {
+      "profile": "matched",
+      "mode": "0x1f",
+      "rst_done": 0,
+      "soft_rst": 0,
+      "clock_stop": 0,
+      "override125": 1,
+      "burst_override": 1
+    }
+  ],
+  "luci": {
+    "profile": "Two copies verified in RAM",
+    "lane": "Off",
+    "reset": "Not confirmed",
+    "controls": "125 MHz override, burst override"
+  }
+}

@@ -1,0 +1,2947 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Brazilian Portuguese for the panel's own texts. Short and simple, for whoever has
+# the router at home. Technical names stay. A value (%s) and a tag are in both texts.
+# "%2$s" takes the second value. The standard pages have their own texts, see ../translation.py.
+msgid ""
+msgstr ""
+"Language: pt_BR\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Plural-Forms: nplurals=2; plural=n != 1;\n"
+
+# Every page
+
+msgid "For viewing only. The local network always uses 192.168.58.1, and the fiber is set up in Network / Internet."
+msgstr "Só para consulta. A rede local usa sempre 192.168.58.1, e a fibra é configurada em Rede / Internet."
+
+msgid "No rules right now. The router creates the firewall and NAT rules when the fiber internet connects."
+msgstr "Nenhuma regra agora. O roteador cria as regras de firewall e NAT quando a internet da fibra conecta."
+
+msgid "Find and join network"
+msgstr "Procurar e conectar-se à rede"
+
+msgid "Menu"
+msgstr "Menu"
+
+msgid "JavaScript required!"
+msgstr "É preciso ter JavaScript!"
+
+msgid "You must enable JavaScript in your browser or LuCI will not work properly."
+msgstr "Ative o JavaScript no navegador. Sem ele o painel não funciona direito."
+
+msgid "The last change on %s works now, but the router could not save it, and a restart may undo it. Long notes and long lists may not fit. Shorten them, or save again."
+msgstr "A última mudança em %s já funciona, mas o roteador não conseguiu salvá-la, e reiniciar pode desfazê-la. Notas e listas longas podem não caber. Encurte-as ou salve de novo."
+
+msgid "The last change on %s works now, but was not saved. The router first needs a restart, because you brought back or erased settings. Then make the change again."
+msgstr "A última mudança em %s já vale, mas não foi salva. Antes o roteador precisa reiniciar, porque você trouxe de volta ou apagou configurações. Depois faça a mudança de novo."
+
+msgid "The router did not finish three starts in a row, so this time it left out your programs and files. A restart tries again with them. If they are the cause, erase them on the Software page."
+msgstr "O roteador não terminou de ligar três vezes seguidas, por isso desta vez deixou de fora os seus programas e arquivos. Ao reiniciar, ele tenta de novo com eles. Se a causa forem eles, apague-os na página Programas."
+
+msgid "Your programs and files are missing, because their space in flash did not open. Restart the router. If that does not help, erase them on the Software page."
+msgstr "Os seus programas e arquivos não estão aqui, porque o espaço deles na flash não abriu. Reinicie o roteador. Se não resolver, apague-os na página Programas."
+
+msgid "Wi-Fi and System"
+msgstr "Wi-Fi e Sistema"
+
+msgid "Wireless"
+msgstr "Wi-Fi"
+
+msgid "Wi-Fi"
+msgstr "Wi-Fi"
+
+msgid "Wireless (advanced)"
+msgstr "Wi-Fi avançado"
+
+msgid "System"
+msgstr "Sistema"
+
+msgid "A restart is needed for a change that you saved. The internet and the Wi-Fi then stop for about two minutes."
+msgstr "Uma mudança que você salvou só vale depois de reiniciar. A internet e o Wi-Fi param por uns dois minutos."
+
+msgid "Restart now"
+msgstr "Reiniciar agora"
+
+# The sign-in page
+
+msgid "Username"
+msgstr "Usuário"
+
+msgid "Password"
+msgstr "Senha"
+
+msgid "Invalid username and/or password! Please try again."
+msgstr "Usuário ou senha incorretos. Tente de novo."
+
+msgid "Log in"
+msgstr "Entrar"
+
+msgid "Loading view…"
+msgstr "Carregando…"
+
+# First steps
+
+msgid "First steps"
+msgstr "Primeiros passos"
+
+msgid "Done"
+msgstr "Feito"
+
+msgid "Hide"
+msgstr "Ocultar"
+
+msgid "This list goes away by itself when everything is done."
+msgstr "Esta lista some sozinha quando tudo estiver feito."
+
+msgid "Panel password"
+msgstr "Senha do painel"
+
+msgid "Choose your own"
+msgstr "Escolha a sua"
+
+msgid "Wi-Fi name and password"
+msgstr "Nome e senha do Wi-Fi"
+
+msgid "Provider details"
+msgstr "Dados da operadora"
+
+msgid "Fill in what the provider gave you"
+msgstr "Preencha com o que a operadora passou"
+
+msgid "Internet"
+msgstr "Internet"
+
+msgid "Not connected yet. See what is missing"
+msgstr "Ainda sem conexão. Veja o que falta"
+
+msgid "Comes after the provider details"
+msgstr "Vem depois dos dados da operadora"
+
+# Internet
+
+msgid "The provider shares this address between customers (CGNAT), so connections from outside do not reach this router."
+msgstr "A operadora divide este endereço entre vários clientes (CGNAT), por isso conexões de fora não chegam a este roteador."
+
+msgid "This is a private address, so connections from outside do not reach this router."
+msgstr "Este é um endereço privado, por isso conexões de fora não chegam a este roteador."
+
+msgid "Not active"
+msgstr "Sem atividade"
+
+msgid "Fiber connection"
+msgstr "Conexão da fibra"
+
+msgid "Internet address:"
+msgstr "Endereço de internet:"
+
+msgid "Port forwarding, a server at home or remote access will not work. Browsing is not affected. Ask the provider for a public IP address if you need one."
+msgstr "Encaminhamento de portas, servidor em casa e acesso remoto não vão funcionar. A navegação não muda. Se precisar, peça à operadora um endereço IP público."
+
+msgid "Connect without a VLAN"
+msgstr "Conectar sem VLAN"
+
+msgid "Use VLAN %s"
+msgstr "Usar a VLAN %s"
+
+msgid "Saves what the provider delivers as the internet VLAN and reconnects the fiber. The other details stay."
+msgstr "Salva como VLAN da internet o que a operadora entrega e reconecta a fibra. Os outros dados ficam como estão."
+
+msgid "Connection type"
+msgstr "Tipo de conexão"
+
+msgid "Automatic"
+msgstr "Automático"
+
+msgid "VLAN priority (802.1p)"
+msgstr "Prioridade da VLAN (802.1p)"
+
+msgid "GPON password (SLID)"
+msgstr "Senha GPON (SLID)"
+
+msgid "Not set"
+msgstr "Em branco"
+
+msgid "Download now"
+msgstr "Download agora"
+
+msgid "Upload now"
+msgstr "Upload agora"
+
+msgid "Received since power-on"
+msgstr "Recebido desde que ligou"
+
+msgid "Sent since power-on"
+msgstr "Enviado desde que ligou"
+
+msgid "In use"
+msgstr "Em uso"
+
+msgid "PPPoE · with username and password"
+msgstr "PPPoE · com usuário e senha"
+
+msgid "DHCP · no username or password"
+msgstr "DHCP · sem usuário nem senha"
+
+msgid "Fill in only if the provider gave you one."
+msgstr "Preencha só se a operadora passou um número."
+
+msgid "Leave 0 unless the provider asks for another. A priority set by the provider wins."
+msgstr "Deixe 0, a não ser que a operadora peça outra. Se a operadora definir uma prioridade, vale a dela."
+
+msgid "VLAN name"
+msgstr "Nome da VLAN"
+
+msgid "E.g. Internet"
+msgstr "Ex.: Internet"
+
+msgid "Only for you. The provider never sees it."
+msgstr "Só para você. A operadora nunca vê."
+
+msgid "PPPoE username"
+msgstr "Usuário PPPoE"
+
+msgid "Letters, numbers and symbols, without spaces or accents"
+msgstr "Letras, números e símbolos, sem espaços nem acentos"
+
+msgid "A login is saved. Leave both fields empty to keep it."
+msgstr "Já há um usuário e uma senha salvos. Deixe os dois campos vazios para mantê-los."
+
+msgid "PPPoE password"
+msgstr "Senha PPPoE"
+
+msgid "Type the password again."
+msgstr "Digite a senha de novo."
+
+msgid "Up to 10 characters without spaces or accents, or 20 hex digits"
+msgstr "Até 10 caracteres sem espaços nem acentos, ou 20 dígitos hexadecimais"
+
+msgid "Only if the provider gave you one"
+msgstr "Só se a operadora passou uma"
+
+msgid "Up to 10 characters or 20 hex digits. Leave empty for none."
+msgstr "Até 10 caracteres ou 20 dígitos hexadecimais. Deixe vazio se não houver."
+
+msgid "Save"
+msgstr "Salvar"
+
+msgid "The router keeps this data even without power."
+msgstr "O roteador guarda estes dados mesmo sem energia."
+
+msgid "Saving reconnects the fiber."
+msgstr "Ao salvar, a fibra reconecta."
+
+msgid "Erase the provider details saved on this router?"
+msgstr "Apagar os dados da operadora salvos neste roteador?"
+
+msgid "Erase the provider details"
+msgstr "Apagar os dados da operadora"
+
+msgid "Identification"
+msgstr "Identificação"
+
+msgid "GPON serial number"
+msgstr "Número de série GPON"
+
+msgid "No reading"
+msgstr "Sem leitura"
+
+msgid "WAN MAC"
+msgstr "MAC da WAN"
+
+msgid "To change the serial number or the MAC, and to see the registration details, open <a href=\"%s\">Network / GPON</a>. The history, a test of the connection and the diagnostics are in <a href=\"%s\">Status / Connection</a>."
+msgstr "Para mudar o número de série ou o MAC e ver os detalhes do registro, abra <a href=\"%s\">Rede / GPON</a>. O histórico, um teste da conexão e o diagnóstico estão em <a href=\"%s\">Status / Conexão</a>."
+
+# The laser and the internet, see openwrt/fiber/ufnet.uc
+
+msgid "no VLAN"
+msgstr "serviço sem VLAN"
+
+msgid "The laser did not start"
+msgstr "O laser não ligou"
+
+msgid "Blocked by the provider"
+msgstr "Bloqueado pela operadora"
+
+msgid "Blocked by the provider. Check the serial number (O7)"
+msgstr "Bloqueado pela operadora. Confira o número de série (O7)"
+
+msgid "No light on the fiber"
+msgstr "Sem luz na fibra"
+
+msgid "No light on the fiber. Check the plug and the cable"
+msgstr "Sem luz na fibra. Confira o conector e o cabo"
+
+msgid "Username or password refused"
+msgstr "Usuário ou senha recusados"
+
+msgid "The provider delivered %s. Save the internet VLAN."
+msgstr "A operadora entregou %s. Salve a VLAN da internet."
+
+msgid "The provider did not deliver VLAN %s. It delivered %s."
+msgstr "A operadora não entregou a VLAN %s. Ela entregou %s."
+
+msgid "no service"
+msgstr "nenhum serviço"
+
+msgid "VLAN %s and %d more"
+msgstr "VLAN %s e mais %d"
+
+msgid "The provider uses %s. Save the internet VLAN."
+msgstr "A operadora usa %s. Salve a VLAN da internet."
+
+msgid "The provider does not offer VLAN %s. It uses %s."
+msgstr "A operadora não oferece a VLAN %s. Ela usa %s."
+
+msgid "Router memory not responding"
+msgstr "A memória do roteador não responde"
+
+msgid "Nothing saved"
+msgstr "Nada salvo"
+
+msgid "automatic VLAN"
+msgstr "VLAN automática"
+
+msgid "with GPON password"
+msgstr "com senha GPON"
+
+msgid "no GPON password"
+msgstr "sem senha GPON"
+
+msgid "Laser"
+msgstr "Laser"
+
+msgid "Reading unavailable"
+msgstr "Leitura indisponível"
+
+msgid "On"
+msgstr "Ligado"
+
+msgid "Registration with the provider"
+msgstr "Registro na operadora"
+
+msgid "Waits for the laser"
+msgstr "Aguarda o laser"
+
+msgid "Starting"
+msgstr "Iniciando"
+
+msgid "Stopped"
+msgstr "Parada"
+
+msgid "Connected to the internet"
+msgstr "Conectado à internet"
+
+msgid "The internet needs attention"
+msgstr "A internet precisa de atenção"
+
+msgid "Connection interrupted"
+msgstr "Conexão interrompida"
+
+msgid "Fiber driver not responding"
+msgstr "O driver da fibra não responde"
+
+msgid "Not set up yet"
+msgstr "Ainda não configurado"
+
+msgid "Connecting"
+msgstr "Conectando"
+
+msgid "Laser off"
+msgstr "Laser desligado"
+
+msgid "Stop not confirmed. Laser blocked. The router checks again within a minute"
+msgstr "Desligamento não confirmado. Laser bloqueado. O roteador verifica de novo em até um minuto"
+
+msgid "A VLAN name has up to 20 letters, numbers or symbols."
+msgstr "O nome da VLAN tem até 20 letras, números ou símbolos."
+
+msgid "Normal"
+msgstr "Normal"
+
+msgid "Background"
+msgstr "Segundo plano"
+
+msgid "Better than normal"
+msgstr "Melhor que o normal"
+
+msgid "Important"
+msgstr "Importante"
+
+msgid "Video"
+msgstr "Vídeo"
+
+msgid "Voice"
+msgstr "Voz"
+
+msgid "Network control"
+msgstr "Controle da rede"
+
+msgid "Highest"
+msgstr "Máxima"
+
+msgid "Invalid VLAN option."
+msgstr "Opção de VLAN inválida."
+
+msgid "A VLAN with a name needs a number."
+msgstr "Uma VLAN com nome precisa de um número."
+
+msgid "Use VLAN numbers from 1 to 4083. The switch reserves the ones above."
+msgstr "Use números de VLAN de 1 a 4083. Os maiores são reservados para o switch."
+
+msgid "VLAN %s is in the list twice."
+msgstr "A VLAN %s está duas vezes na lista."
+
+msgid "VLAN %s is the internet VLAN. Change it on the Internet page."
+msgstr "A VLAN %s é a da internet. Mude-a na página Internet."
+
+msgid "The priority is a number from 0 to 7."
+msgstr "A prioridade é um número de 0 a 7."
+
+msgid "Could not save. The previous list was kept."
+msgstr "Não foi possível salvar. A lista anterior foi mantida."
+
+msgid "VLANs saved. The interfaces follow within five seconds."
+msgstr "VLANs salvas. As interfaces mudam em até cinco segundos."
+
+msgid "The driver did not take the saved serial number or MAC. The laser is still off."
+msgstr "O driver não aceitou o número de série ou o MAC salvo. O laser continua desligado."
+
+msgid "Router memory not responding."
+msgstr "A memória do roteador não responde."
+
+msgid "Could not read the saved GPON password."
+msgstr "Não foi possível ler a senha GPON salva."
+
+msgid "The internet client did not start. The laser is still off."
+msgstr "O cliente de internet não iniciou. O laser continua desligado."
+
+msgid "Fiber driver busy or unavailable."
+msgstr "O driver da fibra está ocupado ou indisponível."
+
+msgid "Nothing was saved."
+msgstr "Nada foi salvo."
+
+msgid "The router keeps trying."
+msgstr "O roteador continua tentando."
+
+msgid "Data saved. Connecting with it now."
+msgstr "Dados salvos. Conectando com eles agora."
+
+msgid "Could not save. The previous data was kept."
+msgstr "Não foi possível salvar. Os dados anteriores foram mantidos."
+
+msgid "Data saved, but the internet client did not start."
+msgstr "Dados salvos, mas o cliente de internet não iniciou."
+
+msgid "The VLAN must be a number from 1 to 4083, or empty."
+msgstr "A VLAN precisa ser um número de 1 a 4083 ou ficar vazia."
+
+msgid "VLAN %s is in the list of extra VLANs. Remove it on the GPON page first."
+msgstr "A VLAN %s está na lista de VLANs extras. Remova-a antes na página GPON."
+
+msgid "Check the username and password. Use up to 63 letters, numbers or symbols, without spaces or accents."
+msgstr "Confira o usuário e a senha. Use até 63 letras, números ou símbolos, sem espaços nem acentos."
+
+msgid "Choose how the provider delivers the internet."
+msgstr "Escolha como a operadora entrega a internet."
+
+msgid "The GPON password has up to 10 characters or 20 hex digits."
+msgstr "A senha GPON tem até 10 caracteres ou 20 dígitos hexadecimais."
+
+msgid "The provider now delivers something else. Check the page again."
+msgstr "A operadora agora entrega outra coisa. Confira a página de novo."
+
+msgid "Fill in the provider details first."
+msgstr "Preencha antes os dados da operadora."
+
+msgid "Connecting again. This takes a few seconds."
+msgstr "Conectando de novo. Leva alguns segundos."
+
+msgid "The internet client did not start."
+msgstr "O cliente de internet não iniciou."
+
+msgid "Provider details erased."
+msgstr "Dados da operadora apagados."
+
+msgid "Could not erase. Try again."
+msgstr "Não foi possível apagar. Tente de novo."
+
+msgid "Invalid option."
+msgstr "Opção inválida."
+
+msgid "Fiber driver busy or unavailable. Refresh the page."
+msgstr "O driver da fibra está ocupado ou indisponível. Atualize a página."
+
+msgid "The laser is already on."
+msgstr "O laser já está ligado."
+
+# The part on the overview
+
+msgid "Open Internet"
+msgstr "Abrir Internet"
+
+msgid "shared by the provider, no connections from outside"
+msgstr "dividido pela operadora, sem conexões de fora"
+
+msgid "private, no connections from outside"
+msgstr "privado, sem conexões de fora"
+
+# GPON
+
+msgid "Saved on the router"
+msgstr "Salvo no roteador"
+
+msgid "untagged"
+msgstr "sem VLAN"
+
+msgid "Registration stage"
+msgstr "Etapa do registro"
+
+msgid "New attempts"
+msgstr "Novas tentativas"
+
+msgid "Data service"
+msgstr "Serviço de dados"
+
+msgid "Encryption"
+msgstr "Criptografia"
+
+msgid "No service"
+msgstr "Sem serviço"
+
+msgid "Management by the provider"
+msgstr "Gerência pela operadora"
+
+msgid "Authorized VLANs"
+msgstr "VLANs autorizadas"
+
+msgid "None yet"
+msgstr "Nenhuma ainda"
+
+msgid "Last monitored fault"
+msgstr "Última falha monitorada"
+
+msgid "The laser turns on with the router."
+msgstr "O laser liga junto com o roteador."
+
+msgid "The ONU identifies itself to the provider with this data."
+msgstr "A ONU se identifica para a operadora com estes dados."
+
+msgid "4 characters and 8 hex digits, or 16 hex digits"
+msgstr "4 caracteres e 8 dígitos hexadecimais, ou 16 dígitos hexadecimais"
+
+msgid "6 pairs of hex digits"
+msgstr "6 pares de dígitos hexadecimais"
+
+msgid "Erase serial"
+msgstr "Apagar a série"
+
+msgid "Erase MAC"
+msgstr "Apagar o MAC"
+
+msgid "Leave blank any field you want to keep."
+msgstr "Deixe em branco o campo que você quer manter."
+
+msgid "The fiber is in use. What you save here takes effect after a restart."
+msgstr "A fibra está em uso. O que você salvar aqui vale depois de reiniciar."
+
+msgid "Advanced options"
+msgstr "Opções avançadas"
+
+msgid "Show"
+msgstr "Mostrar"
+
+msgid "Extra WAN VLANs"
+msgstr "VLANs extras da WAN"
+
+msgid "Verified interfaces"
+msgstr "Interfaces verificadas"
+
+msgid "Interface creation"
+msgstr "Criação de interfaces"
+
+msgid "Automatic, and this list"
+msgstr "Automática, e esta lista"
+
+msgid "Only this list"
+msgstr "Só esta lista"
+
+msgid "Name"
+msgstr "Nome"
+
+msgid "Priority (802.1p)"
+msgstr "Prioridade (802.1p)"
+
+msgid "VLAN number"
+msgstr "Número da VLAN"
+
+msgid "VLAN priority"
+msgstr "Prioridade da VLAN"
+
+msgid "Save VLANs"
+msgstr "Salvar VLANs"
+
+msgid "Up to 8. Empty the number to remove a line. The router keeps the list without power. These interfaces stay isolated from the local network."
+msgstr "Até 8. Apague o número para remover uma linha. O roteador guarda a lista mesmo sem energia. Estas interfaces ficam isoladas da rede local."
+
+msgid "OLT mode"
+msgstr "Modo da OLT"
+
+msgid "Bench only"
+msgstr "Só bancada"
+
+msgid "Apply mode"
+msgstr "Aplicar o modo"
+
+msgid "Lasts until the router is turned off."
+msgstr "Vale até o roteador ser desligado."
+
+msgid "Full diagnostics"
+msgstr "Diagnóstico completo"
+
+msgid "Factory optical profile"
+msgstr "Perfil óptico de fábrica"
+
+msgid "Startup profile"
+msgstr "Perfil de inicialização"
+
+msgid "Loaded from flash"
+msgstr "Carregado da flash"
+
+msgid "No confirmed profile"
+msgstr "Nenhum perfil confirmado"
+
+msgid "Transceiver protection"
+msgstr "Proteção do transceptor"
+
+msgid "TX by the driver"
+msgstr "TX pelo driver"
+
+msgid "Optical power"
+msgstr "Potência óptica"
+
+msgid "Not measured"
+msgstr "Não medida"
+
+msgid "Optical lane"
+msgstr "Canal óptico"
+
+msgid "GPON MAC reset"
+msgstr "Reset do MAC GPON"
+
+msgid "Digital controls"
+msgstr "Controles digitais"
+
+msgid "Activation since startup"
+msgstr "Ativação desde o início"
+
+msgid "GPON events"
+msgstr "Eventos GPON"
+
+msgid "Controller receive"
+msgstr "Recepção do controlador"
+
+msgid "OMCI queues"
+msgstr "Filas OMCI"
+
+msgid "OMCI since startup"
+msgstr "OMCI desde o início"
+
+msgid "Receive DMA events"
+msgstr "Eventos do DMA de recepção"
+
+msgid "Frames received from the PON"
+msgstr "Quadros recebidos da PON"
+
+msgid "Drops from service change or loss"
+msgstr "Descartes por mudança ou perda do serviço"
+
+msgid "PON transmit DMA descriptors"
+msgstr "Descritores do DMA de envio da PON"
+
+msgid "Transmit DMA events"
+msgstr "Eventos do DMA de envio"
+
+msgid "WAN on VLAN 600"
+msgstr "WAN na VLAN 600"
+
+msgid "Automatic VLAN detection"
+msgstr "Detecção automática de VLAN"
+
+msgid "Identifiers"
+msgstr "Identificadores"
+
+msgid "Allocation"
+msgstr "Alocação"
+
+msgid "Data queues"
+msgstr "Filas de dados"
+
+msgid "Last service change"
+msgstr "Última mudança do serviço"
+
+# Connection
+
+msgid "Connection"
+msgstr "Conexão"
+
+msgid "Result of the test"
+msgstr "Resultado do teste"
+
+msgid "works"
+msgstr "funciona"
+
+msgid "fails here"
+msgstr "falha aqui"
+
+msgid "Connected for"
+msgstr "Conectado há"
+
+msgid "Offline for"
+msgstr "Sem internet há"
+
+msgid "Interruptions since power-on"
+msgstr "Quedas desde que ligou"
+
+msgid "In the last 24 hours"
+msgstr "Nas últimas 24 horas"
+
+msgid "Router on for"
+msgstr "Roteador ligado há"
+
+msgid "What you did on this panel is not counted, nor the time before the first connection."
+msgstr "Não conta o que você fez neste painel, nem o tempo antes da primeira conexão."
+
+msgid "The older part of the history is lost, so the sums are too low."
+msgstr "A parte mais antiga do histórico se perdeu, por isso os totais estão abaixo do real."
+
+msgid "If something is wrong"
+msgstr "Se algo não vai bem"
+
+msgid "Test connection"
+msgstr "Testar a conexão"
+
+msgid "Checks light, registration, VLAN, address, names and web in this order, in up to 20 seconds. It asks for the public page example.com and sends nothing about you."
+msgstr "Verifica luz, registro, VLAN, endereço, nomes e web, nesta ordem, em até 20 segundos. Pede a página pública example.com e não envia nada sobre você."
+
+msgid "Reconnect"
+msgstr "Reconectar"
+
+msgid "Closes the internet session and opens it again. The laser stays on."
+msgstr "Fecha a sessão de internet e abre de novo. O laser continua ligado."
+
+msgid "Download diagnostics"
+msgstr "Baixar diagnóstico"
+
+msgid "A text file for whoever helps you: image version, memory, state of the fiber driver, traffic sums, this history and part of the system and kernel logs. Serial number, passwords, usernames, MAC and IP addresses, Wi-Fi and device names are taken out. Read it before you send it."
+msgstr "Um arquivo de texto para quem for ajudar você: versão da imagem, memória, estado do driver da fibra, totais de tráfego, este histórico e parte dos logs do sistema e do kernel. Número de série, senhas, usuários, endereços MAC e IP e nomes do Wi-Fi e dos aparelhos são retirados. Leia antes de enviar."
+
+msgid "History"
+msgstr "Histórico"
+
+msgid "%s ago"
+msgstr "há %s"
+
+msgid "first %s ago"
+msgstr "o primeiro há %s"
+
+msgid "The last 200 events since power-on. They are only in memory, so a restart erases them."
+msgstr "Os últimos 200 eventos desde que o roteador ligou. Eles ficam só na memória, por isso reiniciar os apaga."
+
+msgid "Dates appear once the router gets the time from the internet."
+msgstr "As datas aparecem quando o roteador receber a hora da internet."
+
+msgid "Fiber alarms and sums"
+msgstr "Alarmes e totais da fibra"
+
+msgid "The driver has no reading of the light level and no count of bit errors."
+msgstr "O driver não mede o nível da luz nem conta os erros de bit."
+
+msgid "%d time"
+msgid_plural "%d times"
+msgstr[0] "%d vez"
+msgstr[1] "%d vezes"
+
+# The history and the test of the connection
+
+msgid "%d d %d h"
+msgstr "%d d %d h"
+
+msgid "%d h %d min"
+msgstr "%d h %d min"
+
+msgid "%d min"
+msgstr "%d min"
+
+msgid "%d s"
+msgstr "%d s"
+
+msgid "%1$d-%2$02d-%3$02d %4$02d:%5$02d"
+msgstr "%3$02d/%2$02d/%1$d %4$02d:%5$02d"
+
+msgid "The router tries again by itself."
+msgstr "O roteador tenta de novo sozinho."
+
+msgid "If it keeps happening, download the diagnostics from this page and ask for help."
+msgstr "Se continuar acontecendo, baixe o diagnóstico desta página e peça ajuda."
+
+msgid "Fiber signal lost"
+msgstr "Sinal da fibra perdido"
+
+msgid "The light from the provider was missing or could not be read. Common causes are a loose or bent fiber, a power cut or work at the provider."
+msgstr "A luz da operadora faltou ou não pôde ser lida. As causas comuns são fibra solta ou dobrada, falta de energia ou obras na operadora."
+
+msgid "Check that the green or blue plug is fully in and that the cable has no tight bend. Clean plugs only with proper tools."
+msgstr "Confira se o conector verde ou azul está bem encaixado e se o cabo não tem dobra apertada. Só limpe conectores com ferramentas próprias."
+
+msgid "Laser turned off by its own alarm"
+msgstr "Laser desligado pelo próprio alarme"
+
+msgid "The laser chip reported a problem while sending, so the router turned it off at once."
+msgstr "O chip do laser avisou de um problema durante o envio, e o roteador o desligou na hora."
+
+msgid "Taken off the line by the provider"
+msgstr "Retirado da linha pela operadora"
+
+msgid "The equipment of the provider told this router to leave the line. That can be maintenance, or a serial number or GPON password that it does not accept."
+msgstr "O equipamento da operadora mandou este roteador sair da linha. Pode ser manutenção, ou um número de série ou senha GPON que ela não aceita."
+
+msgid "If it keeps happening, ask the provider if the serial number and the GPON password are registered."
+msgstr "Se continuar acontecendo, pergunte à operadora se o número de série e a senha GPON estão cadastrados."
+
+msgid "The equipment of the provider ordered this serial number to stay dark."
+msgstr "O equipamento da operadora mandou este número de série ficar com o laser apagado."
+
+msgid "Only the provider can lift this. Call with the serial number shown on the Internet page."
+msgstr "Só a operadora pode desfazer isso. Ligue para ela com o número de série que aparece na página Internet."
+
+msgid "The provider did not complete the registration in time"
+msgstr "A operadora não concluiu o registro a tempo"
+
+msgid "The router reads the fiber, but the registration did not finish."
+msgstr "O roteador lê a fibra, mas o registro não terminou."
+
+msgid "Ask the provider if this serial number and GPON password are registered."
+msgstr "Pergunte à operadora se este número de série e esta senha GPON estão cadastrados."
+
+msgid "Management channel of the provider lost"
+msgstr "Canal de gerência da operadora perdido"
+
+msgid "The provider configures the router over this channel. It can stop when the provider restarts or changes its equipment."
+msgstr "A operadora configura o roteador por este canal. Ele pode parar quando ela reinicia ou troca equipamentos."
+
+msgid "Laser turned off by the time limit"
+msgstr "Laser desligado pelo limite de tempo"
+
+msgid "The router did not see the line working in time, so it turned the laser off to be safe."
+msgstr "O roteador não viu a linha funcionar a tempo e desligou o laser por segurança."
+
+msgid "No answer from the PPPoE server"
+msgstr "O servidor PPPoE não respondeu"
+
+msgid "The router called on the saved VLAN and got no usable answer."
+msgstr "O roteador chamou pela VLAN salva e não teve uma resposta que sirva."
+
+msgid "Check the VLAN on the Internet page. If it worked before, the provider may have a problem: wait or call."
+msgstr "Confira a VLAN na página Internet. Se antes funcionava, a operadora pode estar com problema: espere ou ligue para ela."
+
+msgid "The PPPoE call failed"
+msgstr "A chamada PPPoE falhou"
+
+msgid "The server answered, but the two sides did not agree on the connection."
+msgstr "O servidor respondeu, mas os dois lados não chegaram a um acordo sobre a conexão."
+
+msgid "Wrong PPPoE username or password"
+msgstr "Usuário ou senha PPPoE incorretos"
+
+msgid "The provider refused the login. The router asks again every minute."
+msgstr "A operadora recusou o usuário ou a senha. O roteador tenta de novo a cada minuto."
+
+msgid "Type the username and the password again on the Internet page."
+msgstr "Digite o usuário e a senha de novo na página Internet."
+
+msgid "Internet lost with the fiber"
+msgstr "Internet perdida junto com a fibra"
+
+msgid "The laser stopped at the same moment. The entry about it has the cause."
+msgstr "O laser parou no mesmo momento. A causa está no evento sobre ele."
+
+msgid "Internet lost, the provider changed the service"
+msgstr "Internet perdida, a operadora mudou o serviço"
+
+msgid "The laser did not stop, but the internet service of the provider was gone or renewed."
+msgstr "O laser não parou, mas o serviço de internet da operadora sumiu ou foi renovado."
+
+msgid "Internet lost, the address ended"
+msgstr "Internet perdida, o endereço venceu"
+
+msgid "The provider took the address back or did not renew it."
+msgstr "A operadora tomou o endereço de volta ou não o renovou."
+
+msgid "Internet lost while the address changed"
+msgstr "Internet perdida durante a troca de endereço"
+
+msgid "The provider gave another address, and it took long to work."
+msgstr "A operadora deu outro endereço, e ele demorou a funcionar."
+
+msgid "Internet connection closed"
+msgstr "Conexão com a internet encerrada"
+
+msgid "By an order on the panel, or because the router was restarting."
+msgstr "Por uma ordem no painel, ou porque o roteador estava reiniciando."
+
+msgid "Internet lost, the internet client was interrupted"
+msgstr "Internet perdida, o cliente de internet foi interrompido"
+
+msgid "The router started it again."
+msgstr "O roteador o iniciou de novo."
+
+msgid "Internet lost, a check in the router failed"
+msgstr "Internet perdida, uma verificação do roteador falhou"
+
+msgid "The router closed the connection to be safe and starts it again."
+msgstr "O roteador fechou a conexão por segurança e vai abri-la de novo."
+
+msgid "Provider details saved on the panel"
+msgstr "Dados da operadora salvos no painel"
+
+msgid "Provider details erased on the panel"
+msgstr "Dados da operadora apagados no painel"
+
+msgid "Reconnect pressed on the panel"
+msgstr "Reconexão pedida no painel"
+
+msgid "The router restarted at the planned time"
+msgstr "O roteador reiniciou no horário programado"
+
+msgid "As chosen on the Restart page."
+msgstr "Como escolhido na página Reiniciar."
+
+msgid "The router started"
+msgstr "O roteador ligou"
+
+msgid "The history begins here"
+msgstr "O histórico começa aqui"
+
+msgid "What came before is lost, and the sums start here too."
+msgstr "O que veio antes se perdeu, e os totais também começam aqui."
+
+msgid "Registered with the provider"
+msgstr "Registrado na operadora"
+
+msgid "The provider accepted the router on the fiber."
+msgstr "A operadora aceitou o roteador na fibra."
+
+msgid "Registration with the provider lost"
+msgstr "Registro na operadora perdido"
+
+msgid "The laser is on and registers again."
+msgstr "O laser está ligado e faz o registro de novo."
+
+msgid "The router turned on the laser"
+msgstr "O roteador ligou o laser"
+
+msgid "The laser did not turn on"
+msgstr "O laser não ligou"
+
+msgid "The fiber driver refused the order. The router tries again within a minute."
+msgstr "O driver da fibra recusou a ordem. O roteador tenta de novo em até um minuto."
+
+msgid "The driver could not confirm that the laser is off"
+msgstr "O driver não conseguiu confirmar que o laser está desligado"
+
+msgid "The laser stopped"
+msgstr "O laser parou"
+
+msgid "The router checks again within a minute."
+msgstr "O roteador verifica de novo em até um minuto."
+
+msgid "Laser turned off by a check in the router"
+msgstr "Laser desligado por uma verificação do roteador"
+
+msgid "The check is called \"%s\"."
+msgstr "A verificação se chama \"%s\"."
+
+msgid "%s while registering"
+msgstr "%s durante o registro"
+
+msgid "Internet connected"
+msgstr "Internet conectada"
+
+msgid "By %s, without a VLAN."
+msgstr "Por %s, sem VLAN."
+
+msgid "By %s on VLAN %s."
+msgstr "Por %s na VLAN %s."
+
+msgid "The server of the provider stopped answering."
+msgstr "O servidor da operadora parou de responder."
+
+msgid "The provider refused the login."
+msgstr "A operadora recusou o usuário ou a senha."
+
+msgid "The fiber stayed connected. The server of the provider closed the session or stopped answering. Some providers do this once a day."
+msgstr "A fibra continuou conectada. O servidor da operadora encerrou a sessão ou parou de responder. Algumas operadoras fazem isso uma vez por dia."
+
+msgid "Internet lost, the PPPoE session ended"
+msgstr "Internet perdida, a sessão PPPoE terminou"
+
+msgid "The router calls again."
+msgstr "O roteador chama de novo."
+
+msgid "No answer to the request for an address (DHCP)"
+msgstr "Sem resposta ao pedido de endereço (DHCP)"
+
+msgid "The provider sent no address on this VLAN."
+msgstr "A operadora não enviou um endereço nesta VLAN."
+
+msgid "Check the VLAN, and that the provider really uses DHCP and not PPPoE."
+msgstr "Confira a VLAN e se a operadora usa mesmo DHCP, e não PPPoE."
+
+msgid "The service of the provider does not match the saved VLAN"
+msgstr "O serviço da operadora não combina com a VLAN salva"
+
+msgid "Open the Internet page. It shows what the provider delivered."
+msgstr "Abra a página Internet. Ela mostra o que a operadora entregou."
+
+msgid "The provider gave the router another address"
+msgstr "A operadora deu outro endereço ao roteador"
+
+msgid "Games, calls and downloads that were open may have stopped."
+msgstr "Jogos, chamadas e downloads em andamento podem ter parado."
+
+msgid "The internet client stopped with an error"
+msgstr "O cliente de internet parou com um erro"
+
+msgid "It starts again after a few seconds."
+msgstr "Ele inicia de novo em alguns segundos."
+
+msgid "The program that calls ended with code %s."
+msgstr "O programa que faz a chamada terminou com o código %s."
+
+msgid "%s for %s."
+msgstr "%s há %s."
+
+msgid "%s. Offline for %s."
+msgstr "%s. Sem internet há %s."
+
+msgid "Active now"
+msgstr "Ativo agora"
+
+msgid "No light (LOS)"
+msgstr "Sem luz (LOS)"
+
+msgid "No frame (LOF)"
+msgstr "Sem quadro (LOF)"
+
+msgid "No multiframe (LOM)"
+msgstr "Sem multiquadro (LOM)"
+
+msgid "Error correction (FEC)"
+msgstr "Correção de erros (FEC)"
+
+msgid "In use by the provider"
+msgstr "Em uso pela operadora"
+
+msgid "Not in use"
+msgstr "Sem uso"
+
+msgid "Frames with a wrong checksum"
+msgstr "Quadros com soma de verificação errada"
+
+msgid "Registrations since power-on"
+msgstr "Registros desde que ligou"
+
+msgid "Registrations out of time"
+msgstr "Registros fora do tempo"
+
+msgid "Light"
+msgstr "Luz"
+
+msgid "The laser is on and the fiber has a signal."
+msgstr "O laser está ligado e a fibra tem sinal."
+
+msgid "The fiber driver did not answer. Try again in a moment."
+msgstr "O driver da fibra não respondeu. Tente de novo daqui a pouco."
+
+msgid "The laser is off. The router turns it on by itself."
+msgstr "O laser está desligado. O roteador o liga sozinho."
+
+msgid "No usable light from the provider. Check the fiber plug and the cable. If they look fine, call the provider."
+msgstr "Sem luz utilizável da operadora. Confira o conector da fibra e o cabo. Se parecerem bem, ligue para a operadora."
+
+msgid "Registration"
+msgstr "Registro"
+
+msgid "The provider accepted the router."
+msgstr "A operadora aceitou o roteador."
+
+msgid "The provider has not accepted the router yet (O%d). Wait a minute and test again. If it stays, ask the provider if the serial number and the GPON password are registered."
+msgstr "A operadora ainda não aceitou o roteador (O%d). Espere um minuto e teste de novo. Se continuar assim, pergunte à operadora se o número de série e a senha GPON estão cadastrados."
+
+msgid "The provider delivers the internet service."
+msgstr "A operadora entrega o serviço de internet."
+
+msgid "No provider details are saved. Fill them in on the Internet page."
+msgstr "Não há dados da operadora salvos. Preencha-os na página Internet."
+
+msgid "The provider has not delivered a service yet. Wait a minute and test again, then call the provider."
+msgstr "A operadora ainda não entregou um serviço. Espere um minuto e teste de novo. Depois ligue para a operadora."
+
+msgid "Address"
+msgstr "Endereço"
+
+msgid "The provider gave the router an address."
+msgstr "A operadora deu um endereço ao roteador."
+
+msgid "The router has no address yet."
+msgstr "O roteador ainda não tem endereço."
+
+msgid "Check the PPPoE username and password."
+msgstr "Confira o usuário e a senha PPPoE."
+
+msgid "Check the VLAN, and that the provider uses DHCP."
+msgstr "Confira a VLAN e se a operadora usa DHCP."
+
+msgid "Names (DNS)"
+msgstr "Nomes (DNS)"
+
+msgid "The name servers of the provider answer."
+msgstr "Os servidores de nomes da operadora respondem."
+
+msgid "The connection is up, but the name servers of the provider did not answer. Press Reconnect. If it stays, call the provider."
+msgstr "A conexão está de pé, mas os servidores de nomes da operadora não responderam. Aperte Reconectar. Se continuar assim, ligue para a operadora."
+
+msgid "Web"
+msgstr "Web"
+
+msgid "A page on the internet answered. The internet works from this router."
+msgstr "Uma página da internet respondeu. A internet funciona neste roteador."
+
+msgid "Names work, but the test page did not answer. The problem may be beyond the provider. Test again in a few minutes."
+msgstr "Os nomes funcionam, mas a página de teste não respondeu. O problema pode estar além da operadora. Teste de novo em alguns minutos."
+
+msgid "A test is already running. Wait a few seconds."
+msgstr "Já há um teste em andamento. Espere alguns segundos."
+
+# Devices
+
+msgid "Devices"
+msgstr "Aparelhos"
+
+msgid "Router memory not responding. Names and fixed addresses are not shown."
+msgstr "A memória do roteador não responde. Os nomes e os endereços fixos não aparecem."
+
+msgid "Device"
+msgstr "Aparelho"
+
+msgid "MAC address"
+msgstr "Endereço MAC"
+
+msgid "First seen %s ago, last seen just now."
+msgstr "Visto pela primeira vez há %s, e agora mesmo pela última."
+
+msgid "First seen %s ago, last seen %s ago."
+msgstr "Visto pela primeira vez há %s, e pela última há %s."
+
+msgid "E.g. TV in the living room"
+msgstr "Ex.: TV da sala"
+
+msgid "Fixed address"
+msgstr "Endereço fixo"
+
+msgid "From 192.168.58.2 to 192.168.58.254. Leave empty for an automatic one. The device keeps working with its current address until it connects again."
+msgstr "De 192.168.58.2 a 192.168.58.254. Deixe vazio para um automático. O aparelho continua com o endereço atual até se conectar de novo."
+
+msgid "Type"
+msgstr "Tipo"
+
+msgid "Only for the icon. Automatic goes by the name of the device."
+msgstr "Só para o ícone. O automático segue o nome do aparelho."
+
+msgid "Daily hours without internet"
+msgstr "Horário diário sem internet"
+
+msgid "From"
+msgstr "De"
+
+msgid "Until"
+msgstr "Até"
+
+msgid "Leave both times empty for none. If the end comes before the start, it is on the next day. The hours only count after the router got the time from the internet. Up to 8 devices."
+msgstr "Deixe os dois horários vazios para nenhum. Se o fim vier antes do início, ele cai no dia seguinte. O horário só conta depois que o roteador receber a hora da internet. Até 8 aparelhos."
+
+msgid "Forget"
+msgstr "Esquecer"
+
+msgid "Cancel"
+msgstr "Cancelar"
+
+msgid "On your network"
+msgstr "Na sua rede"
+
+msgid "No name"
+msgstr "Sem nome"
+
+msgid "New"
+msgstr "Novo"
+
+msgid "None now"
+msgstr "Nenhum agora"
+
+msgid ", then %s"
+msgstr ", depois %s"
+
+msgid "(fixed)"
+msgstr "(fixo)"
+
+msgid "Online now"
+msgstr "Conectado agora"
+
+msgid "Last seen %s ago"
+msgstr "Visto há %s"
+
+msgid "Not seen since power-on"
+msgstr "Não visto desde que o roteador ligou"
+
+msgid "Internet paused"
+msgstr "Internet pausada"
+
+msgid "No internet from %s"
+msgstr "Sem internet %s"
+
+msgid "Edit"
+msgstr "Editar"
+
+msgid "Resume"
+msgstr "Retomar"
+
+msgid "Pause"
+msgstr "Pausar"
+
+msgid "I know them all"
+msgstr "Conheço todos"
+
+msgid "“New” marks a device without a name that you have not opened yet. The router forgets this without power, so give the ones you know a name."
+msgstr "“Novo” marca um aparelho sem nome que você ainda não abriu. O roteador esquece isso sem energia, então dê um nome aos que você conhece."
+
+msgid "The router does not have the time from the internet yet, so the daily hours do not count for now."
+msgstr "O roteador ainda não recebeu a hora da internet, por isso o horário diário não vale por enquanto."
+
+msgid "Pause stops the internet of one device, and it still reaches the devices at home. It also works on the guest network. The router knows a device by its MAC address. A phone with a random (“private”) MAC can get around a pause: turn that option off for this Wi-Fi on the phone."
+msgstr "Pausar corta a internet de um aparelho, e ele ainda alcança os outros da casa. Também funciona no Wi-Fi de convidados. O roteador reconhece o aparelho pelo endereço MAC. Um celular com MAC aleatório (“privado”) pode escapar da pausa: desative essa opção para este Wi-Fi no celular."
+
+msgid "No device has used the network yet."
+msgstr "Nenhum aparelho usou a rede ainda."
+
+msgid "Another device"
+msgstr "Outro aparelho"
+
+msgid "Add"
+msgstr "Adicionar"
+
+msgid "Continue"
+msgstr "Continuar"
+
+msgid "For a device that is off right now. The router keeps up to 16 devices with a name, a fixed address or a pause, also without power. %d in use."
+msgstr "Para um aparelho que está desligado agora. O roteador guarda até 16 aparelhos com nome, endereço fixo ou pausa, mesmo sem energia. %d em uso."
+
+msgid "Name servers (DNS)"
+msgstr "Servidores de nomes (DNS)"
+
+msgid "They turn names like example.com into addresses. The router only tells the devices which ones to use."
+msgstr "Eles transformam nomes como example.com em endereços. O roteador só diz aos aparelhos quais usar."
+
+msgid "Servers"
+msgstr "Servidores"
+
+msgid "From the provider"
+msgstr "Da operadora"
+
+msgid "Others"
+msgstr "Outros"
+
+msgid "First server"
+msgstr "Primeiro servidor"
+
+msgid "Only for “Others”"
+msgstr "Só para “Outros”"
+
+msgid "Second server"
+msgstr "Segundo servidor"
+
+msgid "Optional"
+msgstr "Opcional"
+
+msgid "Turn a device's Wi-Fi off and on, or unplug its cable, for it to use the new ones right away."
+msgstr "Desligue e ligue o Wi-Fi do aparelho, ou tire e ponha o cabo, para ele usar os novos na hora."
+
+msgid "Router memory not responding. Nothing was changed."
+msgstr "A memória do roteador não responde. Nada foi alterado."
+
+msgid "Could not save. The previous settings were kept."
+msgstr "Não foi possível salvar. A configuração anterior foi mantida."
+
+msgid "Could not save. The router could not restore the previous Wi-Fi settings. Check the Wireless page."
+msgstr "Não foi possível salvar. O roteador não conseguiu restaurar a configuração anterior do Wi-Fi. Confira a página Rede sem fio."
+
+msgid "It applies after a restart."
+msgstr "Vale depois de reiniciar."
+
+msgid "The list is full. It takes 16 devices."
+msgstr "A lista está cheia. Cabem 16 aparelhos."
+
+msgid "A name has up to 20 letters, numbers or symbols."
+msgstr "O nome tem até 20 letras, números ou símbolos."
+
+msgid "Mon"
+msgstr "seg"
+
+msgid "Tue"
+msgstr "ter"
+
+msgid "Wed"
+msgstr "qua"
+
+msgid "Thu"
+msgstr "qui"
+
+msgid "Fri"
+msgstr "sex"
+
+msgid "Sat"
+msgstr "sáb"
+
+msgid "Sun"
+msgstr "dom"
+
+msgid "%s to %s, %s"
+msgstr "das %s às %s, %s"
+
+msgid "every day"
+msgstr "todos os dias"
+
+msgid "Use an address from 192.168.58.2 to 192.168.58.254."
+msgstr "Use um endereço de 192.168.58.2 a 192.168.58.254."
+
+msgid "Another device already has the address %s."
+msgstr "Outro aparelho já tem o endereço %s."
+
+msgid "For daily hours, fill in two different times and choose at least one day."
+msgstr "Para o horário diário, preencha dois horários diferentes e escolha pelo menos um dia."
+
+msgid "Choose the type of the device."
+msgstr "Escolha o tipo do aparelho."
+
+msgid "Up to 8 devices can have daily hours."
+msgstr "Até 8 aparelhos podem ter horário diário."
+
+msgid "Device saved. It gets the new address when it connects again."
+msgstr "Aparelho salvo. Ele recebe o novo endereço quando se conectar de novo."
+
+msgid "Device saved."
+msgstr "Aparelho salvo."
+
+msgid "Fill in the address of at least one server."
+msgstr "Preencha o endereço de pelo menos um servidor."
+
+msgid "Use the IPv4 address of a server on the internet, like 1.1.1.1."
+msgstr "Use o endereço IPv4 de um servidor na internet, como 1.1.1.1."
+
+msgid "The two servers are the same."
+msgstr "Os dois servidores são iguais."
+
+msgid "Choose the name servers."
+msgstr "Escolha os servidores de nomes."
+
+msgid "Name servers saved. Each device uses them when it connects again."
+msgstr "Servidores de nomes salvos. Cada aparelho passa a usá-los quando se conectar de novo."
+
+msgid "The mark “New” now waits for the next device."
+msgstr "A marca “Novo” agora espera pelo próximo aparelho."
+
+msgid "Use a MAC address like 02:11:22:33:44:55."
+msgstr "Use um endereço MAC como 02:11:22:33:44:55."
+
+msgid "Internet paused for this device. It stops within a few seconds and still reaches the devices at home."
+msgstr "Internet pausada para este aparelho. Ela para em alguns segundos, e ele ainda alcança os outros aparelhos da casa."
+
+msgid "Internet is back for this device."
+msgstr "A internet voltou para este aparelho."
+
+msgid "Its daily hours still apply."
+msgstr "O horário diário dele continua valendo."
+
+msgid "Everything saved for this device is forgotten."
+msgstr "Tudo o que estava salvo sobre este aparelho foi esquecido."
+
+msgid "TCP and UDP"
+msgstr "TCP e UDP"
+
+msgid "Choose TCP, UDP or both."
+msgstr "Escolha TCP, UDP ou os dois."
+
+msgid "Use an outside port from 1 to 65535, or a range like 5000-5010."
+msgstr "Use uma porta externa de 1 a 65535, ou uma faixa como 5000-5010."
+
+msgid "Use the address of a device, from 192.168.58.2 to 192.168.58.254."
+msgstr "Use o endereço de um aparelho, de 192.168.58.2 a 192.168.58.254."
+
+msgid "Use an inside port from 1 to 65535."
+msgstr "Use uma porta interna de 1 a 65535."
+
+msgid "A range keeps its port numbers. Leave the inside port empty."
+msgstr "Uma faixa mantém os números das portas. Deixe a porta interna vazia."
+
+msgid "UDP ports 67 and 68 belong to the internet connection itself."
+msgstr "As portas UDP 67 e 68 são da própria conexão de internet."
+
+msgid "Another rule already uses the outside port %s."
+msgstr "Outra regra já usa a porta externa %s."
+
+msgid "The list is full. It takes 16 rules."
+msgstr "A lista está cheia. Cabem 16 regras."
+
+msgid "Rule saved. The port opens within a few seconds while the internet is connected."
+msgstr "Regra salva. A porta abre em alguns segundos, enquanto a internet estiver conectada."
+
+msgid "This rule does not exist anymore."
+msgstr "Esta regra não existe mais."
+
+msgid "Rule removed. The port closes within a few seconds."
+msgstr "Regra removida. A porta fecha em alguns segundos."
+
+msgid "Cable"
+msgstr "Cabo"
+
+msgid "Local network"
+msgstr "Rede local"
+
+msgid "Guest Wi-Fi"
+msgstr "Wi-Fi de convidados"
+
+msgid "Excellent signal (%d dBm)"
+msgstr "Sinal excelente (%d dBm)"
+
+msgid "Good signal (%d dBm)"
+msgstr "Sinal bom (%d dBm)"
+
+msgid "Weak signal (%d dBm)"
+msgstr "Sinal fraco (%d dBm)"
+
+msgid "Very weak signal (%d dBm)"
+msgstr "Sinal muito fraco (%d dBm)"
+
+# Wi-Fi: "Wi-Fi de convidados" and not "rede", so that "Ligado" and "Desligado" fit both
+
+msgid "Your network"
+msgstr "Sua rede"
+
+msgid "Wi-Fi network"
+msgstr "Rede Wi-Fi"
+
+msgid "None. Anyone can join."
+msgstr "Nenhuma. Qualquer pessoa pode entrar."
+
+msgid "Copy password"
+msgstr "Copiar a senha"
+
+msgid "Copied"
+msgstr "Copiada"
+
+msgid "Select it and copy"
+msgstr "Selecione e copie"
+
+msgid "Print card"
+msgstr "Imprimir o cartão"
+
+msgid "QR code to join this network"
+msgstr "Código QR para entrar nesta rede"
+
+msgid "Point the camera of a phone at the square code to join. The printed card has only the name, the password and the code."
+msgstr "Aponte a câmera de um celular para o código quadrado e entre na rede. O cartão impresso traz só o nome, a senha e o código."
+
+msgid "Radio not found. Restart the router."
+msgstr "Rádio não encontrado. Reinicie o roteador."
+
+msgid "This network has no password. Anyone nearby can use it and reach your devices."
+msgstr "Esta rede não tem senha. Qualquer pessoa por perto pode usá-la e alcançar os seus aparelhos."
+
+msgid "Leave empty to keep the current one"
+msgstr "Deixe vazio para manter a atual"
+
+msgid "From 8 to 63 characters"
+msgstr "De 8 a 63 caracteres"
+
+msgid "Suggest a password"
+msgstr "Sugerir uma senha"
+
+msgid "Every device has to join again after a change. Older devices often cannot join with WPA3 only. A LAN cable then brings you back to this page."
+msgstr "Depois de uma mudança, cada aparelho precisa entrar de novo na rede. Aparelhos mais antigos muitas vezes não entram com só WPA3. Nesse caso, um cabo de rede traz você de volta a esta página."
+
+msgid "Show password and QR code"
+msgstr "Mostrar a senha e o código QR"
+
+msgid "Turn on now"
+msgstr "Ligar agora"
+
+msgid "Turn off"
+msgstr "Desligar"
+
+msgid "Turn on"
+msgstr "Ligar"
+
+msgid "Turn the Wi-Fi off? Without a LAN cable you lose this page too."
+msgstr "Desligar o Wi-Fi? Sem um cabo de rede, você também perde o acesso a esta página."
+
+msgid "Turned off here, the Wi-Fi stays off after a restart too. Only a LAN cable then reaches this page."
+msgstr "Desligado aqui, o Wi-Fi continua desligado mesmo depois de reiniciar. Só com um cabo de rede você volta a esta página."
+
+msgid "A LAN cable always works."
+msgstr "Um cabo de rede sempre funciona."
+
+msgid "Not working"
+msgstr "Não funciona"
+
+msgid "less than a minute"
+msgstr "menos de um minuto"
+
+msgid "%s for another %s"
+msgstr "%s, termina em %s"
+
+msgid "Changed on the Wireless page"
+msgstr "Alterado na página Wi-Fi avançado"
+
+msgid "Off by hours"
+msgstr "Desligado pelo horário"
+
+msgid "Off, because your provider uses the same addresses"
+msgstr "Desligado, porque a sua operadora usa os mesmos endereços"
+
+msgid "Guest network"
+msgstr "Wi-Fi de convidados"
+
+msgid "A second network for visitors. They only reach the internet: not your devices, not this panel, and not each other. No forwarded port leads to them."
+msgstr "Uma segunda rede para as visitas. Elas só alcançam a internet: nem os seus aparelhos, nem este painel, nem umas às outras. Nenhuma porta encaminhada leva até elas."
+
+msgid "This network was changed on the Wireless page and no longer keeps guests apart. Turn it on here to set it up again."
+msgstr "Esta rede foi alterada na página Wi-Fi avançado e não isola mais os convidados. Ligue-a aqui para configurá-la de novo."
+
+msgid "On for"
+msgstr "Ligado por"
+
+msgid "Until I turn it off"
+msgstr "Até eu desligar"
+
+msgid "1 hour"
+msgstr "1 hora"
+
+msgid "4 hours"
+msgstr "4 horas"
+
+msgid "24 hours"
+msgstr "24 horas"
+
+msgid "A time starts when you press the button. It also ends with a restart. Without one, the guest network comes back after a restart."
+msgstr "O prazo começa quando você aperta o botão e também termina se o roteador reiniciar. Sem prazo, o Wi-Fi de convidados volta depois de reiniciar."
+
+msgid "Pauses and daily hours under <a href=\"%s\">Devices</a> count here too. Most phones show another MAC address on each network, so a device paused at home is not paused here until you pause it again."
+msgstr "As pausas e os horários diários em <a href=\"%s\">Aparelhos</a> também valem aqui. A maioria dos celulares mostra outro endereço MAC em cada rede, por isso um aparelho pausado na rede da casa só fica pausado aqui se você o pausar de novo."
+
+msgid "Hours without Wi-Fi"
+msgstr "Horário sem Wi-Fi"
+
+msgid "%s to %s"
+msgstr "%s às %s"
+
+msgid "Never"
+msgstr "Nunca"
+
+msgid "The router turns the Wi-Fi off at these hours, with the guest network, and on again after them."
+msgstr "O roteador desliga o Wi-Fi neste horário, também o de convidados, e liga de novo no fim."
+
+msgid "The router does not have the time from the internet yet, so the hours do not count for now."
+msgstr "O roteador ainda não recebeu a hora da internet, por isso o horário não vale por enquanto."
+
+msgid "The Wi-Fi stays on this time. The hours count again from the next time on."
+msgstr "Desta vez o Wi-Fi fica ligado. O horário volta a valer na próxima vez."
+
+msgid "During these hours nobody can use the Wi-Fi, and this page only opens with a LAN cable. To get the Wi-Fi back sooner, press “Turn on now” here, or unplug the router and plug it in again."
+msgstr "Neste horário ninguém consegue usar o Wi-Fi, e esta página só abre com um cabo de rede. Para ter o Wi-Fi de volta antes, aperte “Ligar agora” aqui, ou tire o roteador da tomada e ligue-o de novo."
+
+msgid "Off from"
+msgstr "Desligar às"
+
+msgid "Leave both times empty for none. If the end comes before the start, it is on the next day. The hours only count after the router got the time from the internet."
+msgstr "Deixe os dois horários vazios para nenhum. Se o fim vier antes do início, ele cai no dia seguinte. O horário só conta depois que o roteador receber a hora da internet."
+
+msgid "Channel"
+msgstr "Canal"
+
+msgid "Other networks"
+msgstr "Outras redes"
+
+msgid "Strongest"
+msgstr "Mais forte"
+
+msgid "(yours)"
+msgstr "(o seu)"
+
+msgid "None"
+msgstr "Nenhuma"
+
+msgid "Stay on channel %d."
+msgstr "Fique no canal %d."
+
+msgid "Channel %d looks better."
+msgstr "O canal %d parece melhor."
+
+msgid "No other channel is clearly better."
+msgstr "Nenhum outro canal é claramente melhor."
+
+msgid "No other network disturbs it."
+msgstr "Nenhuma outra rede atrapalha."
+
+msgid "The other networks on it are fewer or weaker."
+msgstr "Nele há menos redes, ou elas são mais fracas."
+
+msgid "Use channel %d"
+msgstr "Usar o canal %d"
+
+msgid "A network a few channels away also counts, because channels overlap. The router sees how strong the others are, not how much they are used."
+msgstr "Uma rede a poucos canais de distância também conta, porque os canais se sobrepõem. O roteador vê a força das outras redes, não o quanto elas são usadas."
+
+msgid "If the Wi-Fi is slow close to the router, the networks of your neighbors may be on the same channel. The router can look which one is the least crowded: 1, 6 or 11."
+msgstr "Se o Wi-Fi fica lento mesmo perto do roteador, as redes dos vizinhos podem estar no mesmo canal. O roteador pode ver qual está mais livre: 1, 6 ou 11."
+
+msgid "Look again"
+msgstr "Procurar de novo"
+
+msgid "Look for the best channel"
+msgstr "Procurar o melhor canal"
+
+msgid "It takes a few seconds, and the Wi-Fi may pause meanwhile. Nothing changes until you choose."
+msgstr "Leva alguns segundos, e o Wi-Fi pode parar enquanto isso. Nada muda até você escolher."
+
+msgid "Other options are on the <a href=\"%s\">Wireless</a> page."
+msgstr "Outras opções estão na página <a href=\"%s\">Wi-Fi avançado</a>."
+
+msgid "The Wi-Fi is still starting. Try again in half a minute."
+msgstr "O Wi-Fi ainda está iniciando. Tente de novo em meio minuto."
+
+msgid "A network name has from 1 to 32 characters. Accents and symbols count as more than one."
+msgstr "O nome da rede tem de 1 a 32 caracteres. Acentos e símbolos contam como mais de um."
+
+msgid "A password has from 8 to 63 letters without accents, numbers or symbols, and no space at the ends."
+msgstr "A senha tem de 8 a 63 letras sem acento, números ou símbolos, e nenhum espaço no início ou no fim."
+
+msgid "The guest network already has this name."
+msgstr "O Wi-Fi de convidados já tem este nome."
+
+msgid "Choose a password for the new network."
+msgstr "Escolha uma senha para a nova rede."
+
+msgid "Saved. The Wi-Fi stops for a few seconds. Join it again on each device if you changed the name, the password or the protection."
+msgstr "Salvo. O Wi-Fi para por alguns segundos. Se você mudou o nome, a senha ou a proteção, entre de novo na rede em cada aparelho."
+
+msgid "Set up the network first."
+msgstr "Configure a rede primeiro."
+
+msgid "The Wi-Fi is starting. It takes up to half a minute."
+msgstr "O Wi-Fi está iniciando. Leva até meio minuto."
+
+msgid "The Wi-Fi is turning off, and stays off after a restart. A LAN cable brings you back to this page."
+msgstr "O Wi-Fi está desligando e continua desligado mesmo depois de reiniciar. Com um cabo de rede você volta a esta página."
+
+msgid "Choose for how long."
+msgstr "Escolha por quanto tempo."
+
+msgid "Turn the Wi-Fi on first."
+msgstr "Ligue o Wi-Fi primeiro."
+
+msgid "Give the guest network a name of its own."
+msgstr "Dê ao Wi-Fi de convidados um nome diferente."
+
+msgid "Choose a password for the guest network."
+msgstr "Escolha uma senha para o Wi-Fi de convidados."
+
+msgid "Guests need another password than your own network."
+msgstr "A senha dos convidados precisa ser diferente da senha da sua rede."
+
+msgid "The guest network is starting. The Wi-Fi may stop for a few seconds."
+msgstr "O Wi-Fi de convidados está iniciando. O Wi-Fi pode parar por alguns segundos."
+
+msgid "There is no guest network."
+msgstr "Não há Wi-Fi de convidados."
+
+msgid "The guest network is turning off."
+msgstr "O Wi-Fi de convidados está desligando."
+
+msgid "Fill in two different times and choose at least one day."
+msgstr "Preencha dois horários diferentes e escolha pelo menos um dia."
+
+msgid "Hours saved. If they are running right now, they count from the next time on."
+msgstr "Horário salvo. Se ele já começou, só vale a partir da próxima vez."
+
+msgid "The Wi-Fi stays on at all hours."
+msgstr "O Wi-Fi fica ligado o tempo todo."
+
+msgid "The radio could not look around. Try again in a minute."
+msgstr "O rádio não conseguiu procurar outras redes. Tente de novo em um minuto."
+
+msgid "Invalid channel."
+msgstr "Canal inválido."
+
+msgid "Changing to channel %s. The Wi-Fi stops for a few seconds, and the devices come back by themselves."
+msgstr "Mudando para o canal %s. O Wi-Fi para por alguns segundos, e os aparelhos voltam sozinhos."
+
+msgid "The Wi-Fi is starting, and stays on until its hours begin again."
+msgstr "O Wi-Fi está iniciando e fica ligado até o horário começar de novo."
+
+msgid "There is no password to show for this network."
+msgstr "Não há senha para mostrar desta rede."
+
+# Port forwarding
+
+msgid "Port forwarding"
+msgstr "Encaminhamento de portas"
+
+msgid "Port forwarding cannot work on this connection now. The provider gave the router %s, an address shared by many customers (CGNAT), so nobody outside can reach it. Ask the provider for a public IPv4 address."
+msgstr "O encaminhamento de portas não funciona nesta conexão agora. A operadora deu ao roteador %s, um endereço dividido entre vários clientes (CGNAT), por isso ninguém de fora consegue alcançá-lo. Peça à operadora um endereço IPv4 público."
+
+msgid "Port forwarding cannot work on this connection now. The router's outside address is %s, a private one, so another router or the provider stands between it and the internet. Ask the provider for a public IPv4 address."
+msgstr "O encaminhamento de portas não funciona nesta conexão agora. O endereço externo do roteador é %s, um endereço privado, por isso há outro roteador ou a operadora entre ele e a internet. Peça à operadora um endereço IPv4 público."
+
+msgid "Open ports"
+msgstr "Portas abertas"
+
+msgid "Lets people on the internet reach one device at home, for a game, a camera or a server."
+msgstr "Permite que pessoas na internet alcancem um aparelho da casa, para um jogo, uma câmera ou um servidor."
+
+msgid "Outside address: %s."
+msgstr "Endereço externo: %s."
+
+msgid "The internet is not connected, so all ports are closed now."
+msgstr "A internet não está conectada, por isso todas as portas estão fechadas agora."
+
+msgid "No rules. Every port is closed."
+msgstr "Nenhuma regra. Todas as portas estão fechadas."
+
+msgid "Outside port"
+msgstr "Porta externa"
+
+msgid "Goes to"
+msgstr "Vai para"
+
+msgid ", port %s"
+msgstr ", porta %s"
+
+msgid "Not a fixed address, so it can change."
+msgstr "O endereço não é fixo e pode mudar."
+
+msgid "Remove"
+msgstr "Remover"
+
+msgid "Change the rule"
+msgstr "Alterar a regra"
+
+msgid "New rule"
+msgstr "Nova regra"
+
+msgid "E.g. Game server"
+msgstr "Ex.: Servidor de jogo"
+
+msgid "Protocol"
+msgstr "Protocolo"
+
+msgid "8080 or 5000-5010"
+msgstr "8080 ou 5000-5010"
+
+msgid "Device address"
+msgstr "Endereço do aparelho"
+
+msgid "Give the device a fixed address in <a href=\"%s\">Network / Devices</a> first."
+msgstr "Antes, dê um endereço fixo ao aparelho em <a href=\"%s\">Rede / Aparelhos</a>."
+
+msgid "Inside port"
+msgstr "Porta interna"
+
+msgid "The same"
+msgstr "A mesma"
+
+msgid "Only if the device uses another number. A range always keeps its numbers."
+msgstr "Só se o aparelho usar outro número. Uma faixa sempre mantém os números."
+
+msgid "Up to 16 rules. Open only what you need: anyone on the internet can try an open port. Test it from outside, for example with a phone off the Wi-Fi. From home, use the device's own address."
+msgstr "Até 16 regras. Abra só o necessário: qualquer pessoa na internet pode tentar uma porta aberta. Teste de fora, por exemplo com um celular sem o Wi-Fi. De casa, use o endereço do próprio aparelho."
+
+# Password and reset
+
+msgid "Password and reset"
+msgstr "Senha e restauração"
+
+msgid "Current password"
+msgstr "Senha atual"
+
+msgid "New password"
+msgstr "Nova senha"
+
+msgid "Repeat the new password"
+msgstr "Repita a nova senha"
+
+msgid "Change password"
+msgstr "Alterar a senha"
+
+msgid "Applies to the user %s of this panel. The Wi-Fi password is in <a href=\"%s\">Network / Wi-Fi</a>."
+msgstr "Vale para o usuário %s deste painel. A senha do Wi-Fi está em <a href=\"%s\">Rede / Wi-Fi</a>."
+
+msgid "Return to the original settings"
+msgstr "Voltar à configuração original"
+
+msgid "Erases what is saved on the router: provider details, serial number, MAC, Wi-Fi name and password, panel password, system settings, and the programs and files that you added. The fiber internet only comes back after you fill everything in again."
+msgstr "Apaga o que está salvo no roteador: dados do provedor, número de série, MAC, nome e senha do Wi-Fi, senha do painel, configurações do sistema e os programas e arquivos que você adicionou. A internet da fibra só volta depois que você preencher tudo de novo."
+
+msgid "I want to erase everything that is saved"
+msgstr "Quero apagar tudo o que está salvo"
+
+msgid "Erase everything"
+msgstr "Apagar tudo"
+
+msgid "The current password does not match."
+msgstr "A senha atual não confere."
+
+msgid "Use 8 to 64 letters, numbers or symbols, without accents."
+msgstr "Use de 8 a 64 letras, números ou símbolos, sem acentos."
+
+msgid "The two new passwords are not the same."
+msgstr "As duas senhas novas não são iguais."
+
+msgid "Could not prepare the password. The current one still applies."
+msgstr "Não foi possível preparar a senha. A atual continua valendo."
+
+msgid "Panel user not found. Nothing changed."
+msgstr "Usuário do painel não encontrado. Nada mudou."
+
+msgid "Could not save. The current password still applies."
+msgstr "Não foi possível salvar. A senha atual continua valendo."
+
+msgid "Panel password changed."
+msgstr "Senha do painel alterada."
+
+msgid "Password saved. It applies after a restart."
+msgstr "Senha salva. Ela vale depois de reiniciar."
+
+msgid "Tick the confirmation to erase everything."
+msgstr "Marque a confirmação para apagar tudo."
+
+msgid "Could not erase all the data. Try again."
+msgstr "Não foi possível apagar todos os dados. Tente de novo."
+
+msgid "Everything erased. Restart the router to return to the original settings."
+msgstr "Tudo foi apagado. Reinicie o roteador para voltar à configuração original."
+
+# Backup
+
+msgid "Backup"
+msgstr "Cópia de segurança"
+
+msgid "Save a copy"
+msgstr "Salvar uma cópia"
+
+msgid "One text file with all the settings of this router: provider details, Wi-Fi, devices, ports, system settings and the panel password."
+msgstr "Um arquivo de texto com todas as configurações deste roteador: dados da operadora, Wi-Fi, aparelhos, portas, configurações do sistema e a senha do painel."
+
+msgid "Keep the file private. It holds the provider login and the Wi-Fi password in plain text. Do not send it to anyone."
+msgstr "Guarde o arquivo só para você. Ele contém o usuário e a senha da operadora e a senha do Wi-Fi em texto legível. Não o envie a ninguém."
+
+msgid "Download"
+msgstr "Baixar"
+
+msgid "Asked again because the file holds passwords."
+msgstr "Pedida de novo porque o arquivo contém senhas."
+
+msgid "Restore a copy"
+msgstr "Restaurar uma cópia"
+
+msgid "Replaces all the settings with the ones in the file. What the file does not have is erased. If anything in it is wrong, nothing changes."
+msgstr "Troca todas as configurações pelas do arquivo. O que o arquivo não tem é apagado. Se houver algo errado nele, nada muda."
+
+msgid "File"
+msgstr "Arquivo"
+
+msgid "Contents of the file"
+msgstr "Conteúdo do arquivo"
+
+msgid "Choose the file, or open it in a text editor and paste all of it here."
+msgstr "Escolha o arquivo, ou abra-o em um editor de texto e cole tudo aqui."
+
+msgid "I want to replace the settings of this router"
+msgstr "Quero trocar as configurações deste roteador"
+
+msgid "Restore"
+msgstr "Restaurar"
+
+msgid "The router uses the restored settings after a restart, and the panel password is again the one from when the copy was made."
+msgstr "O roteador usa as configurações restauradas depois de reiniciar, e a senha do painel volta a ser a de quando a cópia foi feita."
+
+msgid "Undo the last save"
+msgstr "Desfazer o último salvamento"
+
+msgid "Goes back to the settings from before the last save of %s."
+msgstr "Volta às configurações de antes do último salvamento, de %s."
+
+msgid "Goes back to the settings from before the last save."
+msgstr "Volta às configurações de antes do último salvamento."
+
+msgid "They are from %s."
+msgstr "Elas são de %s."
+
+msgid "This is what changes:"
+msgstr "Isto é o que muda:"
+
+msgid "I want these settings back"
+msgstr "Quero estas configurações de volta"
+
+msgid "Doing it a second time returns to the settings of now."
+msgstr "Se fizer isso outra vez, voltam as configurações de agora."
+
+msgid "The last save changed nothing."
+msgstr "O último salvamento não mudou nada."
+
+msgid "There is no earlier save to go back to."
+msgstr "Não há um salvamento anterior para o qual voltar."
+
+msgid "The router keeps one, and removes it when a password or other private data is erased."
+msgstr "O roteador guarda um, e o remove quando uma senha ou outro dado particular é apagado."
+
+msgid "Choose a file or paste its contents."
+msgstr "Escolha um arquivo ou cole o conteúdo dele."
+
+msgid "This file is from another version of the router software."
+msgstr "Este arquivo é de outra versão do software do roteador."
+
+msgid "This is not a settings file of this router."
+msgstr "Este não é um arquivo de configurações deste roteador."
+
+msgid "The file is incomplete or was changed."
+msgstr "O arquivo está incompleto ou foi alterado."
+
+msgid "Nothing was changed."
+msgstr "Nada foi alterado."
+
+msgid "Tick the confirmation to replace the settings."
+msgstr "Marque a confirmação para trocar as configurações."
+
+msgid "The router refused this file. Nothing was changed."
+msgstr "O roteador recusou este arquivo. Nada foi alterado."
+
+msgid "Settings restored. Restart the router now to use them. The panel password is then the one from when the copy was made."
+msgstr "Configurações restauradas. Reinicie o roteador agora para usá-las. A senha do painel passa a ser a de quando a cópia foi feita."
+
+msgid "Serial number"
+msgstr "Número de série"
+
+msgid "Provider password (SLID)"
+msgstr "Senha da operadora (SLID)"
+
+msgid "Internet user"
+msgstr "Usuário da internet"
+
+msgid "Internet password"
+msgstr "Senha da internet"
+
+msgid "Internet VLAN"
+msgstr "VLAN da internet"
+
+msgid "Other VLANs"
+msgstr "Outras VLANs"
+
+msgid "System settings"
+msgstr "Configurações do sistema"
+
+msgid "Panel settings"
+msgstr "Configurações do painel"
+
+msgid "Name servers"
+msgstr "Servidores de nomes"
+
+msgid "Planned restart"
+msgstr "Reinício programado"
+
+msgid "First steps list"
+msgstr "Lista de primeiros passos"
+
+msgid "%1$04d-%2$02d-%3$02d, %4$02d:%5$02d"
+msgstr "%3$02d/%2$02d/%1$04d às %4$02d:%5$02d"
+
+msgid "comes back"
+msgstr "volta a existir"
+
+msgid "is removed"
+msgstr "deixa de existir"
+
+msgid "as it was before"
+msgstr "volta a ser como antes"
+
+msgid "Tick the confirmation to go back."
+msgstr "Marque a confirmação para voltar."
+
+msgid "Something else was saved in the meantime. Look at the list again. Nothing was changed."
+msgstr "Outra coisa foi salva nesse meio-tempo. Veja a lista de novo. Nada foi alterado."
+
+msgid "Could not go back. The current settings were kept."
+msgstr "Não foi possível voltar. As configurações atuais foram mantidas."
+
+msgid "The settings from before the last save are back."
+msgstr "As configurações de antes do último salvamento estão de volta."
+
+msgid "The router uses all of them after a restart."
+msgstr "O roteador usa todas elas depois de reiniciar."
+
+msgid "The password does not match."
+msgstr "A senha não confere."
+
+msgid "Nothing is saved on the router yet."
+msgstr "Ainda não há nada salvo no roteador."
+
+# Restart
+
+msgid "Restart"
+msgstr "Reiniciar"
+
+msgid "The router is restarting"
+msgstr "O roteador está reiniciando"
+
+msgid "This takes about two minutes. Until then there is no internet, no Wi-Fi and no panel. Do not unplug the router."
+msgstr "Leva uns dois minutos. Até lá não há internet, Wi-Fi nem painel. Não tire o roteador da tomada."
+
+msgid "Back to the panel in <strong></strong>."
+msgstr "Volta ao painel em <strong></strong>."
+
+msgid "This device is not connected to the router's network yet. Connect it again."
+msgstr "Este aparelho ainda não está conectado à rede do roteador. Conecte-o de novo."
+
+msgid "Open the panel"
+msgstr "Abrir o painel"
+
+msgid "Use this after two minutes. The browser may warn about the certificate again, because the router makes a new one at every start. Then sign in."
+msgstr "Use depois de dois minutos. O navegador pode avisar de novo sobre o certificado, porque o roteador cria um novo cada vez que liga. Depois entre com a sua senha."
+
+msgid "The internet and the Wi-Fi stop for about two minutes. Saved settings stay."
+msgstr "A internet e o Wi-Fi param por uns dois minutos. O que está salvo continua salvo."
+
+msgid "The router restarts at <strong>%s</strong>, %s."
+msgstr "O roteador reinicia às <strong>%s</strong>, %s."
+
+msgid "Off. The router does not need one, but it can help with a connection that gets slow after many days."
+msgstr "Desligado. O roteador não precisa disso, mas pode ajudar se a conexão fica lenta depois de muitos dias."
+
+msgid "Restart by itself"
+msgstr "Reiniciar sozinho"
+
+msgid "Time"
+msgstr "Horário"
+
+msgid "It waits while something is being saved, and is left out if the router started less than two hours before."
+msgstr "Ele espera enquanto algo está sendo salvo, e não reinicia se ligou há menos de duas horas."
+
+msgid "The router does not have the time from the internet yet, and without it nothing happens."
+msgstr "O roteador ainda não recebeu a hora da internet, e sem ela nada acontece."
+
+msgid "Choose at least one day and the time."
+msgstr "Escolha pelo menos um dia e o horário."
+
+msgid "Could not save. The previous plan was kept."
+msgstr "Não foi possível salvar. O plano anterior foi mantido."
+
+msgid "Plan saved. It counts after a restart."
+msgstr "Plano salvo. Ele vale depois de reiniciar."
+
+msgid "Plan saved."
+msgstr "Plano salvo."
+
+msgid "The router does not restart by itself anymore."
+msgstr "O roteador não reinicia mais sozinho."
+
+msgid "The restart did not begin. Try again."
+msgstr "O reinício não começou. Tente de novo."
+
+# Scripts
+
+msgid "No page found."
+msgstr "Nenhuma página encontrada."
+
+msgid "Search the menu"
+msgstr "Buscar no menu"
+
+msgid "This file is too large."
+msgstr "Este arquivo é grande demais."
+
+# The menu
+
+msgid "Administration"
+msgstr "Administração"
+
+msgid "Status"
+msgstr "Status"
+
+msgid "Network"
+msgstr "Rede"
+
+msgid "Log out"
+msgstr "Sair"
+
+msgid "Overview"
+msgstr "Visão geral"
+
+msgid "Routing"
+msgstr "Roteamento"
+
+msgid "Firewall"
+msgstr "Firewall"
+
+msgid "System Log"
+msgstr "Log do sistema"
+
+msgid "Kernel Log"
+msgstr "Log do kernel"
+
+msgid "Processes"
+msgstr "Processos"
+
+msgid "Channel Analysis"
+msgstr "Análise de canais"
+
+msgid "Realtime Graphs"
+msgstr "Gráficos em tempo real"
+
+msgid "Load"
+msgstr "Carga"
+
+msgid "Bandwidth"
+msgstr "Tráfego"
+
+msgid "Connections"
+msgstr "Conexões"
+
+msgid "Interfaces"
+msgstr "Interfaces"
+
+msgid "GPON"
+msgstr "GPON"
+
+msgid "Diagnostics"
+msgstr "Diagnóstico"
+
+msgid "Startup"
+msgstr "Inicialização"
+
+# Words that find a page in the menu's search. Accents do not matter.
+
+msgid "overview home summary memory uptime version clients"
+msgstr "início resumo memória tempo ligado versão clientes geral"
+
+msgid "connection internet history offline drops interruptions speed traffic test signal light diagnostics report log"
+msgstr "internet histórico queda caiu interrupções velocidade tráfego teste sinal luz diagnóstico relatório registro lenta"
+
+msgid "routing route gateway arp neighbours"
+msgstr "rota rotas gateway vizinhos"
+
+msgid "firewall rules nat security"
+msgstr "regras nat segurança"
+
+msgid "system log messages errors kernel"
+msgstr "mensagens erros registro log kernel"
+
+msgid "processes memory cpu programs"
+msgstr "memória cpu programas"
+
+msgid "channel analysis wi-fi wifi neighbours signal"
+msgstr "wi-fi wifi vizinhos sinal canal"
+
+msgid "realtime graphs speed traffic load bandwidth graph usage"
+msgstr "velocidade tráfego carga gráfico uso banda"
+
+msgid "internet provider pppoe dhcp login user password vlan connect laser ip address cgnat"
+msgstr "operadora provedor pppoe dhcp login usuário senha vlan conectar laser ip endereço cgnat"
+
+msgid "gpon fiber onu ont olt serial slid mac optical power signal vlan voice tv"
+msgstr "fibra onu ont olt série slid mac óptica potência sinal vlan voz tv"
+
+msgid "devices computer phone printer camera name fixed ip address block pause hours children parental dns name servers online"
+msgstr "dispositivos equipamentos computador celular telefone impressora câmera nome ip endereço fixo bloquear pausar horário crianças filhos controle dns servidores conectados"
+
+msgid "forwarding dmz nat open port game server camera remote"
+msgstr "redirecionamento dmz nat abrir porta portas jogo servidor câmera remoto"
+
+msgid "wi-fi wifi wireless name ssid password key guest guests qr code print hours channel scan"
+msgstr "rede sem fio nome senha chave convidado convidados visita visitas código qr cartão imprimir horário desligar canal procurar"
+
+msgid "wireless advanced wi-fi wifi name ssid password key channel signal speed"
+msgstr "rede sem fio avançado wi-fi wifi nome ssid senha chave canal sinal velocidade"
+
+msgid "interfaces lan bridge ethernet cable ip address"
+msgstr "lan ponte ethernet cabo ip endereço"
+
+msgid "diagnostics ping traceroute dns lookup test"
+msgstr "ping rota traceroute dns consulta teste"
+
+msgid "time clock timezone hostname name language log"
+msgstr "hora relógio fuso horário nome idioma língua português log"
+
+msgid "password login user erase factory reset"
+msgstr "senha login usuário apagar tudo fábrica resetar redefinir"
+
+msgid "backup save restore copy file export import undo back"
+msgstr "backup salvar restaurar cópia arquivo exportar importar desfazer voltar"
+
+msgid "startup services boot"
+msgstr "serviços iniciar boot"
+
+msgid "restart reboot power off schedule planned"
+msgstr "reiniciar reinício desligar ligar agendar programado horário"
+
+# The kinds of devices
+
+msgid "Phone or tablet"
+msgstr "Celular ou tablet"
+
+msgid "Computer"
+msgstr "Computador"
+
+msgid "TV"
+msgstr "TV"
+
+msgid "Printer"
+msgstr "Impressora"
+
+msgid "Camera"
+msgstr "Câmera"
+
+msgid "Game console"
+msgstr "Videogame"
+
+msgid "Other"
+msgstr "Outro"
+
+# The laser and the internet client, see openwrt/fiber/uflaser.uc and openwrt/luci/ufipoe.uc
+
+msgid "Off"
+msgstr "Desligado"
+
+msgid "Waiting for the next attempt"
+msgstr "Aguardando a próxima tentativa"
+
+msgid "Receiving. Checking the fiber signal"
+msgstr "Recebendo. Verificando o sinal da fibra"
+
+msgid "Registered with the OLT"
+msgstr "Registrado na OLT"
+
+msgid "Receiving. Registration in progress"
+msgstr "Recebendo. Registro em andamento"
+
+msgid "Stopped. The router tries again within a minute"
+msgstr "Parado. O roteador tenta de novo em até um minuto"
+
+msgid "Confirm that the provider fiber is connected."
+msgstr "Confirme que a fibra da operadora está conectada."
+
+msgid "Enter a VLAN from 1 to 4083, or leave the field empty."
+msgstr "Digite uma VLAN de 1 a 4083 ou deixe o campo vazio."
+
+msgid "Invalid order."
+msgstr "Ordem inválida."
+
+msgid "The driver refused the order (error %d). Laser blocked."
+msgstr "O driver recusou a ordem (erro %d). Laser bloqueado."
+
+msgid "Stop not confirmed."
+msgstr "Desligamento não confirmado."
+
+msgid "Laser off, checked on the chip."
+msgstr "Laser desligado, confirmado no chip."
+
+msgid "Order accepted. Registration with the OLT can take a few seconds."
+msgstr "Ordem aceita. O registro na OLT pode levar alguns segundos."
+
+msgid "The laser is still off."
+msgstr "O laser continua desligado."
+
+msgid "Waiting for the first GPON authorization. Connection stopped."
+msgstr "Aguardando a primeira autorização GPON. Conexão parada."
+
+msgid "Waiting for a new GPON authorization"
+msgstr "Aguardando uma nova autorização GPON"
+
+msgid "PPPoE connected. Server and DNS routes checked"
+msgstr "PPPoE conectado. Rotas do servidor e do DNS verificadas"
+
+msgid "Username or password refused. Trying again in one minute."
+msgstr "Usuário ou senha recusados. Nova tentativa em um minuto."
+
+msgid "PPPoE session ended. Trying again automatically."
+msgstr "A sessão PPPoE terminou. Tentando de novo sozinho."
+
+msgid "Connecting by PPPoE"
+msgstr "Conectando por PPPoE"
+
+msgid "IPv4 installed, gateway and DNS routes checked"
+msgstr "IPv4 ativo, rotas do gateway e do DNS verificadas"
+
+msgid "No DHCP reply. Trying again automatically."
+msgstr "Sem resposta DHCP. Tentando de novo sozinho."
+
+msgid "Requesting IPv4 by DHCP"
+msgstr "Pedindo um IPv4 por DHCP"
+
+# The GPON page, see openwrt/luci/ufgpon.uc and openwrt/wan/gpon-panel.patch
+
+msgid "The GPON lane is not available for editing. Check the driver state."
+msgstr "O canal GPON não pode ser alterado agora. Confira o estado do driver."
+
+msgid "Two copies verified in RAM"
+msgstr "Duas cópias verificadas na RAM"
+
+msgid "Copy missing"
+msgstr "Falta uma cópia"
+
+msgid "Integrity failure"
+msgstr "Falha de integridade"
+
+msgid "Copies differ"
+msgstr "As cópias são diferentes"
+
+msgid "Unsupported format"
+msgstr "Formato não aceito"
+
+msgid "No active supervision"
+msgstr "Sem supervisão ativa"
+
+msgid "Waiting to start"
+msgstr "Aguardando para iniciar"
+
+msgid "Supervision active"
+msgstr "Supervisão ativa"
+
+msgid "Restart blocked · Shutdown not confirmed"
+msgstr "Religamento bloqueado · Desligamento não confirmado"
+
+msgid "Start time limit reached"
+msgstr "Limite de tempo do início atingido"
+
+msgid "Transceiver power"
+msgstr "Alimentação do transceptor"
+
+msgid "TO1 activation time limit reached"
+msgstr "Limite de tempo da ativação TO1 atingido"
+
+msgid "GPON interrupt"
+msgstr "Interrupção GPON"
+
+msgid "Supervision time limit reached"
+msgstr "Limite de tempo da supervisão atingido"
+
+msgid "Laser burst alarm"
+msgstr "Alarme de rajada do laser"
+
+msgid "ONU deactivated by the provider"
+msgstr "ONU desativada pela operadora"
+
+msgid "ONU blocked by the provider"
+msgstr "ONU bloqueada pela operadora"
+
+msgid "TX block"
+msgstr "Bloqueio de TX"
+
+msgid "Optical profile transfer"
+msgstr "Transferência do perfil óptico"
+
+msgid "Lane preparation"
+msgstr "Preparação do canal"
+
+msgid "Lane conditions"
+msgstr "Condições do canal"
+
+msgid "Optical alarm"
+msgstr "Alarme óptico"
+
+msgid "Frame counter"
+msgstr "Contador de quadros"
+
+msgid "Switch isolation"
+msgstr "Isolamento do switch"
+
+msgid "DMA receive"
+msgstr "Recepção do DMA"
+
+msgid "OMCC channel"
+msgstr "Canal OMCC"
+
+msgid "Transceiver shutdown"
+msgstr "Desligamento do transceptor"
+
+msgid "None recorded"
+msgstr "Nenhuma registrada"
+
+msgid "outside a session"
+msgstr "fora de uma sessão"
+
+msgid "Total %s"
+msgstr "Total %s"
+
+msgid "clock stop selected"
+msgstr "parada do clock selecionada"
+
+msgid "125 MHz override"
+msgstr "125 MHz forçado"
+
+msgid "burst override"
+msgstr "rajada forçada"
+
+msgid "GPON mode selected"
+msgstr "Modo GPON selecionado"
+
+msgid "Other mode"
+msgstr "Outro modo"
+
+msgid "In reset"
+msgstr "Em reset"
+
+msgid "Complete"
+msgstr "Completo"
+
+msgid "Not confirmed"
+msgstr "Não confirmado"
+
+msgid "Unavailable"
+msgstr "Indisponível"
+
+msgid "No stop or override selected"
+msgstr "Nenhuma parada nem valor forçado"
+
+msgid "Waiting for GPON service"
+msgstr "Aguardando o serviço GPON"
+
+msgid "No VLAN identified"
+msgstr "Nenhuma VLAN identificada"
+
+msgid "ONU-ID %s · Management GEM %s · Data GEM %s"
+msgstr "ONU-ID %s · GEM de gerência %s · GEM de dados %s"
+
+msgid "Send %s · Receive %s"
+msgstr "Envio %s · Recepção %s"
+
+msgid "Extended OMCI"
+msgstr "OMCI estendido"
+
+msgid "Basic OMCI"
+msgstr "OMCI básico"
+
+msgid "Basic and extended OMCI"
+msgstr "OMCI básico e estendido"
+
+msgid "Active"
+msgstr "Ativa"
+
+msgid "Inactive"
+msgstr "Inativa"
+
+msgid "No controller attached"
+msgstr "Nenhum controlador ligado"
+
+msgid "Session failure"
+msgstr "Falha na sessão"
+
+msgid "Waiting for activation"
+msgstr "Aguardando a ativação"
+
+msgid "Waiting for OMCC"
+msgstr "Aguardando o OMCC"
+
+msgid "Administrative lock"
+msgstr "Bloqueio administrativo"
+
+msgid "Waiting for T-CONT"
+msgstr "Aguardando o T-CONT"
+
+msgid "Waiting for GEM"
+msgstr "Aguardando o GEM"
+
+msgid "Data interface active"
+msgstr "Interface de dados ativa"
+
+msgid "GEM configured, interface inactive"
+msgstr "GEM configurado, interface inativa"
+
+msgid "Entries into O5 %s · TO1 timeouts %s"
+msgstr "Entradas em O5 %s · Limites TO1 %s"
+
+msgid "Events handled by the monitor %s · Interrupt faults %s"
+msgstr "Eventos tratados pelo monitor %s · Falhas de interrupção %s"
+
+msgid "RX accepted %s · TX completed %s"
+msgstr "RX aceitos %s · TX concluídos %s"
+
+msgid "Queue full %s · Dropped by revision %s · Resumed %s · Expired %s"
+msgstr "Fila cheia %s · Descartados por revisão %s · Retomados %s · Vencidos %s"
+
+msgid "Posted %s · Completed %s · Pending %s"
+msgstr "Colocados %s · Concluídos %s · Pendentes %s"
+
+msgid "Discarded %s · Queue full %s · Faults %s"
+msgstr "Descartados %s · Fila cheia %s · Falhas %s"
+
+msgid "Accepted %s · Rejected %s"
+msgstr "Aceitos %s · Recusados %s"
+
+msgid "Previous session %s · Service inactive %s"
+msgstr "Sessão anterior %s · Serviço inativo %s"
+
+msgid "Interface missing"
+msgstr "Interface ausente"
+
+msgid "Reopening blocked · IPv4 from the previous session"
+msgstr "Reabertura bloqueada · IPv4 da sessão anterior"
+
+msgid "IPv4 kept while the VLAN is inactive"
+msgstr "IPv4 mantido enquanto a VLAN está inativa"
+
+msgid "Service not authorized"
+msgstr "Serviço não autorizado"
+
+msgid "Interface disabled"
+msgstr "Interface desativada"
+
+msgid "No link"
+msgstr "Sem link"
+
+msgid "IPv4 addresses on the interface · %s"
+msgstr "Endereços IPv4 na interface · %s"
+
+msgid "No IPv4 address"
+msgstr "Sem endereço IPv4"
+
+msgid "Waiting for confirmation"
+msgstr "Aguardando a confirmação"
+
+msgid "Channel unavailable"
+msgstr "Canal indisponível"
+
+msgid "Sample available"
+msgstr "Amostra disponível"
+
+msgid "Disabled"
+msgstr "Desativado"
+
+msgid "Could not erase. The value is still saved."
+msgstr "Não foi possível apagar. O valor continua salvo."
+
+msgid "SLID erased."
+msgstr "SLID apagado."
+
+msgid "Erased. The value in use only changes with a restart."
+msgstr "Apagado. O valor em uso só muda quando o roteador reiniciar."
+
+msgid "All saved data was erased. What is already in use stays until the router is turned off."
+msgstr "Todos os dados salvos foram apagados. O que já está em uso continua até o roteador ser desligado."
+
+msgid "Check the SLID format. The previous value was kept."
+msgstr "Confira o formato do SLID. O valor anterior foi mantido."
+
+msgid "SLID saved. The ONU uses it when the laser turns on."
+msgstr "SLID salvo. A ONU o usa quando o laser liga."
+
+msgid "Could not save. The SLID only lasts until the router is turned off."
+msgstr "Não foi possível salvar. O SLID só vale até o roteador ser desligado."
+
+msgid "The driver did not confirm the selected mode."
+msgstr "O driver não confirmou o modo escolhido."
+
+msgid "OLT mode updated in RAM."
+msgstr "Modo da OLT atualizado na RAM."
+
+msgid "Unknown action."
+msgstr "Ação desconhecida."
+
+msgid "Fill in at least one of the two fields."
+msgstr "Preencha pelo menos um dos dois campos."
+
+msgid "Check the GPON serial."
+msgstr "Confira o número de série GPON."
+
+msgid "Use six hexadecimal pairs of a unicast MAC."
+msgstr "Use seis pares hexadecimais de um MAC unicast."
+
+msgid "The MAC is already reserved by another interface."
+msgstr "O MAC já está reservado por outra interface."
+
+msgid "Could not save. The data only lasts until the router is turned off."
+msgstr "Não foi possível salvar. Os dados só valem até o roteador ser desligado."
+
+msgid "Data saved and already in use on the router."
+msgstr "Dados salvos e já em uso no roteador."
+
+msgid "Data saved. The router uses it after a restart."
+msgstr "Dados salvos. O roteador os usa depois de reiniciar."
+
+# Instead of the answer to a form that waited for another one
+
+msgid "One moment"
+msgstr "Um momento"
+
+msgid "The router is still working on another change. Nothing from this form was saved. Wait a few seconds and try again."
+msgstr "O roteador ainda está fazendo outra mudança. Nada deste formulário foi salvo. Espere alguns segundos e tente de novo."
+
+msgid "Back"
+msgstr "Voltar"
+
+msgid "The router is still busy with another order. Try again in a few seconds."
+msgstr "O roteador ainda está cuidando de outro pedido. Tente de novo em alguns segundos."
+
+msgid "The router needs a restart first, because you brought back or erased settings. Restart it, then change the Wi-Fi. Nothing was changed now."
+msgstr "Antes o roteador precisa reiniciar, porque você trouxe de volta ou apagou configurações. Reinicie e depois mude o Wi-Fi. Nada mudou agora."
+
+# Error pages
+
+msgid "Session expired or invalid form."
+msgstr "A sessão terminou ou o formulário é inválido."
+
+msgid "Page not found."
+msgstr "Página não encontrada."
+
+msgid "Could not open the page."
+msgstr "Não foi possível abrir a página."
+
+msgid "Back to LuCI"
+msgstr "Voltar ao painel"
+
+# Standard pages of LuCI: the official translation says "operadora", and this is the link of a cable
+
+#: modules/luci-mod-network/htdocs/luci-static/resources/view/network/interfaces.js
+msgid "Carrier"
+msgstr "Link"
+
+msgid "Scheduled Tasks"
+msgstr "Tarefas agendadas"
+
+msgid "scheduled tasks cron crontab command script schedule"
+msgstr "tarefas agendadas cron crontab comando script agendar horário"
+
+# Software
+
+msgid "Software"
+msgstr "Programas"
+
+msgid "software packages programs install remove apk opkg ssh plugin app"
+msgstr "programas pacotes software instalar remover apk opkg ssh plugin aplicativo"
+
+msgid "Your programs"
+msgstr "Seus programas"
+
+msgid "%d kB"
+msgstr "%d kB"
+
+msgid "%.1f MB"
+msgstr "%.1f MB"
+
+msgid "It needs a kernel module, and the kernel of this router cannot load any."
+msgstr "Ele precisa de um módulo do kernel, e o kernel deste roteador não carrega nenhum."
+
+msgid "It would replace a file of the router: %s."
+msgstr "Ele trocaria um arquivo do roteador: %s."
+
+msgid "The OpenWrt servers do not have it. Look for it again."
+msgstr "Os servidores do OpenWrt não têm esse programa. Busque de novo."
+
+msgid "The signature of OpenWrt on it does not match."
+msgstr "A assinatura do OpenWrt nele não confere."
+
+msgid "It needs other versions of programs that are part of the router."
+msgstr "Ele precisa de outras versões de programas que fazem parte do roteador."
+
+msgid "The OpenWrt servers did not answer. Check the internet and try again."
+msgstr "Os servidores do OpenWrt não responderam. Confira a internet e tente de novo."
+
+msgid "It needs about %s of flash, and only %s is free."
+msgstr "Ele precisa de cerca de %s na flash, e só há %s livres."
+
+msgid "It did not fit in the flash. Remove another program first."
+msgstr "Não coube na flash. Remova outro programa antes."
+
+msgid "The router first needs a restart, because you brought back or erased settings."
+msgstr "O roteador precisa reiniciar antes, porque você trouxe de volta ou apagou configurações."
+
+msgid "The settings of your programs are too long for a copy of the settings. A copy only has the names of the programs."
+msgstr "As configurações dos seus programas são longas demais para uma cópia das configurações. A cópia só leva os nomes dos programas."
+
+msgid "Getting the list of programs…"
+msgstr "Baixando a lista de programas…"
+
+msgid "The list of programs is here. Now look for one."
+msgstr "A lista de programas chegou. Agora busque um."
+
+msgid "Could not get the list of programs."
+msgstr "Não foi possível baixar a lista de programas."
+
+msgid "Installing %s…"
+msgstr "Instalando %s…"
+
+msgid "%s is installed. If it has a page of its own, sign out and in again to see it in the menu."
+msgstr "%s está instalado. Se ele tiver uma página, saia e entre de novo para vê-la no menu."
+
+msgid "%s was not installed."
+msgstr "%s não foi instalado."
+
+msgid "Removing %s…"
+msgstr "Removendo %s…"
+
+msgid "%s is no longer on the router."
+msgstr "%s não está mais no roteador."
+
+msgid "%s was not removed."
+msgstr "%s não foi removido."
+
+msgid "Getting your programs again…"
+msgstr "Baixando os seus programas de novo…"
+
+msgid "Your programs come back when the OpenWrt servers answer."
+msgstr "Seus programas voltam quando os servidores do OpenWrt responderem."
+
+msgid "Comes back once the internet works."
+msgstr "Volta quando a internet funcionar."
+
+msgid "The router is still working on another program. Wait until it is done."
+msgstr "O roteador ainda está cuidando de outro programa. Espere terminar."
+
+msgid "The router keeps up to 24 programs. Remove one first."
+msgstr "O roteador guarda até 24 programas. Remova um antes."
+
+msgid "Type one word with 2 to 40 letters or digits, without accents."
+msgstr "Digite uma palavra de 2 a 40 letras ou números, sem acentos."
+
+msgid "Get the list of programs first."
+msgstr "Antes baixe a lista de programas."
+
+msgid "This program is not one of yours."
+msgstr "Este programa não é um dos seus."
+
+msgid "They are kept in flash with their settings, and work after a restart without the internet."
+msgstr "Eles ficam gravados na flash com as suas configurações e funcionam depois de reiniciar, mesmo sem internet."
+
+msgid "None yet."
+msgstr "Nenhum ainda."
+
+msgid "What it is"
+msgstr "O que é"
+
+msgid "Size"
+msgstr "Tamanho"
+
+msgid "Free space in flash: %s."
+msgstr "Espaço livre na flash: %s."
+
+msgid "Erase programs and files"
+msgstr "Apagar programas e arquivos"
+
+msgid "Your space in flash becomes empty with the next restart. The settings of the router stay."
+msgstr "O seu espaço na flash fica vazio na próxima vez que o roteador reiniciar. As configurações do roteador continuam."
+
+msgid "I want to erase the programs and files that I added"
+msgstr "Quero apagar os programas e arquivos que adicionei"
+
+msgid "Erase"
+msgstr "Apagar"
+
+msgid "The flash did not answer. Restart the router and try again."
+msgstr "A flash não respondeu. Reinicie o roteador e tente de novo."
+
+msgid "Your programs and files are erased with the next restart."
+msgstr "Os seus programas e arquivos serão apagados na próxima vez que o roteador reiniciar."
+
+msgid "Without your space in flash no program can be installed."
+msgstr "Sem o seu espaço na flash não dá para instalar programas."
+
+msgid "Add a program"
+msgstr "Adicionar programa"
+
+msgid "From the official OpenWrt servers. A program works with full rights on the router, so add only what you know."
+msgstr "Dos servidores oficiais do OpenWrt. Um programa pode fazer tudo no roteador, então adicione só o que você conhece."
+
+msgid "Get a new list"
+msgstr "Baixar uma lista nova"
+
+msgid "Get the list of programs"
+msgstr "Baixar a lista de programas"
+
+msgid "The router also does this by itself when the list is older than one day."
+msgstr "O roteador também faz isso sozinho quando a lista tem mais de um dia."
+
+msgid "The first step. The router forgets the list with a restart."
+msgstr "O primeiro passo. O roteador esquece a lista ao reiniciar."
+
+msgid "Name or description"
+msgstr "Nome ou descrição"
+
+msgid "E.g. iperf3"
+msgstr "Ex.: iperf3"
+
+msgid "Search"
+msgstr "Buscar"
+
+msgid "Nothing found. Try another word, in English."
+msgstr "Nada encontrado. Tente outra palavra, em inglês."
+
+msgid "The first %d of %d."
+msgstr "Os primeiros %d de %d."
+
+msgid "Needs a kernel module"
+msgstr "Precisa de um módulo do kernel"
+
+msgid "Install"
+msgstr "Instalar"
+
+msgid "It is already a part of the router."
+msgstr "Ele já faz parte do roteador."
+
+# Update
+
+msgid "Update"
+msgstr "Atualização"
+
+msgid "This is not an image of this router. Choose the file UF-WIFI-FIBER-BANK1.uImage."
+msgstr "Esta não é uma imagem deste roteador. Escolha o arquivo UF-WIFI-FIBER-BANK1.uImage."
+
+msgid "The file is too large."
+msgstr "O arquivo é grande demais."
+
+msgid "The file is incomplete or damaged. Copy it again and try once more."
+msgstr "O arquivo está incompleto ou estragado. Copie-o de novo e tente outra vez."
+
+msgid "The router already has this image."
+msgstr "O roteador já tem esta imagem."
+
+msgid "The file is not the one from before. Choose it again."
+msgstr "O arquivo não é mais o mesmo. Escolha-o de novo."
+
+msgid "The flash did not answer as expected. Restart the router and try again."
+msgstr "A memória flash não respondeu como esperado. Reinicie o roteador e tente de novo."
+
+msgid "Tick the confirmation to update."
+msgstr "Marque a confirmação para atualizar."
+
+msgid "The update did not begin. Try again."
+msgstr "A atualização não começou. Tente de novo."
+
+msgid "The update did not end, and the flash holds no whole image now. The router still works, from its memory. Do not turn it off and do not restart it before an update ends well."
+msgstr "A atualização não terminou, e a flash está sem uma imagem completa. O roteador ainda funciona, pela memória. Não o desligue nem reinicie antes de uma atualização terminar bem."
+
+msgid "The router is updating"
+msgstr "O roteador está atualizando"
+
+msgid "Do not unplug the router."
+msgstr "Não tire o roteador da tomada."
+
+msgid "Without power now, only the serial cable brings it back. It restarts by itself at the end."
+msgstr "Se faltar energia agora, só o cabo serial o recupera. Ele reinicia sozinho no fim."
+
+msgid "The file is good"
+msgstr "O arquivo está certo"
+
+msgid "In the router"
+msgstr "No roteador"
+
+msgid "In the file"
+msgstr "No arquivo"
+
+msgid "No whole image"
+msgstr "Nenhuma imagem completa"
+
+msgid "The settings, your programs and your files stay. An older image may not understand settings from a newer one, so save a copy on the Backup page first."
+msgstr "As configurações, os seus programas e os seus arquivos ficam. Uma imagem mais antiga pode não entender as configurações de uma mais nova, então salve antes uma cópia na página Backup."
+
+msgid "The update takes a few minutes, and then the router restarts. If the power fails meanwhile, only the serial cable brings the router back."
+msgstr "A atualização leva alguns minutos, e depois o roteador reinicia. Se faltar energia no meio, só o cabo serial recupera o roteador."
+
+msgid "I will not unplug the router until it is back"
+msgstr "Não vou tirar o roteador da tomada até ele voltar"
+
+msgid "Update now"
+msgstr "Atualizar agora"
+
+msgid "Another file"
+msgstr "Outro arquivo"
+
+msgid "New image"
+msgstr "Nova imagem"
+
+msgid "Choose the file UF-WIFI-FIBER-BANK1.uImage on this device. The router checks it first and changes nothing before you confirm."
+msgstr "Escolha o arquivo UF-WIFI-FIBER-BANK1.uImage neste aparelho. O roteador confere o arquivo primeiro e não muda nada antes de você confirmar."
+
+msgid "Image in the router now: %s."
+msgstr "Imagem no roteador agora: %s."
+
+msgid "Enable JavaScript and reload this page to send the image."
+msgstr "Ative o JavaScript e recarregue esta página para enviar a imagem."
+
+msgid "Send and check"
+msgstr "Enviar e conferir"
+
+msgid "The file did not arrive. Check the connection to the router and try again."
+msgstr "O arquivo não chegou. Verifique a conexão com o roteador e tente de novo."
+
+msgid "The update did not end, and the flash holds no whole image now. Do not turn the router off and do not restart it. Open the Update page and try again."
+msgstr "A atualização não terminou, e a flash está sem uma imagem completa. Não desligue nem reinicie o roteador. Abra a página Atualização e tente de novo."
+
+msgid "The router is updating. Do not unplug it. It restarts by itself at the end."
+msgstr "O roteador está atualizando. Não o tire da tomada. Ele reinicia sozinho no fim."
+
+msgid "Not now. The update has not ended, and the flash holds no whole image. Open the Update page."
+msgstr "Agora não. A atualização não terminou, e a flash está sem uma imagem completa. Abra a página Atualização."
+
+msgid "update upgrade firmware image version new flash"
+msgstr "atualizar atualização firmware imagem versão nova gravar"
+
+msgid "Asking the provider"
+msgstr "Perguntando à operadora"
+
+msgid "On, but the provider does not deliver it"
+msgstr "Ligado, mas a operadora não entrega"
+
+msgid "Could not start. The router keeps trying"
+msgstr "Não foi possível iniciar. O roteador continua tentando"
+
+msgid "Waits for the internet"
+msgstr "Aguarda a internet"
+
+msgid "On, if the provider delivers it"
+msgstr "Ligado, se a operadora entregar"
+
+msgid "Nobody from the internet reaches your devices over IPv6. Forwarded ports and the guest network stay on IPv4."
+msgstr "Ninguém da internet alcança os seus aparelhos por IPv6. As portas abertas e a rede de visitantes ficam no IPv4."
+
+msgid "%d seconds"
+msgstr "%d segundos"
+
+msgid "%d minutes"
+msgstr "%d minutos"
+
+msgid "Too many wrong passwords. Try again in %s."
+msgstr "Muitas senhas erradas. Tente de novo em %s."
+
+msgid "Wrong passwords since the router started: %d. The last one came from %s, %s ago."
+msgstr "Senhas erradas desde que o roteador ligou: %d. A última veio de %s, há %s."
+
+msgid "Protection"
+msgstr "Proteção"
+
+msgid "As set on the Wireless page"
+msgstr "Como está na página Wi-Fi avançado"
+
+msgid "WPA2 · every device"
+msgstr "WPA2 · todos os aparelhos"
+
+msgid "WPA2 and WPA3 · new devices use WPA3"
+msgstr "WPA2 e WPA3 · aparelhos novos usam WPA3"
+
+msgid "WPA3 only · the strongest"
+msgstr "Só WPA3 · a mais forte"

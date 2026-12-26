@@ -63,12 +63,12 @@ static int overhead(struct uf_activation *a, const unsigned char *m)
 {
 	unsigned int power = m[9] & 3;
 
+	/* Bits 0x1c, the SN mask and extra transmissions, are deprecated in
+	 * 9.2.3.1. An old OLT can still set them. One response per request. */
 	if (a->phase != UF_STANDBY)
 		return -EAGAIN;
 	if (m[0] != UF_UNASSIGNED || power == 3)
 		return -EINVAL;
-	if (m[9] & 0x1c) /* Deprecated SN mask and extra transmissions */
-		return -EOPNOTSUPP;
 	memcpy(a->overhead, m + 2, sizeof(a->overhead));
 	a->power = 2 - power; /* Reverse coding in Serial_Number_ONU */
 	a->pre_delay = (m[9] & 0x20) ? ((m[10] << 8) | m[11]) : 0;
@@ -105,7 +105,7 @@ static int uf_ploam_payload(struct uf_activation *a, const unsigned char m[12])
 	case 1: /* Upstream_Overhead */
 		return overhead(a, m);
 	case 20: /* Extended_Burst_Length */
-		if (a->phase != UF_SERIAL || a->requested)
+		if (a->phase != UF_SERIAL || (a->requested && !a->fresh))
 			return -EAGAIN;
 		if (m[0] != UF_UNASSIGNED)
 			return -EINVAL;

@@ -1,0 +1,165 @@
+Send forwarded frames of a PPPoE session or a VLAN from the fast path straight to
+the device below, for the router images only. The fast path of 6.18 still passed
+every upstream frame through ppp_generic, pppoe and the VLAN device. A link that
+is down or has a queue of its own takes the old way, which drops or queues.
+---
+--- a/include/net/netfilter/nf_flow_table.h
++++ b/include/net/netfilter/nf_flow_table.h
+@@ -142,4 +142,5 @@ struct flow_offload_tuple {
+ 					in_vlan_ingress:2;
+ 	u16				mtu;
++	bool				pppoe;
+ 	union {
+ 		struct {
+@@ -147,4 +148,5 @@ struct flow_offload_tuple {
+ 			u32		ifidx;
+ 			u32		dst_cookie;
++			u8		pppoe_dest[ETH_ALEN];
+ 		};
+ 		struct {
+@@ -225,4 +227,5 @@ struct nf_flow_route {
+ 		} out;
+ 		enum flow_offload_xmit_type	xmit_type;
++		bool				pppoe;
+ 	} tuple[FLOW_OFFLOAD_DIR_MAX];
+ };
+--- a/net/netfilter/nf_flow_table_core.c
++++ b/net/netfilter/nf_flow_table_core.c
+@@ -139,4 +139,8 @@ static int flow_offload_fill_route(struc
+ 		flow_tuple->dst_cache = dst;
+ 		flow_tuple->dst_cookie = flow_offload_dst_cookie(flow_tuple);
++		flow_tuple->pppoe = route->tuple[dir].pppoe;
++		if (flow_tuple->pppoe)
++			memcpy(flow_tuple->pppoe_dest, route->tuple[dir].out.h_dest,
++			       ETH_ALEN);
+ 		break;
+ 	default:
+--- a/net/netfilter/nf_flow_table_ip.c
++++ b/net/netfilter/nf_flow_table_ip.c
+@@ -9,4 +9,5 @@
+ #include <linux/netdevice.h>
+ #include <linux/if_ether.h>
++#include <linux/if_vlan.h>
+ #include <net/gso.h>
+ #include <net/ip.h>
+@@ -14,4 +15,5 @@
+ #include <net/ip6_route.h>
+ #include <net/neighbour.h>
++#include <net/sch_generic.h>
+ #include <net/netfilter/nf_flow_table.h>
+ #include <net/netfilter/nf_conntrack_acct.h>
+@@ -335,4 +337,28 @@ static void nf_flow_encap_pop(struct sk_
+ }
+ 
++/* Whether __dev_queue_xmit() would hand the frame straight to the driver. A
++ * link that is down, or that has a queue of its own, must not be skipped. */
++static bool nf_flow_dev_plain(const struct net_device *dev)
++{
++	return dev->flags & IFF_UP &&
++	       !rcu_dereference(netdev_get_tx_queue(dev, 0)->qdisc)->enqueue;
++}
++
++/* What vlan_dev_hard_start_xmit() does for an untagged frame. */
++static struct net_device *nf_flow_vlan_push(struct sk_buff *skb, struct net_device *dev)
++{
++	struct vlan_dev_priv *vlan = vlan_dev_priv(dev);
++	struct vlan_pcpu_stats *stats = this_cpu_ptr(vlan->vlan_pcpu_stats);
++
++	__vlan_hwaccel_put_tag(skb, vlan->vlan_proto,
++			       vlan->vlan_id | vlan_dev_get_egress_qos_mask(dev, skb->priority));
++	u64_stats_update_begin(&stats->syncp);
++	u64_stats_inc(&stats->tx_packets);
++	u64_stats_add(&stats->tx_bytes, skb->len + ETH_HLEN);
++	u64_stats_update_end(&stats->syncp);
++
++	return vlan->real_dev;
++}
++
+ struct nf_flow_xmit {
+ 	const void		*dest;
+@@ -345,5 +371,13 @@ static unsigned int nf_flow_queue_xmit(s
+ {
+ 	struct net_device *dev = xmit->outdev;
+-	unsigned int hh_len = LL_RESERVED_SPACE(dev);
++	const void *source = xmit->source;
++	unsigned int hh_len;
++
++	/* Tag here and skip the VLAN device, but never one that is closed. */
++	if (is_vlan_dev(dev) && nf_flow_dev_plain(dev) && !skb_is_gso(skb)) {
++		source = source ?: dev->dev_addr;
++		dev = nf_flow_vlan_push(skb, dev);
++	}
++	hh_len = LL_RESERVED_SPACE(dev);
+ 
+ 	if (unlikely(skb_headroom(skb) < hh_len && dev->header_ops)) {
+@@ -355,5 +389,5 @@ static unsigned int nf_flow_queue_xmit(s
+ 	skb->dev = dev;
+ 	dev_hard_header(skb, dev, ntohs(skb->protocol),
+-			xmit->dest, xmit->source, skb->len);
++			xmit->dest, source, skb->len);
+ 	dev_queue_xmit(skb);
+ 
+@@ -361,4 +395,29 @@ static unsigned int nf_flow_queue_xmit(s
+ }
+ 
++/* The same header as ppp_generic and pppoe write. */
++static int nf_flow_pppoe_push(struct sk_buff *skb, const struct net_device *dev, u16 sid)
++{
++	unsigned int len = ntohs(ip_hdr(skb)->tot_len);
++	struct pppoe_hdr *ph;
++
++	/* The PPPoE length must not count the padding of a short frame. */
++	if (skb->len > len && pskb_trim_rcsum(skb, len))
++		return -1;
++	if (skb_cow_head(skb, LL_RESERVED_SPACE(dev) + PPPOE_SES_HLEN))
++		return -1;
++
++	ph = __skb_push(skb, PPPOE_SES_HLEN);
++	skb_reset_network_header(skb);
++	ph->ver = 1;
++	ph->type = 1;
++	ph->code = 0;
++	ph->sid = htons(sid);
++	ph->length = htons(skb->len - sizeof(*ph));
++	*(__be16 *)(ph + 1) = htons(PPP_IP);
++	skb->protocol = htons(ETH_P_PPP_SES);
++
++	return 0;
++}
++
+ static struct flow_offload_tuple_rhash *
+ nf_flow_offload_lookup(struct nf_flowtable_ctx *ctx,
+@@ -476,4 +535,16 @@ nf_flow_offload_ip_hook(void *priv, stru
+ 			return NF_DROP;
+ 		}
++		if (tuplehash->tuple.pppoe && !skb_is_gso(skb) && nf_flow_dev_plain(rt->dst.dev)) {
++			struct flow_offload_tuple *in = &flow->tuplehash[!dir].tuple;
++
++			if (nf_flow_pppoe_push(skb, xmit.outdev, in->encap[in->encap_num - 1].id))
++				return NF_DROP;
++			xmit.dest = tuplehash->tuple.pppoe_dest;
++			skb_dst_drop(skb);
++			break;
++		}
++		/* The PPP device splits merged frames and may have a queue. */
++		if (tuplehash->tuple.pppoe)
++			xmit.outdev = rt->dst.dev;
+ 		neigh = ip_neigh_gw4(rt->dst.dev, rt_nexthop(rt, flow->tuplehash[!dir].tuple.src_v4.s_addr));
+ 		if (IS_ERR(neigh)) {
+--- a/net/netfilter/nf_flow_table_path.c
++++ b/net/netfilter/nf_flow_table_path.c
+@@ -242,4 +242,14 @@ static int nft_dev_forward_path(struct n
+ 	route->tuple[!dir].in.ingress_vlans = info.ingress_vlans;
+ 
++	/* IPv4 over PPPoE: send on the link below PPP. The route through the
++	 * PPP device stays with the flow, so the flow ends when that does. */
++	if (info.xmit_type != FLOW_OFFLOAD_XMIT_DIRECT &&
++	    nf_ct_l3num(ct) == NFPROTO_IPV4 && !nf_flowtable_hw_offload(&ft->data) &&
++	    stack.num_paths > 1 && stack.path[0].type == DEV_PATH_PPPOE) {
++		memcpy(route->tuple[dir].out.h_dest, stack.path[0].encap.h_dest, ETH_ALEN);
++		route->tuple[dir].out.ifindex = stack.path[1].dev->ifindex;
++		route->tuple[dir].pppoe = true;
++	}
++
+ 	if (info.xmit_type == FLOW_OFFLOAD_XMIT_DIRECT) {
+ 		memcpy(route->tuple[dir].out.h_source, info.h_source, ETH_ALEN);

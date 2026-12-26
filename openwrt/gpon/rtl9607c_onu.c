@@ -50,8 +50,7 @@ struct uf_onu {
 	bool bench_only;
 	int storage;
 	unsigned int generation;
-	spinlock_t vlan_lock;
-	struct uf_vlan_sample vlans;
+	struct uf_vlan_sample vlans; /* under the GMAC lock while bound */
 };
 
 static bool uf_service_live(struct net_device *ndev);
@@ -105,11 +104,8 @@ static int uf_onu_set_mac(struct net_device *ndev, void *addr)
 /* Keep the epoch so switching back cannot resurrect grants or O5. */
 static void uf_onu_retire(struct uf_onu *onu)
 {
-	if (onu->provider && onu->provider->channel->epoch) {
-		uf_channel_flag(&onu->provider->channel->fault, 1);
-		uf_channel_clear_mib(onu->provider->channel);
-		memset(onu->provider->activation, 0, sizeof(*onu->provider->activation));
-	}
+	if (onu->provider && onu->provider->channel->epoch)
+		onu->provider->forget(onu->ctx);
 }
 
 static ssize_t onu_identity_store(struct device *dev, struct device_attribute *attr,
@@ -260,9 +256,9 @@ static ssize_t onu_vlans_show(struct device *dev, struct device_attribute *attr,
 		return n;
 	live = uf_service_live(ndev);
 	if (live) {
-		spin_lock_bh(&onu->vlan_lock);
+		spin_lock_bh(onu->port->lock);
 		snapshot = onu->vlans;
-		spin_unlock_bh(&onu->vlan_lock);
+		spin_unlock_bh(onu->port->lock);
 	}
 	rtnl_unlock();
 	n = sysfs_emit(buf, "live=%u untagged=%u other=%u", live, snapshot.untagged,
@@ -468,6 +464,38 @@ static ssize_t onu_gtc_show(struct device *dev, struct device_attribute *attr, c
 }
 static DEVICE_ATTR(onu_gtc, 0400, onu_gtc_show, NULL);
 
+/* What the bridge MEs ask for, with or without a live grant. The answer to
+ * a service that stays closed. `any` lists the VIDs it leaves out. */
+static ssize_t onu_provision_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	static const char *const state[] = {
+		[UF_HANDOFF_NONE] = "none", [UF_HANDOFF_WAIT] = "waiting",
+		[UF_HANDOFF_OPEN] = "any", [UF_HANDOFF_EXACT] = "exact",
+	};
+	struct net_device *ndev = to_net_dev(dev);
+	struct uf_onu *onu = netdev_priv(ndev);
+	const struct uf_channel *ch;
+	unsigned int i;
+	int n = uf_onu_lock(ndev);
+
+	if (n)
+		return n;
+	ch = onu->provider->channel;
+	if (!ch->epoch || ch->fault || !ch->operational || ch->path.handoff >= ARRAY_SIZE(state)) {
+		n = sysfs_emit(buf, "provision=unavailable\n");
+		goto out;
+	}
+	n = sysfs_emit(buf, "provision=v1 handoff=%s mapper=%u untagged=%u vlans=",
+		       state[ch->path.handoff], ch->path.mapper, ch->path.grant.native);
+	for (i = 0; i < ch->path.grant.count; i++)
+		n += sysfs_emit_at(buf, n, "%s%u", i ? "," : "", ch->path.grant.vid[i]);
+	n += sysfs_emit_at(buf, n, "%s\n", ch->path.grant.count ? "" : "-");
+out:
+	rtnl_unlock();
+	return n;
+}
+static DEVICE_ATTR(onu_provision, 0400, onu_provision_show, NULL);
+
 /* Report only the current Ethernet grant. No register access, subscriber
  * identity, raw OMCI frames or key material. RTNL pins all path fields. */
 static ssize_t onu_binding_show(struct device *dev, struct device_attribute *attr, char *buf)
@@ -486,12 +514,12 @@ static ssize_t onu_binding_show(struct device *dev, struct device_attribute *att
 		n = sysfs_emit(buf, "binding=unavailable\n");
 		goto out;
 	}
-	n = sysfs_emit(buf, "binding=v1 epoch=%llu revision=%u generation=%u estado=5 "
-		       "onu_id=%u omcc_gem=%u alloc_id=%u tcont=%u gem=%u fila_us=%u fila_ds=%u "
-		       "omci=%s criptografado=%s sem_tag=%u vlans=",
+	n = sysfs_emit(buf, "binding=v1 epoch=%llu revision=%u generation=%u state=5 "
+		       "onu_id=%u omcc_gem=%u alloc_id=%u tcont=%u gem=%u queue_us=%u queue_ds=%u "
+		       "omci=%s encrypted=%s untagged=%u vlans=",
 		       s->epoch, s->revision, s->generation, s->onu_id, ch->assignments.omcc,
-		       s->alloc, ch->tcont, s->gem, ch->path.upstream, ch->path.downstream,
-		       ch->path_format == 11 ? "estendido" : "basico",
+		       s->alloc, uf_channel_tcont(ch), s->gem, ch->path.upstream, ch->path.downstream,
+		       ch->path_format == 11 ? "extended" : "basic",
 		       s->encryption == UF_ENCRYPTION_ACTIVE ? "1" :
 		       s->encryption == UF_ENCRYPTION_CLEAR ? "0" : "?", s->vlans.native);
 	for (i = 0; i < s->vlans.count; i++)
@@ -735,6 +763,7 @@ static struct attribute *uf_onu_attrs[] = {
 	&dev_attr_onu_data.attr,
 	&dev_attr_onu_ingress.attr,
 	&dev_attr_onu_gtc.attr,
+	&dev_attr_onu_provision.attr,
 	&dev_attr_onu_binding.attr,
 	&dev_attr_onu_wan.attr,
 	NULL
@@ -744,7 +773,7 @@ static const struct attribute_group uf_onu_group = {
 	.attrs = uf_onu_attrs,
 };
 
-static bool uf_service_live(struct net_device *ndev)
+static bool uf_service_live_at(struct net_device *ndev, u64 now)
 {
 	struct uf_onu *onu = netdev_priv(ndev);
 	struct net_device *lower = onu->service.lower;
@@ -755,10 +784,29 @@ static bool uf_service_live(struct net_device *ndev)
 		READ_ONCE(onu->provider->channel->operational) &&
 		!READ_ONCE(onu->provider->channel->fault) &&
 		READ_ONCE(onu->provider->channel->revision) == onu->service.revision &&
-		onu->provider->live(onu->ctx, onu->service.generation);
+		onu->provider->live_at(onu->ctx, onu->service.generation, now);
 }
 
-static int uf_onu_begin(struct net_device *ndev, unsigned long long epoch)
+static bool uf_service_live(struct net_device *ndev)
+{
+	return uf_service_live_at(ndev, ktime_get_boottime_ns());
+}
+
+/* Everything an IRQ or a withdrawal can clear, without reading the clock.
+ * It spares a dead service the work. The GMAC takes the full answer, with
+ * the deadline, once per frame. online is zero while no service is open. */
+static bool uf_service_bound(const struct uf_onu *onu)
+{
+	const struct uf_channel *channel = onu->provider->channel;
+
+	return onu->service.lower && onu->port && onu->service.generation &&
+		!READ_ONCE(onu->port->ring->data.failed) &&
+		READ_ONCE(channel->operational) && !READ_ONCE(channel->fault) &&
+		READ_ONCE(channel->revision) == onu->service.revision &&
+		READ_ONCE(*onu->provider->online) == onu->service.generation;
+}
+
+static int uf_onu_begin(struct net_device *ndev, struct uf_onu_serial *serial)
 {
 	struct uf_onu *onu = netdev_priv(ndev);
 	struct uf_pon_provider *p = onu->provider;
@@ -771,12 +819,14 @@ static int uf_onu_begin(struct net_device *ndev, unsigned long long epoch)
 		return -EACCES;
 	if (netif_running(ndev) || netif_carrier_ok(ndev))
 		return -EBUSY;
-	return uf_channel_begin(p->channel, p->activation, &onu->serial, epoch);
+	*serial = onu->serial;
+	return 0;
 }
 
 /* Accept only a single customer tag or provisioned native service.
- * RX counters represent accepted frames only. Tagged TX is checked
- * after any hardware tag has been materialized inside the skb. */
+ * RX counters represent accepted frames only, under the GMAC lock that
+ * the receive callback already holds. Tagged TX is checked after any
+ * hardware tag has been materialized inside the skb. */
 static bool uf_service_frame(struct uf_onu *onu, struct sk_buff *skb, bool rx)
 {
 	struct uf_vlan_sample *v = &onu->vlans;
@@ -800,7 +850,6 @@ static bool uf_service_frame(struct uf_onu *onu, struct sk_buff *skb, bool rx)
 		return false;
 	if (!rx)
 		return true;
-	spin_lock_bh(&onu->vlan_lock);
 	count = &v->other;
 	if (!vid) {
 		count = &v->untagged;
@@ -817,7 +866,6 @@ static bool uf_service_frame(struct uf_onu *onu, struct sk_buff *skb, bool rx)
 	}
 	if (*count != U32_MAX)
 		(*count)++;
-	spin_unlock_bh(&onu->vlan_lock);
 	return true;
 }
 
@@ -828,10 +876,10 @@ static bool uf_onu_receive(struct net_device *ndev, u32 generation, struct sk_bu
 {
 	struct uf_onu *onu = netdev_priv(ndev);
 
-	if (onu->service.generation != generation || !uf_service_live(ndev))
+	if (onu->service.generation != generation)
 		return false;
 	skb->protocol = eth_type_trans(skb, onu->service.lower);
-	if (uf_rx_frame(skb, ndev) || !uf_service_live(ndev) ||
+	if (uf_rx_frame(skb, ndev) || !uf_service_bound(onu) ||
 	    !uf_service_frame(onu, skb, true))
 		return false;
 	dev_sw_netstats_rx_add(ndev, skb->len + ETH_HLEN);
@@ -910,22 +958,12 @@ static int uf_resolve_service(struct net_device *ndev, struct uf_pon_service *s)
 		return -ENOLINK;
 	err = uf_check_assignment(onu->ctx, onu->read, s->onu_id);
 	if (!err)
-		err = uf_channel_sample(onu->ctx, onu->read, &sample);
+		err = uf_channel_stable(onu->ctx, onu->read, &sample);
 	if (err)
 		return err;
 	if (!uf_tx_allowed(ch, &sample) || sample.state != UF_OPERATION || sample.id != s->onu_id)
 		return -ENOLINK;
 	return onu->provider->live(onu->ctx, s->generation) ? 0 : -ENOLINK;
-}
-
-static bool uf_same_binding(const struct uf_pon_service *a, const struct uf_pon_service *b)
-{
-	return a->generation == b->generation && a->lower == b->lower &&
-		a->encryption == b->encryption &&
-		a->onu_id == b->onu_id && a->epoch == b->epoch && a->revision == b->revision &&
-		a->alloc == b->alloc && a->gem == b->gem && uf_vlans_equal(&a->vlans, &b->vlans) &&
-		uf_queue_layout_equal(&a->queues, &b->queues) &&
-		a->rx_sid == b->rx_sid && a->tx_sid == b->tx_sid;
 }
 
 static bool uf_binding_current(struct net_device *ndev)
@@ -936,7 +974,7 @@ static bool uf_binding_current(struct net_device *ndev)
 	ASSERT_RTNL();
 	return netif_running(ndev) && uf_service_live(ndev) && onu->serial.present &&
 		!onu->provider->resolve(onu->ctx, onu->serial.bytes, &fresh) &&
-		uf_same_binding(&onu->service, &fresh);
+		uf_service_equal(&onu->service, &fresh);
 }
 
 /* Called only with the exclusive reservation held, never from sysfs.
@@ -1068,7 +1106,7 @@ static int uf_confirm_grant(struct net_device *ndev)
 
 	if (err)
 		return err;
-	if (!uf_same_binding(&onu->service, &confirmed))
+	if (!uf_service_equal(&onu->service, &confirmed))
 		return -ESTALE;
 	return uf_service_encryption(onu);
 }
@@ -1137,7 +1175,7 @@ static int uf_onu_open(struct net_device *ndev)
 	if (!err)
 		err = uf_confirm_grant(ndev);
 	if (!err) {
-		err = uf_gmac_data_bind(port, ndev, uf_service_live, uf_onu_receive,
+		err = uf_gmac_data_bind(port, ndev, uf_service_live_at, uf_onu_receive,
 					&s, onu->provider->data_timeout_ms);
 		if (!err)
 			onu->port = port;
@@ -1285,7 +1323,7 @@ static int uf_onu_refresh(struct net_device *ndev)
 	if (netif_running(ndev)) {
 		err = uf_resolve_service(ndev, &next);
 		if (!err && next.generation == old->generation) {
-			err = uf_same_binding(&next, old) ?
+			err = uf_service_equal(&next, old) ?
 				uf_service_tables(onu) : -ESTALE;
 			if (!err)
 				return 0;
@@ -1374,8 +1412,6 @@ static void uf_onu_detach(void *data)
 	provider->disconnect(onu->ctx);
 	provider->refresh = NULL;
 	provider->begin = NULL;
-	provider->receive = NULL;
-	provider->grant = NULL;
 	provider->pon = NULL;
 	rtnl_unlock();
 	unregister_inetaddr_notifier(&onu->address_events);
@@ -1386,10 +1422,11 @@ static netdev_tx_t uf_onu_xmit(struct sk_buff *skb, struct net_device *ndev)
 {
 	struct uf_onu *onu = netdev_priv(ndev);
 	struct net_device *lower = onu->service.lower;
+	bool more = netdev_xmit_more();
 	unsigned int len;
 	int result;
 
-	if (!uf_service_live(ndev) || skb_is_gso(skb))
+	if (!uf_service_bound(onu) || skb_is_gso(skb))
 		goto drop;
 	if (skb_vlan_tag_present(skb)) {
 		skb = __vlan_hwaccel_push_inside(skb);
@@ -1404,14 +1441,13 @@ static netdev_tx_t uf_onu_xmit(struct sk_buff *skb, struct net_device *ndev)
 		goto drop;
 	if (skb_put_padto(skb, ETH_ZLEN))
 		goto count_drop;
-	if (uf_tx_frame(skb, onu->service.tx_sid, lower->needed_headroom) ||
-	    !uf_service_live(ndev))
+	if (uf_tx_frame(skb, onu->service.tx_sid, lower->needed_headroom))
 		goto drop;
 	skb->dev = lower;
 	skb_set_queue_mapping(skb, 0);
 	/* Submit the generation alongside the skb, outside the wire tag.
 	 * The port was pinned under RTNL before carrier was published. */
-	result = rtl9607c_gmac_data_submit(onu->port, ndev, onu->service.generation, skb);
+	result = rtl9607c_gmac_data_submit(onu->port, ndev, onu->service.generation, skb, more);
 	if (result)
 		goto count_drop;
 	dev_sw_netstats_tx_add(ndev, 1, len);
@@ -1419,6 +1455,9 @@ static netdev_tx_t uf_onu_xmit(struct sk_buff *skb, struct net_device *ndev)
 drop:
 	dev_kfree_skb_any(skb);
 count_drop:
+	/* The last frame of a list must not strand the ones before it. */
+	if (!more && onu->port)
+		rtl9607c_gmac_data_flush(onu->port);
 	dev_core_stats_tx_dropped_inc(ndev);
 	return NETDEV_TX_OK;
 }
@@ -1470,10 +1509,10 @@ int rtl9607c_onu_register(struct device *dev, void *ctx, uf_read_fn read,
 
 	if (!provider || !provider->service_status || !provider->guard_status || !provider->dma_status ||
 	    !provider->gtc_status || !provider->resolve ||
-	    !provider->live || !provider->retire ||
+	    !provider->live || !provider->live_at || !provider->online || !provider->retire ||
 	    provider->pon || provider->refresh ||
-	    provider->conduit || !provider->disconnect || provider->begin || provider->receive ||
-	    provider->grant || !provider->activation || !provider->channel ||
+	    provider->conduit || !provider->disconnect || !provider->forget ||
+	    provider->begin || !provider->activation || !provider->channel ||
 	    provider->channel->ctx != ctx || provider->channel->read != read ||
 	    !provider->channel->now || !provider->channel->dequeue)
 		return -EINVAL;
@@ -1492,7 +1531,6 @@ int rtl9607c_onu_register(struct device *dev, void *ctx, uf_read_fn read,
 	netif_carrier_off(ndev);
 	eth_hw_addr_random(ndev);
 	onu = netdev_priv(ndev);
-	spin_lock_init(&onu->vlan_lock);
 	onu->read = read;
 	onu->provider = provider;
 	onu->ctx = ctx;
@@ -1515,8 +1553,6 @@ int rtl9607c_onu_register(struct device *dev, void *ctx, uf_read_fn read,
 	provider->pon = ndev;
 	provider->refresh = uf_onu_refresh;
 	provider->begin = uf_onu_begin;
-	provider->receive = uf_channel_rx;
-	provider->grant = uf_channel_grant;
 	rtnl_unlock();
 	return devm_add_action_or_reset(dev, uf_onu_detach, onu);
 }

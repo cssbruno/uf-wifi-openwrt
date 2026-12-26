@@ -2,7 +2,13 @@
 #ifndef UF_RTL9607C_SERVICE_H
 #define UF_RTL9607C_SERVICE_H
 
+#ifdef __KERNEL__
+#include <linux/stddef.h>
+#else
+#include <stddef.h>
+#endif
 #include "rtl9607c_ploam.h"
+#include "rtl9607c_data.h"
 
 /* G.984.3 (01/2014) 5.5.3-5, 9.2.3.10, 9.2.3.14 and 9.2.4.9.
  * Store additional GEM allocations separately from the implicit ONU-ID.
@@ -12,9 +18,12 @@
 #define UF_PORT_LIMIT 4096U
 #define UF_ASSIGN_ALLOC 10U
 #define UF_CONFIG_PORT 14U
+#define UF_ALLOC_ORDER 32U /* T-CONT slots in the MAC. */
 
+/* `order` lists the additional Alloc-IDs in the order of assignment. */
 struct uf_assignments {
 	unsigned int extra[(UF_PORT_LIMIT - UF_FIRST_EXTRA) / 32];
+	unsigned int order[UF_ALLOC_ORDER], count;
 	unsigned int omcc, configured;
 };
 
@@ -41,8 +50,8 @@ static inline unsigned int uf_allocated(const struct uf_assignments *set, unsign
 static inline int uf_o5_decode(const struct uf_activation *a, const struct uf_assignments *set,
 			       const struct uf_ploam_words *words, struct uf_change *out)
 {
-	unsigned char m[12], ack[12];
-	unsigned int i, id;
+	unsigned char m[12];
+	unsigned int id;
 	int err;
 
 	*out = (struct uf_change){0};
@@ -57,11 +66,13 @@ static inline int uf_o5_decode(const struct uf_activation *a, const struct uf_as
 		return -ENOENT;
 	if (m[1] == UF_ASSIGN_ALLOC) {
 		id = (m[2] << 4) | (m[3] >> 4);
-		if ((m[3] & 15) || id < UF_FIRST_EXTRA)
+		if ((m[3] & 15) || (id < UF_FIRST_EXTRA && id != a->id))
 			return -EINVAL;
 		if (m[4] != 1 && m[4] != 255)
 			return -EOPNOTSUPP;
-		out->enable = m[4] == 1;
+		/* The default Alloc-ID exists from the ONU-ID on and cannot
+		 * be withdrawn. Some OLTs assign it again. Only answer. */
+		out->enable = m[4] == 1 || id == a->id;
 		out->changed = uf_allocated(set, a->id, id) != out->enable;
 	} else {
 		id = (m[3] << 4) | (m[4] >> 4);
@@ -73,18 +84,13 @@ static inline int uf_o5_decode(const struct uf_activation *a, const struct uf_as
 	}
 	out->type = m[1];
 	out->id = id;
-	ack[0] = a->id;
-	ack[1] = 9;
-	ack[2] = m[1];
-	memcpy(ack + 3, m, 9);
-	for (i = 0; i < UF_PLOAM_WORDS; i++)
-		out->ack.data[i] = (ack[2*i] << 8) | ack[2*i+1];
+	uf_ploam_ack(m, a->id, &out->ack);
 	return 0;
 }
 
 static inline void uf_o5_commit(struct uf_assignments *set, const struct uf_change *c)
 {
-	unsigned int index, mask;
+	unsigned int index, mask, i;
 
 	if (!c->changed)
 		return;
@@ -95,10 +101,20 @@ static inline void uf_o5_commit(struct uf_assignments *set, const struct uf_chan
 		   c->id >= UF_FIRST_EXTRA && c->id < UF_PORT_LIMIT) {
 		index = c->id - UF_FIRST_EXTRA;
 		mask = 1U << (index % 32);
-		if (c->enable)
+		if (c->enable) {
 			set->extra[index / 32] |= mask;
-		else
-			set->extra[index / 32] &= ~mask;
+			if (set->count < UF_ALLOC_ORDER)
+				set->order[set->count++] = c->id;
+			return;
+		}
+		set->extra[index / 32] &= ~mask;
+		for (i = 0; i < set->count && set->order[i] != c->id; i++)
+			;
+		if (i == set->count)
+			return;
+		for (set->count--; i < set->count; i++)
+			set->order[i] = set->order[i+1];
+		set->order[i] = 0;
 	}
 }
 
@@ -106,25 +122,89 @@ static inline void uf_o5_commit(struct uf_assignments *set, const struct uf_chan
  * IDs of T-CONT instances are local MIB objects, not allocation IDs.
  * The controller supplies its own T-CONT instance and validates the
  * referenced scheduling resources before accepting a transaction.
+ * `chosen` means the OLT has Set the Alloc-ID, also to none.
  */
+enum uf_handoff {
+	UF_HANDOFF_NONE,  /* No bridge model. The owner alone states the VLANs. */
+	UF_HANDOFF_WAIT,  /* Incomplete, locked or blocked. No Ethernet service. */
+	UF_HANDOFF_OPEN,  /* Any VID except those in the grant below. */
+	UF_HANDOFF_EXACT, /* Exactly the grant below. */
+};
+
 struct uf_path {
-	unsigned int assigned, alloc, created, ctp, gem;
+	unsigned int assigned, alloc, chosen, created, ctp, gem;
 	unsigned int upstream, downstream, us_descriptor, ds_descriptor, keyring;
 	unsigned int gal_present, gal, payload, iw_present, iw, bridge;
+	unsigned int mapper, iw_tp; /* `bridge` points to a mapper. Null TP pointer. */
+	/* With several connections only: the T-CONT instance, and a mark on
+	 * downstream-only connections, which never carry the service. */
+	unsigned int tcont, passive;
+	unsigned int battery; /* Monitoring requested. This ONU has no battery. */
 	unsigned int admin, expected_type, block, sf, sd;
+	/* Derived from the bridge, filter and tagging MEs. Keep both last. */
+	unsigned int handoff;
+	struct uf_service_vlans grant;
 };
+
+/* G.988 9.2.2 leaves the T-CONT without an Alloc-ID until the OLT sets it.
+ * Some OLTs never do, and the vendor's ONU software then takes the PLOAM
+ * assignments in order. Do the same until a Set, which always wins. The
+ * default Alloc-ID carries management and never takes part. */
+static inline void uf_path_bind(const struct uf_assignments *set, struct uf_path *path)
+{
+	if (path->chosen)
+		return;
+	path->assigned = !!set->count;
+	path->alloc = set->count ? set->order[0] : 0;
+}
 
 static inline int uf_path_ready(const struct uf_assignments *set, unsigned int onu_id,
 				const struct uf_path *path)
 {
 	return set->configured && !path->admin && path->assigned && path->created &&
+		path->handoff != UF_HANDOFF_WAIT &&
 		path->gem < UF_PORT_LIMIT && path->gem != set->omcc &&
 		uf_allocated(set, onu_id, path->alloc);
+}
+
+/* The offered VLANs must be the provisioned ones. Never narrow or widen
+ * the grant in silence. An open bridge leaves the choice to the owner. */
+static inline int uf_handoff_permits(const struct uf_path *path, const struct uf_service_vlans *v)
+{
+	unsigned int i;
+
+	switch (path->handoff) {
+	case UF_HANDOFF_NONE:
+		return 1;
+	case UF_HANDOFF_EXACT:
+		return uf_vlans_equal(&path->grant, v);
+	case UF_HANDOFF_OPEN:
+		if (v->native > path->grant.native || v->count > UF_SERVICE_VIDS)
+			return 0;
+		for (i = 0; i < v->count; i++)
+			if (uf_vlan_permitted(&path->grant, v->vid[i]))
+				return 0;
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+static inline int uf_path_equal(const struct uf_path *a, const struct uf_path *b)
+{
+	/* The grant ends in padding. */
+	return !memcmp(a, b, offsetof(struct uf_path, grant)) && uf_vlans_equal(&a->grant, &b->grant);
 }
 
 static inline unsigned int uf_be16(const unsigned char *bytes)
 {
 	return (bytes[0] << 8) | bytes[1];
+}
+
+static inline void uf_put16(unsigned char *p, unsigned int value)
+{
+	p[0] = value >> 8;
+	p[1] = value;
 }
 
 /* G.988 clauses 11.2 and B.2. The baseline G.984 OMCC carries 40 bytes
@@ -133,10 +213,12 @@ static inline unsigned int uf_be16(const unsigned char *bytes)
  */
 #define UF_OMCI_SIZE 48U
 #define UF_OMCI_MAX 1980U
-/* Extended Upload Next is at most 22 + 29 bytes for these MEs.
+#define UF_OMCI_EXTRA 4U
+/* The longest reply is an extended Get Next with twelve tagging rules,
+ * 13 + 192 + 4 bytes. Upload Next needs at most 18 + 45 + 4.
  * Never put a full extended PDU on the kernel stack. */
 struct uf_omci_frame {
-	unsigned char bytes[64];
+	unsigned char bytes[212];
 	unsigned int len;
 };
 
@@ -227,6 +309,19 @@ static inline int uf_omci_extended_check(const unsigned char *p, size_t len)
 	return body < need ? -EMSGSIZE : 0;
 }
 
+/* Length of the message in a received buffer. The GMAC may count four
+ * more bytes than the message has. Any other excess stays visible, for
+ * the size check that follows to refuse. */
+static inline size_t uf_omci_received(const unsigned char *p, size_t raw)
+{
+	size_t len = raw >= 14 && p[3] == 11 ? 14 + (size_t)uf_be16(p + 8) : UF_OMCI_SIZE;
+
+	return raw == len + UF_OMCI_EXTRA ? len : raw;
+}
+
+/* The chip might check the CRC of a baseline message and remove it. No
+ * source says what bytes 44..47 hold then. Four zero bytes mean that no
+ * CRC was delivered. Anything else must be the right CRC. */
 static inline int uf_omci_check(const unsigned char *p, size_t len)
 {
 	unsigned int entity, crc;
@@ -237,7 +332,7 @@ static inline int uf_omci_check(const unsigned char *p, size_t len)
 		return -EOPNOTSUPP;
 	/* Ignore CPCS-UU and CPI on receive, but include both in the CRC. */
 	crc = ((unsigned int)uf_be16(p + 44) << 16) | uf_be16(p + 46);
-	if (uf_be16(p + 42) != 40 || crc != uf_omci_crc(p))
+	if (uf_be16(p + 42) != 40 || (crc && crc != uf_omci_crc(p)))
 		return -EBADMSG;
 	entity = uf_be16(p + 4);
 	if (p[2] == 0x49 || (entity == 2 && p[2] == 0x48) ||
@@ -263,15 +358,85 @@ static inline void uf_omci_finish(unsigned char *p)
 	p[47] = crc;
 }
 
+/* One priority queue of the hardware. Bit 15 of the ID means upstream.
+ * `port` is then the T-CONT instance, otherwise a UNI instance. */
+#define UF_QUEUE_LIMIT 128U
+struct uf_queue_profile {
+	unsigned int id, port, priority, size;
+};
+
 /* The owner supplies actual, immutable inventory at attach. A board
- * without this information must not inherit simulator capabilities. */
+ * without this information must not inherit simulator capabilities.
+ * `ethernet` and `veip` are the instances of the subscriber side. With
+ * neither, the MIB has no bridge model and refuses its MEs. The queue
+ * list has `queues` entries and must outlive the attachment. */
 struct uf_mib_profile {
 	unsigned int present, extended, traffic, queues, schedulers, security, unit;
 	unsigned char version[14];
 	struct {
 		unsigned char version[14], committed, active, valid;
 	} image[2];
+	unsigned int ethernet, ethernet_type, veip;
+	const struct uf_queue_profile *queue;
+	/* Number of consecutive T-CONT instances from the attachment's one on.
+	 * Zero keeps the MIB of a single connection. With more, `service_vid`
+	 * is the owner's configured VLAN, or zero for an untagged service. */
+	unsigned int tconts, service_vid;
 };
+#define UF_TCONT_LIMIT 8U
+
+static inline int uf_bridged(const struct uf_mib_profile *p)
+{
+	return p->ethernet || p->veip;
+}
+
+/* G.988 9.2.10, 9.5.1 and 9.5.5. Slot and port bytes, distinct instances.
+ * No traffic descriptors or schedulers, so only priority control fits. */
+static inline int uf_subscriber_valid(const struct uf_mib_profile *p)
+{
+	unsigned int i, j, up = 0;
+
+	if (!uf_bridged(p))
+		return !p->queue && !p->ethernet_type && !p->tconts && !p->service_vid;
+	if (p->tconts > UF_TCONT_LIMIT || p->service_vid >= UF_DSA_FIRST_VID ||
+	    (!p->tconts && p->service_vid))
+		return 0;
+	if (p->ethernet == p->veip || p->ethernet >= 0xffff || p->veip >= 0xffff ||
+	    (p->ethernet && !(p->ethernet & 255)) || (p->veip && !(p->veip & 255)) ||
+	    p->ethernet_type > 254 || (p->ethernet_type && !p->ethernet) ||
+	    p->traffic || p->schedulers || !p->queue || !p->queues || p->queues > UF_QUEUE_LIMIT)
+		return 0;
+	for (i = 0; i < p->queues; i++) {
+		const struct uf_queue_profile *q = &p->queue[i];
+
+		if (q->id > 0xffff || q->priority > 0x0fff || !q->size || q->size > 0xffff ||
+		    q->port > 0xffff || (!(q->id & 0x8000) &&
+		     (!q->port || (q->port != p->ethernet && q->port != p->veip))))
+			return 0;
+		up += !!(q->id & 0x8000);
+		for (j = 0; j < i; j++)
+			if (p->queue[j].id == q->id)
+				return 0;
+	}
+	return !!up;
+}
+
+static inline unsigned int uf_tcont_count(const struct uf_mib_profile *p)
+{
+	return p && p->tconts ? p->tconts : 1;
+}
+
+/* The first T-CONT instance is a separate argument of the attachment. */
+static inline int uf_subscriber_tcont(const struct uf_mib_profile *p, unsigned int tcont)
+{
+	unsigned int i;
+
+	for (i = 0; uf_bridged(p) && i < p->queues; i++)
+		if ((p->queue[i].id & 0x8000) &&
+		    (p->queue[i].port < tcont || p->queue[i].port - tcont >= uf_tcont_count(p)))
+			return 0;
+	return tcont + uf_tcont_count(p) <= 0xffff;
+}
 
 static inline int uf_inventory_valid(const struct uf_mib_profile *p)
 {
@@ -286,13 +451,13 @@ static inline int uf_inventory_valid(const struct uf_mib_profile *p)
 		    p->image[i].active > p->image[i].valid || p->image[i].valid > 1)
 			return 0;
 	return p->image[0].active + p->image[1].active == 1 &&
-	       p->image[0].committed + p->image[1].committed <= 1;
+	       p->image[0].committed + p->image[1].committed <= 1 && uf_subscriber_valid(p);
 }
 
 /* Single integrated ANI and one Ethernet service. Unsupported hardware
  * changes fail before the candidate reaches the owner's commit callback. */
 static inline int uf_gem_set(const struct uf_assignments *set, unsigned int tcont,
-			     const unsigned char *m, struct uf_path *next)
+			     int bridged, const unsigned char *m, struct uf_path *next)
 {
 	struct uf_path candidate = *next;
 	unsigned int id = uf_be16(m + 6), mask = uf_be16(m + 8);
@@ -342,16 +507,21 @@ static inline int uf_gem_set(const struct uf_assignments *set, unsigned int tcon
 				return -EINVAL;
 			v += 2;
 		}
-		if ((mask & 0x4000) && *v++ != 1)
-			return -EINVAL;
+		if (mask & 0x4000) {
+			candidate.mapper = *v == 5;
+			if (*v != 1 && (!bridged || *v != 5))
+				return -EINVAL;
+			v++;
+		}
 		if (mask & 0x2000) {
 			candidate.bridge = uf_be16(v);
-			if (!candidate.bridge)
+			if (!candidate.bridge && !bridged)
 				return -EINVAL;
 			v += 2;
 		}
 		if (mask & 0x1000) {
-			if (uf_be16(v))
+			candidate.iw_tp = uf_be16(v);
+			if (candidate.iw_tp && (!bridged || candidate.iw_tp != 0xffff))
 				return -EINVAL;
 			v += 2;
 		}
@@ -386,8 +556,13 @@ static inline int uf_equipment_set(const struct uf_mib_profile *p,
 	case 256:
 		if (instance)
 			return -ENOENT;
-		if ((mask & ~0x0600U) || ((mask & 0x0400) && *v++))
+		if (mask & ~0x0600U)
 			return -EINVAL;
+		if (mask & 0x0400) {
+			if (*v > !!p->tconts)
+				return -EINVAL;
+			next->battery = *v++;
+		}
 		if (mask & 0x0200) {
 			if (*v > 1)
 				return -EINVAL;
@@ -429,8 +604,8 @@ static inline int uf_equipment_set(const struct uf_mib_profile *p,
  * from the OMCC handler. The transport never supplies an Ethernet frame.
  */
 static inline int uf_path_request(const struct uf_assignments *set, unsigned int onu_id,
-				  unsigned int tcont, const unsigned char *m, size_t len,
-				  struct uf_path *next)
+				  unsigned int tcont, int bridged, const unsigned char *m,
+				  size_t len, struct uf_path *next)
 {
 	unsigned int entity, instance, id;
 
@@ -447,6 +622,7 @@ static inline int uf_path_request(const struct uf_assignments *set, unsigned int
 		 * as Delete. PLOAM allocations and the OMCC stay in place.
 		 */
 		*next = (struct uf_path){0};
+		uf_path_bind(set, next);
 		return 0;
 	}
 	if (entity == 262 && m[2] == 0x48) { /* Set Alloc-ID */
@@ -457,11 +633,12 @@ static inline int uf_path_request(const struct uf_assignments *set, unsigned int
 		id = uf_be16(m + 10);
 		if (id == 0xff || id == 0xffff) {
 			next->assigned = next->alloc = 0;
+			next->chosen = 1;
 			return 0;
 		}
 		if (!uf_allocated(set, onu_id, id))
 			return -EACCES;
-		next->assigned = 1;
+		next->assigned = next->chosen = 1;
 		next->alloc = id;
 		return 0;
 	}
@@ -489,7 +666,7 @@ static inline int uf_path_request(const struct uf_assignments *set, unsigned int
 		return 0;
 	}
 	if ((entity == 266 || entity == 268) && m[2] == 0x48)
-		return uf_gem_set(set, tcont, m, next);
+		return uf_gem_set(set, tcont, bridged, m, next);
 	if (entity == 266) { /* GEM IW TP for bridged Ethernet */
 		if (m[2] == 0x44) {
 			if (next->iw_present)
@@ -497,17 +674,24 @@ static inline int uf_path_request(const struct uf_assignments *set, unsigned int
 			if (!next->created || uf_be16(m + 8) != next->ctp ||
 			    !next->gal_present || uf_be16(m + 15) != next->gal)
 				return -ENOENT;
-			if (!instance || m[10] != 1 || !uf_be16(m + 11) || uf_be16(m + 13))
+			/* With a bridge model the pointer can name a mapper, may
+			 * be zero and is resolved once both MEs exist. */
+			if (!instance || (m[10] != 1 && (!bridged || m[10] != 5)) ||
+			    (!uf_be16(m + 11) && !bridged) ||
+			    (uf_be16(m + 13) && (!bridged || uf_be16(m + 13) != 0xffff)))
 				return -EINVAL;
 			next->iw_present = 1;
 			next->iw = instance;
 			next->bridge = uf_be16(m + 11);
+			next->mapper = m[10] == 5;
+			next->iw_tp = uf_be16(m + 13);
 			return 0;
 		}
 		if (!next->iw_present || next->iw != instance)
 			return -ENOENT;
 		if (m[2] == 0x46) {
 			next->iw_present = next->iw = next->bridge = 0;
+			next->mapper = next->iw_tp = 0;
 			return 0;
 		}
 		return -EOPNOTSUPP;

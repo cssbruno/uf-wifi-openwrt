@@ -104,11 +104,15 @@ def save(data, digest, folder=serial.REPORTS):
     check(not folder.is_symlink() and folder.stat().st_uid == os.getuid() and
           not folder.stat().st_mode & 0o077, 'Expected a private report directory')
     report = dict(data, image_sha256=digest, recorded=datetime.now().astimezone().isoformat(timespec='seconds'))
-    with tempfile.NamedTemporaryFile(mode='w',encoding='utf-8',dir=folder,
-                                     prefix='controls-',suffix='.json',delete=False) as f:
+    # Readers only see a JSON file after the whole report has been written.
+    with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=folder,
+                                     prefix='controls-', suffix='.json.tmp') as f:
         json.dump(report,f,indent=2)
         f.write('\n')
-        return f.name
+        f.flush()
+        target = f.name.removesuffix('.tmp')
+        os.link(f.name, target)
+        return target
 
 
 def observe_simulation(cmd, record):

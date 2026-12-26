@@ -1,0 +1,20 @@
+Clear the interrupt latches before the engines start, not after. A frame that
+arrived in between lost its interrupt and waited in the ring for the next one.
+The stop at the top of this function has already cleared them once with the
+engines off. For the router images only. tests/driver/test_rings.py finds it.
+---
+--- a/rtl960x_gmac.c
++++ b/rtl960x_gmac.c
+@@ -317,2 +317,5 @@
+ 
++	/* Clear the interrupts first, or the first frame could lose its own. */
++	regmap_write(priv->map16, GMAC_ISR, 0xffff);
++	regmap_write(priv->map32, GMAC_ISR1, 0xffffffff);
+ 	/* Enable the datapath. */
+@@ -328,5 +331,3 @@
+ 
+-	/* Clear and unmask RX + TX-completion interrupts. */
+-	regmap_write(priv->map16, GMAC_ISR, 0xffff);
+-	regmap_write(priv->map32, GMAC_ISR1, 0xffffffff);
++	/* Unmask RX + TX-completion interrupts. */
+ 	regmap_write(priv->map16, GMAC_IMR, INTR_NAPI);

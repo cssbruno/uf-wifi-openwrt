@@ -1,0 +1,231 @@
+#!/bin/sh
+# PPPoE on LAN4, shared with LAN1-LAN3 and the access point. One instance,
+# in the foreground. Between sessions nothing is forwarded, and LAN4 itself
+# never accepts IPv4. The login stays in the private file of uf-ppp.
+set -efu
+umask 077
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+net=/sys/class/net
+port=lan4
+lock=/tmp/uf-wan
+session=$lock/session
+resolver=/tmp/resolv.conf
+original=/tmp/resolv.conf.d/resolv.conf.auto
+
+fail() {
+    echo "uf-wan: $1" >&2
+    exit 1
+}
+
+case "$#:${1:-}" in
+    6:ppp-wan)
+        # pppd ip-up: interface, device, speed, local, peer, session.
+        [ "$6" = "$session" ] && [ -d "$6" ] || exit 1
+        . /usr/libexec/uf-ppp
+        ppp_offer "$4" "$5" > "$6/new" || echo invalid > "$6/new"
+        mv -f "$6/new" "$6/event"
+        exit ;;
+    1:untagged) vid=0 dev=$port ;;
+    1:0*|1:*[!0-9]*|1:) fail 'Expected untagged or VLAN 1..4083.' ;;
+    1:*)
+        # The switch keeps 4084 and up for its own bridges.
+        [ "${#1}" -le 4 ] && [ "$1" -le 4083 ] || fail 'Expected untagged or VLAN 1..4083.'
+        vid=$1 dev=$port.$1 ;;
+    *) fail 'Usage: uf-wan {untagged|VID}' ;;
+esac
+
+uf-settings layout && grep -q ' / tmpfs ' /proc/mounts || fail 'Expected the RAM image.'
+. /usr/libexec/uf-router
+. /usr/libexec/uf-ppp
+stop=0 client= address= gateway= idx= wan= wan_idx= held=0
+
+same_link() {
+    [ "$(cat "$net/$dev/ifindex")" = "$idx" ] && [ ! -e "$net/$dev/master" ]
+}
+check_service() { same_link; }
+lease_current() {
+    ppp_config && [ "$(readlink "$resolver")" = "$session/dns" ]
+}
+
+# Progress for the panel. No addresses and no login.
+progress() {
+    printf 'wan=v1 vid=%s phase=%s\n' "$vid" "$1" > "$lock/state.new" && mv -f "$lock/state.new" "$lock/state"
+}
+
+is_pppd() { [ "$(cat "/proc/$1/comm" 2>/dev/null)" = pppd ]; }
+
+# Safe to repeat. It also removes what a killed supervisor left behind.
+clear_all() {
+    clean=0 tables='uf_ipoe uf_ppp uf_wan'
+    # The deny policy stays if the LAN could still forward.
+    [ ! -e "$net/br-lan" ] || echo 0 > "$router_conf/br-lan/forwarding" || clean=1 tables='uf_ppp uf_wan'
+    if [ -f "$lock/client" ] && read -r old < "$lock/client"; then
+        for try in 1 2 3 4 5 6 7 8; do
+            is_pppd "$old" || break
+            kill "$old" 2>/dev/null || :
+            sleep 1
+        done
+        if is_pppd "$old"; then
+            kill -9 "$old" 2>/dev/null || :
+            sleep 1
+        fi
+    fi
+    for name in $(ls "$net" | grep "^$port[.]" || :); do ip link del dev "$name" || clean=1; done
+    [ "$dev" = "$port" ] || [ ! -e "$net/$dev" ] || clean=1
+    [ ! -e "$net/$port" ] || ip link set dev "$port" down || clean=1
+    # The guard of the PPP interface goes last, once no packet can arrive.
+    [ ! -e "$net/$ppp_dev" ] || return 1
+    for table in $tables; do
+        nft delete table ip "$table" 2>/dev/null || ! nft list table ip "$table" >/dev/null 2>&1 || clean=1
+    done
+    if [ "$(readlink "$resolver")" = "$session/dns" ]; then ln -sf "$original" "$resolver" || clean=1; fi
+    [ "$(readlink "$resolver")" != "$session/dns" ] || clean=1
+    router_known=$router_none
+    router_announce off 2>/dev/null || router_announce off 2>/dev/null || :
+    # Without the lock the next start would not clear what is left.
+    [ "$clean" = 0 ] || return 1
+    # The watcher of a killed supervisor could close the next fast path.
+    if read -r old 2>/dev/null < "$lock/guard" && grep -q uf-wan "/proc/$old/cmdline" 2>/dev/null; then
+        kill "$old" 2>/dev/null || :
+    fi
+    rm -rf "$lock"
+}
+
+finish() {
+    result=$?
+    trap - EXIT
+    trap '' HUP INT TERM
+    clear_all || result=1
+    exit "$result"
+}
+
+# A new start from the panel can overlap the end of the previous session.
+# Keep this lock outside the directory that clear_all removes. Only one
+# starter may decide the old session is gone and publish its replacement.
+claim() {
+    flock -n 8 || return 1
+    if [ -d "$lock" ]; then
+        if [ -s "$lock/pid" ] && grep -q uf-wan "/proc/$(cat "$lock/pid" 2>/dev/null)/cmdline" 2>/dev/null; then
+            return 1
+        fi
+        echo 'uf-wan: Clearing an interrupted session.'
+        clear_all || return 1
+    fi
+    mkdir "$lock" 2>/dev/null && echo $$ > "$lock/pid"
+}
+
+acquire() {
+    for try in $(seq 40); do
+        claim 8>> "$lock.start" && return 0
+        sleep 1
+    done
+    fail 'Another session still owns LAN4.'
+}
+
+# No IPv4, ARP answer or IPv6 on the wire that carries PPPoE.
+quiet() {
+    echo 8 > "$router_conf/$1/arp_ignore" || return 1
+    [ ! -e "/proc/sys/net/ipv6/conf/$1" ] || echo 1 > "/proc/sys/net/ipv6/conf/$1/disable_ipv6"
+}
+
+port_open() {
+    [ -e "$net/$port" ] && [ ! -e "$net/$port/master" ] && [ -z "$(ip -4 addr show dev "$port")" ] ||
+        fail 'LAN4 is missing or already in use.'
+    nft -f - <<RULES || fail 'Could not isolate LAN4.'
+create table ip uf_wan
+add chain ip uf_wan ingress { type filter hook prerouting priority raw; policy accept; }
+add rule ip uf_wan ingress iifname "$port*" drop
+add chain ip uf_wan egress { type filter hook output priority filter; policy accept; }
+add rule ip uf_wan egress oifname "$port*" drop
+RULES
+    quiet "$port" && ip link set dev "$port" up || fail 'Could not start LAN4.'
+    if [ "$vid" != 0 ]; then
+        ip link add link "$port" name "$dev" type vlan id "$vid" && quiet "$dev" &&
+            ip link set dev "$dev" up || fail 'Could not add the VLAN.'
+    fi
+    idx=$(cat "$net/$dev/ifindex")
+    mkdir "$session"
+    wan=$dev wan_idx=$idx
+}
+
+lan_ready() {
+    router_lan=$(cat "$net/br-lan/ifindex") && router_lan_ok && router_daemon
+}
+
+withdraw() {
+    route_error=0
+    router_close || route_error=1
+    if [ "$(readlink "$resolver")" = "$session/dns" ]; then
+        ln -sf "$original" "$resolver" || route_error=1
+    fi
+    # pppd owns the address and removes it together with the interface.
+    if [ -n "$gateway" ]; then
+        ip -4 route del default dev "$ppp_dev" metric 600 2>/dev/null || :
+    fi
+    gateway= address= wan=$dev wan_idx=$idx
+    return "$route_error"
+}
+
+share() {
+    read -r expires address gateway dns1 dns2 <<OFFER
+$1
+OFFER
+    wan=$ppp_dev
+    wan_idx=$(cat "$net/$wan/ifindex") &&
+    ip -4 route add default dev "$wan" metric 600 &&
+    printf 'nameserver %s\n' "$dns1" $dns2 > "$session/dns" &&
+    ln -sf "$session/dns" "$resolver" &&
+    lease_current && router_open && echo "$router_guard" > "$lock/guard"
+}
+
+# Every fault takes the same path: stop pppd, withdraw everything, wait.
+hang_up() {
+    kill "$client" 2>/dev/null || :
+    ppp_ended || fail 'Could not retire the PPPoE session.'
+    rm -f "$lock/client"
+    if [ "${1:-}" = offer ]; then
+        ppp_phase=offer ppp_due=$((ppp_due + 45))
+    fi
+    progress "$ppp_phase"
+    ppp_report uf-wan
+}
+
+step() {
+    if [ -z "$client" ]; then
+        if [ "$(cat "$net/$port/carrier" 2>/dev/null)" != 1 ]; then
+            progress cable
+        elif ! lan_ready 2>/dev/null; then
+            progress lan
+        elif ppp_ready; then
+            progress discover
+            ppp_dial
+            echo "$client" > "$lock/client"
+        fi
+    elif ! kill -0 "$client" 2>/dev/null || { [ -n "$address" ] && ! ppp_up; }; then
+        hang_up
+    elif [ -f "$session/event" ]; then
+        read -r event < "$session/event"
+        rm -f "$session/event"
+        if [ "$event" = invalid ]; then
+            hang_up offer
+        elif share "$event"; then
+            progress active
+            echo "uf-wan: PPPoE connected on $dev and shared with the LAN."
+        else
+            hang_up
+        fi
+    elif [ -n "$address" ] && router_is_due; then
+        lease_current && router_refresh || hang_up
+    fi
+}
+
+acquire
+trap finish EXIT
+# Defer the shutdown until the current change is recorded for cleanup.
+trap 'stop=1' HUP INT TERM
+port_open
+while [ "$stop" = 0 ]; do
+    step
+    sleep 1
+done
+exit 0

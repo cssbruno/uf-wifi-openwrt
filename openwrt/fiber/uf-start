@@ -1,0 +1,89 @@
+#!/bin/sh
+# Start Wi-Fi at power-on with the owner's settings, or with the original
+# ones, then make sure that the page answers. Nothing here reaches the laser.
+set -u
+umask 022
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+key=/etc/uf-field/passphrase
+state=/tmp/uf-start
+config=/etc/config/wireless
+original=/usr/share/uf-wifi/wireless
+
+# The guest network does not count. It never starts alone, see uf-wifi.
+switched_off() {
+    [ "$(uci -q get wireless.radio0.disabled)" = 1 ] ||
+        ! networks | grep -q "=wifi-iface$" ||
+        [ "$(networks | grep -c "=wifi-iface$")" = "$(networks | grep -c "\.disabled='1'$")" ]
+}
+
+networks() { uci -q show wireless | grep -v '^wireless\.guest[.=]'; }
+
+# The radio or the bridge can need a moment after power-on.
+radio() {
+    for second in $(seq 30); do
+        uf-ap check && return 0
+        sleep 1
+    done
+    return 1
+}
+
+# The file that comes next is not the owner's, and must not be saved.
+unmark() { rm -f /tmp/uf-keep/wireless /etc/uf-keep/wireless; marked=; }
+
+# The owner's file from the Wi-Fi page. Fails if there is none or if it does
+# not bring up any network, and leaves the original file in place.
+saved() {
+    uf-keep wireless || return 1
+    # A change on the page while the radio starts is the owner's already.
+    uf-keep mark && marked=1
+    if switched_off; then
+        result='Wi-Fi: turned off on the page'
+        return 0
+    fi
+    if ! radio; then
+        unmark
+        cp "$original" "$config"
+        return 1
+    fi
+    iw reg set BR
+    # The new domain applies in milliseconds.
+    for try in 1 2 3 4 5 6 7 8 9 last; do
+        iw reg get | grep -q '^country BR:' && break
+        [ "$try" != last ] || sleep 1
+    done
+    wifi up radio0
+    for second in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do
+        sleep 1
+        if ubus list 'hostapd.phy0-ap*' 2>/dev/null | grep -q .; then
+            result='Wi-Fi: on, with your settings'
+            return 0
+        fi
+    done
+    echo 'The saved Wi-Fi settings did not start. Using the original ones.'
+    unmark
+    cp "$original" "$config"
+    uf-ap off
+    return 1
+}
+
+PATH=$PATH:/usr/libexec
+marked=
+echo 'Wi-Fi: starting' > "$state"
+result='Wi-Fi: failed to start, use a LAN cable'
+if ! saved > "$state.log" 2>&1; then
+    for try in 1 2 3; do
+        radio >> "$state.log" 2>&1 || break
+        if uf-ap on --default < "$key" >> "$state.log" 2>&1; then
+            result='Wi-Fi: on'
+            break
+        fi
+        [ "$try" = 3 ] || sleep 10
+    done
+fi
+# From here on a change on the page is the owner's, and is saved.
+[ -n "$marked" ] || uf-keep mark
+echo "$result" > "$state"
+# Without a cable the address can appear late, and the web server gives up
+# after a few tries.
+sleep 5
+netstat -ltn 2>/dev/null | grep -q '192.168.58.1:443 ' || /etc/init.d/uf-luci restart

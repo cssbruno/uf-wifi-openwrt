@@ -1,0 +1,67 @@
+The driver's side of priority.patch, applied after pon-slow.patch: take the
+owner's priority from the order, and write the stated one into each frame.
+Linux cannot do this alone. Its flow table forgets the priority of a VLAN.
+---
+--- a/rtl9607c_fiber.c
++++ b/rtl9607c_fiber.c
+@@ -360,7 +360,7 @@
+ 	return uf_ctl_profile(f->copy);
+ }
+ 
+-static void uf_fiber_inventory(struct uf_fiber *f, unsigned int vid)
++static void uf_fiber_inventory(struct uf_fiber *f, const struct uf_fiber_service *service)
+ {
+ 	unsigned int i;
+ 
+@@ -374,7 +374,8 @@
+ 		.present = 1, .security = 1, .unit = 255, .queues = i, .queue = f->queue,
+ 		.version = "UF-WIFI", .image = { { "OPENWRT", 1, 1, 1 }, { "OPENWRT", 0, 0, 1 } },
+ 		.ethernet = UF_FIBER_UNI, .ethernet_type = 47, .veip = UF_FIBER_VEIP,
+-		.tconts = UF_FIBER_TCONTS, .service_vid = vid,
++		.tconts = UF_FIBER_TCONTS, .service_vid = service->vid,
++		.service_prio = service->priority,
+ 	};
+ }
+ 
+@@ -420,7 +421,7 @@
+ 	f->omcc = (struct uf_omcc_sid){
+ 		UF_OMCC_SID_EXCLUSIVE, c->map, UF_OMCC_SID, UF_OMCC_TCONT, UF_OMCC_LOCAL
+ 	};
+-	uf_fiber_inventory(f, service->vid);
++	uf_fiber_inventory(f, service);
+ 	f->registered = service->password;
+ 	if (service->password)
+ 		memcpy(f->password, service->password, sizeof(f->password));
+--- a/rtl9607c_onu.c
++++ b/rtl9607c_onu.c
+@@ -1502,6 +1502,22 @@
+ 	unregister_netdevice_notifier(&onu->lower_events);
+ }
+ 
++/* The tagging rules of the OLT, or else the owner, state the priority of a
++ * VLAN. The switch tag went in, so these bytes are private to this skb. */
++static void uf_service_priority(const struct uf_onu *onu, struct sk_buff *skb)
++{
++	u8 *tag = skb->data + 2 * ETH_ALEN + UF_TAG_LEN;
++	unsigned int priority;
++	u16 tci;
++
++	if (get_unaligned_be16(tag) != ETH_P_8021Q)
++		return;
++	tci = get_unaligned_be16(tag + 2);
++	priority = uf_vlan_priority(&onu->service.vlans, tci & VLAN_VID_MASK);
++	if (priority)
++		put_unaligned_be16((tci & ~VLAN_PRIO_MASK) | (priority - 1) << VLAN_PRIO_SHIFT, tag + 2);
++}
++
+ static netdev_tx_t uf_onu_xmit(struct sk_buff *skb, struct net_device *ndev)
+ {
+ 	struct uf_onu *onu = netdev_priv(ndev);
+@@ -1527,6 +1543,7 @@
+ 		goto count_drop;
+ 	if (uf_tx_frame(skb, onu->service.tx_sid, lower->needed_headroom))
+ 		goto drop;
++	uf_service_priority(onu, skb);
+ 	skb->dev = lower;
+ 	skb_set_queue_mapping(skb, 0);
+ 	/* Submit the generation alongside the skb, outside the wire tag.

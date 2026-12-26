@@ -44,7 +44,7 @@ static inline int uf_gem_current(struct uf_controller *c, const struct uf_gem_wi
 	    q->lower != w->route.lower || q->live != w->route.live ||
 	    q->observe != w->route.observe || q->receive != w->route.receive ||
 	    q->routes != w->route.routes || q->pairs != w->route.pairs ||
-	    q->count != w->route.count || !uf_qmap_same(&q->held, s) ||
+	    q->count != w->route.count || !uf_service_equal(&q->held, s) ||
 	    c->net.bank.generation != s->generation ||
 	    !uf_vlans_equal(&c->net.bank.grant, &s->vlans))
 		return -ESTALE;

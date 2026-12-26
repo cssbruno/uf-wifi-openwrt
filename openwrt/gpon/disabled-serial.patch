@@ -1,0 +1,45 @@
+Disable_Serial_Number names one serial number. After the owner corrected the
+number, the ONU still only listened, until the router was started again. For
+the router images only, applied after frame-sync.patch.
+---
+--- a/rtl9607c_controller.h
++++ b/rtl9607c_controller.h
+@@ -95,6 +95,7 @@
+ 	/* Disable_Serial_Number outlives the session and the attachment. Until
+ 	 * the OLT lifts it, a start only listens and nothing may transmit. */
+ 	bool olt_disabled;
++	u8 disabled_serial[8]; /* the number that the OLT named */
+ };
+ 
+ /* A pass runs every 50 ms or half the limit, plus up to two ticks. What
+--- a/rtl9607c_controller.c
++++ b/rtl9607c_controller.c
+@@ -2094,10 +2094,12 @@
+ 		if (err)
+ 			break;
+ 		done++;
+-		if (c->state.phase == UF_STOP)
++		if (c->state.phase == UF_STOP) {
+ 			c->io.olt_disabled = true;
+-		else if (before == UF_STOP)
++			memcpy(c->io.disabled_serial, c->state.serial.bytes, sizeof(c->io.disabled_serial));
++		} else if (before == UF_STOP) {
+ 			c->io.olt_disabled = false;
++		}
+ 		if (before != c->state.phase)
+ 			break;
+ 	}
+@@ -2167,7 +2169,12 @@
+ 	struct uf_onu_serial serial;
+ 	int err = c->net.begin(c->net.pon, &serial);
+ 
+-	return err ?: uf_channel_begin(&c->gtc, &c->state, &serial, epoch);
++	if (!err)
++		err = uf_channel_begin(&c->gtc, &c->state, &serial, epoch);
++	/* The order of the OLT was for one serial number. This is another ONU. */
++	if (!err && memcmp(c->io.disabled_serial, serial.bytes, sizeof(serial.bytes)))
++		c->io.olt_disabled = false;
++	return err;
+ }
+ 
+ static void uf_ctl_disconnect(void *ctx)

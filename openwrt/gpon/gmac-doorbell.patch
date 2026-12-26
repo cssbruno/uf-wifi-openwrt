@@ -1,0 +1,63 @@
+One doorbell for up to eight frames from the fiber to the LAN, for the router
+images only. The receive loop sends them itself, and each one rang alone: an
+uncached write behind a barrier that waits for the ones before it. The loop now
+rings after every eighth frame that it takes from the ring, and at its end.
+---
+--- a/rtl960x_gmac.c
++++ b/rtl960x_gmac.c
+@@ -104,6 +104,7 @@ struct rtl960x_gmac {
+ 	dma_addr_t rx_buf_dma[RX_RING_SIZE];
+ 	u32 rx_head;
+ 	u32 rx_seed;			/* of the connection hash */
++	int rx_cpu;			/* inside the receive loop, or -1 */
+ 
+ 	/* TX ring */
+ 	struct uf_gmac_tx_ring tx;
+@@ -410,6 +411,7 @@ static int rtl960x_gmac_rx(struct rtl960
+ 	LIST_HEAD(ready);
+ 	int done = 0;
+ 
++	WRITE_ONCE(priv->rx_cpu, smp_processor_id());
+ 	while (done < budget) {
+ 		u32 index = priv->rx_head;
+ 		void *buf = priv->rx_buf[index], *new_buf;
+@@ -480,11 +482,14 @@ rearm:
+ 			INIT_LIST_HEAD(&ready);
+ 			batch = 0;
+ 		}
+-		done++;
++		if (!(++done % RX_BATCH))
++			uf_gmac_data_flush(&priv->management);
+ 	}
+ 
+ 	if (batch)
+ 		netif_receive_skb_list(&ready);
++	WRITE_ONCE(priv->rx_cpu, -1);
++	uf_gmac_data_flush(&priv->management);
+ 	if (packets)
+ 		rtl960x_gmac_rx_count(dev, packets, bytes);
+ 
+@@ -652,8 +657,14 @@ static netdev_tx_t rtl960x_gmac_start_xm
+ 	if (!full) {
+ 		tx_empty = priv->tx.tail == priv->tx.head;
+ 		err = uf_gmac_tx_place(&priv->tx, skb, dma, NULL, 0, 0);
+-		if (!err)
++		if (!err && READ_ONCE(priv->rx_cpu) == smp_processor_id() &&
++		    !uf_gmac_tx_lan_full(&priv->tx)) {
++			/* A received frame goes on. That loop rings for a few at once. */
++			priv->tx.was_empty |= tx_empty;
++			WRITE_ONCE(priv->tx.unkicked, true);
++		} else if (!err) {
+ 			uf_gmac_tx_ring_doorbell(&priv->management, tx_empty);
++		}
+ 	}
+ 	spin_unlock(&priv->tx_lock);
+ 	while ((old = __skb_dequeue(&finished)))
+@@ -942,6 +953,7 @@ static int rtl960x_gmac_probe(struct pla
+ 	dev->priv_flags |= IFF_NO_QUEUE;
+ 	spin_lock_init(&priv->tx_lock);
+ 	priv->rx_seed = get_random_u32();
++	priv->rx_cpu = -1;
+ 	priv->management = (struct uf_gmac_tx_port){
+ 		.ndev = dev, .ring = &priv->tx, .lock = &priv->tx_lock,
+ 		.kick = rtl960x_gmac_kick, .read_ring = rtl960x_gmac_read_ring,

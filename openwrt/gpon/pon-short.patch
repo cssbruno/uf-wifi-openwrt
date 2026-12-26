@@ -1,0 +1,52 @@
+Short frames past a full upload, for the router images only. The ring in front of
+the fiber refused every frame while an upload filled its share, also a name
+lookup, an acknowledgment, a call or a game. pon0 has no other queue, so they
+were lost. Frames up to 160 bytes may now use a quarter more. Applied after
+pon-queue.patch. Checked by tests/driver/test_pon_slow.py.
+---
+--- a/rtl9607c_dma.h
++++ b/rtl9607c_dma.h
+@@ -501,11 +501,22 @@ static inline bool uf_gmac_tx_lan_full(const struct uf_gmac_tx_ring *r)
+ 	return !uf_gmac_lan_space(r->head, r->tail, r->count, r->pending, !!r->omcc.owner);
+ }
+ 
++/* An upload keeps the room full. A name lookup, an acknowledgment, a call or a
++ * game then found none, although each needs little time on the line. Short
++ * frames may use a quarter more, so data_pending can pass data_limit by that. */
++#define UF_GMAC_DATA_SHORT 160U
++static inline u32 uf_gmac_data_room(const struct uf_gmac_tx_ring *r, u32 len)
++{
++	u32 room = READ_ONCE(r->data.room);
++
++	return len <= UF_GMAC_DATA_SHORT ? room + room / 4 : room;
++}
++
+ /* Hint for a PON producer without the lock, to spare a full ring the
+  * cache writeback. Only uf_gmac_tx_place() decides. */
+-static inline bool uf_gmac_tx_data_full(const struct uf_gmac_tx_ring *r)
++static inline bool uf_gmac_tx_data_full(const struct uf_gmac_tx_ring *r, u32 len)
+ {
+-	return READ_ONCE(r->data_pending) >= READ_ONCE(r->data.room) ||
++	return READ_ONCE(r->data_pending) >= uf_gmac_data_room(r, len) ||
+ 	       !uf_gmac_lan_space(READ_ONCE(r->head), READ_ONCE(r->tail), r->count,
+ 				  READ_ONCE(r->pending), !!READ_ONCE(r->omcc.owner));
+ }
+@@ -588,7 +599,8 @@ static inline int uf_gmac_tx_place(struct uf_gmac_tx_ring *r, struct sk_buff *sk
+ 			return -ESTALE;
+ 		if (r->pending >= UF_OMCC_DEPTH)
+ 			return -EBUSY;
+-	} else if (uf_gmac_tx_lan_full(r) || (generation && r->data_pending >= r->data.room)) {
++	} else if (uf_gmac_tx_lan_full(r) ||
++		   (generation && r->data_pending >= uf_gmac_data_room(r, skb->len))) {
+ 		return -EBUSY;
+ 	}
+ 	if (slot->skb)
+@@ -1271,7 +1283,7 @@ static inline int uf_gmac_data_send(struct uf_gmac_tx_port *p, struct net_device
+ 	if (skb->dev != p->ndev || skb_is_gso(skb) || skb_vlan_tag_present(skb) ||
+ 	    skb->ip_summed == CHECKSUM_PARTIAL)
+ 		mapped = -EINVAL;
+-	else if (uf_gmac_tx_data_full(r))
++	else if (uf_gmac_tx_data_full(r, skb->len))
+ 		mapped = -EBUSY;
+ 	else if (skb_is_nonlinear(skb))
+ 		mapped = -EINVAL;

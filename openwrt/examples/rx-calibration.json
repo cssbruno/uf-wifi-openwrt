@@ -1,0 +1,85 @@
+{
+  "format": "rx-adjustment-v1",
+  "source": "simulation",
+  "crc32": "ad9a5e23",
+  "board": "virtual",
+  "transceiver": "simulated",
+  "calibration": "example",
+  "instrument": "simulator",
+  "certificate": "fictitious",
+  "point": "rx-virtual",
+  "valid_from": "2000-01-01",
+  "measured_on": "2000-06-01",
+  "valid_until": "2000-12-31",
+  "isolated": true,
+  "rx": {
+    "min_dbm": "-27.0",
+    "max_dbm": "-10.0",
+    "uncertainty_min_db": "0.1",
+    "window_min_ns": 9500
+  },
+  "uncertainty_ns": 10,
+  "tolerance_db": "0.25",
+  "readings": [
+    {
+      "phase": "adjustment",
+      "start_ns": 1000,
+      "ns": 6000,
+      "end_ns": 11000,
+      "powered": true,
+      "tx_inhibited": true,
+      "los": false,
+      "onu_dbm": "-24.4",
+      "reference_dbm": "-24.0",
+      "uncertainty_db": "0.1"
+    },
+    {
+      "phase": "adjustment",
+      "start_ns": 21000,
+      "ns": 26000,
+      "end_ns": 31000,
+      "powered": true,
+      "tx_inhibited": true,
+      "los": false,
+      "onu_dbm": "-19.5",
+      "reference_dbm": "-19.0",
+      "uncertainty_db": "0.1"
+    },
+    {
+      "phase": "adjustment",
+      "start_ns": 41000,
+      "ns": 46000,
+      "end_ns": 51000,
+      "powered": true,
+      "tx_inhibited": true,
+      "los": false,
+      "onu_dbm": "-14.6",
+      "reference_dbm": "-14.0",
+      "uncertainty_db": "0.1"
+    },
+    {
+      "phase": "validation",
+      "start_ns": 61000,
+      "ns": 66000,
+      "end_ns": 71000,
+      "powered": true,
+      "tx_inhibited": true,
+      "los": false,
+      "onu_dbm": "-22.5",
+      "reference_dbm": "-22.0",
+      "uncertainty_db": "0.1"
+    },
+    {
+      "phase": "validation",
+      "start_ns": 81000,
+      "ns": 86000,
+      "end_ns": 91000,
+      "powered": true,
+      "tx_inhibited": true,
+      "los": false,
+      "onu_dbm": "-16.4",
+      "reference_dbm": "-16.0",
+      "uncertainty_db": "0.1"
+    }
+  ]
+}

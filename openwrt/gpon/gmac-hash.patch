@@ -1,0 +1,75 @@
+The hash that spreads the frames from the LAN over the CPUs, for the router
+images only. The kernel's own reading of a frame knows dozens of protocols and
+runs on the CPU of the interrupt, which serves both directions. The driver has
+the headers at hand and hashes the addresses and ports of common frames.
+---
+--- a/rtl960x_gmac.c
++++ b/rtl960x_gmac.c
+@@ -9,6 +9,8 @@
+ #include <linux/ethtool.h>
+ #include <linux/interrupt.h>
+ #include <linux/io.h>
++#include <linux/ip.h>
++#include <linux/jhash.h>
+ #include <linux/module.h>
+ #include <linux/netdevice.h>
+ #include <linux/of.h>
+@@ -16,6 +18,7 @@
+ #include <linux/regmap.h>
+ #include <linux/reset.h>
+ #include <linux/timer.h>
++#include <net/ip.h>
+ 
+ #include "rtl960x_gmac.h"
+ #define UF_GMAC_SHARED_BODY
+@@ -100,6 +103,7 @@ struct rtl960x_gmac {
+ 	void *rx_buf[RX_RING_SIZE];
+ 	dma_addr_t rx_buf_dma[RX_RING_SIZE];
+ 	u32 rx_head;
++	u32 rx_seed;			/* of the connection hash */
+ 
+ 	/* TX ring */
+ 	struct uf_gmac_tx_ring tx;
+@@ -378,6 +382,26 @@ static void rtl960x_gmac_rx_count(struct
+ 	u64_stats_update_end(&stats->syncp);
+ }
+ 
++/* The kernel picks the CPU for a LAN frame by a hash of its connection. Give it
++ * that hash for the usual frame: a switch tag, IPv4 without options, and TCP or
++ * UDP in one piece. It reads all others itself, at 20 times the cost. */
++static void rtl960x_gmac_rx_hash(const struct rtl960x_gmac *priv, struct sk_buff *skb)
++{
++	const u8 *tag = skb->data + 2 * ETH_ALEN;
++	const struct iphdr *ip = (const void *)(tag + UF_TAG_LEN + 2);
++	const u32 *ports = (const void *)(ip + 1);
++	u32 hash;
++
++	BUILD_BUG_ON(ETH_ZLEN < 2 * ETH_ALEN + UF_TAG_LEN + 2 + sizeof(*ip) + sizeof(*ports));
++	if (*(const __be16 *)tag != htons(ETH_P_REALTEK) ||
++	    *(const __be16 *)(tag + UF_TAG_LEN) != htons(ETH_P_IP) || *(const u8 *)ip != 0x45 ||
++	    ip->frag_off & htons(IP_MF | IP_OFFSET) ||
++	    (ip->protocol != IPPROTO_TCP && ip->protocol != IPPROTO_UDP))
++		return;
++	hash = jhash_3words((__force u32)ip->saddr, (__force u32)ip->daddr, *ports, priv->rx_seed);
++	skb_set_hash(skb, hash ?: 1, PKT_HASH_TYPE_L4);
++}
++
+ static int rtl960x_gmac_rx(struct rtl960x_gmac *priv, int budget)
+ {
+ 	struct net_device *dev = priv->dev;
+@@ -435,6 +459,7 @@ static int rtl960x_gmac_rx(struct rtl960
+ 		skb->dev = dev;
+ 		/* The stale mark of this slot lasts until the rearm below. */
+ 		if (!uf_gmac_ingress_receive(&priv->management, index, skb)) {
++			rtl960x_gmac_rx_hash(priv, skb);
+ 			skb->protocol = eth_type_trans(skb, dev);
+ 			packets++;
+ 			bytes += len;
+@@ -913,6 +938,7 @@ static int rtl960x_gmac_probe(struct pla
+ 	 * cost its lock and its bookkeeping on every frame. */
+ 	dev->priv_flags |= IFF_NO_QUEUE;
+ 	spin_lock_init(&priv->tx_lock);
++	priv->rx_seed = get_random_u32();
+ 	priv->management = (struct uf_gmac_tx_port){
+ 		.ndev = dev, .ring = &priv->tx, .lock = &priv->tx_lock,
+ 		.kick = rtl960x_gmac_kick, .read_ring = rtl960x_gmac_read_ring,

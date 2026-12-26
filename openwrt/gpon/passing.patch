@@ -1,0 +1,55 @@
+Frames that only pass through, for the router images only. The payload of such
+a frame is in memory as the device left it, and never in the cache with newer
+contents. Mark it, so that the driver writes back only the headers. The mark
+starts at the receive ring and counts only after the flow table sent the frame
+on. Every other frame is written back in full, as before.
+---
+--- a/include/linux/skbuff.h
++++ b/include/linux/skbuff.h
+@@ -1033,6 +1033,9 @@ struct sk_buff {
+ #endif
+ 	__u8			unreadable:1;
+ 	__u8			tc_depth:2;
++	/* The CPU wrote only headers of this frame, see skb_written(). */
++	__u8			ring_frame:1;
++	__u8			ring_passed:1;
+ #if defined(CONFIG_NET_SCHED) || defined(CONFIG_NET_XGRESS)
+ 	__u16			tc_index;	/* traffic control index */
+ #endif
+@@ -3328,6 +3331,24 @@ static inline void __skb_set_length(stru
+ 	skb_set_tail_pointer(skb, len);
+ }
+ 
++/* How much of a linear frame the CPU can have written, from skb->data on. A
++ * driver sets ring_frame when its ring wrote the frame behind NET_SKB_PAD and
++ * NET_IP_ALIGN, into memory without stale cache lines. The flow table sets
++ * ring_passed when it sends such a frame on. Between the two nothing writes
++ * beyond the first headers. The room here covers all that the flow table
++ * reads or changes. A copy of the frame has no head_frag.
++ */
++#define SKB_RING_HEADERS	128
++static inline unsigned int skb_written(const struct sk_buff *skb)
++{
++	unsigned int end = NET_SKB_PAD + NET_IP_ALIGN + SKB_RING_HEADERS;
++
++	if (!skb->ring_passed || !skb->head_frag || skb->data_len ||
++	    skb->len < end || skb_headroom(skb) >= end)
++		return skb->len;
++	return end - skb_headroom(skb);
++}
++
+ static inline void __skb_trim(struct sk_buff *skb, unsigned int len)
+ {
+ 	__skb_set_length(skb, len);
+--- a/net/netfilter/nf_flow_table_ip.c
++++ b/net/netfilter/nf_flow_table_ip.c
+@@ -397,6 +397,9 @@ static unsigned int nf_flow_queue_xmit(s
+ 	}
+ 
+ 	skb->dev = dev;
++	/* Only the way here and this file have touched the frame. One with more
++	 * parts could still be joined, by a copy into its first buffer. */
++	skb->ring_passed = skb->ring_frame && !skb_is_nonlinear(skb);
+ 	dev_hard_header(skb, dev, ntohs(skb->protocol),
+ 			xmit->dest, source, skb->len);
+ 	dev_queue_xmit(skb);

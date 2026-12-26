@@ -1,0 +1,28 @@
+Move the two MAC addresses with six loads and six stores. Every frame shifts
+them to add or remove the tag of the switch, and again for a VLAN. The areas
+overlap, and there MIPS copied byte by byte: over 90 instructions for each
+tag, now 17. For the router images only.
+---
+--- a/arch/mips/lib/memcpy.S
++++ b/arch/mips/lib/memcpy.S
+@@ -602,6 +602,20 @@
+ 	.align	5
+ LEAF(memmove)
+ EXPORT_SYMBOL(memmove)
++	/* Two MAC addresses, moved for each switch or VLAN tag. Every load
++	 * comes before the stores, so any overlap and alignment will do. */
++	li	t0, 12
++	bne	a2, t0, .Lmemmove
++	 nop
++	ulw	t0, 0(a1)
++	ulw	t1, 4(a1)
++	ulw	t2, 8(a1)
++	usw	t0, 0(a0)
++	usw	t1, 4(a0)
++	usw	t2, 8(a0)
++	jr	ra
++	 move	v0, a0
++.Lmemmove:
+ 	ADD	t0, a0, a2
+ 	ADD	t1, a1, a2
+ 	sltu	t0, a1, t0			# dst + len <= src -> memcpy

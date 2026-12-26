@@ -21,7 +21,7 @@ def extract_tools(root, *, web=False, candidate=False, router=False):
     (root / 'modules').mkdir()
     for name, (mode, body, _) in files.items():
         path = Path(name)
-        if router and name == 'usr/libexec/uf-router':
+        if router and name in ('usr/libexec/uf-router', 'usr/libexec/uf-ppp'):
             dest = root / path.name
         elif (candidate or router) and name in ('usr/bin/uf-ap', 'usr/bin/uf-recover', 'usr/bin/uf-ipoe',
                                   'usr/libexec/uf-vlans', 'usr/bin/uf-lease'):
