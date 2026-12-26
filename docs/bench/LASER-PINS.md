@@ -22,7 +22,7 @@ The three archived modules (4.0.4 and both from 4.11.1) contain one routine that
 
 The code cannot show whether each track reaches the optics on this board, or whether a signal is inverted on the way.
 
-In the earlier read-only images GPIO 2 and GPIO 4 were not routed as GPIOs, so nothing drove them as such. The [router image](../../openwrt/README.md#fiber-image-for-bank-1) drives GPIO 2 to block and allow light.
+In the earlier read-only images GPIO 2 and GPIO 4 were not routed as GPIOs, so nothing drove them as such. The [router image](../features/INTERNET.md#laser) drives GPIO 2 to block and allow light.
 
 ## Resting level
 

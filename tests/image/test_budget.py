@@ -297,7 +297,7 @@ class Contents(unittest.TestCase):
 
 
 class Tuning(unittest.TestCase):
-    """The choices in "Tuning for this board" of openwrt/README.md, as the image has them."""
+    """The choices in docs/develop/TUNING.md, as the image has them."""
     @classmethod
     def setUpClass(cls):
         cls.built = set()

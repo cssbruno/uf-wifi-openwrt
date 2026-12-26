@@ -2,7 +2,7 @@
 
 The measurements of this project, newest images first in each part. They are a record: each one holds for the build that it names, not for the image of today. For what works now, see [project status](../STATUS.md).
 
-Until December 2026 the test builds were sent over the serial console and ran for one start only, so the tables speak of RAM images. That way of starting is gone from the project. The router is [installed in bank 1](../../openwrt/README.md#4-install-in-bank-1). GPON events, optical power and OLT registration are still unverified on hardware.
+Until December 2026 the test builds were sent over the serial console and ran for one start only, so the tables speak of RAM images. That way of starting is gone from the project. The router is [installed in bank 1](../INSTALL.md#first-installation). GPON events, optical power and OLT registration are still unverified on hardware.
 
 ## Monitor build ad9a5e23
 
@@ -26,7 +26,7 @@ The tests cover the shared GMAC layout and the dedicated source before descripto
 
 ## Router profile
 
-The [router profile](../../openwrt/README.md#router-image-for-the-tests) produced `UF-WIFI-ROUTER-RAM.uImage` with CRC32 `bf5ef86f`, 4,548,423 bytes, a 9,867,808-byte Linux payload and 475 initramfs entries. A second build matched byte for byte.
+The [router profile](../develop/EMULATION.md#router-image-for-the-tests) produced `UF-WIFI-ROUTER-RAM.uImage` with CRC32 `bf5ef86f`, 4,548,423 bytes, a 9,867,808-byte Linux payload and 475 initramfs entries. A second build matched byte for byte.
 
 The [network test](../../tests/image/test_router.py) ran in four isolated Linux network namespaces. The ONU used the packaged MIPS shell, IPoE supervisor, DHCP client, route checker and sharing script with synthetic O5 and handoff attributes. Host-native nftables and dnsmasq handled the firewall and LAN DHCP. The test used a virtual cable and an AP bridge port. No radio or optical hardware took part.
 
@@ -132,7 +132,7 @@ An earlier guest run of `1fe72a13` completed DHCP, routed DNS, TCP and cleanup o
 
 The previous candidate `fca46fb5` had 461 initramfs entries and occupied 4,145,223 bytes. The following measurements refer to that build.
 
-The [IPoE test](../../openwrt/README.md#dhcpv4-on-the-gpon-interface) used the packaged MIPS client with simulated O5 attributes. Six `run` sessions obtained DHCP leases on VLAN 600 and reached the isolated HTTP endpoint by name. The client renewed a lease and stopped on a grant change, a competing default route, a replacement gateway with the same metric, changed resolver contents, a different IPv4 address and a stop request. It preserved the competing route and the replacement address. The supervisor refused nine startup states, including a missing guard, forwarding enabled and an incorrect VLAN parent. It also rejected 13 invalid lease inputs.
+The [IPoE test](../develop/INTERNET-CLIENT.md#dhcpv4-on-the-gpon-interface) used the packaged MIPS client with simulated O5 attributes. Six `run` sessions obtained DHCP leases on VLAN 600 and reached the isolated HTTP endpoint by name. The client renewed a lease and stopped on a grant change, a competing default route, a replacement gateway with the same metric, changed resolver contents, a different IPv4 address and a stop request. It preserved the competing route and the replacement address. The supervisor refused nine startup states, including a missing guard, forwarding enabled and an incorrect VLAN parent. It also rejected 13 invalid lease inputs.
 
 One `watch` process reached the same endpoint on grants 9, 10 and 11. After grant 9 disappeared it closed the VLAN, ignored grants 8 and 9, rejected a late DHCP callback and blocked a second supervisor. On grant 10 the DHCP server changed the gateway and supplied two DNS servers at renewal. The same DHCP client installed both servers and the new route. DNS and HTTP succeeded again. The supervisor then handled a direct switch to grant 11 and released the lock when stopped during the next outage.
 
@@ -208,7 +208,7 @@ The kernel guest detected VID 600 on the active data stream and returned no obse
 
 ### Management build in the virtual kernel
 
-Build `75934572` includes the [management channel](../../openwrt/gpon/README.md#management-gem-and-omci). The second activation used a dedicated management stream with a simulated queue owner and verified fourteen scheduled replies. The test rejected an incorrect session, stream, GEM port, length and CRC. It rejected both RX and TX data assignments overlapping the management stream. Service deletion and recreation retained the management allocation. The register fixture also checked the global selector and both direct table attributes. The guest transferred TCP and UDP both ways before and after the service change. All OLT transactions in this test used a virtual controller.
+Build `75934572` includes the [management channel](../driver/OMCI.md#management-gem-and-omci). The second activation used a dedicated management stream with a simulated queue owner and verified fourteen scheduled replies. The test rejected an incorrect session, stream, GEM port, length and CRC. It rejected both RX and TX data assignments overlapping the management stream. Service deletion and recreation retained the management allocation. The register fixture also checked the global selector and both direct table attributes. The guest transferred TCP and UDP both ways before and after the service change. All OLT transactions in this test used a virtual controller.
 
 ### Auto on the UF-WIFI
 
@@ -259,9 +259,9 @@ The board remained in the RAM session. No flash write was requested. The GPON la
 
 The source suite passed 120 tests and the full suite passed 140. A separate MIPS user-mode run passed 22 inventory, Wi-Fi and Ethernet tests and ten GPON tests. These exercised the image's shell, ucode interpreter and ubus daemon with synthetic driver data. A ready sample followed by an unconfirmed reset returned no stale downstream fields. Malformed input caused the service query to fail.
 
-The [common profile](../../openwrt/gpon/README.md#common-baseline-profile) passed independent Get, Upload, Upload Next and Reset request/reply vectors, a snapshot across a service change, sequence expiry, unsupported attribute masks, sync wrap and failures during reset. The virtual kernel verified Auto at boot, refusal of session entry in bench mode, and refusal to change modes on a live mapping. Two simulated OLT sequences exercised reset-first and audit-first discovery. No physical OLT interoperability was measured.
+The [common profile](../driver/OMCI.md#common-baseline-profile) passed independent Get, Upload, Upload Next and Reset request/reply vectors, a snapshot across a service change, sequence expiry, unsupported attribute masks, sync wrap and failures during reset. The virtual kernel verified Auto at boot, refusal of session entry in bench mode, and refusal to change modes on a live mapping. Two simulated OLT sequences exercised reset-first and audit-first discovery. No physical OLT interoperability was measured.
 
-The [assignment tests](../../tests/driver/test_core.c) checked all 256 ONU-ID values and bus errors at all 35 reads. The tests passed on the host, under address and undefined behavior sanitizers and on emulated big-endian MIPS. The local archives matched all 29 register groups, including both ONU-ID fields. The [profile check](../../openwrt/gpon/README.md#olt-profile-visibility) confirmed the stock menu condition on both firmware versions.
+The [assignment tests](../../tests/driver/test_core.c) checked all 256 ONU-ID values and bus errors at all 35 reads. The tests passed on the host, under address and undefined behavior sanitizers and on emulated big-endian MIPS. The local archives matched all 29 register groups, including both ONU-ID fields. The [profile check](../driver/SERVICES.md#olt-profile-visibility) confirmed the stock menu condition on both firmware versions.
 
 The [GTC tests](../../tests/driver/test_channel.c) injected a bus error and an all-ones value at each of 82 RX and 38 TX reads. The automatic receive path rejected 39 cases involving alarms, missing filters and unsafe clock or output settings. The simulated controller rejected expired and repeated grants, unrequested assignments, lost signal and uncertain completions. The suite passed on the host, with address and undefined behavior sanitizers and on emulated big-endian MIPS.
 
@@ -301,7 +301,7 @@ The packaged initialization test passed with all synthetic debugfs files absent.
 
 The kernel build compiled the [initialization and reset code](../../openwrt/gpon/reset_writer.c) against the Linux regmap API. A positive lane poll with no independent lock evidence stopped the test before its finish callback or any MAC write. The linked kernel contained none of the clock or MAC writer functions. The live monitor imported only the read operation from regmap.
 
-The C decoder and reset simulation also passed as big-endian MIPS executables. The offline factory-code check matched both preparation paths on 4.11.1 and 4.0.4. It also identified the [software zero path](../../openwrt/gpon/README.md#why-a-zero-tx-reading-is-inconclusive) in all three RTL8290 module files. Reanalysis of the nine saved v3 readings still showed no reset completion. Those readings came from the earlier hardware run below.
+The C decoder and reset simulation also passed as big-endian MIPS executables. The offline factory-code check matched both preparation paths on 4.11.1 and 4.0.4. It also identified the [software zero path](../driver/TRANSCEIVER.md#why-a-zero-tx-reading-is-inconclusive) in all three RTL8290 module files. Reanalysis of the nine saved v3 readings still showed no reset completion. Those readings came from the earlier hardware run below.
 
 ## Hardware observations
 
@@ -399,6 +399,6 @@ The paired comparison then recorded three consistent samples and stopped before 
 
 The [factory startup check](../../tests/factory/check_init.py) found three differences. In both releases, both preparation routines pass 0 for burst power-down enable, 2 for the TX disable delay code and 0 for burst force mode. The idle board read 1, 4 and 1 respectively. Those arguments occur at different stages of startup. The differences do not establish the cause of the incomplete reset or justify applying the factory arguments to an idle board.
 
-The [offline metadata check](../../openwrt/gpon/README.md#identify-the-driver-selected-by-the-factory-script) matched the RTL8290 module selection in the 4.11.1 startup script. This predicts the branch for the backup’s file names and leaves the physical chip revision unconfirmed.
+The [offline metadata check](../driver/FACTORY.md#identify-the-driver-selected-by-the-factory-script) matched the RTL8290 module selection in the 4.11.1 startup script. This predicts the branch for the backup’s file names and leaves the physical chip revision unconfirmed.
 
-The factory helper requests GPIO routing for both pins. The RAM session observed a different routing state. Applying the GPIO data bits to the peripheral signals would give an unsupported conclusion about the laser. The test left the pins, lane selection, clocks and reset controls untouched. Physical initialization still requires a verified clock source and independent evidence that the transmitter remains inhibited through startup. See [remaining bench work](../../openwrt/gpon/README.md#remaining-bench-work).
+The factory helper requests GPIO routing for both pins. The RAM session observed a different routing state. Applying the GPIO data bits to the peripheral signals would give an unsupported conclusion about the laser. The test left the pins, lane selection, clocks and reset controls untouched. Physical initialization still requires a verified clock source and independent evidence that the transmitter remains inhibited through startup. See [remaining bench work](../driver/RESET.md#remaining-bench-work).

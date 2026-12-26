@@ -1,0 +1,174 @@
+# Management channel (OMCI)
+
+## Management GEM and OMCI
+
+The [isolated management session](../../tests/vm/guest_mib.h) starts after the last
+virtual data service has stopped. It acquires the management stream in
+a new O5 and issues the [42 planned transactions](../../openwrt/examples/omci-sequence.json)
+through RX2, NAPI, the controller, GMAC TX and descriptor completion.
+Each request is repeated with the same transaction identifier. The
+controller must return an identical reply, keep the same frozen snapshot,
+leave its inactivity clock alone and make no additional path commit.
+
+The [guest inventory checks](../../tests/vm/guest_mib_values.h) compare 368 bytes
+in 11 Gets and 21 upload rows to the lab fixture. The [exporter](../../openwrt/gpon/omci_history.py)
+records operation, mask, row identity, length, revision, MIB sync, queue
+counters and elapsed microseconds without copying attribute values.
+It checks message lengths and row order against the independent Python
+sequence planner. A successful run has 84 RX admissions and 84 completed
+transmissions, eight commits and a final sync of zero. The timings are
+guest observations. The actual inventory and OLT profile are still unknown.
+
+The [descriptor observer](../../tests/vm/guest_descriptors.h) compares two live RX
+layout readbacks to the assigned memory and tracks both ring cursors.
+For each request and retry it samples RX on each side of the simulated
+delivery and TX on each side of the ownership change, before recycling.
+It stores ten constant words once and checks every pair against them.
+The first words of all four states and both ring indices are kept per
+exchange. No address or frame is published. The API queue and poll value
+come from the TX plan in the driver. The guest issues no physical command.
+
+Use `--descriptors descriptors.json` with `test_vm.py` to export the
+[offline descriptor format](../../openwrt/omci_descriptors.py). Each successive group
+of four records is RX and TX for the original, then RX and TX for its retry.
+The [decoder](../../openwrt/gpon/descriptor_history.py) compares each group to the request
+plan, verifies end-of-ring bits and checks the management SID. The earlier
+illustrative four-record file has a different session and remains separate.
+
+The [LOS observer](../../tests/vm/guest_signal.h) only runs in the guest. It takes
+timestamps from the same clock as the traffic report and saves interrupt
+values already read by the driver. The [timeline checker](../../openwrt/gpon/signal_history.py)
+matches the five sampled superframes, the session change, the route
+withdrawal and the next ready interface. Use `--signal signal.json` on
+the same invocation that exports the traffic and recoveries. The virtual
+restart request does not establish when light returned. The separate
+[power comparison](../../openwrt/gpon/optical_series.py) takes two local records with clock
+uncertainty and documented tolerances. Its examples use fictional readings.
+Use `--instrument` alone to check a [meter worksheet](../../openwrt/gpon/instrument.json)
+before observations, or add it to the paired comparison to check calibration
+dates, instrument range, uncertainty and minimum capture duration. The
+[example](../../openwrt/examples/instrument.json) describes a fictional meter. Its range
+and timing margins refer only to the supplied instrument specifications.
+
+In automatic mode the [controller](../../openwrt/gpon/rtl9607c_controller.c) handles Configure_Port-ID under RTNL. The queue owner reserves one bidirectional management stream and the implicit T-CONT. The OLT supplies the management GEM port. On a changed assignment, the controller retires the old Ethernet service, drains the management rings, checks the [PON_OMCI_CFG selector](https://jameywine.github.io/realtek-registers/RTL9607C/register/PON_OMCI_CFG/) and verifies the existing implicit allocation. The [table code](../../openwrt/gpon/rtl9607c_tables.c) programs a dedicated OMCI decoder and an upstream GEM mapping. The gate opens only after the assignment acknowledgement has been queued and the mapping has passed readback. An Ethernet service cannot take the management SID in either direction.
+
+After staging the last ACK word for a new management stream, the controller checks the switch path, the VLAN ports and a batch of 32 rows, the OMCI decoder, GEM, GMAC reservation, RX layout, all RX descriptors and the masked interrupt source. The check runs again after enqueue and before opening the stream. A failure in the first check prevents enqueue. On a failure in the second check, the session stops with the gate closed. Software cannot withdraw an ACK already placed in the hardware queue.
+
+Ring 2 starts once and then runs until the GMAC stops, so frames can also arrive between two sessions. A worker in the GMAC drops those unread. The controller checks the buffer address, size and end marker of every descriptor, even beyond the first empty slot. Before the first start it also requires both metadata words to be clear. Frames that completed before the new session opens are marked stale and never answered. After opening, a completion can be legitimate and NAPI handles it normally. The periodic check compares the live GMAC TX reservation with the session under the producer lock. It takes this lock separately from the OMCC queue lock.
+
+The `receive_omcc` entry takes a reassembled G.984 OMCI frame and its descriptor metadata. It checks the session, revision, management stream, GEM port, [I.363.5 CRC](https://www.itu.int/rec/T-REC-I.363.5-199608-I/en) and ONU-ID. A baseline message has 48 bytes, and the GMAC may report 48 or 52. The driver accepts both and ignores the last four. What bytes 44 to 47 hold on this chip is unknown. If all four are zero, the driver takes the CRC as not delivered. Any other wrong value rejects the message. Only the reserved management queue can accept a reply. Invalid requests produce no queue submission. A changed hardware mapping or uncertain submission stops the session. The separate `omci` entry returning a reply to its caller is available only to the explicit scheduler.
+
+The [descriptor helpers](../../openwrt/gpon/rtl9607c_data.h) interpret CPU-native option words
+for a dedicated management ring with hardware tag extraction. The layout
+follows the [RTL9607C CPU tag field table](https://jameywine.github.io/realtek-registers/RTL9607C/cputag/)
+and the OpenWrt GMAC masks for ownership, segment boundaries and port.
+The receiver requires one complete SDU per descriptor, a matching source,
+stream, trap reason, epoch and GEM. DMA errors, VLAN metadata, ambiguous
+length bits and unexpected routes are rejected before queue allocation.
+The TX helper supplies port and stream routing words to the owner. It
+leaves descriptor ownership, address, CRC policy and publication to that
+owner. The submit callback must copy the route and reply synchronously.
+
+The [offline checker](../../tests/factory/check_init.py) follows the RX callback and the TX
+wrapper in 4.0.4 and 4.11.1. The 9607 branch tests reason 229 at bits
+21–28 of the receive metadata. The sender initializes a 20-byte structure
+to zero, sets bits 20, 21 and 23 plus a seven-bit SID in the fourth word,
+and passes 48 bytes to the NIC helper. This gives 0x00b00000 before adding
+the SID. For stream 127 the stock driver also clears bits 27 and 26 of the
+first word. OMCI then uses the same `0x30800000` as Ethernet. Bit 17
+belongs to the separate Ethernet path. NIC argument 4 selects the last of five
+queues in the archived driver. Its linear path advances by 20 bytes per
+descriptor and polls bit 0 of GMAC_IO_CMD (0x1434), also used by OpenWrt
+for Ethernet. The archived first GMAC sizes (1024, 64, 64, 64, 64) do
+not determine the Linux ring size. Keep one owner of the hardware ring.
+
+The [GMAC overlay](../../openwrt/gpon/gmac.patch) checks the size and offsets of each
+[DMA descriptor](../../openwrt/gpon/rtl9607c_dma.h) against the pinned driver. RX waits for
+the device to clear OWN, checks the mapped address, segment flags and
+buffer bounds, then unmaps the accepted buffer before handing it to
+the network stack. Rearming restores the CPU's saved address and clears
+the tag words. The LAN retains the in-band DSA tag and the original
+Ethernet length and FCS rules. Short LAN frames never enter OMCI.
+
+The sideband management path uses a dedicated coherent RX ring. The
+[controller](../../openwrt/gpon/rtl9607c_controller.c) requests a count, stride and offset
+from `rtl9607c_gmac_prepare_rx` on the attached GMAC. The GMAC allocates
+descriptors and payloads once on its own DMA device, checks both 32-bit
+ranges and refuses a different layout or a ring still in use. Extended
+operation requires an explicit capability and room for 1,980 bytes after
+the offset. The stock ring has 1,600 bytes per buffer, so it can only
+carry baseline messages. Preparation writes no device registers. On
+assignment the controller requires a masked source and a drained poller
+through `rx_fenced`. It then checks that the poller remains disabled and
+unowned and calls `rx_state` under the slot lock. The gate must be closed
+and the interrupt masked. The controller checks the actual conduit and
+poller, the shared RX and TX layout and the dedicated interrupt source at
+three points. It does so before touching any descriptor, before publishing
+the DMA address and after the two layout readbacks. A pending event is
+refused if the ring never ran. On a running ring it only means that frames
+were dropped, and the first rearm acknowledges it. The last two checks
+also inspect every descriptor, including slots after a gap. Any failure
+once armed keeps the ring bound until a fresh fence succeeds.
+
+On the first session after a GMAC start, the controller arms each slot
+with the route closed, issues `dma_wmb()` and calls `rx_publish`. Later
+sessions write no ring register. They drop what arrived in between and
+continue at the ring's current place. `rx_readback` must read the base,
+size, CPU number and thresholds from the GMAC. No register reports the
+buffer stride or the offset, so those two come from the armed descriptors.
+The controller checks this layout after publication, on both sides of the
+acknowledgement, immediately after the gate command and during periodic
+checks. Only a successful gate opening and queue activation trigger the
+first poll.
+
+One serialized poller calls `poll_omcc` with a descriptor budget. It
+stops at the first device-owned slot. Each consumed descriptor, including
+a malformed one, uses one unit of budget. A changed address or end marker
+stops polling and schedules session teardown. On retirement the controller
+requires `rx_fenced` and a closed gate again before issuing `dma_rmb()`
+and calling `uf_gmac_omcc_rx_retire`. A ring that never ran is wiped. A
+running ring goes to the GMAC's worker and keeps receiving into its own
+memory. If the owner cannot confirm both conditions, the ring stays bound,
+even after a failed publication. The next assignment cannot reuse a bound
+ring.
+
+The [GMAC overlay](../../openwrt/gpon/gmac.patch) provides one management NAPI slot on the
+conduit. The GMAC interrupt handler checks that slot and separately services
+Ethernet, including on a simultaneous interrupt. An unused slot never reads
+a management register. The [controller](../../openwrt/gpon/rtl9607c_controller.c) attaches the
+poller under RTNL after publishing RX and before acknowledging the new
+OMCC. The source must be masked. The board must supply four non-sleeping operations
+for the dedicated source, all serialized by the GMAC slot lock with local
+interrupts disabled.
+
+| Operation | Contract |
+| --- | --- |
+| `rx_pending` | Return 0 for an unrelated interrupt, 1 for a management completion or a negative error |
+| `rx_mask` | Change only the management mask and verify the new state |
+| `rx_ack` | Acknowledge only a sampled management event, with the source already masked |
+| `rx_state` | Read the dedicated gate and interrupt mask without clearing events or trusting cached commands. There is no idle field, because no source says how to tell that ring 2 has stopped |
+
+## Common baseline profile
+
+The [MIB handler](../../openwrt/gpon/rtl9607c_mib.h) implements a subset of [ITU-T G.988](https://www.itu.int/rec/T-REC-G.988-202211-I/en), table 8-1, clauses 9.1, 9.2, 11.2, A.2, A.3 and I.1. The test scheduler supplies a synthetic inventory covering the nine mandatory G.984 classes plus GAL Ethernet. The controller copies a validated inventory at attach. Without one, it omits the cardholder, software and ANI records, restricts ONU-G and ONU2-G attributes and disables extended messages. The physical owner still needs a verified inventory and service profile.
+
+| Managed entity | Attributes in the test profile |
+| --- | --- |
+| ONU data (2) | MIB data sync, including Set and wrap from 255 to 1 |
+| Cardholder (5) | Integrated slot, actual and expected plug-in unit type |
+| Software image (7) | Two read-only versions, validity, active and committed flags |
+| ONU-G (256) | Vendor, version, serial, traffic management, battery backup and admin state |
+| ONU2-G (257) | Equipment ID, OMCC version, security, queue, scheduler and GEM capabilities |
+| T-CONT (262) | Allocation, deprecated value and null policy |
+| ANI-G (263) | Reporting, T-CONT count, block size and signal thresholds |
+| GEM interworking TP (266) | CTP, interworking option (1, or 5 with a subscriber side), bridge or mapper, user port, GAL and loopback state |
+| GEM port network CTP (268) | Current port, T-CONT, direction, queue and descriptor pointers |
+| GAL Ethernet profile (272) | Maximum GEM payload size |
+
+The T-CONT allocation and GEM creation may arrive in either order. Get reports unsupported attributes separately. Upload freezes the mutable fields. Baseline Upload Next splits large records at attribute boundaries. Extended replies include the attribute length. The sequence expires after a minute of inactivity. Reset clears the mapping and sync while retaining PLOAM allocations and the management channel. The software image records provide inventory only. No download, activation, commit or flash write is implemented.
+
+## Extended messages and recovery
+
+Device identifier 0x0a uses a 48-byte frame. Identifier 0x0b uses a 10-byte header, up to 1,966 content bytes and four CRC bytes. Extended Create includes the execution mask only on parameter errors. Extended Set includes both masks only for failed or unknown attributes. A successful Create or Set has a one-byte result. The extended format is opt-in. The physical GMAC leaves the capability off. [Protocol tests](../../tests/driver/test_channel.c) check fixed CRC vectors, truncated frames, partial masks, frozen uploads and a conflict in the last content byte. The [channel](../../openwrt/gpon/rtl9607c_channel.h) retains independent replies for both baseline priorities and for the extended format. Only an exact retry returns the saved result without applying changes again. Replacing the management port or leaving O5 clears the history.
+
+Before `reserve`, a pending PON data mapping returns `-EAGAIN` without changing the CAM or VLANs. The scheduler can also return `-EAGAIN` from `reserve` on contention before it changes hardware. The controller returns `-EINPROGRESS` and retries after 50, 100 and 200 ms. Each attempt rechecks the generation, session, mapping and lower link. Repeated offers cannot extend the retry budget. Exhaustion retires the generation. Detach cancels pending work. No optical restart or uncertain write is retried.

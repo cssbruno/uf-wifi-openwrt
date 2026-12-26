@@ -1,33 +1,58 @@
 # Documentation
 
-Start with [build and install](../openwrt/README.md) to produce the image, or [project status](STATUS.md) to see what works.
+## Start here
 
-## Guides
-
-| Document | Use it to |
+| Page | What it covers |
 | --- | --- |
-| [Build and install](../openwrt/README.md) | Build the image, install it in bank 1, update it and run the tests |
-| [Use the router](USAGE.md) | Open the panel, connect to the provider and find each setting |
-| [GPON driver](../openwrt/gpon/README.md) | Look up the driver, its commands, registers and tests |
-| [Licensing](LICENSING.md) | Check which license covers each file |
-| [Related projects](RELATED-PROJECTS.md) | See what other GPON projects taught us and what is still missing |
+| [Build](BUILD.md) | Prepare the PC and build the image |
+| [Install](INSTALL.md) | Write it to the router, go back to bank 0 |
+| [Use](USAGE.md) | Connect to the provider, find each setting |
+| [Status](STATUS.md) | What works, what was tested and how |
+| [Recovery](bench/RECOVERY.md) | A router that does not start |
 
-## Bench
+## Features
 
-| Document | Use it to |
+| Page | What it covers |
 | --- | --- |
-| [Bench guide](bench/BENCH-GUIDE.md) | Compare saved records of tests and read the bench procedures |
-| [Preparation](bench/PREPARATION.md) | Prepare each GPON test before connecting the board |
-| [Laser control pins](bench/LASER-PINS.md) | See what each pin does to the laser and how it was found |
-| [Results](bench/RESULTS.md) | See what was measured, on hardware and in emulation |
-| [Recovery](bench/RECOVERY.md) | Get back into a router that does not start |
+| [Internet](features/INTERNET.md) | Laser, reconnection, VLANs |
+| [Wi-Fi](features/WIFI.md) | Password, guests, hours, channel |
+| [Home network](features/NETWORK.md) | Devices, port forwarding, backup and undo |
+| [Security](features/SECURITY.md) | Firewall and the choices of the Security page |
+| [IPv6](features/IPV6.md) | IPv6 for the LAN |
+| [Software](features/SOFTWARE.md) | Packages from OpenWrt's servers |
+| [Storage](features/STORAGE.md) | What stays in flash, and what a bad start does |
+| [Update](features/UPDATE.md) | New versions from the panel |
+| [Panel](features/PANEL.md) | Menus, history, diagnostics, languages |
 
-## Planning
+## Development
 
-| Document | Use it to |
+| Page | What it covers |
 | --- | --- |
-| [Roadmap](planning/ROADMAP.md) | Follow the checklist up to the GPON connection |
-| [Backlog](planning/BACKLOG.md) | Read the 29 open items ([CSV](planning/BACKLOG.csv)) |
-| [Attempt template](planning/ATTEMPTS.csv) | Record a new test attempt |
+| [Images](develop/IMAGES.md) | The three images and what differs |
+| [Tests](develop/TESTS.md) | Which command runs what |
+| [Emulated MIPS](develop/EMULATION.md) · [Virtual kernel](develop/VIRTUAL-KERNEL.md) | How those tests work |
+| [Console](develop/CONSOLE.md) | Commands on the router |
+| [Internet client](develop/INTERNET-CLIENT.md) | DHCP, PPPoE and sharing in detail |
+| [Tuning](develop/TUNING.md) | Each speed change and its effect |
 
-The recorded data that the tests read is in [`tests/data/`](../tests/data). The example files are in [`openwrt/examples/`](../openwrt/examples).
+## GPON driver
+
+| Page | What it covers |
+| --- | --- |
+| [Overview](../openwrt/gpon/README.md) | The driver and its rules |
+| [Identity](driver/IDENTITY.md) · [OMCI](driver/OMCI.md) · [Services](driver/SERVICES.md) | From the serial number to a provider's service |
+| [Data path](driver/DATA-PATH.md) · [Second receive ring](driver/RX-RING.md) | Frames, queues and DMA |
+| [Laser](driver/LASER.md) · [Transceiver](driver/TRANSCEIVER.md) · [Reset](driver/RESET.md) | Light, calibration and start-up |
+| [Readings](driver/READINGS.md) | What each `uf-gpon` command shows |
+| [Factory firmware](driver/FACTORY.md) | What the original software does |
+
+## Bench and planning
+
+| Page | What it covers |
+| --- | --- |
+| [Bench guides](bench/README.md) | Test procedures and saved records |
+| [Results](bench/RESULTS.md) | Every measurement so far |
+| [Laser pins](bench/LASER-PINS.md) | What each pin does |
+| [Roadmap](planning/ROADMAP.md) · [Backlog](planning/BACKLOG.md) ([CSV](planning/BACKLOG.csv)) | What is still open |
+| [Attempt template](planning/ATTEMPTS.csv) | Form for a new test |
+| [Related projects](RELATED-PROJECTS.md) · [Licensing](LICENSING.md) | Sources and licenses |

@@ -29,7 +29,7 @@ python3 -B scripts/check_backlog.py
 python3 -B tests/tools/test_backlog.py
 ```
 
-After changing the image, also run `bash tests/run.sh --full`. See the [build guide](openwrt/README.md#tests) for the tests on emulated MIPS and on the virtual board.
+After changing the image, also run `bash tests/run.sh --full`. See the [build guide](docs/develop/TESTS.md) for the tests on emulated MIPS and on the virtual board.
 
 Start new source files with `SPDX-License-Identifier: GPL-2.0-only`. By contributing, you agree to license your work under GPL-2.0-only. See [licensing](docs/LICENSING.md).
 

@@ -41,7 +41,7 @@ iminfo 95030000
 
 `94080000` is bank 0 and `95030000` is bank 1. `sw_commit` is the bank that starts: 1 with the router image, 0 after `--remove`. `sw_tryactive` is 2.
 
-After three starts that did not finish, the router leaves the [programs and files](../../openwrt/README.md#programs-and-files-in-flash) of the owner out once, and every page says so. This needs no console.
+After three starts that did not finish, the router leaves the [programs and files](../features/STORAGE.md) of the owner out once, and every page says so. This needs no console.
 
 Do not use sysupgrade, the TFTP recovery of the original firmware or files from another revision.
 

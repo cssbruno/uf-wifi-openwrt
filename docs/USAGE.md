@@ -1,6 +1,6 @@
 # Use the router
 
-For a router with the [fiber image](../openwrt/README.md#4-install-in-bank-1) installed. Read [what is proven](../README.md#what-is-proven) first.
+For a router with the [image installed](INSTALL.md). Read the [status](STATUS.md) first.
 
 ## Open the panel
 
@@ -35,11 +35,11 @@ The laser is on from power-on. It sends no light until the provider answers. If 
 | Install a new version | **System → Update** |
 | Restart now or on some days | **System → Restart** |
 
-The [guide of the image](../openwrt/README.md#fiber-image-for-bank-1) explains what each choice does and where it stops.
+The [feature pages](README.md#features) explain what each choice does and where it stops.
 
 ## If something goes wrong
 
 - **Forgot the panel password** — Run `uf-settings erase` and `reboot` on the serial console. This erases everything saved.
 - **No Wi-Fi** — Use a LAN cable. **Hours without Wi-Fi** may have turned it off.
 - **The router does not start** — See [recovery](bench/RECOVERY.md).
-- **What is happening right now** — The [console commands](../openwrt/README.md#console) read the state of the router. The [GPON guide](../openwrt/gpon/README.md#reading-the-output) explains the fields.
+- **What is happening right now** — The [console commands](develop/CONSOLE.md) read the state of the router. The [GPON guide](driver/READINGS.md) explains the fields.

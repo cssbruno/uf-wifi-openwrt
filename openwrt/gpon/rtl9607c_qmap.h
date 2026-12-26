@@ -10,7 +10,7 @@
 #endif
 #include "rtl9607c_queues.h"
 
-/* Switch-relative GPON registers. See README.md for the register list,
+/* Switch-relative GPON registers. See docs/driver/DATA-PATH.md for the register list,
  * packed array addressing and GPON scheduler groups. No EPON mirroring. */
 #define UF_QMAP_US      0xf02108U
 #define UF_QMAP_VALID   0xf02188U

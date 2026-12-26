@@ -1,0 +1,36 @@
+# Install
+
+The router has two flash banks. This image goes to bank 1. **Bank 0 is never written**, so you can always go back.
+
+The [installer](../openwrt/bank.py) knows only the one board of this project: its boot loader, boot options and bank 0. It refuses any other unit before it writes.
+
+## First installation
+
+1. Disconnect the fiber. Use the original power supply.
+2. Connect the serial console: 115200 baud, 8N1, no flow control. Never power the board from the adapter.
+3. Install `fuser` and `sb` (from lrzsz). Set `UF_SERIAL` to the adapter's path below `/dev/serial/by-id/`, and close other terminals that use it.
+4. Run the command, and turn the router on when it asks.
+
+```sh
+python3 -B openwrt/fiber_bank.py --install
+```
+
+It takes some minutes. It accepts only a blank bank 1 or an image of this project there, reads everything back and selects bank 1 last. If the transfer fails, the old image still starts.
+
+Next: [use the router](USAGE.md).
+
+## Later
+
+| Task | How |
+| --- | --- |
+| Install a new version | **System → Update** on the [panel](features/UPDATE.md) |
+| Replace a version that does not start | The same `--install` command. The saved data stay |
+| Go back to bank 0 | `python3 -B openwrt/fiber_bank.py --remove` |
+
+`--remove` erases bank 1 and the settings, but not the [programs and files](features/STORAGE.md) that you added. To erase those too, use **Erase everything** on the panel first.
+
+If the router does not start, see [recovery](bench/RECOVERY.md). For a plain terminal, install pySerial and run `python3 scripts/console.py`. Leave it with Ctrl+] before you start the installer.
+
+## What Linux can write
+
+Only the settings, the space for programs and files, and bank 1 during an update. The boot loader, bank 0 and the unit's own records are out of reach. The flash driver starts only after the switch driver, which reads those records first. This order was tested on the virtual board, not on the real one.

@@ -247,7 +247,7 @@ class Evidence(unittest.TestCase):
 
     def test_local_links(self):
         for link in ('#missing', 'ROADMAP.md#L1', 'ROADMAP.md#L99999',
-                     'BACKLOG.csv.missing', '../bench/PREPARATION.md#missing'):
+                     'BACKLOG.csv.missing', '../bench/README.md#missing'):
             with self.subTest(link=link), self.assertRaises(ValueError):
                 check_links(f'[target]({link})', self.roadmap)
         with self.assertRaises(ValueError):

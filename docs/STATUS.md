@@ -1,6 +1,6 @@
 # Project status
 
-What the router image does, and how each part was tested. The image is the [fiber image for bank 1](../openwrt/README.md#fiber-image-for-bank-1). It is installed in flash and starts at power-on.
+What the [router image](develop/IMAGES.md) does, and how each part was tested.
 
 ## Summary
 
@@ -35,11 +35,11 @@ These readings come from [earlier versions](bench/RESULTS.md) on the bench, with
 The tests check these on every change. A change that weakens one is not accepted.
 
 - **Light is blocked until the provider authorizes the ONU.** The controller checks the supply, the transmit block and the calibration before and after the reset of the lane. A shutdown that the chip does not confirm blocks the next start.
-- **Old data never crosses into a new session.** PON frames carry the generation of their service. [Transmit and receive](../openwrt/gpon/README.md#native-rx-and-tx) check it under the lock of the ring, and descriptors of an old service return before a new one opens.
+- **Old data never crosses into a new session.** PON frames carry the generation of their service. [Transmit and receive](driver/DATA-PATH.md#native-rx-and-tx) check it under the lock of the ring, and descriptors of an old service return before a new one opens.
 - **Only granted VLANs pass.** The [VLAN table](../openwrt/gpon/vlan.patch) is checked before a service opens, during it and after it. The fiber never joins the bridge of the LAN.
 - **A late check stops the service.** If a supervision pass is overdue, the driver refuses data and management at once, even while the cleanup waits.
 
-[Supervising optical startup](../openwrt/gpon/README.md#supervising-optical-startup) and [management GEM and OMCI](../openwrt/gpon/README.md#management-gem-and-omci) explain how.
+[Supervising optical startup](driver/LASER.md#supervising-optical-startup) and [management GEM and OMCI](driver/OMCI.md#management-gem-and-omci) explain how.
 
 ## Limits
 
@@ -65,4 +65,4 @@ python3 -B openwrt/offline.py --olt openwrt/examples/olt.json --onu openwrt/exam
 python3 -B openwrt/offline.py --traffic openwrt/examples/traffic.json --qemu-series tests/data/recoveries.zip
 ```
 
-The last one uses the recovery archive of the same [virtual run](../openwrt/README.md#optional-virtual-kernel-test) as the traffic file. The [bench guide](bench/BENCH-GUIDE.md) explains each record.
+The last one uses the recovery archive of the same [virtual run](develop/VIRTUAL-KERNEL.md) as the traffic file. The [bench guide](bench/README.md) explains each record.
