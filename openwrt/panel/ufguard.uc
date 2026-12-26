@@ -4,6 +4,7 @@
 // password, the Wi-Fi and the ports have pages of their own.
 const fs = require('fs');
 const lan = require('luci.controller.uflan');
+const extra = require('luci.ufextra');
 const usual = 'fgilps';
 
 // The choices in the order of the page: letter, title, explanation, and the
@@ -107,11 +108,14 @@ function dangerous() {
     return sprintf(_('%d networks, list of %s.'), +x[1] + +x[2], sprintf('%04d-%02d-%02d', day.year, day.mon, day.mday));
 }
 
+// Whether there is somewhere to send the questions that go elsewhere.
+const fixed_servers = () => lan.name_servers().choice !== 'provider' || extra.resolves(extra.load() ?? extra.clean({}));
+
 function status() {
     let kept = lan.kept('guard'), now = kept == null || kept === '' ? usual : kept, count = counted();
     let has = (key) => index(now, key) >= 0;
     let sum = (names) => { let n = 0; for (let name in names) n += count.all[name] ?? 0; return n; };
-    let chosen = lan.name_servers().choice !== 'provider';
+    let chosen = fixed_servers();
     return {
         broken: kept == null, refused: count.all.refused ?? 0,
         // Rules that could not be loaded must not look like protection.
@@ -158,7 +162,7 @@ function save() {
     let before = lan.kept('guard');
     if (before == null) return [ false, _('Router memory not responding. Nothing was changed.') ];
     let next = join('', filter([ 'a', 'b', 'd', 'f', 'g', 'i', 'l', 'p', 's', 't', 'u', 'x' ], key => http.formvalue('guard-' + key) === '1'));
-    if (index(next, 'd') >= 0 && lan.name_servers().choice === 'provider')
+    if (index(next, 'd') >= 0 && !fixed_servers())
         return [ false, _('Choose the name servers under Devices first. The ones from the provider can change.') ];
     let fields = { guard: next === usual ? '' : next || 'none' }, asked = index(before, 'a') >= 0, asks = index(next, 'a') >= 0;
     // Nobody who is here now gets cut off, least of all the owner.
@@ -168,6 +172,6 @@ function save() {
 }
 
 return {
-    status, checkup, blocked,
+    status, checkup, blocked, week: () => require('luci.controller.ufmore').week(),
     apply: function() { include('security', { feedback: save() }); }
 };

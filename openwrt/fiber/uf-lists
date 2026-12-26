@@ -9,9 +9,10 @@
 # that does not belong there means a damaged file, and then none of it counts.
 router_read() {
     router_dns= router_aim= router_openings= router_ranges= router_quiet= router_times= router_look=0 router_asked=
+    router_own= router_door= router_mix=
     router_seen=none
     router_parse 2>/dev/null < "$router_opts/lan" && return
-    router_dns= router_aim= router_openings= router_ranges= router_quiet= router_times=
+    router_dns= router_aim= router_openings= router_ranges= router_quiet= router_times= router_own= router_door= router_mix=
 }
 
 router_parse() {
@@ -21,6 +22,12 @@ router_parse() {
         [ -z "$router_rest" ] || return 1
         case "$router_kind" in
             dns) router_dns=$router_a${router_b:+,$router_b} ;;
+            # From here on what uf-extra adds. The LAN asks this router for names,
+            # and guests still ask the servers themselves.
+            names) router_own=$router_dns router_dns=192.168.58.1 ;;
+            door) router_door=$router_a ;;
+            # A change that open connections in the fast path have to meet.
+            mix) router_mix=$router_a ;;
             quiet) router_quiet="$router_quiet${router_quiet:+, }$router_a" ;;
             times) router_times="$router_times$router_a $router_b $router_c $router_d
 " ;;
@@ -142,12 +149,26 @@ router_shut() {
 router_inform() {
     router_line=$router_text
     case "$router_line" in 3,192.168.58.1*) router_line=3,192.168.59.1${router_line#3,192.168.58.1} ;; esac
+    router_new=${router_own:-${dns1:-1.1.1.1}${dns2:+,$dns2}}
+    case "$router_line" in *'
+6,192.168.58.1'*) router_line="${router_line%%6,192.168.58.1*}6,$router_new${router_line#*6,192.168.58.1}" ;; esac
     printf '%s\n' "$router_line" > "$router_opts/options-guest.new" &&
     chmod 644 "$router_opts/options-guest.new" &&
     mv -f "$router_opts/options-guest.new" "$router_opts/options-guest" || return 1
     read -r router_pid 2>/dev/null < "$router_opts/guest.pid" || return 0
     case "$router_pid" in ''|0*|1|*[!0-9]*) return 0 ;; esac
     ! is "/proc/$router_pid/comm" dnsmasq || kill -HUP "$router_pid"
+}
+
+# The other networks of the home, see uf-extra. They may send while the rules of
+# this session are there, and what passes is up to these rules.
+router_sides() {
+    router_done=0
+    for router_side in br-smart wg-home wg-out; do
+        [ ! -e "$router_conf/$router_side" ] || is "$router_conf/$router_side/forwarding" "$1" ||
+            { echo "$1" > "$router_conf/$router_side/forwarding"; } 2>/dev/null || [ ! -e "$router_conf/$router_side" ] || router_done=1
+    done
+    return "$router_done"
 }
 
 # The same devices have no IPv6 either, see uf-six.
@@ -184,7 +205,8 @@ router_lists() {
     [ "$router_still" = "$router_told" ] || router_tell 2>/dev/null || :
     router_guarded
     router_lend
-    [ "$router_rule/$router_lent/$router_openings/$router_still/$router_guest$router_aim" = "$router_applied" ] || router_apply || return 1
+    [ "$router_rule/$router_lent/$router_openings/$router_still/$router_guest/$router_door/$router_mix$router_aim" = "$router_applied" ] || router_apply || return 1
+    router_sides 1 || :
     [ -z "$router_guest" ] || is "$router_conf/br-guest/forwarding" 1 ||
         { echo 1 > "$router_conf/br-guest/forwarding"; } 2>/dev/null
 }
@@ -198,7 +220,16 @@ router_apply() {
 flush set ip uf_ipoe open
 flush set ip uf_ipoe quiet
 flush set ip uf_ipoe still
-flush set ip uf_ipoe guests$router_aim$router_lead"
+flush set ip uf_ipoe guests
+flush set ip uf_ipoe doors$router_aim$router_lead"
+    [ -z "$router_door" ] || router_lines="$router_lines
+add element ip uf_ipoe doors { $router_door }"
+    if [ "${ppp_guard:-0}" = 1 ]; then
+        router_lines="$router_lines
+flush set ip uf_ppp doors"
+        [ -z "$router_door" ] || router_lines="$router_lines
+add element ip uf_ppp doors { $router_door }"
+    fi
     [ -z "$router_guest" ] || router_lines="$router_lines
 add element ip uf_ipoe guests { $router_guest }"
     [ -z "$router_openings" ] || router_lines="$router_lines
@@ -219,7 +250,7 @@ destroy flowtable ip uf_ipoe fast
 $router_lines
 EOF2
     then
-        router_applied=$router_rule/$router_lent/$router_openings/$router_still/$router_guest$router_aim router_tries=0
+        router_applied=$router_rule/$router_lent/$router_openings/$router_still/$router_guest/$router_door/$router_mix$router_aim router_tries=0
         return
     fi
     # Try again with the next renewal. Then rather no list than an old one.

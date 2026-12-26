@@ -41,12 +41,17 @@ include('header');
 {% else %}
 {% if (ready): %}
 <section class="cbi-section" id="uf-confirm">
-<h3>{{ _('The file is good') }}</h3>
+<h3>{{ ready.first ? _('The file is the first image, from bank 0') : _('The file is good') }}</h3>
 <table class="table">
 <tr class="tr"><td class="td">{{ _('In the router') }}</td><td class="td">{{ ready.old ?? _('No whole image') }}</td></tr>
 <tr class="tr"><td class="td">{{ _('In the file') }}</td><td class="td"><strong>{{ ready.crc }}</strong> · {{ ready.size }}</td></tr>
 </table>
+{% if (ready.first): %}
+<p>{{ _('It takes the place of the current one, so the router works again like before the installation. What you saved stays in the flash, but this image does not use it.') }}</p>
+<div class="alert-message warning">{{ _('This image has no Update page. To come back here you need the serial cable and the installer.') }}</div>
+{% else %}
 <p>{{ _('The settings, your programs and your files stay. An older image may not understand settings from a newer one, so save a copy on the Backup page first.') }}</p>
+{% endif %}
 <div class="alert-message warning">{{ _('The update takes a few minutes, and then the router restarts. If the power fails meanwhile, only the serial cable brings the router back.') }}</div>
 <form action="{{ url }}" method="post">
 <input type="hidden" name="token" value="{{ ctx.authtoken }}">
@@ -58,13 +63,13 @@ include('header');
 </section>
 {% endif %}
 {% if (!ready || broken): %}
-<section class="cbi-section" id="uf-choose">
+<section class="cbi-section" id="uf-choose" data-part{{ !broken ? '' : ' data-open' }}>
 <h3>{{ broken ? _('Another file') : _('New image') }}</h3>
 <p>{{ _('Choose the file UF-WIFI-FIBER-BANK1.uImage on this device. The router checks it first and changes nothing before you confirm.') }}</p>
 {% if (old): %}
 <p>{{ sprintf(_('Image in the router now: %s.'), '<strong>' + old + '</strong>') }}</p>
 {% endif %}
-<form id="uf-image" action="{{ url }}" method="post" data-most="10223616">
+<form id="uf-image" action="{{ url }}" method="post" data-most="10223727">
 <input type="hidden" name="token" value="{{ ctx.authtoken }}">
 <input type="hidden" name="action" value="check">
 <input type="hidden" name="parts" value="0">
@@ -73,6 +78,26 @@ include('header');
 <div class="uf-buttons"><button class="btn cbi-button-action important" disabled>{{ _('Send and check') }}</button></div>
 <div id="uf-sent" hidden><div class="cbi-progressbar" title="0%"><div style="width:0%"></div></div></div>
 <div id="uf-lost" class="alert-message error" role="alert" hidden>{{ _('The file did not arrive. Check the connection to the router and try again.') }}</div>
+</form>
+</section>
+{% endif %}
+{% if (!ready && !broken): const signer = image.signer(); %}
+<section class="cbi-section" id="uf-back" data-part>
+<h3>{{ _('Back to bank 0') }}</h3>
+<p>{{ _('The image that the router had before this one is still in bank 0, and nothing ever writes there. To use it again without the serial cable, send its file under “New image”: the file of 4,110,823 bytes with the checksum 9c457380. The router recognizes it and puts it in the place of this image.') }}</p>
+<p>{{ _('This image has no Update page. To come back here you need the serial cable and the installer.') }}</p>
+</section>
+<section class="cbi-section" id="uf-signer" data-part>
+<h3>{{ _('Only my images') }}<span class="label{{ signer ? ' success' : '' }}">{{ signer ? _('On') : _('Off') }}</span></h3>
+<p>{{ _('With a key of your own, this page refuses every image that you did not sign. Make the key once on your computer with “python3 openwrt/sign.py --new”, and paste the public part here. The private part never leaves your computer.') }}</p>
+{% if (signer): %}<p>{{ _('Public key') }}: <strong>{{ signer }}</strong></p>{% endif %}
+<form action="{{ url }}" method="post" autocomplete="off">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<div class="uf-pair"><div><label for="key">{{ _('Public key') }}</label><textarea id="key" name="key" rows="2" maxlength="200" spellcheck="false" autocapitalize="none" placeholder="RW…"></textarea></div>
+<div><label for="password">{{ _('Panel password') }}</label><input id="password" name="password" type="password" maxlength="64" autocomplete="current-password" required></div></div>
+<div class="uf-buttons"><button class="btn cbi-button-apply important" name="action" value="signer">{{ _('Save') }}</button>
+{% if (signer): %}<button class="btn cbi-button-negative" name="action" value="signer-off">{{ _('Turn off') }}</button>{% endif %}
+<small>{{ _('If you lose the private key, turn this off here with the panel password.') }}</small></div>
 </form>
 </section>
 {% endif %}

@@ -6,11 +6,12 @@ const digest = require('digest');
 const saved = require('luci.ufsaved');
 const access = require('luci.controller.ufaccess');
 const restart = require('luci.controller.ufrestart');
+const extra = require('luci.ufextra');
 const first = 'UF-WIFI settings 1';
 // The fields of settings.h. A file with another one is from another version.
 const names = [
-    'serial', 'mac', 'slid', 'user', 'secret', 'vlan', 'wireless', 'system', 'luci', 'packages', 'panel', 'priority',
-    'label', 'vlans', 'devices', 'forwards', 'dns', 'restart', 'guide', 'six', 'guard', 'known', 'saved'
+    'serial', 'mac', 'slid', 'user', 'secret', 'vlan', 'wireless', 'system', 'luci', 'packages', 'keys', 'panel', 'priority',
+    'label', 'vlans', 'devices', 'forwards', 'dns', 'restart', 'guide', 'six', 'guard', 'known', 'extras', 'saved'
 ];
 
 function everything() {
@@ -42,6 +43,30 @@ function open_file(text) {
     return fields;
 }
 
+// Two-step sign-in and the owner's key for updates end only on their own pages,
+// which ask for the password. Other settings that come back do not end them.
+function locks() {
+    let o = extra.load(), keys = extra.keys();
+    if (o == null || keys == null) return null;
+    return (fields) => {
+        if (!o.totp && !o.signer) return true;
+        // The fields of a file that is not saved yet, or what the flash has now.
+        let part = (name) => { try { return json(b64dec(fields[name])); } catch (e) { return {}; } };
+        let now = fields ? extra.clean(part('extras')) : extra.load(), now_keys = fields ? extra.clean_keys(part('keys')) : extra.keys();
+        if (now == null || now_keys == null) return false;
+        if ((!o.totp || (now.totp && now_keys.totp === keys.totp)) && (!o.signer || now.signer === o.signer)) return true;
+        if (o.totp) {
+            now.totp = true;
+            now_keys.totp = keys.totp;
+        }
+        if (o.signer) now.signer = o.signer;
+        if (!fields) return extra.store(now, now_keys);
+        let packed = extra.pack(now, now_keys);
+        for (let name, value in packed) fields[name] = value;
+        return !!packed;
+    };
+}
+
 // What the file does not have is erased, so that the router ends up exactly
 // as it was. uf-settings checks all of it before it writes anything.
 function restore() {
@@ -49,7 +74,8 @@ function restore() {
     let fields = open_file(http.formvalue('file'));
     if (type(fields) == 'string') return [false, fields + ' ' + _('Nothing was changed.')];
     delete fields.saved;	// The router writes down its own time
-    if (!saved.save(fields)) return [false, _('The router refused this file. Nothing was changed.')];
+    let lock = locks();
+    if (!lock?.(fields) || !saved.save(fields)) return [false, _('The router refused this file. Nothing was changed.')];
     return [true, restart.later(_('Settings restored. Restart the router now to use them. The panel password is then the one from when the copy was made.'))];
 }
 
@@ -58,7 +84,7 @@ const labels = {
     serial: () => _('Serial number'), mac: () => _('MAC address'), slid: () => _('Provider password (SLID)'), user: () => _('Internet user'), secret: () => _('Internet password'),
     vlan: () => _('Internet VLAN'), priority: () => _('VLAN priority'), label: () => _('VLAN name'), vlans: () => _('Other VLANs'), wireless: () => 'Wi-Fi', system: () => _('System settings'),
     luci: () => _('Panel settings'), packages: () => _('Your programs'), panel: () => _('Panel password'), devices: () => _('Devices'), forwards: () => _('Port forwarding'), dns: () => _('Name servers'),
-    restart: () => _('Planned restart'), guide: () => _('First steps list'), six: () => 'IPv6', guard: () => _('Protections'), known: () => _('Allowed devices')
+    restart: () => _('Planned restart'), guide: () => _('First steps list'), six: () => 'IPv6', guard: () => _('Protections'), known: () => _('Allowed devices'), extras: () => _('More options'), keys: () => _('Keys of more options')
 };
 
 function date(seconds) {
@@ -85,7 +111,9 @@ function undo() {
     if (http.formvalue('sure') !== 'yes') return [false, _('Tick the confirmation to go back.')];
     let old = before(true);
     if (!old || http.formvalue('seen') !== old.seen) return [false, _('Something else was saved in the meantime. Look at the list again. Nothing was changed.')];
-    if (!saved.undo(old.seen)) return [false, _('Could not go back. The current settings were kept.')];
+    let lock = locks();
+    if (!lock || !saved.undo(old.seen)) return [false, _('Could not go back. The current settings were kept.')];
+    let kept = lock();
     let changed = {}, wait = false, run = (command) => { if (system(command)) wait = true; };
     for (let item in old.changes) changed[item.name] = item.sign || '=';
     if (changed.devices || changed.forwards || changed.dns || changed.guard || changed.known) run(['/usr/libexec/uf-lan']);
@@ -94,6 +122,7 @@ function undo() {
     else if (changed.vlans) wait = true;
     for (let name in changed) if (index(['devices', 'forwards', 'dns', 'guard', 'known', 'restart', 'vlans', 'guide', 'label'], name) < 0) wait = true;
     let done = _('The settings from before the last save are back.');
+    if (!kept) return [false, done + ' ' + _('Two-step sign-in or your key for updates could not be kept. Look at both now.')];
     return [true, wait ? restart.later(done + ' ' + _('The router uses all of them after a restart.')) : done];
 }
 

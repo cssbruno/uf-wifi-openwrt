@@ -26,6 +26,8 @@
 
 **Caught now** lists who is shut out, why and for how long. **Release** forgets it.
 
+**The last 7 days** counts what was stopped, wrong passwords and new devices. It stays on the page and is sent nowhere.
+
 ### Flood limits
 
 | From | Limit |
@@ -45,7 +47,13 @@ Unanswered connections end after 30 seconds. The router uses SYN cookies when it
 
 [ufgate.uc](../../openwrt/panel/ufgate.uc) slows down guesses. An address has 5 attempts, then waits 5 seconds, and twice as long each time, up to 15 minutes. All addresses together have 20. A browser that signed in before has its own count, so nobody can lock you out.
 
-Forgot it? Run `uf-settings erase` and `reboot` on the serial console. This erases everything saved.
+### Two-step sign-in
+
+**System → Password and reset** can also ask for a code from an app on the phone. Write the key down, because it shows only once. A restored or undone copy of the settings does not turn it off.
+
+Without the phone: unplug the fiber and restart. **Until the router has the time from the internet, the password is enough**, so whoever can touch the router needs only that.
+
+Forgot the password? Run `uf-settings erase` and `reboot` on the serial console. This erases everything saved.
 
 ## Limits
 
@@ -55,7 +63,7 @@ Forgot it? Run `uf-settings erase` and `reboot` on the serial console. This eras
 - DNS over HTTPS goes around the chosen name servers.
 - A device is known by its MAC address, which it can change.
 - There is no helper for SIP, because it often breaks calls.
-- A new image is checked for damage, not for its origin. Install only your own.
+- A new image is checked for its origin only with [a key of your own](UPDATE.md#only-your-own-images).
 - Nothing in flash is encrypted.
 
 Before you install an older image, bring the choices back to the first ones and turn IPv6 off. It may not know them.

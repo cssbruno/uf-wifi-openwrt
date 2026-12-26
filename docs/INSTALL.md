@@ -25,11 +25,18 @@ Next: [use the router](USAGE.md).
 | --- | --- |
 | Install a new version | **System → Update** on the [panel](features/UPDATE.md) |
 | Replace a version that does not start | The same `--install` command. The saved data stay |
-| Go back to bank 0 | `python3 -B openwrt/fiber_bank.py --remove` |
+| Go back to bank 0, with the serial cable | `python3 -B openwrt/fiber_bank.py --remove` |
+| Go back to bank 0, without it | [Send its image on the panel](#back-to-bank-0-without-the-cable) |
 
 `--remove` erases bank 1 and the settings, but not the [programs and files](features/STORAGE.md) that you added. To erase those too, use **Erase everything** on the panel first.
 
 If the router does not start, see [recovery](bench/RECOVERY.md). For a plain terminal, install pySerial and run `python3 scripts/console.py`. Leave it with Ctrl+] before you start the installer.
+
+## Back to bank 0 without the cable
+
+The page **System → Update** also takes the exact image that is in bank 0: 4,110,823 bytes, checksum `9c457380`. It writes that image to bank 1 in place of this one, and the router then works as before the installation.
+
+**There is no way back without the serial cable.** That image has no update page. Your settings stay in flash, but it does not use them.
 
 ## What Linux can write
 

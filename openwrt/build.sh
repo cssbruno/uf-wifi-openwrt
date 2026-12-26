@@ -136,6 +136,11 @@ fi
 if [[ $profile == --fiber-bank ]]; then
     "${CROSS_COMPILE}gcc" -std=gnu11 -Os -Wall -Wextra -Werror "${owner_name[@]}" -s -o uf-image "$here/fiber/uf-image.c"
     "${CROSS_COMPILE}gcc" -std=gnu11 -Os -Wall -Wextra -Werror -s -o uf-upnp "$here/fiber/uf-upnp.c"
+    "${CROSS_COMPILE}gcc" -std=gnu11 -Os -Wall -Wextra -Werror -s -o uf-link "$here/more/uf-link.c"
+    # With the TLS library of the userspace, which is in the image already.
+    libs="$here/../work/openwrt/tree/staging_dir/target-mips_24kc_musl/usr"
+    "${CROSS_COMPILE}gcc" -std=gnu11 -Os -Wall -Wextra -Werror -s -I"$libs/include" -o uf-dot "$here/more/uf-dot.c" \
+        -L"$libs/lib" -lmbedtls -lmbedx509 -lmbedcrypto
 fi
 python3 -B "$here/rootfs.py" "$profile"
 # The choice of the kernel's own wrapper for MIPS, with room for the whole archive.
@@ -206,10 +211,10 @@ fi
 # the others the checks below prove that neither is there.
 absent=System.map owner=()
 if [[ $laser ]]; then
-    absent=/dev/null owner=("$target_dsa"/rtl9607c_{fiber,panel,ponip,provision,session,ufwifi,uplink}.o)
-    cp "$here"/gpon/rtl9607c_panel.{c,h} "$dsa/"
+    absent=/dev/null owner=("$target_dsa"/rtl9607c_{fiber,lights,panel,ponip,provision,session,ufwifi,uplink}.o)
+    cp "$here"/gpon/rtl9607c_{panel,lights}.{c,h} "$dsa/"
     patch --batch --fuzz=0 "$dsa/rtl9607c_gpon.c" < "$here/gpon/panel.patch"
-    printf 'rtl960x-$(CONFIG_RTL9607C_GPON_MONITOR) += rtl9607c_panel.o %s\n' \
+    printf 'rtl960x-$(CONFIG_RTL9607C_GPON_MONITOR) += rtl9607c_panel.o rtl9607c_lights.o %s\n' \
         "$(printf 'rtl9607c_%s.o ' board fiber lane ponip provision receiver rx2 session ufwifi uplink)reset_writer.o rtl8290_status.o" >> "$dsa/Makefile"
 fi
 # Only the images for bank 1 open the flash bus. Every build starts from the
@@ -338,6 +343,9 @@ if [[ $profile == --fiber-bank ]]; then
     # Limits, and a look at the frames of the LAN, see fiber/uf-guard.
     scripts/config -e NFT_LIMIT -e NF_TABLES_BRIDGE \
         -e NF_CONNTRACK_FTP -e NF_CONNTRACK_TFTP -e NF_CONNTRACK_PPTP
+    # VPN, usage and limits per device, smart queue and the television's bridge, see more/uf-extra.
+    scripts/config -e WIREGUARD -e NETFILTER_INGRESS -e NETFILTER_EGRESS -e NF_TABLES_NETDEV -e NF_DUP_NETDEV -e NFT_FWD_NETDEV \
+        -e IFB -e NET_SCH_CAKE -e NFT_BRIDGE_META
 fi
 make olddefconfig
 python3 -B "$here/$checker" --config .config
@@ -586,7 +594,13 @@ if [[ $laser ]]; then
         echo 'Unexpected laser switch imports' >&2
         exit 1
     fi
-elif grep -Eq ' (rtl9607c_panel_|uf_panel_)' System.map; then
+    # The lights share registers with other pins, so every write has a mask.
+    "${CROSS_COMPILE}nm" -u "$dsa/rtl9607c_lights.o" > "$ROOT/lights-imports.txt"
+    if [[ $(awk '$NF ~ /regmap_|^uf_|gpiod_|i2c_|ioremap|write[bwl]|clk_|mtd_|spi_/ {print $NF}' "$ROOT/lights-imports.txt") != regmap_update_bits_base ]]; then
+        echo 'Unexpected imports of the front lights' >&2
+        exit 1
+    fi
+elif grep -Eq ' (rtl9607c_panel_|uf_panel_|rtl9607c_lights_|uf_lights_)' System.map; then
     echo 'Unexpected laser switch in kernel' >&2
     exit 1
 fi

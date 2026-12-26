@@ -2,9 +2,9 @@
 
 | Menu | Pages |
 | --- | --- |
-| **Status** | Overview, connection, routing, firewall, logs, processes, channel analysis, graphs |
-| **Network** | Internet, GPON, devices, Wi-Fi, wireless (advanced), port forwarding, security, interfaces (read only), diagnostics |
-| **System** | System, password and reset, backup, update, startup (read only), scheduled tasks, software, restart |
+| **Status** | Overview, connection, usage, routing, firewall, logs, processes, channel analysis, graphs |
+| **Network** | Internet, GPON, devices, Wi-Fi, wireless (advanced), networks, port forwarding, names and ads, security, VPN, speed, interfaces (read only), diagnostics |
+| **System** | System, password and reset, backup, update, startup (read only), scheduled tasks, software, lights, restart |
 
 The field above the menu finds a page by words like "password" or "DMZ". Press `/` to go there.
 
@@ -26,6 +26,10 @@ The driver cannot measure the optical power and has no BIP or FEC count. The pan
 - When a change needs a restart, every page says so, with a button.
 - **Restart** can also plan one for some days and an hour. It needs the time from the internet and two hours of running.
 - **Scheduled Tasks** is cron, as root. The settings store has room for about 2,900 characters. Longer tables are not in a backup.
+
+## Front lights
+
+**System → Lights** turns the six lights on the front off, always or at night. The hours need the time from the internet. Until you choose something, the image leaves the lights as the boot loader set them. The lights of the sockets do not change. Which light is which was never checked on the board.
 
 ## Languages
 

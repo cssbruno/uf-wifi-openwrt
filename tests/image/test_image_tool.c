@@ -24,6 +24,11 @@ static int flash_lock(int fd, int how);
 static ssize_t flash_read(int fd, void *out, size_t n, off_t at);
 static ssize_t flash_write(int fd, const void *in, size_t n, off_t at);
 
+/* An invented image of bank 0, small enough for this flash. */
+static unsigned int first_crc;
+#define FIRST_SIZE 300000U
+#define FIRST_CRC first_crc
+
 #define fopen flash_table
 #define open flash_open
 #define ioctl flash_ioctl
@@ -378,6 +383,39 @@ static void files(void)
 	CHECK(!run(3, "write", path, sum(bad, ROOM)) && same(bad));
 }
 
+/* The one other image that may come here, and nothing that only looks like it. */
+static void first_bank(void)
+{
+	static unsigned char back[ROOM];
+	char text[128];
+
+	reset();
+	make(back, FIRST_SIZE);
+	memset(back + 32, 0, 32);
+	strcpy((char *)back + 32, "UF-WIFI GPON MONITOR V3 RAM");
+	seal(back, FIRST_SIZE);
+	first_crc = uf_crc(back, FIRST_SIZE);
+	put_file(back, FIRST_SIZE);
+	CHECK(!run(2, "check", path) && !*err);
+	snprintf(text, sizeof(text), "image=v1 file=%08x size=%u flash=%s bank=0\n", first_crc, FIRST_SIZE, sum(old, old_size));
+	CHECK(!strcmp(out, text));
+	CHECK(!run(3, "write", path, sum(back, FIRST_SIZE)) && same(back));
+	/* From there the usual image is a file like any other. */
+	put_file(fresh, fresh_size);
+	CHECK(!run(3, "write", path, sum(fresh, fresh_size)) && same(fresh));
+	/* Another build, or another length, with this name. */
+	reset();
+	back[70000] ^= 1;
+	seal(back, FIRST_SIZE);
+	put_file(back, FIRST_SIZE);
+	CHECK(run(2, "check", path) == 1 && !*out && strstr(err, "not an image"));
+	CHECK(run(3, "write", path, sum(back, FIRST_SIZE)) == 1 && same(old));
+	back[70000] ^= 1;
+	seal(back, FIRST_SIZE - 1);
+	put_file(back, FIRST_SIZE - 1);
+	CHECK(run(2, "check", path) == 1 && strstr(err, "not an image"));
+}
+
 /* A flash that is not the one of this router. */
 static void boards(void)
 {
@@ -508,6 +546,7 @@ int main(int argc, char **argv)
 	}
 	answers();
 	files();
+	first_bank();
 	boards();
 	power();
 	faults();

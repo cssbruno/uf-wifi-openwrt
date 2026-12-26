@@ -1565,7 +1565,7 @@ def panel_scenes(folder):
             assert guest.ubus(name, method, **values)[0] == 0, (name, method, guest.ubus(name, method, **values))
         say('every page of the menu opens, with its data and in English')
 
-        guest.until('[ -e /tmp/pon0/lit ] && ! pidof ucode', 40)
+        guest.until("[ -e /tmp/pon0/lit ] && ! ps w | grep -v uf-extra | grep -q '[/]usr/bin/ucode'", 40)
         before = guest.orders()
         for name, method, values in (
                 ('uci', 'set', {'config': 'network', 'section': 'lan', 'values': {'ipaddr': '10.0.0.1'}}),

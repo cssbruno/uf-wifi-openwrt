@@ -34,4 +34,11 @@ No test needs a router. Run them as an ordinary user.
 | `open` | Floods, scans, PPTP, FTP, TFTP and UPnP from outside |
 | `six`, `six-change`, `six-plain` | IPv6 |
 
+`python3 -B tests/vm/test_extra_vm.py` runs two more scenes, or only the one you name, with several machines on the sockets of the virtual board. Each is a network of its own inside the guest, made by [test_apart.c](../../tests/vm/test_apart.c):
+
+| Name | Scenes |
+| --- | --- |
+| `tunnels` | Both VPNs, counting and limits, names and ads, dynamic name, speed test, smart queue |
+| `sockets` | Smart home, second connection, codes for guests, television, erase |
+
 [test_packages_vm.py](../../tests/vm/test_packages_vm.py) installs programs from its own small server. [test_files_vm.py](../../tests/vm/test_files_vm.py) checks the file system in flash with power cuts, bad starts, an update and a full flash.

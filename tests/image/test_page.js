@@ -193,7 +193,7 @@ function automaticDarkMode() {
 
 async function copyPassword() {
 	let copy;
-	const button = { dataset: { copy: 'word' }, addEventListener: (_, fn) => { copy = fn; } };
+	const button = { textContent: 'Copy password', dataset: { copy: 'word' }, addEventListener: (_, fn) => { copy = fn; } };
 	const timers = new Set();
 	new Script(source('uf-wifi.js')).runInNewContext({
 		document: { querySelectorAll: selector => selector === '[data-copy]' ? [button] : [],

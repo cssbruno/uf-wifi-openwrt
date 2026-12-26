@@ -4,6 +4,8 @@ const fs = require('fs');
 const saved = require('luci.ufsaved');
 const gate = require('luci.ufgate');
 const restart = require('luci.controller.ufrestart');
+const extra = require('luci.ufextra');
+const offered = '/tmp/uf-luci/totp';		// A secret that no phone has proved yet
 const letters = './0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
 
 function known(password) {
@@ -52,9 +54,46 @@ function change() {
     return [false, restart.later(_('Password saved. It applies after a restart.'))];
 }
 
+// Two-step sign-in. The secret is on the page only until the phone has proved
+// that it knows it.
+function steps() {
+    let o = extra.load();
+    return { on: !!o?.totp, broken: o == null, clock: !!fs.stat('/tmp/uf-clock') };
+}
+
+function start_steps() {
+    let problem = refused(http.formvalue('current'), _('The password does not match.'));
+    if (problem) return { feedback: [false, problem] };
+    if (!fs.stat('/tmp/uf-clock')) return { feedback: [false, _('The codes need the time from the internet, and the router does not have it yet.')] };
+    let secret = gate.new_secret(), to = secret && fs.open(offered, 'w', 0600);
+    if (!to?.write(secret) || !to.close()) return { feedback: [false, _('Could not make a key. Try again.')] };
+    return { offer: secret };
+}
+
+function finish_steps() {
+    let secret = fs.readfile(offered), o = extra.load(), keys = extra.keys();
+    if (!secret || o == null || keys == null) return { feedback: [false, _('Could not save. Start again.')] };
+    if (!gate.fits(secret, http.formvalue('code'))) return { offer: secret, feedback: [false, _('This code does not match. Wait for the next one on the phone.')] };
+    keys.totp = secret;
+    o.totp = true;
+    if (!extra.store(o, keys)) return { offer: secret, feedback: [false, _('Could not save. The previous settings were kept.')] };
+    fs.unlink(offered);
+    return { feedback: [true, _('On. From the next sign-in on, this panel also asks for a code.')] };
+}
+
+function stop_steps() {
+    let problem = refused(http.formvalue('current'), _('The password does not match.')), o = extra.load(), keys = extra.keys();
+    if (problem) return [false, problem];
+    if (o == null || keys == null) return [false, _('Router memory not responding. Nothing was changed.')];
+    delete keys.totp;
+    o.totp = false;
+    return extra.store(o, keys) ? [true, _('Off. The password is enough to sign in.')] : [false, _('Could not save. The previous settings were kept.')];
+}
+
 function update() {
     let action = http.formvalue('action');
     if (action === 'password') return change();
+    if (action === 'steps-off') return stop_steps();
     if (action !== 'erase-all') return [false, _('Invalid option.')];
     if (http.formvalue('sure') !== 'yes') return [false, _('Tick the confirmation to erase everything.')];
     if (!saved.erase()) return [false, _('Could not erase all the data. Try again.')];
@@ -65,8 +104,9 @@ function update() {
 }
 
 return {
-    refused, wrong: gate.wrong,
+    refused, wrong: gate.wrong, steps,
     apply: function() {
-        include('access', { feedback: update() });
+        let action = http.formvalue('action');
+        include('access', action === 'steps' ? start_steps() : action === 'steps-on' ? finish_steps() : { feedback: update() });
     }
 };

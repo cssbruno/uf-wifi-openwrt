@@ -12,7 +12,7 @@ if (edit) for (let d in state.list) if (d.mac === edit) { one = d; break; }
 // After a refused form the fields keep what was typed.
 const again = feedback && !feedback[0] && http.formvalue('action') === 'device';
 const typed = (name, value) => entityencode('' + (again ? http.formvalue(name) ?? '' : value ?? ''), true);
-const daily = lan.hours(one?.times);
+const daily = lan.hours(one?.times), limit = one ? require('luci.controller.ufmore').limits()[one.mac] ?? [ 0, 0 ] : null;
 const ticked = (i) => again ? http.formvalue('day' + i) === '1' : !daily || daily.bits & (1 << i);
 include('header');
 %}
@@ -43,6 +43,12 @@ include('header');
 {% endfor %}
 </select><small>{{ _('Only for the icon. Automatic goes by the name of the device.') }}</small></div>
 </div>
+<h4>{{ _('Speed limit') }}</h4>
+<input type="hidden" name="limits" value="1">
+<div class="uf-pair">
+<div><label for="down">{{ _('Download') }} (Mbit/s)</label><input id="down" name="down" inputmode="numeric" maxlength="4" placeholder="{{ _('None') }}" value="{{ typed('down', limit[0] || '') }}"></div>
+<div><label for="up">{{ _('Upload') }} (Mbit/s)</label><input id="up" name="up" inputmode="numeric" maxlength="4" placeholder="{{ _('None') }}" value="{{ typed('up', limit[1] || '') }}"></div>
+</div>
 <h4>{{ _('Daily hours without internet') }}</h4>
 <div class="uf-pair">
 <div><label for="from">{{ _('From') }}</label><input id="from" name="from" type="time" value="{{ typed('from', daily?.from) }}"></div>
@@ -72,7 +78,8 @@ include('header');
 <button class="btn cbi-button-edit" name="action" value="edit">{{ _('Edit') }}</button>
 {% if (d.waits): %}<button class="btn cbi-button-positive" name="action" value="allow">{{ _('Allow') }}</button>
 {% elif (d.paused == '1'): %}<button class="btn cbi-button-positive" name="action" value="resume">{{ _('Resume') }}</button>
-{% else %}<button class="btn ic i-pause" name="action" value="pause">{{ _('Pause') }}</button>{% endif %}</form></td>
+{% else %}<button class="btn ic i-pause" name="action" value="pause">{{ _('Pause') }}</button>{% endif %}
+{% if (!d.port && d.own): %}<button class="btn ic i-power" name="action" value="wake">{{ _('Wake') }}</button>{% endif %}</form></td>
 </tr>
 {% endfor %}
 </table>

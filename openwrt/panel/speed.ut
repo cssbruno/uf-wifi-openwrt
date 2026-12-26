@@ -1,0 +1,53 @@
+{#
+ SPDX-License-Identifier: GPL-2.0-only
+-#}
+{%
+const more = require('luci.controller.ufmore'), now = more.speed(), best = now.list[0];
+const url = dispatcher.build_url('admin/network/speed/apply');
+const again = feedback && !feedback[0] && http.formvalue('action') === 'queue';
+const typed = (name, value) => entityencode('' + (again ? http.formvalue(name) ?? '' : value || ''), true);
+include('header');
+%}
+<div class="uf" data-page-url="{{ dispatcher.build_url('admin/network/speed') }}">
+<div class="uf-title"><h2>{{ _('Speed') }}</h2></div>
+{% if (feedback): %}
+<div role="status" class="alert-message {{ feedback[0] ? 'success' : 'error' }}">{{ entityencode(feedback[1]) }}</div>
+{% endif %}
+{% if (now.broken): %}
+<p>{{ _('Router memory not responding.') }}</p>
+{% else %}
+<section class="cbi-section" id="uf-test" data-part>
+<h3>{{ _('Speed test') }}</h3>
+<p>{{ _('Measures from the router itself, so the Wi-Fi does not count. Uses the servers of Cloudflare and up to some hundred megabytes.') }}</p>
+<div id="uf-result" data-live>
+{% if (now.running): %}<p><span class="uf-pill busy">{{ now.now.state === 'down' ? _('Measuring the download') : _('Measuring the upload') }}</span></p>
+{% elif (now.failed): %}<p><span class="uf-pill bad">{{ _('The last test did not work. Try again in a minute.') }}</span></p>{% endif %}
+{% if (length(now.list)): %}
+<table class="table"><tr class="tr table-titles"><th class="th">{{ _('When') }}</th><th class="th">{{ _('Download') }}</th><th class="th">{{ _('Upload') }}</th></tr>
+{% for (let x in now.list): %}<tr class="tr"><td class="td" data-title="{{ _('When') }}">{{ x.when }}</td><td class="td" data-title="{{ _('Download') }}">{{ x.down }} Mbit/s</td><td class="td" data-title="{{ _('Upload') }}">{{ x.up }} Mbit/s</td></tr>
+{% endfor %}
+</table>
+{% endif %}
+</div>
+<form action="{{ url }}" method="post">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<div class="uf-buttons"><button class="btn cbi-button-action important" name="action" value="test">{{ _('Start the test') }}</button>
+<small>{{ _('Takes about 25 seconds. The processor of the router limits what it can measure, so a fast plan may show less here than on a computer with a cable.') }}</small></div>
+</form>
+</section>
+<section class="cbi-section" id="uf-queue" data-part>
+<h3>{{ _('Smart queue') }}<span class="label{{ now.o.queue.on ? ' success' : '' }}">{{ now.o.queue.on ? _('On') : _('Off') }}</span></h3>
+<p>{{ _('Keeps calls and games smooth while someone downloads or uploads. Each device gets its fair part, and nothing waits in a long line (CAKE).') }}</p>
+<form action="{{ url }}" method="post">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<label class="uf-check"><input type="checkbox" name="on" value="1"{{ (again ? http.formvalue('on') === '1' : now.o.queue.on) ? ' checked' : '' }}> {{ _('Use the smart queue') }}</label>
+<div class="uf-pair"><div><label for="down">{{ _('Download') }} (Mbit/s)</label><input id="down" name="down" inputmode="numeric" maxlength="4" placeholder="{{ best?.down ? int(best.down * 0.92) : '' }}" value="{{ typed('down', now.o.queue.down) }}"></div>
+<div><label for="up">{{ _('Upload') }} (Mbit/s)</label><input id="up" name="up" inputmode="numeric" maxlength="4" placeholder="{{ best?.up ? int(best.up * 0.92) : '' }}" value="{{ typed('up', now.o.queue.up) }}"></div></div>
+<div class="uf-buttons"><button class="btn cbi-button-apply important" name="action" value="queue">{{ _('Save') }}</button>
+<small>{{ _('Use about 90% of what you really get. The processor does this work, so it suits slower plans. If downloads do not reach these numbers with it, turn it off.') }}</small></div>
+</form>
+</section>
+{% endif %}
+</div>
+<script src="{{ resource }}/uf-page.js?v={{ pkgs_update_time }}"></script>
+{% include('footer') %}

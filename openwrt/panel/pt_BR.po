@@ -1991,6 +1991,9 @@ msgstr "Outra coisa foi salva nesse meio-tempo. Veja a lista de novo. Nada foi a
 msgid "Could not go back. The current settings were kept."
 msgstr "Não foi possível voltar. As configurações atuais foram mantidas."
 
+msgid "Two-step sign-in or your key for updates could not be kept. Look at both now."
+msgstr "O login em duas etapas ou sua chave das atualizações não pôde ser mantido. Confira os dois agora."
+
 msgid "The settings from before the last save are back."
 msgstr "As configurações de antes do último salvamento estão de volta."
 
@@ -2188,11 +2191,29 @@ msgstr "ping rota traceroute dns consulta teste"
 msgid "time clock timezone hostname name language log"
 msgstr "hora relógio fuso horário nome idioma língua português log"
 
-msgid "password login user erase factory reset"
-msgstr "senha login usuário apagar tudo fábrica resetar redefinir"
+msgid "password login user erase factory reset two step code totp authenticator"
+msgstr "senha login usuário apagar tudo fábrica resetar redefinir duas etapas código autenticador"
 
 msgid "backup save restore copy file export import undo back"
 msgstr "backup salvar restaurar cópia arquivo exportar importar desfazer voltar"
+
+msgid "usage traffic data month limit counter device graph download upload quality latency loss"
+msgstr "uso tráfego dados mês franquia limite contador aparelho gráfico baixar enviar qualidade latência perda"
+
+msgid "networks socket port lan smart home iot lamp guest guests code codes voucher iptv tv television backup spare second internet failover"
+msgstr "redes porta tomada lan casa inteligente lâmpada convidado convidados visita código códigos iptv tv televisão internet reserva segunda"
+
+msgid "names ads advertising tracker blocking block domain dns encrypted private tls printer lan adblock"
+msgstr "nomes anúncios propaganda rastreador bloqueio bloquear domínio dns criptografado privado impressora lan"
+
+msgid "vpn wireguard tunnel remote outside phone dynamic dns ddns duckdns name"
+msgstr "vpn wireguard túnel remoto fora de casa celular dns dinâmico ddns duckdns nome"
+
+msgid "speed test speedtest measure queue qos sqm bufferbloat latency games video calls"
+msgstr "velocidade teste medir fila qos sqm latência jogos chamadas de vídeo"
+
+msgid "lights leds led front night dark off"
+msgstr "luzes led leds frente noite escuro apagar"
 
 msgid "startup services boot"
 msgstr "serviços iniciar boot"
@@ -2898,8 +2919,8 @@ msgstr "O roteador está atualizando. Não o tire da tomada. Ele reinicia sozinh
 msgid "Not now. The update has not ended, and the flash holds no whole image. Open the Update page."
 msgstr "Agora não. A atualização não terminou, e a flash está sem uma imagem completa. Abra a página Atualização."
 
-msgid "update upgrade firmware image version new flash"
-msgstr "atualizar atualização firmware imagem versão nova gravar"
+msgid "update upgrade firmware image version new flash signature signed original bank"
+msgstr "atualizar atualização firmware imagem versão nova gravar assinatura assinada original banco"
 
 msgid "Asking the provider"
 msgstr "Perguntando à operadora"
@@ -3179,3 +3200,814 @@ msgstr "O Wi-Fi não iniciou. Tente de novo."
 
 msgid "The operation did not start. Try again."
 msgstr "A operação não iniciou. Tente de novo."
+
+# More options: ufmore.uc and its pages
+
+msgid "The codes need the time from the internet, and the router does not have it yet."
+msgstr "Os códigos precisam da hora certa, e o roteador ainda não a recebeu da internet."
+
+msgid "Could not make a key. Try again."
+msgstr "Não foi possível criar uma chave. Tente de novo."
+
+msgid "Could not save. Start again."
+msgstr "Não foi possível salvar. Comece de novo."
+
+msgid "This code does not match. Wait for the next one on the phone."
+msgstr "Este código não confere. Espere o próximo aparecer no celular."
+
+msgid "On. From the next sign-in on, this panel also asks for a code."
+msgstr "Ativada. A partir da próxima entrada, o painel também pede um código."
+
+msgid "Off. The password is enough to sign in."
+msgstr "Desativada. Só a senha basta para entrar."
+
+msgid "Two-step sign-in"
+msgstr "Entrada em duas etapas"
+
+msgid "Besides the password, the panel asks for a code from an app on your phone, such as Google Authenticator or Aegis. Someone who knows the password alone does not get in."
+msgstr "Além da senha, o painel pede um código de um aplicativo do celular, como o Google Authenticator ou o Aegis. Quem sabe só a senha não entra."
+
+msgid "In the app"
+msgstr "No aplicativo"
+
+msgid "Add an account and point the camera at the square code, or type this key:"
+msgstr "Adicione uma conta e aponte a câmera para o código quadrado, ou digite esta chave:"
+
+msgid "Code that the app shows now"
+msgstr "Código que o aplicativo mostra agora"
+
+msgid "Write the key down on paper. It is not shown again."
+msgstr "Anote a chave em papel. Ela não aparece de novo."
+
+msgid "Set up"
+msgstr "Configurar"
+
+msgid "Without the phone: unplug the fiber and restart the router. Until it has the time from the internet, the password is enough, and you can turn this off here."
+msgstr "Sem o celular: desconecte a fibra e reinicie o roteador. Enquanto ele não recebe a hora da internet, a senha basta, e você pode desativar isto aqui."
+
+msgid "Speed limit"
+msgstr "Limite de velocidade"
+
+msgid "Upload"
+msgstr "Envio"
+
+msgid "Wake"
+msgstr "Ligar"
+
+msgid "The last 7 days"
+msgstr "Últimos 7 dias"
+
+msgid "The smart home network already has this name."
+msgstr "A rede da casa inteligente já tem este nome."
+
+msgid "There is no such network."
+msgstr "Essa rede não existe."
+
+msgid "Give this network a name of its own."
+msgstr "Dê um nome próprio a esta rede."
+
+msgid "This network needs another password than your own network."
+msgstr "Esta rede precisa de uma senha diferente da sua."
+
+msgid "The Wi-Fi of the smart home is starting. The other networks may stop for a few seconds."
+msgstr "O Wi-Fi da casa inteligente está ligando. As outras redes podem parar por alguns segundos."
+
+msgid "The Wi-Fi of the smart home is turning off."
+msgstr "O Wi-Fi da casa inteligente está desligando."
+
+msgid "Saved, but a part of it does not work now. Restart the router. If this message comes back, turn the option off."
+msgstr "Salvo, mas uma parte não funciona agora. Reinicie o roteador. Se esta mensagem voltar, desative a opção."
+
+msgid "Not connected since the last start"
+msgstr "Não conectou desde que o roteador ligou"
+
+msgid "Connected · %s"
+msgstr "Conectado · %s"
+
+msgid "Last connected %s ago"
+msgstr "Conectou pela última vez há %s"
+
+msgid "Up to date"
+msgstr "Atualizado"
+
+msgid "The service refused the name or the password"
+msgstr "O serviço recusou o nome ou a senha"
+
+msgid "The service did not answer. The router tries again"
+msgstr "O serviço não respondeu. O roteador tenta de novo"
+
+msgid "Your provider shares the address between customers, so nobody can reach this router from outside"
+msgstr "O provedor divide o endereço entre clientes, então ninguém alcança este roteador de fora"
+
+msgid "Waiting for the internet"
+msgstr "Esperando a internet"
+
+msgid "Give the device a name of up to 40 characters."
+msgstr "Dê ao aparelho um nome de até 40 caracteres."
+
+msgid "The list is full. It takes %d devices."
+msgstr "A lista está cheia. Cabem %d aparelhos."
+
+msgid "The router needs its address on the internet first. Connect the fiber, or set up a name under “Name on the internet”."
+msgstr "O roteador precisa primeiro de um endereço na internet. Conecte a fibra ou configure um nome em “Nome na internet”."
+
+msgid "%s can now connect from outside."
+msgstr "%s já pode se conectar de fora."
+
+msgid "This is not a WireGuard file with one [Peer]."
+msgstr "Este não é um arquivo do WireGuard com um só [Peer]."
+
+msgid "The file has no usable IPv4 address."
+msgstr "O arquivo não tem um endereço IPv4 que sirva."
+
+msgid "The file does not say where the other end is."
+msgstr "O arquivo não diz onde fica o outro lado."
+
+msgid "This file is only for some addresses. The router needs one for all of the internet (AllowedIPs = 0.0.0.0/0)."
+msgstr "Este arquivo só vale para alguns endereços. O roteador precisa de um para toda a internet (AllowedIPs = 0.0.0.0/0)."
+
+msgid "Up to %d devices can use the VPN."
+msgstr "Até %d aparelhos podem usar a VPN."
+
+msgid "Paste the file of the VPN service first."
+msgstr "Cole primeiro o arquivo do serviço de VPN."
+
+msgid "Choose at least one device."
+msgstr "Escolha pelo menos um aparelho."
+
+msgid "Saved. The chosen devices only use the internet through the VPN."
+msgstr "Salvo. Os aparelhos escolhidos só usam a internet pela VPN."
+
+msgid "Saved. All devices use your own connection."
+msgstr "Salvo. Todos os aparelhos usam a sua própria conexão."
+
+msgid "Off. The name does not follow this router anymore."
+msgstr "Desativado. O nome não acompanha mais este roteador."
+
+msgid "Choose the service."
+msgstr "Escolha o serviço."
+
+msgid "Use a name like myhome.example.com."
+msgstr "Use um nome como minhacasa.example.com."
+
+msgid "Fill in the user name of the service."
+msgstr "Preencha o usuário do serviço."
+
+msgid "The password or token has no spaces and no accents."
+msgstr "A senha ou o token não tem espaços nem acentos."
+
+msgid "Fill in the password or token of the service."
+msgstr "Preencha a senha ou o token do serviço."
+
+msgid "Saved. The router tells the service its address within a minute."
+msgstr "Salvo. O roteador informa o endereço ao serviço em até um minuto."
+
+msgid "This device is not in the list anymore."
+msgstr "Este aparelho não está mais na lista."
+
+msgid "Removed. It cannot connect anymore."
+msgstr "Removido. Ele não consegue mais se conectar."
+
+msgid "Use a port from 1024 to 65535."
+msgstr "Use uma porta de 1024 a 65535."
+
+msgid "This port already belongs to a device under Port forwarding."
+msgstr "Esta porta já é de um aparelho em Encaminhamento de portas."
+
+msgid "Saved. Change the port on the devices too, or add them again."
+msgstr "Salvo. Mude a porta também nos aparelhos ou adicione-os de novo."
+
+msgid "Saved."
+msgstr "Salvo."
+
+msgid "%d names"
+msgstr "%d nomes"
+
+msgid "“%s” is not a name like example.com."
+msgstr "“%s” não é um nome como example.com."
+
+msgid "Up to %d names fit in each list."
+msgstr "Cabem até %d nomes em cada lista."
+
+msgid "Saved. Each device asks this router for names from the next time it connects. Turn its Wi-Fi off and on to have it now."
+msgstr "Salvo. Cada aparelho passa a perguntar os nomes a este roteador na próxima vez que se conectar. Desligue e ligue o Wi-Fi dele para valer já."
+
+msgid "Saved. It counts within a few seconds."
+msgstr "Salvo. Vale em alguns segundos."
+
+msgid "Saved. The devices ask the servers on the internet again when they connect the next time."
+msgstr "Salvo. Os aparelhos voltam a perguntar aos servidores da internet na próxima vez que se conectarem."
+
+msgid "Home"
+msgstr "Casa"
+
+msgid "Guests"
+msgstr "Visitas"
+
+msgid "Smart home"
+msgstr "Casa inteligente"
+
+msgid "Television of the provider (IPTV)"
+msgstr "Televisão do provedor (IPTV)"
+
+msgid "Another internet connection"
+msgstr "Outra conexão com a internet"
+
+msgid "In use on %s"
+msgstr "Em uso na %s"
+
+msgid "Ready on %s"
+msgstr "Pronta na %s"
+
+msgid "Nothing answers on %s"
+msgstr "Nada responde na %s"
+
+msgid "One socket has to stay in your own network, so that you can always reach the panel by cable."
+msgstr "Uma porta precisa ficar na sua rede, para você sempre alcançar o painel por cabo."
+
+msgid "Television and another internet connection take one socket each."
+msgstr "A televisão e a outra conexão com a internet usam uma porta cada."
+
+msgid "Turn the smart home network on to use it on a socket."
+msgstr "Ative a rede da casa inteligente para usá-la em uma porta."
+
+msgid "Fill in the VLAN of the television, from 1 to 4083. The provider knows it."
+msgstr "Preencha a VLAN da televisão, de 1 a 4083. O provedor sabe qual é."
+
+msgid "This VLAN already carries your internet. The television needs its own."
+msgstr "Esta VLAN já leva a sua internet. A televisão precisa de uma própria."
+
+msgid "Turn the Wi-Fi of the smart home off first."
+msgstr "Desligue primeiro o Wi-Fi da casa inteligente."
+
+msgid "Turn the smart home network on first."
+msgstr "Ative primeiro a rede da casa inteligente."
+
+msgid "On. A guest now needs a code."
+msgstr "Ativado. Agora a visita precisa de um código."
+
+msgid "Off. The Wi-Fi password is enough for guests."
+msgstr "Desativado. A senha do Wi-Fi basta para as visitas."
+
+msgid "The list is full. Remove codes that are over."
+msgstr "A lista está cheia. Remova os códigos que já acabaram."
+
+msgid "The new code is %s."
+msgstr "O novo código é %s."
+
+msgid "This code does not exist anymore."
+msgstr "Este código não existe mais."
+
+msgid "Removed. Whoever used it has no internet anymore."
+msgstr "Removido. Quem o usava não tem mais internet."
+
+msgid "Use a day from 1 to 28."
+msgstr "Use um dia de 1 a 28."
+
+msgid "Use a limit from 1 to 100000 GB, or none."
+msgstr "Use um limite de 1 a 100000 GB, ou nenhum."
+
+msgid "Saved. The first numbers come after a minute."
+msgstr "Salvo. Os primeiros números chegam em um minuto."
+
+msgid "Erased. The counting starts again."
+msgstr "Apagado. A contagem começa de novo."
+
+msgid "The fiber has no internet right now."
+msgstr "A fibra está sem internet agora."
+
+msgid "Fill in both speeds, from 1 to 2000 Mbit/s."
+msgstr "Preencha as duas velocidades, de 1 a 2000 Mbit/s."
+
+msgid "On. Try a call while something downloads."
+msgstr "Ativada. Experimente uma chamada enquanto algo é baixado."
+
+msgid "Off. The fiber runs without a limit."
+msgstr "Desativada. A fibra funciona sem limite."
+
+msgid "Fill in two different times."
+msgstr "Preencha dois horários diferentes."
+
+msgid "Saved. The router leaves the lights alone after a restart."
+msgstr "Salvo. O roteador deixa de mexer nas luzes depois de reiniciar."
+
+msgid "Saved. The lights follow within a minute."
+msgstr "Salvo. As luzes mudam em até um minuto."
+
+msgid "Use a speed from 1 to 1000 Mbit/s, or leave it empty."
+msgstr "Use uma velocidade de 1 a 1000 Mbit/s ou deixe em branco."
+
+msgid "Up to %d devices can have a speed limit."
+msgstr "Até %d aparelhos podem ter limite de velocidade."
+
+msgid "The signal was sent. The device wakes up only if its own settings allow it (Wake-on-LAN)."
+msgstr "O sinal foi enviado. O aparelho só liga se as configurações dele permitirem (Wake-on-LAN)."
+
+msgid "The signal could not be sent."
+msgstr "Não foi possível enviar o sinal."
+
+msgid "Uninvited connections refused"
+msgstr "Conexões não convidadas recusadas"
+
+msgid "Attempts of port scanners stopped"
+msgstr "Tentativas de quem procura portas abertas"
+
+msgid "Packets of floods held back"
+msgstr "Pacotes de inundações contidos"
+
+msgid "Contacts with dangerous networks stopped"
+msgstr "Contatos com redes perigosas bloqueados"
+
+msgid "Attempts of a device to spread stopped"
+msgstr "Tentativas de um aparelho de se espalhar"
+
+msgid "False addresses at home stopped"
+msgstr "Endereços falsos em casa bloqueados"
+
+msgid "Wrong passwords on the panel"
+msgstr "Senhas erradas no painel"
+
+msgid "Devices that were never here before"
+msgstr "Aparelhos que nunca estiveram aqui"
+
+msgid "What to do"
+msgstr "O que fazer"
+
+msgid "Install the WireGuard app on it, choose to add a tunnel by QR code and point the camera here. A computer takes the file."
+msgstr "Instale nele o aplicativo WireGuard, escolha adicionar um túnel por QR code e aponte a câmera para cá. Um computador usa o arquivo."
+
+msgid "Save the file"
+msgstr "Salvar o arquivo"
+
+msgid "This is shown only once, because the router does not keep it. Whoever has it can enter your home network. If you lose it, remove the device below and add it again."
+msgstr "Isto aparece uma só vez, porque o roteador não guarda. Quem tiver isto entra na rede da sua casa. Se perder, remova o aparelho abaixo e adicione de novo."
+
+msgid "From outside"
+msgstr "De fora de casa"
+
+msgid "Reach your home from any place with internet: your files, cameras and this panel, as if you were there. The connection is encrypted (WireGuard), and to everyone else the port looks closed."
+msgstr "Acesse sua casa de qualquer lugar com internet: arquivos, câmeras e este painel, como se você estivesse lá. A conexão é criptografada (WireGuard), e para os outros a porta parece fechada."
+
+msgid "Your provider shares the internet address between customers, so nobody can reach this router from outside. Ask the provider for a public IPv4 address."
+msgstr "O provedor divide o endereço de internet entre clientes, então ninguém alcança este roteador de fora. Peça ao provedor um endereço IPv4 público."
+
+msgid "Remove %s? It cannot connect from outside anymore."
+msgstr "Remover %s? Ele não consegue mais se conectar de fora."
+
+msgid "Add a device"
+msgstr "Adicionar aparelho"
+
+msgid "E.g. my phone"
+msgstr "Ex.: meu celular"
+
+msgid "Goes through your home"
+msgstr "Passa pela sua casa"
+
+msgid "Only what is for your home"
+msgstr "Só o que é para a sua casa"
+
+msgid "Everything, to be safe on public Wi-Fi"
+msgstr "Tudo, para se proteger em Wi-Fi público"
+
+msgid "It will look for this router at %s."
+msgstr "Ele vai procurar este roteador em %s."
+
+msgid "This address can change. With a name, set up under “Name on the internet”, the device finds the router again."
+msgstr "Este endereço pode mudar. Com um nome, configurado em “Nome na internet”, o aparelho acha o roteador de novo."
+
+msgid "The router has no address on the internet right now."
+msgstr "O roteador está sem endereço na internet agora."
+
+msgid "Devices may connect from outside"
+msgstr "Aparelhos podem se conectar de fora"
+
+msgid "Port"
+msgstr "Porta"
+
+msgid "For chosen devices"
+msgstr "Para aparelhos escolhidos"
+
+msgid "Connected"
+msgstr "Conectada"
+
+msgid "Waiting"
+msgstr "Esperando"
+
+msgid "Send the internet of some devices, such as a TV, through a VPN service or another router with WireGuard. If the VPN stops, these devices have no internet, so nothing leaves around it."
+msgstr "Mande a internet de alguns aparelhos, como uma TV, por um serviço de VPN ou outro roteador com WireGuard. Se a VPN parar, eles ficam sem internet, e nada sai por fora dela."
+
+msgid "Other end"
+msgstr "Outro lado"
+
+msgid "State"
+msgstr "Estado"
+
+msgid "Use the VPN"
+msgstr "Usar a VPN"
+
+msgid "New file, only to change it"
+msgstr "Novo arquivo, só para trocar"
+
+msgid "File of the VPN service"
+msgstr "Arquivo do serviço de VPN"
+
+msgid "Paste the contents of the WireGuard file (.conf). The key in it is kept on the router and never shown again."
+msgstr "Cole o conteúdo do arquivo do WireGuard (.conf). A chave dele fica no roteador e não aparece de novo."
+
+msgid "The router knows a device by its MAC address. Turn the random (“private”) MAC off for this Wi-Fi on a phone."
+msgstr "O roteador reconhece um aparelho pelo endereço MAC. No celular, desative o MAC aleatório (“privado”) para este Wi-Fi."
+
+msgid "Name on the internet"
+msgstr "Nome na internet"
+
+msgid "The address that the provider gives you can change. A free name from one of these services always leads to your router (dynamic DNS). Create the name on the site of the service first."
+msgstr "O endereço que o provedor dá pode mudar. Um nome gratuito de um destes serviços sempre leva ao seu roteador (DNS dinâmico). Crie primeiro o nome no site do serviço."
+
+msgid "Service"
+msgstr "Serviço"
+
+msgid "User name"
+msgstr "Usuário"
+
+msgid "Not for DuckDNS"
+msgstr "Não precisa no DuckDNS"
+
+msgid "Password or token"
+msgstr "Senha ou token"
+
+msgid "Names and ads"
+msgstr "Nomes e anúncios"
+
+msgid "Names of the internet (DNS)"
+msgstr "Nomes da internet (DNS)"
+
+msgid "The devices ask this router for names, and it keeps the answers for a while, so pages open sooner."
+msgstr "Os aparelhos perguntam os nomes a este roteador, que guarda as respostas por um tempo, e as páginas abrem mais rápido."
+
+msgid "The devices ask the servers on the internet by themselves. With one of the options below they ask this router."
+msgstr "Os aparelhos perguntam direto aos servidores da internet. Com uma das opções abaixo, passam a perguntar a este roteador."
+
+msgid "That is needed anyway for the second internet connection."
+msgstr "Isso já é necessário para a segunda conexão com a internet."
+
+msgid "Encrypted questions"
+msgstr "Perguntas criptografadas"
+
+msgid "No. Use the servers of the Devices page"
+msgstr "Não. Usar os servidores da página Aparelhos"
+
+msgid "The provider and others on the way do not see which sites you look for (DNS over TLS). The chosen company does."
+msgstr "O provedor e outros no caminho não veem quais sites você procura (DNS por TLS). A empresa escolhida vê."
+
+msgid "Block ads and trackers"
+msgstr "Bloquear anúncios e rastreadores"
+
+msgid "On every device, without installing anything. Uses the free list oisd small, which the router fetches once a day and keeps in memory only. Ads inside YouTube and similar come from the same place as the video, and stay."
+msgstr "Em todos os aparelhos, sem instalar nada. Usa a lista gratuita oisd small, que o roteador busca uma vez por dia e guarda só na memória. Anúncios dentro do YouTube e parecidos vêm do mesmo lugar que o vídeo e continuam."
+
+msgid "The last attempt to fetch it failed"
+msgstr "A última tentativa de buscá-la falhou"
+
+msgid "Names for the devices at home"
+msgstr "Nomes para os aparelhos de casa"
+
+msgid "Open printer.lan instead of an address. The names are the ones of the Devices page, with “-” in place of spaces."
+msgstr "Abra impressora.lan em vez de um endereço. Os nomes são os da página Aparelhos, com “-” no lugar dos espaços."
+
+msgid "Now: %s"
+msgstr "Agora: %s"
+
+msgid "Always block"
+msgstr "Sempre bloquear"
+
+msgid "Never block"
+msgstr "Nunca bloquear"
+
+msgid "One name per line. It counts for everything under it too. If a page does not work with the blocking, put its name under “Never block”."
+msgstr "Um nome por linha. Vale também para tudo abaixo dele. Se uma página não funcionar com o bloqueio, coloque o nome dela em “Nunca bloquear”."
+
+msgid "3 hours"
+msgstr "3 horas"
+
+msgid "3 days"
+msgstr "3 dias"
+
+msgid "1 week"
+msgstr "1 semana"
+
+msgid "30 days"
+msgstr "30 dias"
+
+msgid "Networks"
+msgstr "Redes"
+
+msgid "LAN sockets"
+msgstr "Portas LAN"
+
+msgid "Each socket of the router can belong to another network."
+msgstr "Cada porta do roteador pode ficar em uma rede diferente."
+
+msgid "Save? A device on a socket that you change loses its connection for a moment."
+msgstr "Salvar? Um aparelho em uma porta que mudar perde a conexão por um momento."
+
+msgid "in use"
+msgstr "em uso"
+
+msgid "Smart home network"
+msgstr "Rede da casa inteligente"
+
+msgid "For lamps, plugs, cameras and TVs: they have internet, but do not reach your computers and phones. From your own network you still reach them. An app that looks for devices by itself may not find them there."
+msgstr "Para lâmpadas, tomadas, câmeras e TVs: elas têm internet, mas não alcançam seus computadores e celulares. Da sua rede você ainda as alcança. Um aplicativo que procura aparelhos sozinho pode não achá-las ali."
+
+msgid "VLAN of the television"
+msgstr "VLAN da televisão"
+
+msgid "Only for a socket with television"
+msgstr "Só para uma porta com televisão"
+
+msgid "The set-top box of the provider gets a direct way to the fiber on this VLAN. It works if the provider sends the television like the internet. Channels by multicast do not pass."
+msgstr "O decodificador do provedor ganha um caminho direto para a fibra nesta VLAN. Funciona se o provedor envia a televisão como a internet. Canais por multicast não passam."
+
+msgid "Second internet connection"
+msgstr "Segunda conexão com a internet"
+
+msgid "“Another internet connection” is for a second modem or a 4G router. It takes over by itself when the fiber has no internet, and goes back when the fiber returns."
+msgstr "“Outra conexão com a internet” serve para um segundo modem ou um roteador 4G. Ela assume sozinha quando a fibra fica sem internet e sai quando a fibra volta."
+
+msgid "Wi-Fi of the smart home"
+msgstr "Wi-Fi da casa inteligente"
+
+msgid "A Wi-Fi of its own for the smart home network, with WPA2, which every lamp and plug knows."
+msgstr "Um Wi-Fi próprio para a rede da casa inteligente, com WPA2, que toda lâmpada e tomada conhece."
+
+msgid "Codes for guests"
+msgstr "Códigos para visitas"
+
+msgid "A guest joins the guest network, and a page asks for a code before there is internet. Each code works for one device and for a limited time."
+msgstr "A visita entra na rede de visitas, e uma página pede um código antes de haver internet. Cada código vale para um aparelho e por tempo limitado."
+
+msgid "Ask guests for a code"
+msgstr "Pedir um código às visitas"
+
+msgid "The page opens by itself on most phones. If it does not, the guest opens %s."
+msgstr "A página abre sozinha na maioria dos celulares. Se não abrir, a visita acessa %s."
+
+msgid "New code"
+msgstr "Novo código"
+
+msgid "Works for"
+msgstr "Vale por"
+
+msgid "Make a code"
+msgstr "Criar código"
+
+msgid "The time starts when the guest uses it."
+msgstr "O tempo começa quando a visita usa o código."
+
+msgid "Code"
+msgstr "Código"
+
+msgid "Over"
+msgstr "Acabou"
+
+msgid "%s left"
+msgstr "Restam %s"
+
+msgid "Not used yet, for %s"
+msgstr "Ainda não usado, vale por %s"
+
+msgid "Usage"
+msgstr "Consumo"
+
+msgid "The monthly limit of %d GB is used up. The internet goes on, but the provider may slow it down or charge for more."
+msgstr "O limite mensal de %d GB acabou. A internet continua, mas o provedor pode reduzir a velocidade ou cobrar mais."
+
+msgid "More than 80%% of the monthly limit of %d GB is used."
+msgstr "Mais de 80%% do limite mensal de %d GB já foi usado."
+
+msgid "Data"
+msgstr "Dados"
+
+msgid "The router does not have the time from the internet yet, so it cannot say which days these are."
+msgstr "O roteador ainda não recebeu a hora da internet, então não sabe dizer quais dias são estes."
+
+msgid "Since %s"
+msgstr "Desde %s"
+
+msgid "Today"
+msgstr "Hoje"
+
+msgid "Data of the last 30 days"
+msgstr "Dados dos últimos 30 dias"
+
+msgid "Highest day: %s"
+msgstr "Maior dia: %s"
+
+msgid "Month"
+msgstr "Mês"
+
+msgid "Together"
+msgstr "Total"
+
+msgid "By device"
+msgstr "Por aparelho"
+
+msgid "Off. Turn it on under “Settings” to see how much each device uses, now and on each day."
+msgstr "Desativado. Ative em “Opções” para ver quanto cada aparelho usa, agora e a cada dia."
+
+msgid "Nothing measured yet. The first numbers come after a minute."
+msgstr "Nada medido ainda. Os primeiros números chegam em um minuto."
+
+msgid "Now"
+msgstr "Agora"
+
+msgid "In 8 days"
+msgstr "Em 8 dias"
+
+msgid "Only the traffic with the internet counts. “Now” is the average of the last minute."
+msgstr "Só conta o tráfego com a internet. “Agora” é a média do último minuto."
+
+msgid "Quality"
+msgstr "Qualidade"
+
+msgid "Off. Turn it on under “Settings”."
+msgstr "Desativado. Ative em “Opções”."
+
+msgid "Usual delay"
+msgstr "Atraso normal"
+
+msgid "Longest delay"
+msgstr "Maior atraso"
+
+msgid "Lost"
+msgstr "Perda"
+
+msgid "Delay and loss of the last 24 hours"
+msgstr "Atraso e perda das últimas 24 horas"
+
+msgid "%d min ago"
+msgstr "Há %d min"
+
+msgid "%s lost"
+msgstr "%s de perda"
+
+msgid "24 hours ago"
+msgstr "Há 24 horas"
+
+msgid "Highest bar: %s. Red: lost"
+msgstr "Barra mais alta: %s. Vermelho: perda"
+
+msgid "The router asks a known server every ten seconds and measures how long the answer takes. Under 30 ms is good for calls and games. More than 1% lost is noticed."
+msgstr "A cada dez segundos o roteador chama um servidor conhecido e mede quanto demora a resposta. Menos de 30 ms é bom para chamadas e jogos. Mais de 1% de perda já se nota."
+
+msgid "Settings"
+msgstr "Opções"
+
+msgid "Count the data of each device"
+msgstr "Contar os dados de cada aparelho"
+
+msgid "Everyone who opens this panel sees who uses how much, but not which sites."
+msgstr "Quem abre este painel vê quanto cada um usa, mas não quais sites."
+
+msgid "Measure the quality of the connection"
+msgstr "Medir a qualidade da conexão"
+
+msgid "Monthly limit"
+msgstr "Limite mensal"
+
+msgid "Limit in GB"
+msgstr "Limite em GB"
+
+msgid "The month starts on day"
+msgstr "O mês começa no dia"
+
+msgid "This page warns at 80% and at the limit. Nothing is cut off. The provider's own count may differ a little."
+msgstr "Esta página avisa em 80% e no limite. Nada é cortado. A conta do provedor pode ser um pouco diferente."
+
+msgid "Erase all the numbers on this page?"
+msgstr "Apagar todos os números desta página?"
+
+msgid "Erase the numbers"
+msgstr "Apagar os números"
+
+msgid "Speed"
+msgstr "Velocidade"
+
+msgid "Speed test"
+msgstr "Teste de velocidade"
+
+msgid "Measures from the router itself, so the Wi-Fi does not count. Uses the servers of Cloudflare and up to some hundred megabytes."
+msgstr "Mede a partir do próprio roteador, sem contar o Wi-Fi. Usa os servidores da Cloudflare e até algumas centenas de megabytes."
+
+msgid "Measuring the download"
+msgstr "Medindo o download"
+
+msgid "Measuring the upload"
+msgstr "Medindo o envio"
+
+msgid "The last test did not work. Try again in a minute."
+msgstr "O último teste não funcionou. Tente de novo em um minuto."
+
+msgid "When"
+msgstr "Quando"
+
+msgid "Start the test"
+msgstr "Começar o teste"
+
+msgid "Takes about 25 seconds. The processor of the router limits what it can measure, so a fast plan may show less here than on a computer with a cable."
+msgstr "Leva uns 25 segundos. O processador do roteador limita o que ele consegue medir, então um plano rápido pode mostrar menos aqui do que em um computador com cabo."
+
+msgid "Smart queue"
+msgstr "Fila inteligente"
+
+msgid "Keeps calls and games smooth while someone downloads or uploads. Each device gets its fair part, and nothing waits in a long line (CAKE)."
+msgstr "Mantém chamadas e jogos sem travar enquanto alguém baixa ou envia. Cada aparelho recebe sua parte justa, e nada espera em uma fila longa (CAKE)."
+
+msgid "Use the smart queue"
+msgstr "Usar a fila inteligente"
+
+msgid "Use about 90% of what you really get. The processor does this work, so it suits slower plans. If downloads do not reach these numbers with it, turn it off."
+msgstr "Use uns 90% do que você realmente recebe. O processador faz esse trabalho, então serve para planos mais lentos. Se os downloads não chegarem a estes números com ela, desative."
+
+msgid "As the hardware does it"
+msgstr "Como o aparelho faz sozinho"
+
+msgid "Show the state of the internet"
+msgstr "Mostrar o estado da internet"
+
+msgid "Show it, but off at night"
+msgstr "Mostrar, mas apagadas à noite"
+
+msgid "Always off"
+msgstr "Sempre apagadas"
+
+msgid "Lights"
+msgstr "Luzes"
+
+msgid "Lights on the front"
+msgstr "Luzes da frente"
+
+msgid "The driver of the lights does not answer. Your choice is kept, but has no effect now."
+msgstr "O driver das luzes não responde. Sua escolha fica guardada, mas não tem efeito agora."
+
+msgid "The lights of the LAN sockets are part of the sockets and do not change."
+msgstr "As luzes das portas LAN fazem parte das portas e não mudam."
+
+msgid "More options"
+msgstr "Mais opções"
+
+msgid "Keys of more options"
+msgstr "Chaves de mais opções"
+
+msgid "This image does not have the signature of your key. Sign it on your computer with openwrt/sign.py."
+msgstr "Esta imagem não tem a assinatura da sua chave. Assine-a no seu computador com openwrt/sign.py."
+
+msgid "This is not a public key. Paste the contents of the file that ends in “.pub”."
+msgstr "Esta não é uma chave pública. Cole o conteúdo do arquivo que termina em “.pub”."
+
+msgid "On. This page now takes only images that you signed."
+msgstr "Ativado. Agora esta página só aceita imagens que você assinou."
+
+msgid "Off. This page takes every image of this router."
+msgstr "Desativado. Esta página aceita qualquer imagem deste roteador."
+
+msgid "The file is the first image, from bank 0"
+msgstr "O arquivo é a primeira imagem, do banco 0"
+
+msgid "It takes the place of the current one, so the router works again like before the installation. What you saved stays in the flash, but this image does not use it."
+msgstr "Ela toma o lugar da atual, e o roteador volta a funcionar como antes da instalação. O que você salvou continua na memória flash, mas esta imagem não usa."
+
+msgid "This image has no Update page. To come back here you need the serial cable and the installer."
+msgstr "Essa imagem não tem a página Atualização. Para voltar para cá, é preciso o cabo serial e o instalador."
+
+msgid "Back to bank 0"
+msgstr "Voltar ao banco 0"
+
+msgid "The image that the router had before this one is still in bank 0, and nothing ever writes there. To use it again without the serial cable, send its file under “New image”: the file of 4,110,823 bytes with the checksum 9c457380. The router recognizes it and puts it in the place of this image."
+msgstr "A imagem que o roteador tinha antes desta continua no banco 0, e nada escreve lá. Para usá-la de novo sem o cabo serial, envie o arquivo dela em “Nova imagem”: o de 4.110.823 bytes com a soma 9c457380. O roteador o reconhece e o coloca no lugar desta imagem."
+
+msgid "Only my images"
+msgstr "Só minhas imagens"
+
+msgid "With a key of your own, this page refuses every image that you did not sign. Make the key once on your computer with “python3 openwrt/sign.py --new”, and paste the public part here. The private part never leaves your computer."
+msgstr "Com uma chave sua, esta página recusa toda imagem que você não assinou. Crie a chave uma vez no seu computador com “python3 openwrt/sign.py --new” e cole aqui a parte pública. A parte privada nunca sai do seu computador."
+
+msgid "Public key"
+msgstr "Chave pública"
+
+msgid "If you lose the private key, turn this off here with the panel password."
+msgstr "Se perder a chave privada, desative isto aqui com a senha do painel."
+
+msgid "Code from the app"
+msgstr "Código do aplicativo"
+
+msgid "Wrong user name, password or code. Try again. Each code works once."
+msgstr "Usuário, senha ou código errado. Tente de novo. Cada código vale uma vez."
+
+msgid "VPN"
+msgstr "VPN"
+
+msgid "Only %d day is known so far."
+msgid_plural "Only %d days are known so far."
+msgstr[0] "Até agora só %d dia é conhecido."
+msgstr[1] "Até agora só %d dias são conhecidos."

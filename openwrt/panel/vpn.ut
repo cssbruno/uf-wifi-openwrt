@@ -1,0 +1,107 @@
+{#
+ SPDX-License-Identifier: GPL-2.0-only
+-#}
+{%
+const more = require('luci.controller.ufmore'), now = more.vpn();
+const page = dispatcher.build_url('admin/network/vpn'), url = dispatcher.build_url('admin/network/vpn/apply');
+const quoted = (text) => entityencode('' + (text ?? ''), true);
+// After a refused form the fields keep what was typed. A secret is never sent back.
+const sent = feedback && !feedback[0] ? http.formvalue('action') : null;
+const typed = (action, name, value) => quoted(sent === action ? http.formvalue(name) ?? '' : value);
+const ticked = (action, name, value) => sent === action ? http.formvalue(name) === '1' : value;
+include('header');
+%}
+<div class="uf" data-page-url="{{ page }}">
+<div class="uf-title"><h2>VPN</h2></div>
+{% if (feedback): %}
+<div role="status" class="alert-message {{ feedback[0] ? 'success' : 'error' }}">{{ entityencode(feedback[1]) }}</div>
+{% endif %}
+{% if (now.broken): %}
+<p>{{ _('Router memory not responding.') }}</p>
+{% else %}
+{% if (shown): %}
+<section class="cbi-section uf-card" id="uf-card">
+<div data-code="{{ quoted(shown.text) }}" hidden></div>
+<dl>
+<dt>{{ _('Device') }}</dt><dd>{{ entityencode(shown.name) }}</dd>
+<dt>{{ _('What to do') }}</dt><dd>{{ _('Install the WireGuard app on it, choose to add a tunnel by QR code and point the camera here. A computer takes the file.') }}</dd>
+</dl>
+<pre id="uf-word" hidden>{{ entityencode(shown.text) }}</pre>
+<div class="uf-buttons">
+<a class="btn" download="uf-wifi.conf" href="data:application/octet-stream;base64,{{ b64enc(shown.text) }}">{{ _('Save the file') }}</a>
+<a class="btn" href="{{ page }}">{{ _('Done') }}</a>
+<small>{{ _('This is shown only once, because the router does not keep it. Whoever has it can enter your home network. If you lose it, remove the device below and add it again.') }}</small></div>
+</section>
+{% endif %}
+<section class="cbi-section" id="uf-home" data-part>
+<h3>{{ _('From outside') }}<span class="label{{ now.o.home.on ? ' success' : '' }}">{{ now.o.home.on ? _('On') : _('Off') }}</span></h3>
+<p>{{ _('Reach your home from any place with internet: your files, cameras and this panel, as if you were there. The connection is encrypted (WireGuard), and to everyone else the port looks closed.') }}</p>
+{% if (now.blocked): %}<div class="alert-message warning">{{ _('Your provider shares the internet address between customers, so nobody can reach this router from outside. Ask the provider for a public IPv4 address.') }}</div>{% endif %}
+{% if (length(now.peers)): %}
+<table class="table">
+<tr class="tr table-titles"><th class="th">{{ _('Device') }}</th><th class="th">{{ _('Address') }}</th><th class="th">{{ _('Connection') }}</th><th class="th"></th></tr>
+{% for (let p in now.peers): %}
+<tr class="tr"><td class="td" data-title="{{ _('Device') }}"><strong>{{ entityencode(p.name) }}</strong></td><td class="td" data-title="{{ _('Address') }}">192.168.57.{{ p.at }}</td>
+<td class="td" data-title="{{ _('Connection') }}">{{ p.text }}</td>
+<td class="td cbi-section-actions"><form action="{{ url }}" method="post" data-sure="{{ quoted(sprintf(_('Remove %s? It cannot connect from outside anymore.'), p.name)) }}"><input type="hidden" name="token" value="{{ ctx.authtoken }}"><input type="hidden" name="key" value="{{ quoted(p.key) }}">
+<button class="btn cbi-button-remove" name="action" value="remove">{{ _('Remove') }}</button></form></td></tr>
+{% endfor %}
+</table>
+{% endif %}
+<h4>{{ _('Add a device') }}</h4>
+<form action="{{ url }}" method="post" autocomplete="off">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<div class="uf-pair"><div><label for="name">{{ _('Name') }}</label>
+<input id="name" name="name" maxlength="40" autocomplete="off" placeholder="{{ _('E.g. my phone') }}" value="{{ typed('add', 'name', '') }}" required></div>
+<div><label for="all">{{ _('Goes through your home') }}</label><select id="all" name="all">
+<option value="0">{{ _('Only what is for your home') }}</option><option value="1"{{ sent === 'add' && http.formvalue('all') === '1' ? ' selected' : '' }}>{{ _('Everything, to be safe on public Wi-Fi') }}</option></select></div></div>
+<div class="uf-buttons"><button class="btn cbi-button-add" name="action" value="add">{{ _('Add') }}</button>
+<small>{{ now.host ? sprintf(_('It will look for this router at %s.'), entityencode(now.host)) + (now.o.ddns.kind ? '' : ' ' + _('This address can change. With a name, set up under “Name on the internet”, the device finds the router again.')) : _('The router has no address on the internet right now.') }}</small></div>
+</form>
+<div class="uf-danger"><form action="{{ url }}" method="post">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<label class="uf-check"><input type="checkbox" name="on" value="1"{{ ticked('home', 'on', now.o.home.on) ? ' checked' : '' }}> {{ _('Devices may connect from outside') }}</label>
+<div class="uf-pair"><div><label for="port">{{ _('Port') }} (UDP)</label><input id="port" name="port" inputmode="numeric" maxlength="5" value="{{ typed('home', 'port', now.o.home.port) }}" required></div></div>
+<div class="uf-buttons"><button class="btn cbi-button-apply important" name="action" value="home">{{ _('Save') }}</button></div>
+</form></div>
+</section>
+<section class="cbi-section" id="uf-out" data-part>
+<h3>{{ _('For chosen devices') }}<span class="label{{ now.tunnel.live ? ' success' : '' }}">{{ now.tunnel.on ? now.tunnel.live ? _('Connected') : _('Waiting') : _('Off') }}</span></h3>
+<p>{{ _('Send the internet of some devices, such as a TV, through a VPN service or another router with WireGuard. If the VPN stops, these devices have no internet, so nothing leaves around it.') }}</p>
+<form action="{{ url }}" method="post" autocomplete="off">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+{% if (now.tunnel.has): %}<dl><dt>{{ _('Other end') }}</dt><dd>{{ entityencode(now.tunnel.host) }}:{{ now.tunnel.port }}</dd><dt>{{ _('State') }}</dt><dd>{{ now.tunnel.text }}</dd></dl>{% endif %}
+<label class="uf-check"><input type="checkbox" name="on" value="1"{{ ticked('tunnel', 'on', now.tunnel.on) ? ' checked' : '' }}> {{ _('Use the VPN') }}</label>
+<label for="file">{{ now.tunnel.has ? _('New file, only to change it') : _('File of the VPN service') }}</label>
+<textarea id="file" name="file" rows="6" maxlength="1500" spellcheck="false" autocomplete="off" autocapitalize="none" placeholder="[Interface]&#10;PrivateKey = …"></textarea>
+<small>{{ _('Paste the contents of the WireGuard file (.conf). The key in it is kept on the router and never shown again.') }}</small>
+<h4>{{ _('Devices') }}</h4>
+{% if (!length(now.devices)): %}<p>{{ _('No device has used the network yet.') }}</p>{% endif %}
+{% for (let i, d in now.devices): if (i < 80): %}
+<label style="display:inline-block;margin-right:1rem"><input type="checkbox" name="device{{ i }}" value="{{ d.mac }}"{{ (sent === 'tunnel' ? http.formvalue('device' + i) === d.mac : d.on) ? ' checked' : '' }}> {{ entityencode(d.name) }}</label>
+{% endif; endfor %}
+<div class="uf-buttons"><button class="btn cbi-button-apply important" name="action" value="tunnel">{{ _('Save') }}</button>
+<small>{{ _('The router knows a device by its MAC address. Turn the random (“private”) MAC off for this Wi-Fi on a phone.') }}</small></div>
+</form>
+</section>
+<section class="cbi-section" id="uf-name" data-part>
+<h3>{{ _('Name on the internet') }}<span class="label{{ now.ddns.level == 'good' ? ' success' : '' }}">{{ now.o.ddns.kind ? now.ddns.level == 'good' ? _('On') : _('Waiting') : _('Off') }}</span></h3>
+<p>{{ _('The address that the provider gives you can change. A free name from one of these services always leads to your router (dynamic DNS). Create the name on the site of the service first.') }}</p>
+{% if (now.o.ddns.kind): %}<p><span class="uf-pill {{ now.ddns.level }}">{{ now.ddns.text }}</span></p>{% endif %}
+<form action="{{ url }}" method="post" autocomplete="off">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<div class="uf-pair"><div><label for="access">{{ _('Service') }}</label><select id="access" name="servers">
+<option value="off">{{ _('None') }}</option>
+{% for (let key, name in more.providers): %}<option value="{{ key }}"{{ typed('ddns', 'servers', now.o.ddns.kind) === key ? ' selected' : '' }}>{{ name }}</option>{% endfor %}
+</select></div>
+<div><label for="host">{{ _('Name') }}</label><input id="host" name="host" maxlength="120" autocapitalize="none" spellcheck="false" placeholder="myhome.example.com" value="{{ typed('ddns', 'host', now.o.ddns.host) }}"></div>
+<div><label for="user">{{ _('User name') }}</label><input id="user" name="user" maxlength="60" autocapitalize="none" spellcheck="false" autocomplete="off" placeholder="{{ _('Not for DuckDNS') }}" value="{{ typed('ddns', 'user', now.o.ddns.user) }}"></div>
+<div><label for="word">{{ _('Password or token') }}</label><input id="word" name="word" type="password" maxlength="100" autocomplete="new-password" placeholder="{{ now.ddns.has ? _('Leave empty to keep the current one') : '' }}"></div></div>
+<div class="uf-buttons"><button class="btn cbi-button-apply important" name="action" value="ddns">{{ _('Save') }}</button></div>
+</form>
+</section>
+{% endif %}
+</div>
+<script src="{{ resource }}/uf-page.js?v={{ pkgs_update_time }}"></script>
+<script src="{{ resource }}/uf-wifi.js?v={{ pkgs_update_time }}"></script>
+{% include('footer') %}

@@ -28,22 +28,23 @@ ROOT = router.ROOT.parent/'fiber-bank'
 FILENAME = 'UF-WIFI-FIBER-BANK1.uImage'
 NAME = bank.FIBER
 TREE = '80e87e7f335d69df0c4d5f77638ff1d7ba4c7fd4d9082bbc697bf0ac43d825cf'
-CONFIG = '46dcd5067041a090cca3580afb4d22d5ae7831fe85d5cff6ef805d55e32efe7c'
+CONFIG = '9a614c860559e7cca6ae91c269a6d0daab7f3618eeac2fa301dbc58df153d803'
 # The owner's programs and files, up to the blank block before the unit's records.
 DATA = 0x1a30000, 0x560000
 # The programs that only this image has, as openwrt/build.sh makes them.
-TOOLS = {'usr/bin/uf-settings': '7e722974fe21b6da293c21b877ae70a282f8e5fda6d1721cc44a932da5d33c8c',
-         'usr/bin/uf-image': '7b06eb201048c77bc6ffd9525e6e3f75cad5087ac603dc9819c846a15bca5d06',
+TOOLS = {'usr/bin/uf-settings': '9ba2e39631d6cb51640444fa53e24bbc0959532b2e2e5b0f0b78ecc0501f4fd3',
+         'usr/bin/uf-image': 'efeb0cc24dd52867211640e0cabe166db8e0f775018a7d347ce5e8b5bf3c2e8f',
          'usr/libexec/uf-upnp': '61cbf7b517645f3ad6b6930d6d0b6a72065e9418a21ecc093bc75434731cc47c',
-         'usr/libexec/uf-priority': 'a4527b2150c144d10cf216de2eb29a78af7f1927f93a88b5d88333c9a358fda8'}
+         'usr/libexec/uf-priority': 'a4527b2150c144d10cf216de2eb29a78af7f1927f93a88b5d88333c9a358fda8',
+         'usr/bin/uf-link': 'a6053dba077f5be12860e21a87705b65aaaf180e0bab442065c1a5a8830bdfca', 'usr/libexec/uf-dot': '89aa66912eff4ed8f6fac378f32f6d1eac4927044d94e56749528732d8d38082'}
 LUCI = 'usr/share/ucode/luci/'
 # The panel has one menu. The bench page's controller stays as a library.
 REMOVED = ('usr/share/luci/menu.d/uf-gpon.json', 'usr/share/luci/menu.d/uf-ipoe.json', LUCI+'template/ipoe.ut')
-LINKS = {'etc/rc.d/S19uf-mac': '../init.d/uf-mac', 'etc/rc.d/S94uf-saved': '../init.d/uf-saved', 'etc/rc.d/S97uf-start': '../init.d/uf-start',
+LINKS = {'etc/rc.d/S19uf-mac': '../init.d/uf-mac', 'etc/rc.d/S94uf-saved': '../init.d/uf-saved', 'etc/rc.d/S95uf-extra': '../init.d/uf-extra', 'etc/rc.d/S97uf-start': '../init.d/uf-start',
          'etc/rc.d/S97uf-ipoe': '../init.d/uf-ipoe', 'etc/rc.d/S98uf-laser': '../init.d/uf-laser',
          'etc/rc.d/S98uf-clock': '../init.d/uf-clock', 'etc/rc.d/S98uf-restart': '../init.d/uf-restart',
          'etc/rc.d/S98uf-wifi': '../init.d/uf-wifi',
-         'etc/rc.d/S99uf-root': '../init.d/uf-root', 'etc/rc.d/K10uf-root': '../init.d/uf-root'}
+         'etc/rc.d/S99uf-root': '../init.d/uf-root', 'etc/rc.d/K10uf-root': '../init.d/uf-root', 'etc/rc.d/K10uf-extra': '../init.d/uf-extra'}
 BANNER = '\nUF-WIFI | Router on the fiber | Laser on at power-on | Settings and programs kept in flash\n' \
          'uf-check / uf-id status / uf-ap status / uf-gpon diagnose / uf-settings status\n\n'
 
@@ -85,6 +86,31 @@ prioritize() {
 reconcile() {
 '''
 
+# The VLAN of the television has a bridge of its own with one LAN port, see
+# more/uf-extra. No other device of the worker may belong to a bridge.
+TELEVISION = (
+    ('valid() {\n', '''tv=
+# In the bridge, up, and since then promiscuous.
+bridged() {
+    [ -n "$tv" ] && [ "$1" = "$tv" ] && [ "$(readlink "$net/pon0.$1/master" 2>/dev/null)" = ../br-tv ] &&
+        { is "$net/pon0.$1/flags" 0x1103 || is "$net/pon0.$1/flags" 0x1003 || is "$net/pon0.$1/flags" 0x1102 || is "$net/pon0.$1/flags" 0x1002; }
+}
+
+valid() {
+'''),
+    ('''    [ ! -e "$net/pon0.$1/master" ] &&
+    { is "$net/pon0.$1/flags" 0x1002 || in_use "$1"; } &&''', '''    { bridged "$1" || { [ ! -e "$net/pon0.$1/master" ] &&
+        { is "$net/pon0.$1/flags" 0x1002 || in_use "$1"; }; }; } &&'''),
+    ('    if [ "$mode" = auto ]; then\n', '''    was=$tv tv=
+    [ ! -e /tmp/uf-extra/tv ] || read -r tv < /tmp/uf-extra/tv || :
+    [ -z "$tv" ] || add "$tv" || return 1
+    # After a change the old one leaves the bridge, and then it can go.
+    [ -z "$was" ] || [ "$was" = "$tv" ] || [ ! -e "$net/pon0.$was/master" ] ||
+        { ip link set "pon0.$was" nomaster && ip link set "pon0.$was" down; } || return 1
+    if [ "$mode" = auto ]; then
+'''),
+)
+
 # A save also keeps when it was, if a time server has set the clock. The time
 # comes first: a text that was cut on its way still ends without a new line,
 # and is refused. "undo" gets the number of the save that the page showed.
@@ -108,7 +134,8 @@ HISTORY = (
     ('    echo 0 > "$router_conf/br-lan/forwarding" || return 1\n',
      '    echo 0 > "$router_conf/br-lan/forwarding" || return 1\n'
      '    [ ! -e "$router_conf/br-guest" ] || echo 0 > "$router_conf/br-guest/forwarding" ||\n'
-     '        [ ! -e "$router_conf/br-guest" ] || return 1\n'),
+     '        [ ! -e "$router_conf/br-guest" ] || return 1\n'
+     '    router_sides 0 || return 1\n'),
     ('    guard=${guard%%"$newline"*}\n', '    guard=${guard%%"$newline"*}\n'
      '    [ "${guard#* }" = "$causes" ] || { causes=${guard#* }; note stop $causes; }\n'),
     ('    route_error=0\n', '    route_error=0\n    [ -z "$online" ] || { online= said=1; note down $why; }\n'),
@@ -162,6 +189,19 @@ add rule ip uf_ipoe route iif @guests ether saddr @quiet drop
 add rule ip uf_ipoe route iif @live ip daddr @still drop
 $router_clamp
 '''
+# The other networks of the home, see more/uf-extra: things that must not reach
+# the computers (br-smart), the owner's phones from outside (wg-home) and the
+# tunnel for chosen devices (wg-out). Each has one name, and without the network
+# the rule matches nothing. The tunnel's own rules keep those devices out of the
+# usual way.
+SIDES = '''add rule ip uf_ipoe route iifname "br-smart" oif @live ip saddr 192.168.56.2-192.168.56.254 ip daddr != 192.168.56.0/21 goto up
+add rule ip uf_ipoe route iifname "wg-home" oif @live ip saddr 192.168.57.2-192.168.57.254 ip daddr != 192.168.56.0/21 ct state new,established,related accept
+add rule ip uf_ipoe route iif @live oifname { "br-smart", "wg-home" } ip saddr != 192.168.56.0/21 ip daddr 192.168.56.0/23 ct status snat ct state established,related accept
+add rule ip uf_ipoe route iif $router_lan oifname { "br-smart", "wg-home", "wg-out" } ip saddr 192.168.58.2-192.168.58.254 accept
+add rule ip uf_ipoe route iifname "wg-home" oif $router_lan ip saddr 192.168.57.2-192.168.57.254 accept
+add rule ip uf_ipoe route iifname "wg-home" oifname "br-smart" ip saddr 192.168.57.2-192.168.57.254 accept
+add rule ip uf_ipoe route iifname { "br-smart", "wg-home", "wg-out" } oifname { "br-lan", "wg-home" } ct state established,related accept
+'''
 FORWARDS = f'''add rule ip uf_ipoe route iif @live oif $router_lan ip saddr != 192.168.58.0/24 ip daddr 192.168.58.2-192.168.58.254 ct status dnat goto down
 add rule ip uf_ipoe down ct status expected ct state established,related accept
 add rule ip uf_ipoe down {OPENING}
@@ -170,7 +210,7 @@ add chain ip uf_ipoe target {{ type nat hook prerouting priority dstnat; policy 
 add rule ip uf_ipoe target iif @live ip saddr != 192.168.58.0/24 ip daddr ${{address%/*}} goto aim
 add rule ip uf_ipoe route iif @guests oif @live ip saddr 192.168.59.2-192.168.59.254 ip daddr != 192.168.58.0/23 goto up
 add rule ip uf_ipoe route iif @live oif @guests ip saddr != 192.168.58.0/23 ip daddr 192.168.59.2-192.168.59.254 ct status snat ct state established,related accept
-add chain ip uf_ipoe translate '''
+{SIDES}add chain ip uf_ipoe translate '''
 
 
 def lists(script, more):
@@ -178,21 +218,44 @@ def lists(script, more):
     return edited(script,
                   ('6,$dns1${dns2:+,$dns2}"', '6,${router_dns:-$dns1${dns2:+,$dns2}}"'),
                   ('$router_clamp\n', LISTS),
+                  # The door of the owner's own VPN. WireGuard answers nobody without a key.
+                  ('add rule ip uf_ipoe ingress iifname "pon0*" drop\n',
+                   'add set ip uf_ipoe doors { type inet_service; }\n'
+                   'add rule ip uf_ipoe ingress iif $wan_idx iifname "$wan" udp dport @doors accept\n'
+                   'add rule ip uf_ipoe ingress iifname "pon0*" drop\n'),
+                  # A LAN port can belong to the guests or to the smart home.
+                  ('        router_ports="$router_ports, $router_port"\n    done\n',
+                   '        router_ports="$router_ports, $router_port"\n    done\n'
+                   '    for router_port in $(ls "$net/br-guest/brif" "$net/br-smart/brif" 2>/dev/null); do\n'
+                   '        case "$router_port" in lan[1-4]) router_ports="$router_ports, $router_port" ;; esac\n    done\n'),
                   ('add rule ip uf_ipoe up ct state established jump quick\n',
+                   # Without a code, port 53 is the only way of a guest. There its limit counts.
+                   'add rule ip uf_ipoe up iif @guests udp dport 53 ct state established accept\n'
                    'add rule ip uf_ipoe up ct direction reply ct status expected ct state established,related accept\n'
                    f'add rule ip uf_ipoe up ct direction reply ct status dnat {OPENING}\n'
                    'add rule ip uf_ipoe up ct state established jump quick\n'),
                   ('add chain ip uf_ipoe translate ', FORWARDS),
                   ('    router_again=\n    # One interrupt',
-                   '    router_guarded\n    router_again= router_applied=$router_rule//// router_lent= router_lead= router_still= router_told=none router_tries=0 router_guest=\n    router_read\n    # One interrupt'),
+                   '    router_guarded\n    router_again= router_applied=$router_rule////// router_lent= router_lead= router_still= router_told=none router_tries=0 router_guest=\n    router_read\n    # One interrupt'),
                   ('    router_options "$1" &&\n    printf', '    router_options "$1" &&\n    { router_inform || :; } &&\n    printf'),
                   ('router_conf=/proc/sys/net/ipv4/conf\n', 'router_conf=/proc/sys/net/ipv4/conf\nrouter_six=/proc/sys/net/ipv6/conf\n'),
                   ('ip saddr 192.168.58.2-192.168.58.254 masquerade\n',
                    'ip saddr 192.168.58.2-192.168.58.254 masquerade\n'
-                   'add rule ip uf_ipoe translate oif $wan_idx ip saddr 192.168.59.2-192.168.59.254 masquerade\n'),
+                   'add rule ip uf_ipoe translate oif $wan_idx ip saddr 192.168.59.2-192.168.59.254 masquerade\n'
+                   'add rule ip uf_ipoe translate oif $wan_idx ip saddr 192.168.56.0/23 masquerade\n'),
+                  # Whoever kept the other networks going without this session hands over first.
+                  ('router_open() {\n', 'router_open() {\n    [ ! -e /tmp/uf-extra/held ] || /usr/libexec/uf-extra release || return 1\n'),
                   ('    if [ "$wan" != "$dev" ]; then\n        # pppd can remove',
-                   '    router_shut || router_error=1\n    if [ "$wan" != "$dev" ]; then\n        # pppd can remove'),
+                   '    router_shut || router_error=1\n    router_sides 0 || router_error=1\n    if [ "$wan" != "$dev" ]; then\n        # pppd can remove'),
                   ('    router_due=$((router_now + 3))\n}', '    router_due=$((router_now + 3))\n    router_lists || :\n}')) + more
+
+
+def ringing(script):
+    """The PPPoE guard with the door of the owner's own VPN."""
+    return edited(script, ('add rule ip uf_ppp ingress iifname "$ppp_dev" drop\n',
+                           'add set ip uf_ppp doors { type inet_service; }\n'
+                           'add rule ip uf_ppp ingress iifname "$ppp_dev" udp dport @doors accept\n'
+                           'add rule ip uf_ppp ingress iifname "$ppp_dev" drop\n'))
 
 
 def check_tree(dtb):
@@ -211,7 +274,8 @@ def check_config(data):
     lines = data.splitlines()
     wan.check_flash(lines)
     for option in ('NF_TABLES_IPV6', 'NF_TABLES_BRIDGE', 'NFT_LIMIT', 'SYN_COOKIES', 'NF_CONNTRACK_FTP', 'NF_NAT_FTP', 'NF_CONNTRACK_TFTP', 'NF_NAT_TFTP',
-                   'NF_CONNTRACK_PPTP', 'NF_NAT_PPTP', 'NF_CT_PROTO_GRE', 'JFFS2_FS', 'JFFS2_SUMMARY', 'JFFS2_FS_XATTR', 'JFFS2_LZMA', 'JFFS2_RTIME', 'OVERLAY_FS'):
+                   'NF_CONNTRACK_PPTP', 'NF_NAT_PPTP', 'NF_CT_PROTO_GRE', 'JFFS2_FS', 'JFFS2_SUMMARY', 'JFFS2_FS_XATTR', 'JFFS2_LZMA', 'JFFS2_RTIME', 'OVERLAY_FS',
+                   'WIREGUARD', 'NETFILTER_INGRESS', 'NETFILTER_EGRESS', 'NF_TABLES_NETDEV', 'NFT_FWD_NETDEV', 'NF_DUP_NETDEV', 'NFT_BRIDGE_META', 'IFB', 'NET_SCH_CAKE'):
         check(f'CONFIG_{option}=y'.encode() in lines, option)
     check(not any(line.startswith((b'CONFIG_JFFS2_ZLIB=', b'CONFIG_JFFS2_FS_WRITEBUFFER=')) for line in lines), 'File system in flash')
     digest = image.sha(data)
@@ -292,6 +356,7 @@ def overlay():
         'usr/libexec/uf-guard': (0o755, text('fiber/uf-guard')),
         'etc/sysctl.d/20-uf-guard.conf': (0o644, CAREFUL.encode()),
         'usr/libexec/uf-router': (0o644, lists(base['usr/libexec/uf-router'][1].decode(), text('fiber/uf-lists'))),
+        'usr/libexec/uf-ppp': (0o644, ringing(base['usr/libexec/uf-ppp'][1].decode())),
         **panel.overlay(),
         'etc/banner': (0o644, BANNER.encode()),
         'etc/init.d/uf-luci': (0o755, edited(
@@ -313,7 +378,11 @@ def overlay():
         'etc/init.d/uf-drop': (0o755, text('fiber/init-drop')),
         'usr/libexec/uf-drop': (0o755, text('fiber/uf-drop')),
         'usr/libexec/uf-wifi': (0o755, text('fiber/uf-wifi')),
-        'etc/config/network': (0o644, text('network') + text('fiber/network')),
+        **{path: (0o644, text('network') + text('fiber/network')) for path in ('etc/config/network', 'usr/share/uf-wifi/network')},
+        'etc/init.d/uf-extra': (0o755, text('more/init-extra')),
+        'usr/libexec/uf-extra': (0o755, text('more/uf-extra')),
+        'usr/libexec/uf-spare': (0o755, text('more/uf-spare')),
+        LUCI+'ufextra.uc': (0o644, text('more/ufextra.uc')),
         'etc/init.d/uf-ipoe': (0o755, text('fiber/init-ipoe')),
         'etc/init.d/uf-laser': (0o755, text('fiber/init-laser')),
         'usr/libexec/uf-laser': (0o755, text('fiber/uf-laser')),
@@ -333,7 +402,7 @@ def overlay():
              'Stop not confirmed. Laser blocked. The router checks again within a minute'))),
         'usr/libexec/uf-vlans': (0o755, edited(
             shared.vlan_worker(),
-            ('\nreconcile() {\n', PRIORITIES), ('    reconcile ||', '    { reconcile && prioritize; } ||'))),
+            ('\nreconcile() {\n', PRIORITIES), ('    reconcile ||', '    { reconcile && prioritize; } ||'), *TELEVISION)),
         # Without a login only the VLAN may be there.
         LUCI+'ufsaved.uc': (0o644, edited(
             text('wan/ufsaved.uc').decode(), ("(x[6] == '1') != (x[7] != 'none')", "x[6] == '1' && x[7] == 'none'"),
@@ -430,7 +499,8 @@ def check_files(files):
     original = {path: (files[path][0] & 0o777 if path in files else 0o644, (HERE/'luci'/source).read_bytes())
                 for path, source in {**luci.LOCAL, **shared.IPOE_LUCI}.items() if path in ours}
     original.update({path: entry for path, entry in router.overlay().items() if path in ours})
-    original['etc/config/network'] = 0o644, (HERE/'network').read_bytes()
+    for path in 'etc/config/network', 'usr/share/uf-wifi/network':
+        original[path] = 0o644, (HERE/'network').read_bytes()
     original['usr/libexec/uf-vlans'] = 0o755, shared.vlan_worker().encode()
     # The other images may not hold it. Its digest is in panel.MANIFEST.
     check(files.pop('usr/sbin/odhcpd', None), 'Missing IPv6 announcements')

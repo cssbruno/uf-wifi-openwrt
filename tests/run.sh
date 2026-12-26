@@ -16,7 +16,7 @@ if [[ -z ${1:-} || ${1:-} == --full ]]; then
         echo 'Skipping panel polling test (Node.js unavailable).' >&2
     fi
     for file in tools/test_{console,boot,backlog,wifi_record,optical_series,wiring,olt_profile}.py vm/test_replay.py \
-                image/test_{limits,wan,bank,fiber_bank,translation,events,config,budget,radio,six,guard,upnp,publish}.py perf/test_inputs.py; do
+                image/test_{limits,wan,bank,fiber_bank,translation,events,config,budget,radio,six,guard,upnp,publish,sign}.py perf/test_inputs.py; do
         python3 -B "tests/$file"
     done
     # The full suite breaks every command of the router scripts, not a sample.
@@ -60,7 +60,7 @@ case ${1:-} in
                 options=(--ro-bind-try "$PWD/work/openwrt/out" /src/work/openwrt/out
                          --ro-bind-try "$PWD/work/openwrt/feeds/luci/modules/luci-base/po" /src/work/openwrt/feeds/luci/modules/luci-base/po
                          --cap-add CAP_NET_ADMIN --cap-add CAP_NET_BIND_SERVICE --cap-add CAP_SYS_ADMIN)
-                command='python3 -B tests/image/test_panel.py && python3 -B tests/image/test_wifi_page.py && python3 -B tests/image/test_connection.py' ;;
+                command='python3 -B tests/image/test_panel.py && python3 -B tests/image/test_wifi_page.py && python3 -B tests/image/test_connection.py && python3 -B tests/image/test_more_pages.py' ;;
         esac
         exec bwrap --unshare-all --uid 0 --gid 0 --die-with-parent \
             --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib64 /lib64 \

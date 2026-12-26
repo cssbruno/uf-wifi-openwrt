@@ -6,6 +6,7 @@
 	const words = {
 		'status/overview': 'overview home summary memory uptime version clients',
 		'status/connection': 'connection internet history offline drops interruptions speed traffic test signal light diagnostics report log',
+		'status/usage': 'usage traffic data month limit counter device graph download upload quality latency loss',
 		'status/routes': 'routing route gateway arp neighbours',
 		'status/nftables': 'firewall rules nat security',
 		'status/logs': 'system log messages errors kernel',
@@ -18,16 +19,21 @@
 		'network/forwards': 'forwarding dmz nat open port game server camera remote',
 		'network/security': 'security protection firewall virus malware infected attack allow approve permission new device spoofing dns',
 		'network/wifi': 'wi-fi wifi wireless name ssid password key guest guests qr code print hours channel scan',
+		'network/networks': 'networks socket port lan smart home iot lamp guest guests code codes voucher iptv tv television backup spare second internet failover',
+		'network/names': 'names ads advertising tracker blocking block domain dns encrypted private tls printer lan adblock',
+		'network/vpn': 'vpn wireguard tunnel remote outside phone dynamic dns ddns duckdns name',
+		'network/speed': 'speed test speedtest measure queue qos sqm bufferbloat latency games video calls',
 		'network/wireless': 'wireless advanced wi-fi wifi name ssid password key channel signal speed',
 		'network/network': 'interfaces lan bridge ethernet cable ip address',
 		'network/diagnostics': 'diagnostics ping traceroute dns lookup test',
 		'system/system': 'time clock timezone hostname name language log',
-		'system/admin': 'password login user erase factory reset',
+		'system/admin': 'password login user erase factory reset two step code totp authenticator',
+		'system/lights': 'lights leds led front night dark off',
 		'system/backup': 'backup save restore copy file export import undo back',
 		'system/startup': 'startup services boot',
 		'system/crontab': 'scheduled tasks cron crontab command script schedule',
 		'system/packages': 'software packages programs install remove apk opkg ssh plugin app',
-		'system/update': 'update upgrade firmware image version new flash',
+		'system/update': 'update upgrade firmware image version new flash signature signed original bank',
 		'system/reboot': 'restart reboot power off schedule planned'
 	};
 	// Without accents, so that nobody has to type them.

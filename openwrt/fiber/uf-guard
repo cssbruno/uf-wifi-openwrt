@@ -38,7 +38,10 @@ known=$({ uf-settings get known; uf-settings get devices; } 2>/dev/null | awk -F
     }
 }')
 servers=$(uf-settings get dns 2>/dev/null) || servers=
-[ -n "$servers" ] || choices=$(echo "$choices" | tr -d d)
+# While this router answers for names, see uf-extra, the LAN comes here.
+own=
+! grep -qs '^names ' /tmp/uf-router/lan || own=192.168.58.1
+[ -n "$own$servers" ] || choices=$(echo "$choices" | tr -d d)
 
 # What both families refuse on its way out. $1 is "ip" or "ip6".
 leaving() {
@@ -113,10 +116,10 @@ tables() {
         echo "add chain $family uf_guard route { type filter hook forward priority filter - 5; policy accept; }"
         echo "flush table $family uf_guard"
         echo "flush set $family uf_guard known"
-        echo "add rule $family uf_guard route iifname { br-lan, br-guest } goto leaving"
-        echo "add rule $family uf_guard entry iifname { br-lan, br-guest } goto inside"
+        echo "add rule $family uf_guard route iifname { br-lan, br-guest, br-smart } goto leaving"
+        echo "add rule $family uf_guard entry iifname { br-lan, br-guest, br-smart } goto inside"
         # And nobody from there gets to an open port.
-        ! wanted b || echo "add rule $family uf_guard route iifname != { br-lan, br-guest } $family saddr @bad counter name bad drop"
+        ! wanted b || echo "add rule $family uf_guard route iifname != { br-lan, br-guest, br-smart } $family saddr @bad counter name bad drop"
         wanted b || echo "flush set $family uf_guard bad"
         leaving "$family"
         echo "add rule $family uf_guard leaving goto calm"
@@ -161,12 +164,16 @@ EOF
     # What was agreed on before the owner took the choice back ends too, and
     # nobody can agree on a port where a device keeps its own services.
     case "$choices" in
-        *[gtx]*) echo 'add rule ip uf_guard route iifname != { br-lan, br-guest } ct status expected meta l4proto { tcp, udp } th dport < 1024 counter name refused drop' ;;
+        *[gtx]*) echo 'add rule ip uf_guard route iifname != { br-lan, br-guest, br-smart } ct status expected meta l4proto { tcp, udp } th dport < 1024 counter name refused drop' ;;
         *) echo 'add rule ip uf_guard route ct status expected drop' ;;
     esac
     ! wanted d || for proto in udp tcp; do
-        echo "add rule ip uf_guard names iifname { br-lan, br-guest } ip daddr != { 192.168.58.1, 192.168.59.1, $servers }" \
-             "$proto dport 53 counter name names dnat to ${servers%%,*}"
+        [ -z "$own" ] || for pair in br-lan:$own br-smart:192.168.56.1; do
+            echo "add rule ip uf_guard names iifname ${pair%%:*} ip daddr != ${pair#*:} $proto dport 53 counter name names dnat to ${pair#*:}"
+        done
+        [ -z "$servers" ] ||
+            echo "add rule ip uf_guard names iifname { br-lan, br-guest, br-smart } ip daddr != { 192.168.56.1, 192.168.58.1, 192.168.59.1, $servers }" \
+                 "$proto dport 53 counter name names dnat to ${servers%%,*}"
     done
     # The answers of a DHCP server, the router's address and the news of an
     # IPv6 router only ever come from the router itself. Two devices on the
@@ -180,6 +187,7 @@ add set bridge uf_guard looks { type ether_addr; size 512; flags dynamic,timeout
 add set bridge uf_guard snoops { type ether_addr; size 512; flags dynamic,timeout; timeout 1h; }
 add chain bridge uf_guard entry { type filter hook prerouting priority filter; policy accept; }
 flush table bridge uf_guard
+add rule bridge uf_guard entry meta ibrname br-tv accept
 EOF
         ! wanted l || cat <<'EOF'
 add rule bridge uf_guard entry arp saddr ip { 192.168.58.1, 192.168.59.1 } counter name posing drop
@@ -209,5 +217,5 @@ if wanted b; then
 fi
 # A connection in the fast path does not meet these rules. Who owns the path
 # looks at this line, and empties it when the line changes.
-line=$(echo "$known/$servers" | md5sum)
+line=$(echo "$known/$servers/$own" | md5sum)
 printf '%s\n' "$choices-${line%% *}" > "$state.new" && chmod 644 "$state.new" && mv -f "$state.new" "$state"

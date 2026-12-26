@@ -15,7 +15,8 @@ config=/etc/config/wireless
 
 say() { logger -t uf-wifi "$1"; }
 
-# Only DHCP reaches the router. A radio outside its bridge reaches nothing.
+# Only DHCP reaches the router, and the page for a guest's code, see uf-extra. Another
+# internet connection on a LAN port counts like the fiber. A radio outside its bridge reaches nothing.
 guard() {
     nft -f - <<'RULES'
 table ip uf_guest
@@ -24,6 +25,7 @@ table ip uf_guest {
     chain input {
         type filter hook input priority filter - 10; policy accept;
         iifname "br-guest" udp sport 68 udp dport 67 accept
+        iifname "br-guest" meta mark 88 tcp dport 80 accept
         iifname "br-guest" drop
         iifname "phy0-ap*" drop
     }
@@ -37,12 +39,14 @@ table ip uf_guest {
         ip daddr 192.168.58.0/23 drop
         oifname "pon0*" accept
         oifname "ppp-wan" accept
+        oifname "lan*" accept
         drop
     }
     chain coming {
         ip saddr 192.168.58.0/23 drop
         iifname "pon0*" accept
         iifname "ppp-wan" accept
+        iifname "lan*" ct state established,related accept
         drop
     }
     chain outside {
@@ -194,9 +198,11 @@ close_guests() {
 
 guests() {
     reason=
-    if [ -z "$radio" ] || [ -z "$guest" ] || [ -z "$network" ] || [ -z "$mode" ] || [ -z "$alone" ] || [ -n "$off" ]; then
+    # A LAN port of theirs needs the network without the Wi-Fi too, see uf-extra.
+    wired=$(awk '/^config/ { here=0 } /option name .br-guest./ { here=1 } here && /list ports .lan/ { print 1; exit }' /etc/config/network 2>/dev/null)
+    if [ -z "$wired" ] && { [ -z "$radio" ] || [ -z "$guest" ] || [ -z "$network" ] || [ -z "$mode" ] || [ -z "$alone" ] || [ -n "$off" ]; }; then
         close_guests
-    elif ! in_time; then
+    elif [ -z "$wired" ] && ! in_time; then
         close_guests 'its time is over'
     elif clash; then
         close_guests 'the provider uses the same addresses'
@@ -224,6 +230,28 @@ guests() {
         fi
     fi
     echo "$reason" > "$dir/problem"
+    [ -z "$wired" ] || apart
+}
+
+# Their LAN port goes on when the time of the guest Wi-Fi is over. Then only the
+# radio leaves the bridge, and the rules above let nothing of it through.
+apart() {
+    if [ -n "$guest" ] && [ -z "$off" ] && in_time; then
+        [ -s "$dir/apart" ] || return 0
+        # A radio with this name can belong to another network by now.
+        while read -r name; do
+            [ ! -e "$net/$name" ] || [ -e "$net/$name/master" ] || ip link set "$name" master br-guest
+        done < "$dir/apart"
+        rm -f "$dir/apart"
+    else
+        for name in $(ls "$net/br-guest/brif" 2>/dev/null); do
+            case "$name" in phy0-ap*) ;; *) continue ;; esac
+            echo 1 2>/dev/null > "/proc/sys/net/ipv6/conf/$name/disable_ipv6"
+            ip link set "$name" nomaster && echo "$name" >> "$dir/apart" || continue
+            # Connections in the fast path know the radio itself. They end with a new "mix".
+            cut -d. -f1 /proc/uptime > /tmp/uf-extra/mix && /usr/libexec/uf-lan
+        done
+    fi
 }
 
 step() (

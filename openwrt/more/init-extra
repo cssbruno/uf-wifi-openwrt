@@ -1,0 +1,43 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-only
+# After uf-saved, before the internet client. "reload" after a change on a page
+# starts again only what has another command, and the rest goes on.
+START=95
+STOP=10
+USE_PROCD=1
+
+# The counters of the last hours go to flash while there is still time.
+shutdown() {
+    /usr/libexec/uf-extra keep
+}
+
+start_service() {
+    /usr/libexec/uf-extra prepare || return 1
+    # Now the owner of the session learns of it, and the names of the home are known.
+    /usr/libexec/uf-lan || :
+    while read -r name one two; do
+        case "$name" in
+            watch) set -- /usr/libexec/uf-extra watch ;;
+            names) set -- /usr/sbin/dnsmasq -k -C /tmp/uf-extra/dns.conf ;;
+            dot) set -- /usr/libexec/uf-dot "$one" "$two" ;;
+            smart)
+                set -- /usr/sbin/dnsmasq -k -C /dev/null --port=0 --bind-dynamic --interface=br-smart --except-interface=lo \
+                    --dhcp-range=192.168.56.100,192.168.56.249,255.255.255.0,1h --dhcp-option=3,192.168.56.1 --dhcp-option=6,"$one" \
+                    --dhcp-authoritative --quiet-dhcp --dhcp-leasefile=/tmp/uf-extra/smart.leases ;;
+            spare) set -- /sbin/udhcpc -f -R -i "$one" -s /usr/libexec/uf-spare -t 5 -T 3 -A 20 ;;
+            portal)
+                set -- /usr/sbin/uhttpd -f -h /tmp/uf-extra/door -r UF-WIFI -x /cgi -t 10 -T 10 -n 2 -N 16 -E /index.html \
+                    -p 192.168.59.1:80 ;;
+            *) continue ;;
+        esac
+        [ "$name" != spare ] || ip link set "$one" up
+        procd_open_instance "$name"
+        procd_set_param command "$@"
+        # Another list or other choices, with the same command.
+        [ "$name" != names ] || procd_set_param env UF_LIST="$one"
+        [ "$name" != dot ] || { procd_set_param user nobody; procd_set_param no_new_privs 1; }
+        procd_set_param respawn 300 5 0
+        [ "$name" != watch ] || procd_set_param term_timeout 15
+        procd_close_instance
+    done < /tmp/uf-extra/services
+}

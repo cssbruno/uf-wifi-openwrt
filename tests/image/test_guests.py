@@ -8,6 +8,7 @@ dnsmasq, but no root, image or hardware. The Wi-Fi itself, which also keeps
 guests from talking directly, is part of the test on the virtual board.
 """
 import errno
+import json
 from pathlib import Path
 import select
 import shutil
@@ -42,12 +43,15 @@ class Guests(Lab):
         super().__init__(folder)
         script = FILES['usr/libexec/uf-wifi'][1].decode()
         for old, new in (('/tmp/uf-wifi', f'{folder}/wifi'), ('/tmp/uf-router', str(folder)), ('/tmp/uf-start', f'{folder}/start'),
-                         ('/tmp/dhcp.guests', f'{folder}/dhcp.guests'), ('/sys/class/net', f'{folder}/net'),
+                         ('/tmp/dhcp.guests', f'{folder}/dhcp.guests'), ('/etc/config/network', f'{folder}/network'),
+                         ('/tmp/uf-extra/mix', f'{folder}/mix'), ('/usr/libexec/uf-lan', f'sh {folder}/mixed'), ('/sys/class/net', f'{folder}/net'),
                          ('PATH=/usr/sbin', f'PATH={folder}/tools:/usr/sbin')):
             assert old in script, old
             script = script.replace(old, new)
         (folder/'uf-wifi').write_text(script)
         (folder/'start').write_text('Wi-Fi: on\n')
+        # What uf-lan does with the news of uf-extra.
+        (folder/'mixed').write_text(f'''new=$(cat {folder}/mix); sed -i "/^mix /d; 1s/.*/$new.9-9/" {folder}/lan; echo "mix $new" >> {folder}/lan\n''')
         net = folder/'net/br-guest'
         tools = {
             'uci': f'cat {folder}/uci', 'logger': f'echo "$3" >> {folder}/said',
@@ -142,6 +146,7 @@ def isolation(lab, desk, guest, other, provider):
             box.listen(port=port)
         box.listen(port=5353, proto='udp')
     provider.listen(port=7000)
+    provider.listen(port=53, proto='udp', address=PEER)
     provider.listen(port=7000, proto='udp', address=PEER)
     # The panel, and whatever else could listen on the router.
     panel = [socket.create_server(('', port), backlog=8) for port in (80, 443)]
@@ -189,6 +194,11 @@ def isolation(lab, desk, guest, other, provider):
     until(lambda: fast(7000, GUEST), 'connection of a guest in the fast path')
     guest.connect(name='stream', address=PEER, port=7000, proto='udp')
     assert guest.say(name='stream', text='three') == f'provider 7000 {WAN} three'
+    # Port 53 stays where its limit is counted, see "portal_rules" in uf-extra.
+    guest.connect(name='question', address=PEER, port=53, proto='udp')
+    for text in 'one', 'two', 'three':
+        assert guest.say(name='question', text=text) == f'provider 53 {WAN} {text}'
+    assert not fast(53, GUEST)
     assert desk.connect(name='web', address=PEER, port=7000) == 'open' and desk.say(name='web', text='four')
     assert guest.pings(address=PEER)
     print('Guests reach the internet behind the same address, and use the fast path.')
@@ -307,6 +317,45 @@ def access(lab, desk, guest, other, provider):
             (lab.lab/'wifi/until').write_text(f'{until_when}\n')
         lab.wifi(timed)
         assert lab.up == up, until_when
+    # With a LAN port of theirs the network stays, and only the radio leaves it.
+    (lab.lab/'network').write_text("config device\n option name 'br-guest'\n list ports 'lan3'\n")
+    net = lab.lab/'net'
+    def brif(*names):
+        # The script reads who is in the bridge here.
+        shutil.rmtree(net/'br-guest/brif', True)
+        (net/'br-guest/brif').mkdir()
+        for name in ('phy0-ap1', 'phy0-ap2'):
+            (net/name/'master').parent.mkdir(exist_ok=True)
+            (net/name/'master').unlink(missing_ok=True)
+            if name in names:
+                (net/name/'master').touch()
+                (net/'br-guest/brif'/name).touch()
+    (lab.lab/'wifi/until').write_text(f'{int(now)+3600}\n')
+    lab.wifi(timed)
+    brif('phy0-ap1', 'phy0-ap2')
+    lab.refresh()
+    open_again()
+    (lab.lab/'wifi/until').write_text(f'{int(now)-1}\n')
+    lab.wifi(timed)
+    lab.refresh()
+    masters = lambda: [json.loads(sp.check_output(['ip', '-j', 'link', 'show', f'phy0-ap{i}']))[0].get('master') for i in (1, 2)]
+    assert lab.up and masters() == [None, None], masters()
+    assert not fast(7000, GUEST) and not connected('late'), ruleset()
+    assert shut(guest, PEER, 7000) and shut(guest, HOME, 443) and shut(guest, DESK, 80)
+    # Meanwhile another network took one of the names.
+    ip('link', 'add', 'br-test', 'type', 'bridge')
+    ip('link', 'set', 'phy0-ap2', 'master', 'br-test')
+    brif()
+    (net/'phy0-ap2/master').touch()
+    (lab.lab/'wifi/until').write_text(f'{int(now)+3600}\n')
+    lab.wifi(timed)
+    assert masters() == ['br-guest', 'br-test'], masters()
+    ip('link', 'del', 'br-test')
+    ip('link', 'set', 'phy0-ap2', 'master', 'br-guest')
+    lab.refresh()
+    until(lambda: guest.connect(name='web', address=PEER, port=7000, limit=1) == 'open', 'guest after the pause', 10)
+    (lab.lab/'network').unlink()
+    lab.wifi('')
     print('A clash of addresses and the end of its time close the guest network.')
 
     # The end of the permission, without any help from its owner.

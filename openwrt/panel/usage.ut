@@ -1,0 +1,108 @@
+{#
+ SPDX-License-Identifier: GPL-2.0-only
+-#}
+{%
+const more = require('luci.controller.ufmore'), now = more.usage();
+const url = dispatcher.build_url('admin/status/usage/apply');
+const sent = feedback && !feedback[0] ? http.formvalue('action') : null;
+const typed = (name, value) => entityencode('' + (sent === 'month' ? http.formvalue(name) ?? '' : value), true);
+let most = 1, slowest = 20;
+if (!now.broken) {
+    for (let d in now.days) most = max(most, d.all);
+    for (let s in now.quality.slots) if (s.delay != null) slowest = max(slowest, s.delay);
+}
+const all = now.quality?.all, ms = (n) => sprintf(n < 10 ? '%.1f ms' : '%.0f ms', n), percent = (n) => sprintf(n && n < 10 ? '%.1f%%' : '%.0f%%', n);
+include('header');
+%}
+<div class="uf" data-page-url="{{ dispatcher.build_url('admin/status/usage') }}">
+<div class="uf-title"><h2>{{ _('Usage') }}</h2></div>
+{% if (feedback): %}
+<div role="status" class="alert-message {{ feedback[0] ? 'success' : 'error' }}">{{ entityencode(feedback[1]) }}</div>
+{% endif %}
+{% if (now.broken): %}
+<p>{{ _('Router memory not responding.') }}</p>
+{% else %}
+{% if (now.part >= 0.8): %}
+<div role="status" class="alert-message {{ now.part >= 1 ? 'error' : 'warning' }}">{{ sprintf(now.part >= 1 ? _('The monthly limit of %d GB is used up. The internet goes on, but the provider may slow it down or charge for more.') : _('More than 80%% of the monthly limit of %d GB is used.'), now.o.month.limit) }}</div>
+{% endif %}
+<section class="cbi-section" id="uf-data" data-part data-live>
+<h3>{{ _('Data') }}</h3>
+{% if (!now.month): %}<p>{{ _('The router does not have the time from the internet yet, so it cannot say which days these are.') }}</p>{% else %}
+<dl class="uf-tiles">
+<div><dt>{{ sprintf(_('Since %s'), now.month.start) }}</dt><dd>{{ more.bytes(now.month.all) }}{{ now.part != null ? ' · ' + percent(now.part * 100) : '' }}</dd></div>
+<div><dt>{{ _('Download') }}</dt><dd>{{ more.bytes(now.month.down) }}</dd></div>
+<div><dt>{{ _('Upload') }}</dt><dd>{{ more.bytes(now.month.up) }}</dd></div>
+<div><dt>{{ _('Today') }}</dt><dd>{{ more.bytes(now.days[29].all) }}</dd></div>
+</dl>
+<svg class="uf-chart" viewBox="0 0 300 100" preserveAspectRatio="none" role="img" aria-label="{{ _('Data of the last 30 days') }}">
+{% for (let i, d in now.days): %}<g><title>{{ d.name }}: {{ more.bytes(d.all) }}</title><rect class="room" x="{{ i * 10 }}" y="0" width="10" height="100"/>{% if (d.all): %}<rect x="{{ i * 10 + 1.5 }}" width="7" y="{{ sprintf('%.1f', 100 - max(1, d.all * 95.0 / most)) }}" height="{{ sprintf('%.1f', max(1, d.all * 95.0 / most)) }}"/>{% endif %}</g>
+{% endfor %}
+</svg>
+<div class="uf-ends"><span>{{ now.days[0].name }}</span><span>{{ sprintf(_('Highest day: %s'), more.bytes(most > 1 ? most : 0)) }}</span><span>{{ now.days[29].name }}</span></div>
+{% endif %}
+{% if (length(now.months)): %}
+<table class="table"><tr class="tr table-titles"><th class="th">{{ _('Month') }}</th><th class="th">{{ _('Download') }}</th><th class="th">{{ _('Upload') }}</th><th class="th">{{ _('Together') }}</th></tr>
+{% for (let name in reverse(sort(keys(now.months)))): let m = now.months[name]; %}
+<tr class="tr"><td class="td" data-title="{{ _('Month') }}">{{ entityencode(name) }}</td><td class="td" data-title="{{ _('Download') }}">{{ more.bytes(m[0]) }}</td><td class="td" data-title="{{ _('Upload') }}">{{ more.bytes(m[1]) }}</td><td class="td" data-title="{{ _('Together') }}">{{ more.bytes(m[0] + m[1]) }}</td></tr>
+{% endfor %}
+</table>
+{% endif %}
+</section>
+<section class="cbi-section" id="uf-each" data-part data-live>
+<h3>{{ _('By device') }}</h3>
+{% if (!now.o.meter): %}
+<p>{{ _('Off. Turn it on under “Settings” to see how much each device uses, now and on each day.') }}</p>
+{% elif (!length(now.devices)): %}
+<p>{{ _('Nothing measured yet. The first numbers come after a minute.') }}</p>
+{% else %}
+<table class="table"><tr class="tr table-titles"><th class="th">{{ _('Device') }}</th><th class="th">{{ _('Now') }}</th><th class="th">{{ _('Today') }}</th><th class="th">{{ _('In 8 days') }}</th></tr>
+{% for (let d in now.devices): %}
+<tr class="tr"><td class="td" data-title="{{ _('Device') }}"><strong>{{ entityencode(d.name) }}</strong></td><td class="td" data-title="{{ _('Now') }}">↓ {{ more.rate(d.down) }} · ↑ {{ more.rate(d.up) }}</td><td class="td" data-title="{{ _('Today') }}">{{ more.bytes(d.today) }}</td><td class="td" data-title="{{ _('In 8 days') }}">{{ more.bytes(d.week) }}</td></tr>
+{% endfor %}
+</table>
+<small>{{ _('Only the traffic with the internet counts. “Now” is the average of the last minute.') }}</small>
+{% endif %}
+</section>
+<section class="cbi-section" id="uf-quality" data-part data-live>
+<h3>{{ _('Quality') }}</h3>
+{% if (!now.o.quality): %}
+<p>{{ _('Off. Turn it on under “Settings”.') }}</p>
+{% elif (!all.sent): %}
+<p>{{ _('Nothing measured yet. The first numbers come after a minute.') }}</p>
+{% else %}
+<dl class="uf-tiles">
+<div><dt>{{ _('Usual delay') }}</dt><dd>{{ all.delay == null ? '–' : ms(all.delay) }}</dd></div>
+<div><dt>{{ _('Longest delay') }}</dt><dd>{{ all.worst ? ms(all.worst) : '–' }}</dd></div>
+<div><dt>{{ _('Lost') }}</dt><dd>{{ percent(all.loss) }}</dd></div>
+</dl>
+<svg class="uf-chart" viewBox="0 0 384 100" preserveAspectRatio="none" role="img" aria-label="{{ _('Delay and loss of the last 24 hours') }}">
+{% for (let i, s in now.quality.slots): if (s.sent): let high = s.delay == null ? 0 : max(1, s.delay * 90.0 / slowest), lost = s.loss ? max(3, s.loss * 0.95) : 0; %}<g><title>{{ sprintf(_('%d min ago'), (95 - i) * 15) }}: {{ s.delay == null ? '–' : ms(s.delay) }}, {{ sprintf(_('%s lost'), percent(s.loss)) }}</title><rect class="room" x="{{ i * 4 }}" y="0" width="4" height="100"/><rect x="{{ i * 4 + 0.5 }}" width="3" y="{{ sprintf('%.1f', 100 - high) }}" height="{{ sprintf('%.1f', high) }}"/>{% if (lost): %}<rect class="lost" x="{{ i * 4 + 0.5 }}" width="3" y="{{ sprintf('%.1f', 100 - lost) }}" height="{{ sprintf('%.1f', lost) }}"/>{% endif %}</g>
+{% endif; endfor %}
+</svg>
+<div class="uf-ends"><span>{{ _('24 hours ago') }}</span><span>{{ sprintf(_('Highest bar: %s. Red: lost'), ms(slowest)) }}</span><span>{{ _('Now') }}</span></div>
+<small>{{ _('The router asks a known server every ten seconds and measures how long the answer takes. Under 30 ms is good for calls and games. More than 1% lost is noticed.') }}</small>
+{% endif %}
+</section>
+<section class="cbi-section" id="uf-choices" data-part>
+<h3>{{ _('Settings') }}</h3>
+<form action="{{ url }}" method="post">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<div class="uf-check"><label><input type="checkbox" name="meter" value="1"{{ now.o.meter ? ' checked' : '' }}> {{ _('Count the data of each device') }}</label>
+<small>{{ _('Everyone who opens this panel sees who uses how much, but not which sites.') }}</small></div>
+<label class="uf-check"><input type="checkbox" name="quality" value="1"{{ now.o.quality ? ' checked' : '' }}> {{ _('Measure the quality of the connection') }}</label>
+<div class="uf-buttons"><button class="btn cbi-button-apply important" name="action" value="measure">{{ _('Save') }}</button></div>
+</form>
+<h4>{{ _('Monthly limit') }}</h4>
+<form action="{{ url }}" method="post">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<div class="uf-pair"><div><label for="limit">{{ _('Limit in GB') }}</label><input id="limit" name="limit" inputmode="numeric" maxlength="6" placeholder="{{ _('None') }}" value="{{ typed('limit', now.o.month.limit || '') }}"></div>
+<div><label for="day">{{ _('The month starts on day') }}</label><input id="day" name="day" inputmode="numeric" maxlength="2" value="{{ typed('day', now.o.month.day) }}" required></div></div>
+<div class="uf-buttons"><button class="btn cbi-button-apply important" name="action" value="month">{{ _('Save') }}</button><small>{{ _('This page warns at 80% and at the limit. Nothing is cut off. The provider\'s own count may differ a little.') }}</small></div>
+</form>
+<div class="uf-danger uf-buttons"><form action="{{ url }}" method="post" data-sure="{{ _('Erase all the numbers on this page?') }}"><input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<button class="btn cbi-button-remove" name="action" value="forget">{{ _('Erase the numbers') }}</button></form></div>
+</section>
+{% endif %}
+</div>
+<script src="{{ resource }}/uf-page.js?v={{ pkgs_update_time }}"></script>
+{% include('footer') %}

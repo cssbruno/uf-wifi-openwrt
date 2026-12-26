@@ -36,6 +36,20 @@ CONFIG_IPV6=y
 CONFIG_NF_TABLES_IPV6=y
 CONFIG_NF_TABLES_BRIDGE=y
 CONFIG_NFT_LIMIT=y
+CONFIG_WIREGUARD=y
+CONFIG_NAMESPACES=y
+CONFIG_NET_NS=y
+CONFIG_IP_ADVANCED_ROUTER=y
+CONFIG_IP_MULTIPLE_TABLES=y
+CONFIG_NETFILTER_INGRESS=y
+CONFIG_NETFILTER_EGRESS=y
+CONFIG_NF_TABLES_NETDEV=y
+CONFIG_NF_DUP_NETDEV=y
+CONFIG_NFT_FWD_NETDEV=y
+CONFIG_NFT_BRIDGE_META=y
+CONFIG_NET_SCHED=y
+CONFIG_NET_SCH_CAKE=y
+CONFIG_IFB=y
 CONFIG_SYN_COOKIES=y
 CONFIG_NF_CONNTRACK_FTP=y
 CONFIG_NF_CONNTRACK_TFTP=y
@@ -74,6 +88,7 @@ while read -r option; do grep -Fqx "$option" .config || { echo "Missing $option"
 nice -n 12 make -s -j"${JOBS:-6}" vmlinux
 "${CROSS_COMPILE}gcc" -std=c11 -Os -Wall -Wextra -Werror -static -s -o ../pppoe-peer "$here/test_pppoe_peer.c"
 "${CROSS_COMPILE}gcc" -std=c11 -D_GNU_SOURCE -Os -Wall -Wextra -Werror -static -s -o ../station "$here/test_station_peer.c"
+"${CROSS_COMPILE}gcc" -std=c11 -D_GNU_SOURCE -Os -Wall -Wextra -Werror -static -s -o ../apart "$here/test_apart.c"
 if [[ ${1:-} == --kernel ]]; then exit 0; fi
 if [[ ${1:-} == --fiber ]]; then exec python3 -B "$here/test_fiber_bank_vm.py"; fi
 python3 -B "$here/test_wan_vm.py"

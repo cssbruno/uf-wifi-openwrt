@@ -21,7 +21,7 @@
 #define UF_MAGIC "UFCONF1"		/* Eight bytes with the terminator */
 #ifdef UF_FILES				/* The fiber image also keeps whole files */
 #define UF_WIDTH 4096U			/* Largest value, with its terminator */
-#define UF_TEXT (7U * UF_WIDTH)		/* More than all the fields at their longest */
+#define UF_TEXT (9U * UF_WIDTH)		/* More than all the fields at their longest */
 #else
 #define UF_WIDTH 64U
 #define UF_TEXT 320U
@@ -34,6 +34,7 @@ enum {
 #ifdef UF_FILES
 	F_WIRELESS, F_SYSTEM, F_LUCI,		/* Configuration files, in base64 */
 	F_PACKAGES,				/* Programs of the owner, see uf-packages */
+	F_KEYS,					/* Secrets of the options below, JSON in base64, see ufextra.uc */
 	F_PANEL,				/* Hash of the panel password */
 	F_PRIORITY,				/* 802.1p of the internet VLAN, unset for 0 */
 	F_LABEL,				/* Its name, UTF-8 in hexadecimal */
@@ -46,6 +47,7 @@ enum {
 	F_SIX,					/* "on" for IPv6 on the LAN */
 	F_GUARD,				/* Protections, see uf_guard_ok(). Unset for the usual ones */
 	F_KNOWN,				/* Devices that may use the internet, see uf_known_ok() */
+	F_EXTRAS,				/* The other options, JSON in base64, see ufextra.uc */
 	F_SAVED,				/* When this record was saved, in seconds since 1970 */
 #endif
 	F_COUNT
@@ -54,8 +56,8 @@ enum {
 static const char *const uf_names[F_COUNT] = {
 	"serial", "mac", "slid", "user", "secret", "vlan",
 #ifdef UF_FILES
-	"wireless", "system", "luci", "packages", "panel", "priority", "label", "vlans",
-	"devices", "forwards", "dns", "restart", "guide", "six", "guard", "known", "saved",
+	"wireless", "system", "luci", "packages", "keys", "panel", "priority", "label", "vlans",
+	"devices", "forwards", "dns", "restart", "guide", "six", "guard", "known", "extras", "saved",
 #endif
 };
 
@@ -415,6 +417,8 @@ static inline int uf_field_ok(int field, const char *s)
 	case F_SYSTEM:
 	case F_LUCI:
 	case F_PACKAGES:
+	case F_KEYS:
+	case F_EXTRAS:
 		if (n % 4)
 			return 0;
 		/* A nonempty multiple of four has room for both padding bytes. */
@@ -516,8 +520,8 @@ static inline int uf_parse(const char *text, size_t n, struct uf_fields *f)
 }
 
 #ifdef UF_FILES
-/* The longest fields together: four files, 16 devices, 16 rules, 64 known devices and the rest. */
-_Static_assert(4 * UF_WIDTH + UF_DEVICES * 196 + UF_FORWARDS * 192 + UF_KNOWN * 13 + 9 * 176 + 1024 < UF_TEXT, "Record too small");
+/* The longest fields together: six files, 16 devices, 16 rules, 64 known devices and the rest. */
+_Static_assert(6 * UF_WIDTH + UF_DEVICES * 196 + UF_FORWARDS * 192 + UF_KNOWN * 13 + 9 * 176 + 1024 < UF_TEXT, "Record too small");
 #endif
 
 static inline unsigned int uf_encode(const struct uf_fields *f, uint32_t generation, unsigned char *out)

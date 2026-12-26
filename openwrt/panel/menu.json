@@ -51,33 +51,39 @@
   "admin/status/connection/diagnostics": {
     "action": {"type": "function", "module": "luci.controller.ufconn", "function": "download", "post": true}
   },
+  "admin/status/usage": {
+    "title": "Usage", "order": 2, "action": {"type": "template", "path": "usage"}
+  },
+  "admin/status/usage/apply": {
+    "action": {"type": "function", "module": "luci.controller.ufmore", "function": "apply_usage", "post": true}
+  },
   "admin/status/guide": {
     "action": {"type": "function", "module": "luci.controller.ufguide", "function": "hide", "post": true}
   },
   "admin/status/routes": {
-    "title": "Routing", "order": 2, "action": {"type": "view", "path": "status/routes"},
+    "title": "Routing", "order": 3, "action": {"type": "view", "path": "status/routes"},
     "depends": {"acl": ["uf-status"]}
   },
   "admin/status/nftables": {
-    "title": "Firewall", "order": 3, "action": {"type": "view", "path": "status/nftables"},
+    "title": "Firewall", "order": 4, "action": {"type": "view", "path": "status/nftables"},
     "depends": {"acl": ["uf-status"]}
   },
   "admin/status/logs": {
-    "title": "System Log", "order": 4, "action": {"type": "alias", "path": "admin/status/logs/syslog"},
+    "title": "System Log", "order": 5, "action": {"type": "alias", "path": "admin/status/logs/syslog"},
     "depends": {"acl": ["uf-status"]}
   },
   "admin/status/logs/syslog": {"title": "System Log", "order": 1, "action": {"type": "view", "path": "status/syslog"}},
   "admin/status/logs/dmesg": {"title": "Kernel Log", "order": 2, "action": {"type": "view", "path": "status/dmesg"}},
   "admin/status/processes": {
-    "title": "Processes", "order": 5, "action": {"type": "view", "path": "status/processes"},
+    "title": "Processes", "order": 6, "action": {"type": "view", "path": "status/processes"},
     "depends": {"acl": ["uf-status"]}
   },
   "admin/status/channel_analysis": {
-    "title": "Channel Analysis", "order": 6, "action": {"type": "view", "path": "status/channel_analysis"},
+    "title": "Channel Analysis", "order": 7, "action": {"type": "view", "path": "status/channel_analysis"},
     "depends": {"acl": ["uf-wireless"]}
   },
   "admin/status/realtime": {
-    "title": "Realtime Graphs", "order": 7, "action": {"type": "alias", "path": "admin/status/realtime/load"},
+    "title": "Realtime Graphs", "order": 8, "action": {"type": "alias", "path": "admin/status/realtime/load"},
     "depends": {"acl": ["uf-status"]}
   },
   "admin/status/realtime/load": {"title": "Load", "order": 1, "action": {"type": "view", "path": "status/load"}},
@@ -110,7 +116,7 @@
     "action": {"type": "function", "module": "luci.controller.ufwifi", "function": "apply", "post": true}
   },
   "admin/network/forwards": {
-    "title": "Port forwarding", "order": 6, "action": {"type": "template", "path": "forwards"}
+    "title": "Port forwarding", "order": 7, "action": {"type": "template", "path": "forwards"}
   },
   "admin/network/forwards/apply": {
     "action": {"type": "function", "module": "luci.controller.uflan", "function": "apply_forwards", "post": true}
@@ -119,18 +125,42 @@
     "title": "Wireless (advanced)", "order": 5, "action": {"type": "view", "path": "network/wireless"},
     "depends": {"acl": ["uf-wireless"]}
   },
+  "admin/network/networks": {
+    "title": "Networks", "order": 6, "action": {"type": "template", "path": "networks"}
+  },
+  "admin/network/networks/apply": {
+    "action": {"type": "function", "module": "luci.controller.ufmore", "function": "apply_networks", "post": true}
+  },
+  "admin/network/names": {
+    "title": "Names and ads", "order": 8, "action": {"type": "template", "path": "names"}
+  },
+  "admin/network/names/apply": {
+    "action": {"type": "function", "module": "luci.controller.ufmore", "function": "apply_names", "post": true}
+  },
   "admin/network/security": {
-    "title": "Security", "order": 7, "action": {"type": "template", "path": "security"}
+    "title": "Security", "order": 9, "action": {"type": "template", "path": "security"}
   },
   "admin/network/security/apply": {
     "action": {"type": "function", "module": "luci.controller.ufguard", "function": "apply", "post": true}
   },
+  "admin/network/vpn": {
+    "title": "VPN", "order": 10, "action": {"type": "template", "path": "vpn"}
+  },
+  "admin/network/vpn/apply": {
+    "action": {"type": "function", "module": "luci.controller.ufmore", "function": "apply_vpn", "post": true}
+  },
+  "admin/network/speed": {
+    "title": "Speed", "order": 11, "action": {"type": "template", "path": "speed"}
+  },
+  "admin/network/speed/apply": {
+    "action": {"type": "function", "module": "luci.controller.ufmore", "function": "apply_speed", "post": true}
+  },
   "admin/network/network": {
-    "title": "Interfaces", "order": 8, "action": {"type": "view", "path": "network/interfaces"},
+    "title": "Interfaces", "order": 12, "action": {"type": "view", "path": "network/interfaces"},
     "depends": {"acl": ["uf-network"]}
   },
   "admin/network/diagnostics": {
-    "title": "Diagnostics", "order": 9, "action": {"type": "view", "path": "network/diagnostics"},
+    "title": "Diagnostics", "order": 13, "action": {"type": "view", "path": "network/diagnostics"},
     "depends": {"acl": ["uf-diagnostics"]}
   },
 
@@ -170,6 +200,12 @@
   },
   "admin/system/update/apply": {
     "action": {"type": "function", "module": "luci.controller.ufupdate", "function": "apply", "post": true}
+  },
+  "admin/system/lights": {
+    "title": "Lights", "order": 8, "action": {"type": "template", "path": "lights"}
+  },
+  "admin/system/lights/apply": {
+    "action": {"type": "function", "module": "luci.controller.ufmore", "function": "apply_lights", "post": true}
   },
   "admin/system/reboot": {
     "title": "Restart", "order": 9, "action": {"type": "template", "path": "restart"}

@@ -432,6 +432,9 @@ int main(void)
     def test_laser_switch(self):
         self.run_host_test('panel')
 
+    def test_front_lights(self):
+        self.run_host_test('lights')
+
     def test_laser_chip(self):
         self.run_host_test('start')
 

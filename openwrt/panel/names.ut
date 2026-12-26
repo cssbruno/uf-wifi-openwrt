@@ -1,0 +1,43 @@
+{#
+ SPDX-License-Identifier: GPL-2.0-only
+-#}
+{%
+const more = require('luci.controller.ufmore'), now = more.names();
+const url = dispatcher.build_url('admin/network/names/apply');
+const again = feedback && !feedback[0];
+const ticked = (name) => again ? http.formvalue(name) === '1' : now.dns[name];
+const typed = (name) => entityencode(again ? http.formvalue(name) ?? '' : join('\n', now.dns[name]));
+const chosen = again ? http.formvalue('secure') : now.dns?.secure;
+include('header');
+%}
+<div class="uf" data-page-url="{{ dispatcher.build_url('admin/network/names') }}">
+<div class="uf-title"><h2>{{ _('Names and ads') }}</h2></div>
+{% if (feedback): %}
+<div role="status" class="alert-message {{ feedback[0] ? 'success' : 'error' }}">{{ entityencode(feedback[1]) }}</div>
+{% endif %}
+{% if (now.broken): %}
+<p>{{ _('Router memory not responding.') }}</p>
+{% else %}
+<section class="cbi-section">
+<h3>{{ _('Names of the internet (DNS)') }}</h3>
+<p>{{ now.works ? _('The devices ask this router for names, and it keeps the answers for a while, so pages open sooner.') : _('The devices ask the servers on the internet by themselves. With one of the options below they ask this router.') }}{{ now.must ? ' ' + _('That is needed anyway for the second internet connection.') : '' }}</p>
+<form action="{{ url }}" method="post" autocomplete="off">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<div class="uf-pair"><div><label for="secure">{{ _('Encrypted questions') }}</label><select id="secure" name="secure">
+<option value="">{{ _('No. Use the servers of the Devices page') }}</option>
+{% for (let key, pair in more.secure): %}<option value="{{ key }}"{{ chosen === key ? ' selected' : '' }}>{{ pair[0] }}</option>{% endfor %}
+</select><small>{{ _('The provider and others on the way do not see which sites you look for (DNS over TLS). The chosen company does.') }}</small></div></div>
+<div class="uf-check"><label><input type="checkbox" name="ads" value="1"{{ ticked('ads') ? ' checked' : '' }}> {{ _('Block ads and trackers') }}</label>
+<small>{{ _('On every device, without installing anything. Uses the free list oisd small, which the router fetches once a day and keeps in memory only. Ads inside YouTube and similar come from the same place as the video, and stay.') }} <strong>{{ now.list }}{{ now.failed ? ' · ' + _('The last attempt to fetch it failed') : '' }}</strong></small></div>
+<div class="uf-check"><label><input type="checkbox" name="names" value="1"{{ ticked('names') ? ' checked' : '' }}> {{ _('Names for the devices at home') }}</label>
+<small>{{ _('Open printer.lan instead of an address. The names are the ones of the Devices page, with “-” in place of spaces.') }}{% if (length(now.own) && now.own[0]): %} <strong>{{ sprintf(_('Now: %s'), entityencode(join(', ', map(slice(now.own, 0, 6), x => split(x, ' ')[1])))) }}</strong>{% endif %}</small></div>
+<div class="uf-pair"><div><label for="block">{{ _('Always block') }}</label><textarea id="block" name="block" rows="5" maxlength="1800" spellcheck="false" autocapitalize="none" placeholder="example.com">{{ typed('block') }}</textarea></div>
+<div><label for="allow">{{ _('Never block') }}</label><textarea id="allow" name="allow" rows="5" maxlength="1800" spellcheck="false" autocapitalize="none" placeholder="example.com">{{ typed('allow') }}</textarea></div></div>
+<div class="uf-buttons"><button class="btn cbi-button-apply important" name="action" value="names">{{ _('Save') }}</button>
+<small>{{ _('One name per line. It counts for everything under it too. If a page does not work with the blocking, put its name under “Never block”.') }}</small></div>
+</form>
+</section>
+{% endif %}
+</div>
+<script src="{{ resource }}/uf-page.js?v={{ pkgs_update_time }}"></script>
+{% include('footer') %}

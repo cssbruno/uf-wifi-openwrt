@@ -1,0 +1,87 @@
+{#
+ SPDX-License-Identifier: GPL-2.0-only
+-#}
+{%
+const more = require('luci.controller.ufmore'), now = more.networks();
+const url = dispatcher.build_url('admin/network/networks/apply');
+const sent = feedback && !feedback[0] ? http.formvalue('action') : null;
+const typed = (action, name, value) => entityencode('' + (sent === action ? http.formvalue(name) ?? '' : value), true);
+const smart = sent === 'sockets' ? http.formvalue('smart') === '1' : now.smart;
+const spans = { '3': _('3 hours'), '24': _('24 hours'), '72': _('3 days'), '168': _('1 week'), '720': _('30 days') };
+include('header');
+%}
+<div class="uf" data-page-url="{{ dispatcher.build_url('admin/network/networks') }}">
+<div class="uf-title"><h2>{{ _('Networks') }}</h2></div>
+{% if (feedback): %}
+<div role="status" class="alert-message {{ feedback[0] ? 'success' : 'error' }}">{{ entityencode(feedback[1]) }}</div>
+{% endif %}
+{% if (now.broken): %}
+<p>{{ _('Router memory not responding.') }}</p>
+{% else %}
+<section class="cbi-section" id="uf-sockets" data-part>
+<h3>{{ _('LAN sockets') }}</h3>
+<p>{{ _('Each socket of the router can belong to another network.') }}</p>
+<form action="{{ url }}" method="post" data-sure="{{ _('Save? A device on a socket that you change loses its connection for a moment.') }}">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<div class="uf-pair">
+{% for (let s in now.sockets): %}
+<div><label for="{{ s.name }}">{{ uc(s.name) }}{{ s.live ? ' · ' + _('in use') : '' }}</label><select id="{{ s.name }}" name="{{ s.name }}">
+{% for (let key, text in now.roles): %}<option value="{{ key }}"{{ typed('sockets', s.name, s.role) === key ? ' selected' : '' }}>{{ text }}</option>{% endfor %}
+</select></div>
+{% endfor %}
+</div>
+<div class="uf-check"><label><input type="checkbox" name="smart" value="1"{{ smart ? ' checked' : '' }}> {{ _('Smart home network') }}</label>
+<small>{{ _('For lamps, plugs, cameras and TVs: they have internet, but do not reach your computers and phones. From your own network you still reach them. An app that looks for devices by itself may not find them there.') }}</small></div>
+<div class="uf-pair"><div><label for="tv">{{ _('VLAN of the television') }}</label><input id="tv" name="tv" inputmode="numeric" maxlength="4" placeholder="{{ _('Only for a socket with television') }}" value="{{ typed('sockets', 'tv', now.tv || '') }}">
+<small>{{ _('The set-top box of the provider gets a direct way to the fiber on this VLAN. It works if the provider sends the television like the internet. Channels by multicast do not pass.') }}</small></div></div>
+{% if (now.backup): %}<p>{{ _('Second internet connection') }}: <span class="uf-pill {{ now.backup[0] }}">{{ now.backup[1] }}</span></p>{% endif %}
+<div class="uf-buttons"><button class="btn cbi-button-apply important" name="action" value="sockets">{{ _('Save') }}</button>
+<small>{{ _('“Another internet connection” is for a second modem or a 4G router. It takes over by itself when the fiber has no internet, and goes back when the fiber returns.') }}</small></div>
+</form>
+</section>
+{% if (now.smart): %}
+<section class="cbi-section" id="uf-smart" data-part>
+<h3>{{ _('Wi-Fi of the smart home') }}<span class="label{{ now.wifi.on ? ' success' : '' }}">{{ now.wifi.on ? _('On') : _('Off') }}</span></h3>
+<p>{{ _('A Wi-Fi of its own for the smart home network, with WPA2, which every lamp and plug knows.') }}</p>
+<form action="{{ url }}" method="post" autocomplete="off">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<div class="uf-pair"><div><label for="name">{{ _('Name') }}</label><input id="name" name="name" maxlength="32" autocomplete="off" spellcheck="false" value="{{ typed('smart-wifi', 'name', now.wifi.name) }}"></div>
+<div><label for="password">{{ now.wifi.name ? _('New password') : _('Password') }}</label><input id="password" name="password" type="password" maxlength="63" autocomplete="new-password" autocapitalize="none" spellcheck="false" placeholder="{{ now.wifi.name ? _('Leave empty to keep the current one') : _('From 8 to 63 characters') }}"></div></div>
+<div class="uf-buttons"><button class="btn cbi-button-apply important" name="action" value="smart-wifi">{{ now.wifi.on ? _('Save') : _('Turn on') }}</button>
+{% if (now.wifi.on): %}<button class="btn ic i-power" name="action" value="smart-wifi-off" formnovalidate>{{ _('Turn off') }}</button>{% endif %}</div>
+</form>
+</section>
+{% endif %}
+<section class="cbi-section" id="uf-codes" data-part>
+<h3>{{ _('Codes for guests') }}<span class="label{{ now.portal ? ' success' : '' }}">{{ now.portal ? _('On') : _('Off') }}</span></h3>
+<p>{{ _('A guest joins the guest network, and a page asks for a code before there is internet. Each code works for one device and for a limited time.') }}</p>
+<form action="{{ url }}" method="post">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<label class="uf-check"><input type="checkbox" name="portal" value="1"{{ now.portal ? ' checked' : '' }}> {{ _('Ask guests for a code') }}</label>
+<div class="uf-buttons"><button class="btn cbi-button-apply important" name="action" value="portal">{{ _('Save') }}</button>
+<small>{{ sprintf(_('The page opens by itself on most phones. If it does not, the guest opens %s.'), now.door) }}</small></div>
+</form>
+<h4>{{ _('New code') }}</h4>
+<form action="{{ url }}" method="post">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<div class="uf-pair"><div><label for="hours">{{ _('Works for') }}</label><select id="hours" name="hours">
+{% for (let value, text in spans): %}<option value="{{ value }}"{{ value == '24' ? ' selected' : '' }}>{{ text }}</option>{% endfor %}
+</select></div></div>
+<div class="uf-buttons"><button class="btn cbi-button-add" name="action" value="code">{{ _('Make a code') }}</button><small>{{ _('The time starts when the guest uses it.') }}</small></div>
+</form>
+{% if (length(now.codes)): %}
+<table class="table" style="margin-top:20px">
+<tr class="tr table-titles"><th class="th">{{ _('Code') }}</th><th class="th">{{ _('State') }}</th><th class="th"></th></tr>
+{% for (let c in now.codes): %}
+<tr class="tr"><td class="td" data-title="{{ _('Code') }}"><strong>{{ entityencode(c.code) }}</strong></td>
+<td class="td" data-title="{{ _('State') }}">{{ c.over ? _('Over') : c.used ? entityencode(c.device) + (c.left ? ' · ' + sprintf(_('%s left'), c.left) : '') : sprintf(_('Not used yet, for %s'), spans['' + c.hours] ?? c.hours + ' h') }}</td>
+<td class="td cbi-section-actions"><form action="{{ url }}" method="post"><input type="hidden" name="token" value="{{ ctx.authtoken }}"><input type="hidden" name="code" value="{{ entityencode(c.code, true) }}">
+<button class="btn cbi-button-remove" name="action" value="code-off">{{ _('Remove') }}</button></form></td></tr>
+{% endfor %}
+</table>
+{% endif %}
+</section>
+{% endif %}
+</div>
+<script src="{{ resource }}/uf-page.js?v={{ pkgs_update_time }}"></script>
+{% include('footer') %}

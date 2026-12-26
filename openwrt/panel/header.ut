@@ -20,7 +20,8 @@
 
 	// The answer to a form has no title of its own.
 	const title = dispatched?.title ?? { wan: 'Internet', gpon: 'GPON', admin: 'Password and reset', connection: 'Connection',
-		devices: 'Devices', wifi: 'Wi-Fi', forwards: 'Port forwarding', backup: 'Backup', packages: 'Software', update: 'Update', reboot: 'Restart' }[ctx.request_path[2] ?? ''];
+		devices: 'Devices', wifi: 'Wi-Fi', forwards: 'Port forwarding', backup: 'Backup', packages: 'Software', update: 'Update', reboot: 'Restart',
+		vpn: 'VPN', names: 'Names and ads', networks: 'Networks', usage: 'Usage', speed: 'Speed', lights: 'Lights' }[ctx.request_path[2] ?? ''];
 
 	http.prepare_content('text/html; charset=UTF-8');
 	http.header('Cache-Control', 'no-store');

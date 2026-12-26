@@ -38,6 +38,17 @@ include('header');
 {% endif; endfor %}
 </section>
 {% endif %}
+{% const week = guard.week(); if (week): %}
+<section class="cbi-section">
+<h3>{{ _('The last 7 days') }}</h3>
+<ul class="uf-steps">
+{% for (let item in week.list): %}
+<li class="{{ item.bad ? 'bad' : item.n ? '' : 'good' }}"><i class="ic i-{{ item.bad ? 'todo' : 'done' }}" aria-hidden="true"></i><strong>{{ item.title }}</strong><span>{{ item.n }}</span></li>
+{% endfor %}
+</ul>
+{% if (week.days < 7): %}<small>{{ sprintf(N_(week.days, 'Only %d day is known so far.', 'Only %d days are known so far.'), week.days) }}</small>{% endif %}
+</section>
+{% endif %}
 <section class="cbi-section">
 <h3>{{ _('Protections') }}</h3>
 {% if (state.broken): %}

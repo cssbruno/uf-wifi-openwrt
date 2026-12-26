@@ -1,5 +1,5 @@
 {%
-const url = dispatcher.build_url('admin/system/admin/apply'), wrong = require('luci.controller.ufaccess').wrong();
+const url = dispatcher.build_url('admin/system/admin/apply'), access = require('luci.controller.ufaccess'), wrong = access.wrong(), steps = access.steps();
 include('header');
 %}
 <div class="uf" data-page-url="{{ dispatcher.build_url('admin/system/admin') }}">
@@ -7,8 +7,7 @@ include('header');
 {% if (feedback): %}
 <div role="status" class="alert-message {{ feedback[0] ? 'success' : 'error' }}">{{ entityencode(feedback[1]) }}</div>
 {% endif %}
-<div class="uf-halves cbi-section">
-<section>
+<section class="cbi-section" id="uf-password" data-part>
 <h3>{{ _('Panel password') }}</h3>
 <form action="{{ url }}" method="post">
 <input type="hidden" name="token" value="{{ ctx.authtoken }}">
@@ -27,7 +26,32 @@ include('header');
 </form>
 {% if (wrong): %}<p>{{ sprintf(_('Wrong passwords since the router started: %d. The last one came from %s, %s ago.'), wrong.count, entityencode(wrong.from), wrong.ago) }}</p>{% endif %}
 </section>
-<section>
+<section class="cbi-section" id="uf-steps" data-part{{ offer ? ' data-open' : '' }}>
+<h3>{{ _('Two-step sign-in') }}<span class="label{{ steps.on ? ' success' : '' }}">{{ steps.on ? _('On') : _('Off') }}</span></h3>
+<p>{{ _('Besides the password, the panel asks for a code from an app on your phone, such as Google Authenticator or Aegis. Someone who knows the password alone does not get in.') }}</p>
+{% if (steps.broken): %}
+<p>{{ _('Router memory not responding.') }}</p>
+{% elif (offer): %}
+<div class="uf-card">
+<div data-code="{{ entityencode(`otpauth://totp/UF-WIFI:${ctx.authuser}?secret=${offer}&issuer=UF-WIFI`, true) }}" hidden></div>
+<dl><dt>{{ _('In the app') }}</dt><dd>{{ _('Add an account and point the camera at the square code, or type this key:') }} <strong id="uf-word">{{ join(' ', map([0, 4, 8, 12, 16, 20, 24, 28], i => substr(offer, i, 4))) }}</strong></dd></dl>
+</div>
+<form action="{{ url }}" method="post" autocomplete="off">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<div class="uf-pair"><div><label for="code">{{ _('Code that the app shows now') }}</label><input id="code" name="code" inputmode="numeric" maxlength="7" autocomplete="one-time-code" required></div></div>
+<div class="uf-buttons"><button class="btn cbi-button-apply important" name="action" value="steps-on">{{ _('Turn on') }}</button><a class="btn" href="{{ dispatcher.build_url('admin/system/admin') }}#uf-steps">{{ _('Cancel') }}</a>
+<small>{{ _('Write the key down on paper. It is not shown again.') }}</small></div>
+</form>
+{% else %}
+<form action="{{ url }}" method="post">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<div class="uf-pair"><div><label for="steps-current">{{ _('Current password') }}</label><input id="steps-current" name="current" type="password" maxlength="64" autocomplete="current-password" required></div></div>
+<div class="uf-buttons">{% if (steps.on): %}<button class="btn cbi-button-negative important" name="action" value="steps-off">{{ _('Turn off') }}</button>{% else %}<button class="btn cbi-button-apply important" name="action" value="steps">{{ _('Set up') }}</button>{% endif %}
+<small>{{ _('Without the phone: unplug the fiber and restart the router. Until it has the time from the internet, the password is enough, and you can turn this off here.') }}</small></div>
+</form>
+{% endif %}
+</section>
+<section class="cbi-section" id="uf-erase" data-part>
 <h3>{{ _('Return to the original settings') }}</h3>
 <p>{{ _('Erases what is saved on the router: provider details, serial number, MAC, Wi-Fi name and password, panel password, system settings, and the programs and files that you added. The fiber internet only comes back after you fill everything in again.') }}</p>
 <form action="{{ url }}" method="post" class="uf-action">
@@ -37,6 +61,6 @@ include('header');
 </form>
 </section>
 </div>
-</div>
 <script src="{{ resource }}/uf-page.js?v={{ pkgs_update_time }}"></script>
+<script src="{{ resource }}/uf-wifi.js?v={{ pkgs_update_time }}"></script>
 {% include('footer') %}

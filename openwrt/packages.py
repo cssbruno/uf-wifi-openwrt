@@ -28,7 +28,7 @@ OWN = {
 }
 PLACES = 'lib/apk/', 'etc/apk/'
 # The names and versions, without the paths. They change with the pinned programs only.
-PACKAGES = '4dc2fe48d1fcf7ff76d1e8a6f69b59e023d61d8dddc1e2c30402b44da0bd87c8'
+PACKAGES = '911a7364c4bafa4df7fe0f2e3f2c3322f22fae0218bbbe8bf9b920773abbf6d2'
 
 
 def entry(head, paths):

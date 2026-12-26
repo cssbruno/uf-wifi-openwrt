@@ -6,8 +6,9 @@ Turns the **UFiber WiFi rev. 1.0 (UF-WIFI, Realtek RTL9607C)** into a full OpenW
 
 - **Fiber** — GPON and OMCI, with your serial number, password and VLAN
 - **Internet** — DHCP or PPPoE, NAT, port forwarding and IPv6
-- **Wi-Fi** — 2.4 GHz, WPA2 and WPA3, guest network
-- **Security** — Firewall, flood and scan limits, block lists
+- **Wi-Fi** — 2.4 GHz, WPA2 and WPA3, guest network with codes
+- **Home** — WireGuard VPN, ad blocking, smart home network, second internet connection, usage per device
+- **Security** — Firewall, flood and scan limits, block lists, two-step sign-in
 - **Web panel** — English and Brazilian Portuguese, with updates, backup and packages
 
 ## Install

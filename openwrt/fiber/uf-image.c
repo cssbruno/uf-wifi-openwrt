@@ -10,6 +10,10 @@
  * uf-image write FILE CRC       replaces it, if the file still has this checksum
  * uf-image write FILE CRC again the same, after a write that did not end
  *
+ * One other file is welcome: the exact image of bank 0. In this place it brings
+ * back what the router did before, and that system cannot write to flash, so
+ * only the serial cable leads here again.
+ *
  * Returns 1 if nothing was written, and 3 if the flash now holds no whole image.
  */
 #include "../wan/flash.h"
@@ -17,6 +21,10 @@
 #define HEAD 64U
 #define FIRST (4 * UF_BLOCK)		/* bank.py compares blocks of this size */
 #define TRIES 3
+#ifndef FIRST_SIZE			/* the image of bank 0, as in bank.py */
+#define FIRST_SIZE 4110823U
+#define FIRST_CRC 0x9c457380U
+#endif
 
 struct file {
 	unsigned char *data;
@@ -36,14 +44,16 @@ static unsigned int header(const unsigned char *head)
 	/* Both addresses in RAM, then Linux, MIPS, a kernel, not packed again. */
 	static const unsigned char place[] = { 0x81, 0, 0, 0, 0x81, 0, 0, 0 }, kind[] = { 5, 5, 2, 0 };
 	static const unsigned char magic[] = { 0x27, 0x05, 0x19, 0x56 };
-	static const char name[32] = UF_IMAGE_NAME;
+	static const char name[2][32] = { UF_IMAGE_NAME, "UF-WIFI GPON MONITOR V3 RAM" };
 	unsigned char copy[HEAD];
 	uint32_t size = uf_get32(head + 12);
 
 	memcpy(copy, head, HEAD);
 	memset(copy + 4, 0, 4);
 	if (memcmp(head, magic, 4) || uf_crc(copy, HEAD) != uf_get32(head + 4) || memcmp(head + 16, place, 8) ||
-	    memcmp(head + 28, kind, 4) || memcmp(head + 32, name, 32) || size < UF_BLOCK || size > 0x1000000)
+	    memcmp(head + 28, kind, 4) || size < UF_BLOCK || size > 0x1000000)
+		return 0;
+	if (memcmp(head + 32, name[0], 32) && (memcmp(head + 32, name[1], 32) || size + HEAD != FIRST_SIZE))
 		return 0;
 	return size + HEAD;
 }
@@ -77,6 +87,9 @@ static int read_file(const char *path, unsigned int room, struct file *f)
 	if (size != f->size || uf_crc(f->data + HEAD, f->size - HEAD) != uf_get32(f->data + 24))
 		return fail("The file is incomplete or damaged.");
 	f->crc = uf_crc(f->data, f->size);
+	/* Another build with the name of bank 0 has never run on this board. */
+	if (f->size == FIRST_SIZE && strncmp((const char *)f->data + 32, UF_IMAGE_NAME, 32) && f->crc != FIRST_CRC)
+		return fail("This is not an image of this router.");
 	return 0;
 }
 
@@ -206,9 +219,9 @@ int main(int argc, char **argv)
 		if (check)
 			printf(" file=%s size=%u", crc, new.size);
 		if (state)
-			puts(" flash=broken");
+			printf(" flash=broken%s\n", check && new.size == FIRST_SIZE && new.crc == FIRST_CRC ? " bank=0" : "");
 		else
-			printf(" flash=%08x\n", (unsigned int)old.crc);
+			printf(" flash=%08x%s\n", (unsigned int)old.crc, check && new.size == FIRST_SIZE && new.crc == FIRST_CRC ? " bank=0" : "");
 		return fflush(stdout) ? 1 : 0;
 	}
 	if (state && !again)

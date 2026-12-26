@@ -219,6 +219,8 @@ function save_device(list, entry) {
     let kind = field('type');
     if (kind !== '' && !seen.types[kind]) return [false, _('Choose the type of the device.')];
     let moved = host !== '' && host !== entry.host;
+    let wrong = field('limits') === '1' ? require('luci.controller.ufmore').save_limit(entry.mac, field('down'), field('up')) : null;
+    if (wrong) return [false, wrong];
     list = replaced(list, { ...entry, name: hexdec(name) ?? '', host, times, type: kind });
     if (length(list) > 16) return [false, full()];
     if (length(filter(list, d => d.times)) > 8) return [false, _('Up to 8 devices can have daily hours.')];
@@ -284,6 +286,7 @@ function update_devices() {
     seen.know(mac);
     if (action === 'edit') return { edit: mac };
     if (action === 'allow') return { feedback: allow(mac) };
+    if (action === 'wake') return { feedback: require('luci.controller.ufmore').wake(mac) };
     let entry = { mac, host: '', name: '', paused: '0', times: '', type: '' };
     for (let d in list) if (d.mac === mac) { entry = d; break; }
     if (action === 'device') {
@@ -300,6 +303,7 @@ function update_devices() {
     if (action === 'forget') {
         let fields = { devices: packed(filter(list, d => d.mac !== mac)) }, may = asks() ? allowed() : null;
         if (may) fields.known = join(',', filter(may, m => m !== mac));
+        require('luci.controller.ufmore').save_limit(mac, '', '');
         return { feedback: store_all(fields, _('Everything saved for this device is forgotten.') +
             (may ? ' ' + _('It has no internet until you allow it again.') : '')) };
     }

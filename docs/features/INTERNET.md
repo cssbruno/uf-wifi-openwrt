@@ -24,6 +24,8 @@ The router always tries again by itself. After a fault, [uf-laser](../../openwrt
 
 **Internet** shows the address from the provider. If it is shared (`100.64.0.0/10`) or private, nobody can connect from outside, and the page says so.
 
+A second connection on a LAN socket can take over when the fiber fails, see [networks](NETWORKS.md#another-internet-connection).
+
 ## MAC addresses and clock
 
 LAN, WAN and Wi-Fi keep their MAC addresses after every start. A WAN MAC saved on **GPON** counts first.

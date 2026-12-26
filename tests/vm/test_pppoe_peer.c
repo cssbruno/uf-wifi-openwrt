@@ -408,6 +408,9 @@ static void from_onu(const u8 *p, unsigned int n)
 	/* The router's own clock asks for its servers. No probe uses port 53. */
 	if (n >= 28 && p[9] == 17 && get16(p + 22) == 53)
 		return;
+	/* Its own question about the quality of the line, see uf-extra. */
+	if (n >= 28 && p[9] == 1 && p[20] == 8 && get32(p + 16) == 0x01010101)
+		return;
 	if (!replies++)
 		printf("peer: packet of protocol %u to %08x\n", p[9], get32(p + 16));
 	if (stage == 8 && get32(p + 12) == PUBLIC && get16(p + 20) == visited) {

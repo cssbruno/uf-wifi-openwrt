@@ -8,6 +8,8 @@
 - **New** — Marks a device that the router never saw. This memory starts again at every power-on.
 - **Type** — Guessed from the device's name, unless you choose one.
 - **Pause** — Stops the internet of up to eight devices, by hand or at daily hours. They still reach the others at home. A phone with a random MAC can get around it.
+- **Speed limit** — For up to 16 devices, in each direction. It only counts on the internet, not between devices at home.
+- **Wake up** — Turns on a computer that has Wake-on-LAN set up and a cable.
 - **Signal** — Excellent from -55 dBm, good from -67, weak from -75, very weak below.
 - **Name servers** — The provider's or two of your own. The router only announces them.
 

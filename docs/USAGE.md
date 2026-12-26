@@ -29,6 +29,12 @@ The laser is on from power-on. It sends no light until the provider answers. If 
 | Open a port to a device at home | **Network → Port forwarding** |
 | Floods, scans, UPnP, block lists, approval of new devices | **Network → Security** |
 | Name servers | **Network → Devices** |
+| Names at home, ads, encrypted DNS | **Network → Names and ads** |
+| Smart home, television, second internet, codes for guests | **Network → Networks** |
+| Reach the home from outside, or send a device through a VPN | **Network → VPN** |
+| Who uses how much, and the monthly limit | **Status → Usage** |
+| Measure the speed, or keep calls smooth | **Network → Speed** |
+| Turn the front lights off | **System → Lights** |
 | Turn on IPv6 | **Network → Internet** |
 | Install a program | **System → Software** |
 | Save, restore or undo the settings | **System → Backup** |

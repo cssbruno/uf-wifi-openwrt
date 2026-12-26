@@ -673,7 +673,7 @@ static void values(int rounds)
 		{ "^[!-~]{1,63}$", "customer@test" }, { "^[!-~]{1,63}$", "a\"b\\c=#1'$x" },
 		{ "^(untagged|[1-9][0-9]{0,3})$", "4083" },
 #ifdef UF_FILES
-		{ FILE_RULE }, { FILE_RULE }, { FILE_RULE }, { FILE_RULE },
+		{ FILE_RULE }, { FILE_RULE }, { FILE_RULE }, { FILE_RULE }, { FILE_RULE },
 		{ "^[$]6[$][./0-9A-Za-z]{1,16}[$][./0-9A-Za-z]{86}$", "$6$saltsaltsaltsalt$" DIGEST },
 		{ "^[1-7]$", "5" }, { "^([0-9a-f]{2}){1,80}$", "c3a7" },
 		{ "^(auto|manual)(,[1-9][0-9]{0,3}:[0-7]:([0-9a-f]{2}){0,80}){0,8}$", "auto,9:0:,8:7:0a" },
@@ -682,6 +682,7 @@ static void values(int rounds)
 		{ "^" SERVER_RULE "(," SERVER_RULE ")?$", "1.1.1.1,192.168.5.80" },
 		{ "^([1-7][0-9a-f]|0[1-9a-f])" CLOCK_RULE "$", "7f0400" }, { "^off$", "off" }, { "^on$", "on" },
 		{ "^(none|a?d?f?g?l?p?s?t?u?x?)$", "dfp" }, { "^" MAC_RULE "(," MAC_RULE "){0,63}$", "02000000000a,0200000000fa" },
+		{ FILE_RULE },
 		{ "^[1-9][0-9]{9}$", "1797619815" },
 #endif
 	};

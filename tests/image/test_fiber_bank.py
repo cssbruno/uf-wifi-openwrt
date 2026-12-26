@@ -267,7 +267,7 @@ uf-settings() {{
             (pon/'onu_identity').chmod(0o400 if busy else 0o600)
             (self.lab/'busy').write_text('x'*busy)
             text = (HERE/'fiber/init-mac').read_text().replace('/sys/kernel/debug/ieee80211/phy0/mt76/', f'{self.lab}/')
-            text = text.replace('/sys/class/net/pon0', str(pon))
+            text = text.replace('/sys/class/net/pon0', str(pon)).replace('/usr/libexec/uf-extra network', 'true')
             fakes = f"""ip() {{ echo "$*" >> {calls}; }}
 sleep() {{ left=$(cat {self.lab}/busy); printf %s "${{left%x}}" > {self.lab}/busy; [ -n "${{left%x}}" ] || chmod 600 {pon}/onu_identity; }}
 """
@@ -787,7 +787,8 @@ class Image(unittest.TestCase):
         # What uf-image wants of its successor, and the mark that it shares with the installer.
         self.assertEqual((self.blob[16:24], self.blob[28:32]), (bytes.fromhex('8100000081000000'), bytes([5, 5, 2, 0])))
         self.assertIn('#define MARK "%s"' % fiber_bank.bank.MARK.rstrip(b'\xff\0').decode(), (HERE/'wan/flash.h').read_text())
-        self.assertIn(f'data-most="{fiber_bank.bank.SIZE}"', (HERE/'panel/update.ut').read_text())
+        # With the signature that openwrt/sign.py puts at the end.
+        self.assertIn(f'data-most="{fiber_bank.bank.SIZE+111}"', (HERE/'panel/update.ut').read_text())
 
     def test_the_router_takes_it(self):
         """The packaged file goes through uf-image into a flash as large as the router's."""

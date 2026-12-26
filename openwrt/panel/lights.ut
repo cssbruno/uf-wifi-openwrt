@@ -1,0 +1,37 @@
+{#
+ SPDX-License-Identifier: GPL-2.0-only
+-#}
+{%
+const now = require('luci.controller.ufmore').lights();
+const again = feedback && !feedback[0];
+const mode = again ? http.formvalue('mode') : now.mode;
+const typed = (name, value) => entityencode('' + (again ? http.formvalue(name) ?? '' : substr(value ?? '', 0, 2) + ':' + substr(value ?? '', 2)), true);
+const modes = { '': _('As the hardware does it'), on: _('Show the state of the internet'), night: _('Show it, but off at night'), off: _('Always off') };
+include('header');
+%}
+<div class="uf" data-page-url="{{ dispatcher.build_url('admin/system/lights') }}">
+<div class="uf-title"><h2>{{ _('Lights') }}</h2></div>
+{% if (feedback): %}
+<div role="status" class="alert-message {{ feedback[0] ? 'success' : 'error' }}">{{ entityencode(feedback[1]) }}</div>
+{% endif %}
+{% if (now.broken): %}
+<p>{{ _('Router memory not responding.') }}</p>
+{% else %}
+<section class="cbi-section">
+<h3>{{ _('Lights on the front') }}</h3>
+{% if (!now.there): %}<div class="alert-message warning">{{ _('The driver of the lights does not answer. Your choice is kept, but has no effect now.') }}</div>{% endif %}
+<form action="{{ dispatcher.build_url('admin/system/lights/apply') }}" method="post">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<div class="uf-pair"><div><label for="access">{{ _('Lights') }}</label><select id="access" name="mode">
+{% for (let key, text in modes): %}<option value="{{ key }}"{{ mode === key ? ' selected' : '' }}>{{ text }}</option>{% endfor %}
+</select></div></div>
+<div class="uf-pair" data-only="night"><div><label for="from">{{ _('Off from') }}</label><input id="from" name="from" type="time" value="{{ typed('from', now.from) }}"></div>
+<div><label for="to">{{ _('Until') }}</label><input id="to" name="to" type="time" value="{{ typed('to', now.to) }}"></div></div>
+<div class="uf-buttons"><button class="btn cbi-button-apply important" name="action" value="lights">{{ _('Save') }}</button>
+<small>{{ _('The lights of the LAN sockets are part of the sockets and do not change.') }}{{ now.clock ? '' : ' ' + _('The router does not have the time from the internet yet, and without it nothing happens.') }}</small></div>
+</form>
+</section>
+{% endif %}
+</div>
+<script src="{{ resource }}/uf-page.js?v={{ pkgs_update_time }}"></script>
+{% include('footer') %}

@@ -40,11 +40,11 @@ OFFICIAL = {
                                'template/themes/bootstrap/footer.ut')),
     *(f'usr/lib/rpcd/{name}.so' for name in ('file', 'iwinfo', 'luci', 'rrdns', 'ucode')),
     'usr/share/rpcd/ucode/luci', 'usr/share/ucode/luci/uhttpd.uc', 'usr/lib/uhttpd_ubus.so', 'usr/bin/luci-bwc',
-    'usr/libexec/cgi-io', 'usr/libexec/syslog-wrapper', 'etc/services', 'usr/sbin/odhcp6c', 'usr/sbin/odhcpd', *packages.OFFICIAL,
+    'usr/libexec/cgi-io', 'usr/libexec/syslog-wrapper', 'usr/bin/usign', 'usr/lib/ucode/uclient.so', 'etc/services', 'usr/sbin/odhcp6c', 'usr/sbin/odhcpd', *packages.OFFICIAL,
 }
 ICONS = WWW + 'resources/icons/'
 THEMES = {WWW + 'bootstrap-dark', WWW + 'bootstrap-light'}		# Links to the theme with a fixed color
-MANIFEST = '229497dada155a8377ae024ed1f58080c99a5e539bd6b675d58093e18c17a481'
+MANIFEST = '7ef8047835c3276edb28ed70f725f30e15280e03fbe4d6fee76ea0a89096747c'
 HEADER = LUCI + 'template/themes/bootstrap/header.ut'
 OWN = {
     LUCI + 'controller/ufaccess.uc': 'ufaccess.uc', LUCI + 'template/access.ut': 'access.ut',
@@ -55,6 +55,8 @@ OWN = {
     LUCI + 'controller/ufwifi.uc': 'ufwifi.uc', LUCI + 'template/wifi.ut': 'wifi.ut',
     WWW + 'resources/uf-wifi.js': 'uf-wifi.js',
     LUCI + 'controller/ufrestart.uc': 'ufrestart.uc', LUCI + 'template/restart.ut': 'restart.ut',
+    LUCI + 'controller/ufmore.uc': 'ufmore.uc',
+    **{f'{LUCI}template/{name}.ut': f'{name}.ut' for name in ('vpn', 'names', 'networks', 'usage', 'speed', 'lights')},
     LUCI + 'controller/ufguide.uc': 'ufguide.uc', LUCI + 'template/guide.ut': 'guide.ut',
     LUCI + 'controller/ufbackup.uc': 'ufbackup.uc', LUCI + 'template/backup.ut': 'backup.ut',
     WWW + 'resources/uf-file.js': 'uf-file.js', WWW + 'resources/uf-menu.js': 'uf-menu.js',
@@ -193,7 +195,7 @@ def guard(body):
                   ("length(getenv('QUERY_STRING') ?? '') || input_available > 1024 ||",
                          "match(getenv('QUERY_STRING') ?? '', /luci_|[^A-Za-z0-9_.~=&-]/) ||\n"
                          "    // Only a settings file is longer, see ufbackup.uc.\n"
-                         "    input_available > (getenv('PATH_INFO') === '/admin/system/backup/apply' ? 49152 : 4096) ||"),
+                         "    input_available > (getenv('PATH_INFO') === '/admin/system/backup/apply' ? 65536 : 4096) ||"),
                   ("getenv('CONTENT_TYPE') == 'application/x-www-form-urlencoded'))) {",
                    "(!input_available || getenv('CONTENT_TYPE') == 'application/x-www-form-urlencoded')))) {"))
 
@@ -203,7 +205,7 @@ GATE = (
     ('function session_setup(user, pass, path) {\n',
      "function session_setup(user, pass, path) {\n\tlet gate = require('luci.ufgate');\n\tif (!gate.enter(http))\n\t\treturn;\n\n"),
     ("\tif (type(login?.ubus_rpc_session) == 'string') {\n",
-     "\tif (type(login?.ubus_rpc_session) == 'string') {\n\t\tgate.passed(login.ubus_rpc_session);\n"),
+     "\tif (type(login?.ubus_rpc_session) == 'string' && gate.second(http, login.ubus_rpc_session)) {\n\t\tgate.passed(login.ubus_rpc_session);\n"),
 )
 
 

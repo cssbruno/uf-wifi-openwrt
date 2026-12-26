@@ -76,6 +76,11 @@ SHORT = {'dhcp': {2: LEASE, 6: 'stop'}, 'bank': {2: LEASE, 4: NEWS.format('secon
          'pppoe': {2: CALL, 6: 'stop'}, 'wan': {2: CALL, 6: 'stop'}}
 
 
+def owned(kind):
+    """Whether this client has the owner's lists. In the fiber image it always does."""
+    return kind == 'bank' or FIBER and kind != 'wan'
+
+
 class Board:
     def __init__(self, folder, kind, vid='600'):
         self.root, self.kind = Path(folder), kind
@@ -87,7 +92,7 @@ class Board:
         callback = 'usr/libexec/uf-wan' if kind == 'wan' else 'usr/bin/uf-ipoe'
         fakes = FAKES.replace('@W@', str(self.root)).replace('@SH@', SHELL).replace('@CALLBACK@', callback).replace('@V@', vid)
         (self.root/'fakes').write_text(fakes)
-        for name, text in {**SOURCES, **(LISTS if kind == 'bank' else {})}.items():
+        for name, text in {**SOURCES, **(LISTS if owned(kind) else {})}.items():
             if name == 'usr/libexec/uf-ppp':
                 text = text.replace('ip-up-script /usr/bin/uf-ipoe', 'ip-up-script /'+callback)
             text = re.sub(r'(?<![\w$}/)])/(proc|sys|tmp|usr)(?=[/ ])', rf'{self.root}/\1', text)
@@ -426,13 +431,26 @@ class Lives(Lab):
             lines = lab.read('kept/uf_ipoe').splitlines()
             chain = [line.split(' route ', 1)[1] for line in lines if line.startswith('add rule ip uf_ipoe route ')]
             passing = [rule for rule in chain if re.search(r'\b(accept|jump|goto)\b', rule)]
+            # The other networks of the home, see more/uf-extra, go by their names.
+            sides = [rule for rule in passing if re.search('br-smart|wg-(home|out)', rule)]
+            passing = [rule for rule in passing if rule not in sides]
+            self.assertEqual(len(sides), 7*owned(kind))
+            for rule in sides:
+                # To the fiber only with the permission, and from there only answers.
+                self.assertTrue('@live' in rule or not re.search('pon0|ppp', rule), rule)
+                self.assertTrue('oif @live' not in rule or ' ip daddr != 192.168.56.0/21 ' in rule, rule)
+                self.assertTrue('iif @live' not in rule or 'ct status snat ct state established,related accept' in rule, rule)
+                # The smart home and the tunnel start nothing towards the computers.
+                self.assertTrue(not re.match('iifname ("br-smart"|{)', rule) or 'oif @live' in rule or 'ct state established,related accept' in rule, rule)
             self.assertEqual([re.findall(r'\b[io]if \S+', rule) for rule in passing],
                              [['iif 2', 'oif @live'], ['iif @live', 'oif 2']] +
-                             [['iif @live', 'oif 2'], ['iif @guests', 'oif @live'], ['iif @live', 'oif @guests']]*(kind == 'bank'))
+                             [['iif @live', 'oif 2'], ['iif @guests', 'oif @live'], ['iif @live', 'oif @guests']]*owned(kind))
             self.assertEqual([rule for rule in passing if ' daddr 192.168.58.2-' in rule and 'ip saddr != 192.168.58.0/24' not in rule], [])
             # The forward chain drops what has no permission before this rule.
             translate, *more = (line for line in lines if 'masquerade' in line)
-            self.assertEqual(len(more), kind == 'bank')
+            if owned(kind):
+                self.assertIn('oif $wan_idx ip saddr 192.168.56.0/23'.replace('$wan_idx', re.search('oif ([0-9]+)', translate)[1]), more.pop())
+            self.assertEqual(len(more), owned(kind))
             for rule in (*passing, translate, *more):
                 self.assertIn('192.168.59.2-192.168.59.254' if '@guests' in rule or rule in more else '192.168.58.2-192.168.58.254', rule)
                 # No way between the two networks, and no forwarded port to a guest.
@@ -440,7 +458,7 @@ class Lives(Lab):
                     self.assertIn(' != 192.168.58.0/23 ', rule)
                     self.assertNotIn('dnat', rule)
             # Only a client's packet that passed the first rule gets to "up", or a guest's.
-            self.assertEqual(sum('goto up' in line for line in lines), 1 + (kind == 'bank'))
+            self.assertEqual(sum('goto up' in line for line in lines), 1 + 2*owned(kind))
             self.assertTrue(passing[0].endswith(' goto up'))
             self.assertTrue(any('chain ip uf_ipoe route ' in line and 'policy drop;' in line for line in lines))
             self.assertEqual([rule for rule in chain if 'maxseg' in rule and '1452' in rule] == [], kind in ('dhcp', 'bank'))

@@ -7,6 +7,8 @@
 START=19
 
 start() {
+    # The sockets that belong to another network than the home, see uf-extra.
+    /usr/libexec/uf-extra network || logger -t uf-extra 'The sockets keep their last places.'
     data=/sys/kernel/debug/ieee80211/phy0/mt76/eeprom pon=/sys/class/net/pon0
     [ -r "$data" ] && [ "$(wc -c < "$data")" = 1024 ] || return 0
     mac=$(md5sum < "$data" | sed -E 's/(..)(..)(..)(..)(..).*/:\1:\2:\3:\4:\5/')

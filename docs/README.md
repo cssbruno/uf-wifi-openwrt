@@ -17,12 +17,16 @@
 | [Internet](features/INTERNET.md) | Laser, reconnection, VLANs |
 | [Wi-Fi](features/WIFI.md) | Password, guests, hours, channel |
 | [Home network](features/NETWORK.md) | Devices, port forwarding, backup and undo |
-| [Security](features/SECURITY.md) | Firewall and the choices of the Security page |
+| [Sockets and extra networks](features/NETWORKS.md) | Smart home, television, second internet, guest codes |
+| [VPN](features/VPN.md) | Home from outside, chosen devices, a name on the internet |
+| [Names](features/NAMES.md) | `printer.lan`, ads and trackers, encrypted DNS |
+| [Usage and speed](features/TRAFFIC.md) | Traffic, quality, speed test, smart queue |
+| [Security](features/SECURITY.md) | Firewall, sign-in and the choices of the Security page |
 | [IPv6](features/IPV6.md) | IPv6 for the LAN |
 | [Software](features/SOFTWARE.md) | Packages from OpenWrt's servers |
 | [Storage](features/STORAGE.md) | What stays in flash, and what a bad start does |
 | [Update](features/UPDATE.md) | New versions from the panel |
-| [Panel](features/PANEL.md) | Menus, history, diagnostics, languages |
+| [Panel](features/PANEL.md) | Menus, history, diagnostics, front lights, languages |
 
 ## Development
 

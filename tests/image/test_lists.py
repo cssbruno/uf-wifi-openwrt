@@ -66,7 +66,10 @@ class Box(Agent):
             self.events.unregister(sock)
             return
         self.heard.append(data.decode())
-        sock.send(f'{self.name} {port} {source[0]} {data.decode()}'.encode())
+        try:
+            sock.send(f'{self.name} {port} {source[0]} {data.decode()}'.encode())
+        except OSError:
+            pass  # The other side ended meanwhile. The next look finds that
 
     def datagram(self, sock):
         data, source = sock.recvfrom(4096)

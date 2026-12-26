@@ -45,13 +45,14 @@ function protection(section) {
 
 // The owner's networks as they are saved, with their passwords. Only for this file.
 function saved_networks(c) {
-    let home = null, radio = null, guest = null;
+    let home = null, radio = null, guest = null, smart = null;
     c.foreach('wireless', 'wifi-device', s => { radio ??= s; });
     c.foreach('wireless', 'wifi-iface', s => {
         if (s['.name'] === 'guest') guest = s;
+        else if (s['.name'] === 'smart') smart = s;
         else if (s.mode === 'ap' && index(networks(s), 'lan') >= 0) home ??= s;
     });
-    return { radio, home, guest };
+    return { radio, home, guest, smart };
 }
 
 function on_air() {
@@ -205,6 +206,7 @@ function save_home() {
         let now = saved_networks(c), radio = now.radio, home = now.home;
         if (!radio) return _('Radio not found. Restart the router.');
         if (now.guest?.ssid === name) return _('The guest network already has this name.');
+        if (now.smart?.ssid === name) return _('The smart home network already has this name.');
         if (!home) {
             if (!length(word)) return _('Choose a password for the new network.');
             c.set('wireless', 'ufiber', 'wifi-iface');
@@ -266,6 +268,36 @@ function close_guests() {
     if (problem) return [ false, problem ];
     fs.unlink(until);
     return apply_soon() ?? [ true, _('The guest network is turning off.') ];
+}
+
+// The Wi-Fi of the smart home network, for the Networks page. Lamps and plugs
+// often know WPA2 only, and some of them talk to each other.
+function smart() {
+    let section = saved_networks(cursor()).smart;
+    return { name: section?.ssid ?? '', on: !!section && section.disabled !== '1' };
+}
+
+function save_smart(on) {
+    let name = field('name'), word = text_of('password');
+    let problem = on ? wrong_name(name) ?? (length(word) ? wrong_password(word) : null) : null;
+    problem ??= save(c => {
+        let now = saved_networks(c), radio = now.radio, section = now.smart;
+        if (!on) {
+            if (!section) return _('There is no such network.');
+            c.set('wireless', 'smart', 'disabled', '1');
+            return;
+        }
+        if (!radio || radio.disabled === '1' || !now.home || now.home.disabled === '1') return _('Turn the Wi-Fi on first.');
+        if (name === now.home.ssid || name === now.guest?.ssid) return _('Give this network a name of its own.');
+        if (!length(word) && !section?.key) return _('Choose a password for the new network.');
+        if ((length(word) ? word : section.key) === now.home.key) return _('This network needs another password than your own network.');
+        if (!section) c.set('wireless', 'smart', 'wifi-iface');
+        for (let option, value in { device: radio['.name'], mode: 'ap', network: 'smart', disabled: '0' })
+            c.set('wireless', 'smart', option, value);
+        set_network(c, section ?? { '.name': 'smart' }, name, word, 'wpa2');
+    });
+    if (problem) return [ false, problem ];
+    return apply_soon() ?? [ true, on ? _('The Wi-Fi of the smart home is starting. The other networks may stop for a few seconds.') : _('The Wi-Fi of the smart home is turning off.') ];
 }
 
 // uf-wifi reads the new hours by itself within a few seconds.
@@ -350,6 +382,6 @@ function update() {
 }
 
 return {
-    status, escaped, strong, channels, days: lan.days,
+    status, escaped, strong, channels, smart, save_smart, days: lan.days,
     apply: function() { include('wifi', update()); }
 };
