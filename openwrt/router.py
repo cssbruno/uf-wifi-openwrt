@@ -1,5 +1,6 @@
 """Build and check the separate RAM-only IPv4 router. Never produce a bank image."""
 import argparse
+from contextlib import contextmanager
 import json
 import lzma
 from pathlib import Path
@@ -262,6 +263,22 @@ def verified_files(folder=ROOT):
     blob, dtb = (folder/FILENAME).read_bytes(), (folder/image.TREE.name).read_bytes()
     check((folder/'SHA256SUMS').read_bytes() == sums(blob, dtb), 'Router SHA256')
     return check_router(blob, dtb)[1]
+
+
+BASE_PROFILE = dict(NAME=NAME, FILENAME=FILENAME, LABEL=LABEL, check_config=check_config,
+                    verify_tree=verify_tree, check_files=check_files, check_router=check_router)
+
+
+@contextmanager
+def profile(overrides):
+    """Run a build or a check, then restore the calling profile even on failure."""
+    current = globals()
+    previous = {name: current[name] for name in BASE_PROFILE}
+    current.update({name: overrides.get(name, default) for name, default in BASE_PROFILE.items()})
+    try:
+        yield
+    finally:
+        current.update(previous)
 
 
 if __name__ == '__main__':

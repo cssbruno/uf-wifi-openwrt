@@ -56,11 +56,15 @@ function fault(line, net) {
 // Why an authorized line has no internet yet.
 function problem(net, data) {
     if (!net.grant || net.phase) return null;
-    let names = map(net.grant.services, item => vlan_name(item.key));
-    if (data.vlan == 'untagged')
-        return length(names) > 1 ? sprintf(_('The provider delivered %s. Save the internet VLAN.'), join(', ', names)) : null;
-    return length(filter(net.grant.services, item => item.key === data.vlan)) ? null :
-        sprintf(_('The provider did not deliver VLAN %s. It delivered %s.'), data.vlan, join(', ', names) || _('no service'));
+    let services = net.grant.services;
+    if (data.vlan == 'untagged') {
+        if (length(services) <= 1) return null;
+    } else {
+        for (let item in services) if (item.key === data.vlan) return null;
+    }
+    let names = join(', ', map(services, item => vlan_name(item.key)));
+    return data.vlan == 'untagged' ? sprintf(_('The provider delivered %s. Save the internet VLAN.'), names) :
+        sprintf(_('The provider did not deliver VLAN %s. It delivered %s.'), data.vlan, names || _('no service'));
 }
 
 // Authorized, but no service opened. The driver tells which VLANs the provider

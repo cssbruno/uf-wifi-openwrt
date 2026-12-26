@@ -148,10 +148,6 @@ def scenes(folder):
         job = guest.request(page)[1].split('id="uf-job"')[1].split('</div>')[0]
         return html.unescape(re.sub('<[^>]*>', '', job.partition('>')[2])).strip()
 
-    def written(before):
-        """Blocks of the owner's file system that changed since then."""
-        now = flash.read_bytes()
-        return sum(before[at:at+0x10000] != now[at:at+0x10000] for at in range(DATA, END, 0x10000)), now
     guest = Guest(initrd, flash)
     try:
         guest.sign_in()
@@ -189,10 +185,15 @@ def scenes(folder):
         guest.change('hello', 'main', word='changed')
         guest.until("grep -q changed /tmp/hello", 20)
         guest.until("uf-settings get packages | ucode -e 'print(b64dec(trim(require(\"fs\").stdin.read(\"all\"))))' | gzip -dc | grep -q '/etc/config/hello'", 30)
+        # init-root clears the boot counter after 60 seconds. Finish that write
+        # and flush the preceding edits before comparing the whole flash.
+        guest.until(good, 60)
+        guest.ok('sync')
         generation = guest.ok('uf-settings status')
-        before = written(flash.read_bytes())[1]
-        guest.ok('/usr/libexec/uf-packages store')
-        assert guest.ok('uf-settings status') == generation and flash.read_bytes() == before, 'Wrote the flash without a change'
+        before = flash.read_bytes()
+        guest.ok('/usr/libexec/uf-packages store && sync')
+        assert guest.ok('uf-settings status') == generation, 'Changed the settings generation without a change'
+        assert flash.read_bytes() == before, 'Wrote the flash without a change'
         say('a program with a service, settings and a page of its own')
 
         # Settings that do not fit in a copy: the name is still in it, and the page says so.

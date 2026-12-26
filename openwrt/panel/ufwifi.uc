@@ -73,9 +73,10 @@ function span(seconds) {
 // on the standard page, and then it does not count as one.
 function guests(guest, on, busy, asleep) {
     let whole = !guest || (guest.mode === 'ap' && join(' ', networks(guest)) === 'guest' && guest.isolate === '1');
-    let end = guest?.timed ? +trim(fs.readfile(until) ?? '0') : 0, left = end - uptime();
+    let left = guest?.timed ? +trim(fs.readfile(until) ?? '0') - uptime() : 0;
     let wanted = on && guest && whole && guest.disabled !== '1' && (!guest.timed || left > 0);
-    let up = !!fs.stat('/sys/class/net/br-guest'), problem = trim(fs.readfile('/tmp/uf-wifi/problem') ?? '');
+    let up = wanted && !asleep && !!fs.stat('/sys/class/net/br-guest');
+    let problem = wanted && !asleep ? trim(fs.readfile('/tmp/uf-wifi/problem') ?? '') : '';
     let now = up ? _('On') : busy ? _('Starting') : _('Not working');
     return {
         name: guest?.ssid ?? '', protection: protection(guest), open: !!guest && security(guest) === 'open', on: wanted, whole, hours: guest?.timed ?? '',

@@ -113,7 +113,8 @@ class Console:
                     print(marker.decode(), flush=True)
                     markers.remove(marker)
             if b'Please press Enter' in buf and b'Linux version 6.18.68' in buf:
-                self.receive(5)
+                buf.extend(self.receive(5))
+                require(b'Kernel panic' not in buf, 'Kernel panic during boot.')
                 require(b'UF-WIFI GPON monitor ready' in buf,
                         'Kernel log does not confirm the GPON monitor.')
                 print('Monitor running in RAM. Run python3 -B openwrt/gpon/guarded.py status --save')

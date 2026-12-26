@@ -49,7 +49,11 @@ lease_current() {
 
 # Progress for the panel. No addresses and no login.
 progress() {
-    printf 'wan=v1 vid=%s phase=%s\n' "$vid" "$1" > "$lock/state.new" && mv -f "$lock/state.new" "$lock/state"
+    wan_state="wan=v1 vid=$vid phase=$1"
+    if [ -f "$lock/state" ] && IFS= read -r wan_previous < "$lock/state" && [ "$wan_previous" = "$wan_state" ]; then
+        return 0
+    fi
+    printf '%s\n' "$wan_state" > "$lock/state.new" && mv -f "$lock/state.new" "$lock/state"
 }
 
 is_pppd() { [ "$(cat "/proc/$1/comm" 2>/dev/null)" = pppd ]; }
@@ -117,7 +121,7 @@ claim() {
 acquire() {
     for try in $(seq 40); do
         claim 8>> "$lock.start" && return 0
-        sleep 1
+        [ "$try" -eq 40 ] || sleep 1
     done
     fail 'Another session still owns LAN4.'
 }
@@ -192,7 +196,7 @@ hang_up() {
 
 step() {
     if [ -z "$client" ]; then
-        if [ "$(cat "$net/$port/carrier" 2>/dev/null)" != 1 ]; then
+        if ! IFS= read -r wan_carrier 2>/dev/null < "$net/$port/carrier" || [ "$wan_carrier" != 1 ]; then
             progress cable
         elif ! lan_ready 2>/dev/null; then
             progress lan

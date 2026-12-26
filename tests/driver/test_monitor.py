@@ -1210,6 +1210,16 @@ class TestReadout(unittest.TestCase):
         with patch('boot.os.write'), self.assertRaises(SystemExit):
             c.boot()
 
+    def test_late_driver_banner(self):
+        c = monitor.boot.Console(None, None)
+        prompt = b'Linux version 6.18.68\nPlease press Enter\nUF-WIFI GPON'
+        with patch('boot.os.write'), redirect_stdout(io.StringIO()):
+            c.receive = Mock(side_effect=[prompt, b' monitor ready\n'])
+            c.boot()
+            c.receive = Mock(side_effect=[prompt, b' monitor ready\nKernel panic'])
+            with self.assertRaises(SystemExit):
+                c.boot()
+
     def test_malformed(self):
         for sample in (READY,READY+BODY+BODY,READY+BODY.replace(b'code=1',b'code=16'),
                        READY+BODY.replace(b'frame=0',b'frame=1073741824'),

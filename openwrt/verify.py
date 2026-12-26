@@ -175,6 +175,7 @@ def check_gmac(dt):
     check(mac.get('clocks') == handle('/clock-controller') + struct.pack('>I', 2),
           'GMAC0 LXB clock')
     check(dt.get(cpu, {}).get('ethernet') == handle(path)
+          and dt[cpu].get('status', b'okay\0') == b'okay\0'
           and dt[cpu].get('phy-mode') == b'internal\0' and
           dt.get(cpu + '/fixed-link') == {'speed': struct.pack('>I', 1000), 'full-duplex': b''},
           'GMAC0 CPU port')

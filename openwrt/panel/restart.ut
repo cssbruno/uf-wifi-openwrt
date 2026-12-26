@@ -29,6 +29,7 @@ include('header');
 <div role="status" class="alert-message {{ feedback[0] ? 'success' : 'error' }}">{{ entityencode(feedback[1]) }}</div>
 {% endif %}
 <div class="uf-halves cbi-section">
+{% if (!require('luci.controller.ufupdate').held()): %}
 <section>
 <h3>{{ _('Restart now') }}</h3>
 <form action="{{ url }}" method="post" class="uf-action">
@@ -37,6 +38,7 @@ include('header');
 <small>{{ _('The internet and the Wi-Fi stop for about two minutes. Saved settings stay.') }}</small>
 </form>
 </section>
+{% endif %}
 <section>
 <h3>{{ _('Planned restart') }}</h3>
 {% if (plan.broken): %}

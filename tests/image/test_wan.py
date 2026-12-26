@@ -21,6 +21,21 @@ import wan
 
 
 class Native(unittest.TestCase):
+    def test_nested_profiles(self):
+        import fiber
+        import fiber_bank
+
+        def current():
+            return {key: getattr(router, key) for key in router.BASE_PROFILE}
+        with wan.identity():
+            for other in (wan, fiber_bank, fiber):
+                with self.assertRaisesRegex(ValueError, 'interrupted'):
+                    with other.identity():
+                        self.assertEqual(current(), {**router.BASE_PROFILE, **other.OWN})
+                        raise ValueError('interrupted')
+                self.assertEqual(current(), wan.OWN)
+        self.assertEqual(current(), router.BASE_PROFILE)
+
     def compile_and_run(self, source, *flags):
         with tempfile.TemporaryDirectory() as folder:
             binary = Path(folder)/'test'

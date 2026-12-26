@@ -167,6 +167,30 @@ if kill -0 "$child" 2>/dev/null; then echo 'The watcher outlived its shell'; exi
 
 
 class Seconds(unittest.TestCase):
+    def test_waiting_for_wan_cable(self):
+        """Neither a missing carrier reading nor an unplugged cable needs a process on every tick."""
+        source = (GPON.parent/'wan/uf-wan').read_text()
+        functions = source[source.index('progress()'):source.index('\nacquire\n')]
+        with tempfile.TemporaryDirectory() as folder:
+            steps = '''
+net=. port=. lock=. client= vid=600
+lan_ready() { return 1; }
+step
+echo 0 > carrier
+PATH=/nonexistent
+hash -r
+step
+IFS= read -r message < state
+[ "$message" = 'wan=v1 vid=600 phase=cable' ] && [ ! -e state.new ] || exit 1
+PATH=/usr/bin:/bin
+echo 1 > carrier
+step
+IFS= read -r message < state
+[ "$message" = 'wan=v1 vid=600 phase=lan' ] || exit 2
+'''
+            done = sp.run(['/bin/sh', '-euc', functions+steps], cwd=folder, capture_output=True, text=True, timeout=10)
+            self.assertEqual((done.returncode, done.stderr), (0, ''))
+
     """The supervisor may start only the helper while nothing changes."""
 
     def setUp(self):

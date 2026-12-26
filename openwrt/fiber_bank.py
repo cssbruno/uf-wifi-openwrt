@@ -419,18 +419,11 @@ def check_image(blob, dtb):
 
 OWN = {'NAME': NAME, 'FILENAME': FILENAME, 'LABEL': 'Fiber image for bank 1', 'check_files': check_files,
        'check_config': check_config, 'verify_tree': check_tree, 'check_router': check_image}
-PARENT = {name: getattr(router, name) for name in OWN}
+PARENT = router.BASE_PROFILE
 
 
-class identity:
-    """Run the router profile's build and image checks for this image."""
-    def __enter__(self):
-        for name, value in OWN.items():
-            setattr(router, name, value)
-
-    def __exit__(self, *unused):
-        for name, value in PARENT.items():
-            setattr(router, name, value)
+def identity():
+    return router.profile(OWN)
 
 
 def build(linux, dtb, output):

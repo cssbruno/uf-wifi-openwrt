@@ -146,7 +146,41 @@ function panel(ids, dataset = {}, { legacy, traffic, away, online } = {}) {
 	return state;
 }
 
+async function backupFile() {
+	const events = {};
+	const listen = (name, fn) => { events[name] = fn; };
+	const pick = { addEventListener: listen };
+	const file = { addEventListener: listen, setCustomValidity: message => { file.error = message; } };
+	const elements = { file, pick, 'uf-pick': {} };
+	new Script(source('uf-file.js')).runInNewContext({ document: { getElementById: id => elements[id] }, _: s => s });
+	function select(text, size = 12) {
+		pick.files = [{ text, size }];
+		return events.change();
+	}
+	let finish;
+	const delayed = () => new Promise(resolve => { finish = resolve; });
+	const first = select(delayed);
+	await select(async () => 'newer');
+	finish('stale');
+	await first;
+	assert.equal(file.value, 'newer');
+	const second = select(delayed);
+	assert.equal(file.value, '');
+	file.value = 'pasted';
+	events.input();
+	finish('stale');
+	await second;
+	assert.equal(file.value, 'pasted');
+	await select(async () => { throw Error('read failed'); });
+	assert.ok(file.error);
+	events.input();
+	assert.equal(file.error, '');
+	await select(() => assert.fail('oversized file was read'), 32769);
+	assert.match(file.error, /too large/);
+}
+
 async function test() {
+	await backupFile();
 	await login();
 	menuSearch();
 	uploadReady();

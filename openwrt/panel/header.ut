@@ -114,8 +114,9 @@
 			{% endif %}
 
 			{# The image in RAM may be the only one that works, see uf-update. #}
-			{% const image = ctx.authtoken && ctx.request_path[2] != 'update' && require('fs').stat('/tmp/uf-update/state') ? require('luci.controller.ufupdate').state() : null;
-			if (image in [ 'writing', 'broken' ]): %}
+			{% const image = ctx.authtoken && require('fs').stat('/tmp/uf-update/state') ? require('luci.controller.ufupdate').state() : null;
+			const held = image in [ 'writing', 'broken' ];
+			if (held && ctx.request_path[2] != 'update'): %}
 			<div class="alert-message {{ image === 'broken' ? 'error' : 'warning' }}" role="status">
 				<p>{{ image === 'broken' ?
 					_('The update did not end, and the flash holds no whole image now. Do not turn the router off and do not restart it. Open the Update page and try again.') :
@@ -124,7 +125,7 @@
 			{% endif %}
 
 			{# Something was saved that only a restart brings into use, see ufrestart.uc. #}
-			{% if (ctx.authtoken && ctx.request_path[2] != 'reboot' && require('fs').stat('/tmp/uf-restart.needed')): %}
+			{% if (ctx.authtoken && !held && ctx.request_path[2] != 'reboot' && require('fs').stat('/tmp/uf-restart.needed')): %}
 			<form class="alert-message warning uf-wait" action="{{ dispatcher.build_url('admin/system/reboot/apply') }}" method="post">
 				<input type="hidden" name="token" value="{{ ctx.authtoken }}">
 				<p>{{ _('A restart is needed for a change that you saved. The internet and the Wi-Fi then stop for about two minutes.') }}</p>

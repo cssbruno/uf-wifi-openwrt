@@ -1342,6 +1342,23 @@ class PanelPages(Panel):
                 self.assertEqual(waiting.exists(), name not in ('devices', 'forwards', 'dns', 'restart', 'guide', 'label') and sign + name != 'vlans', sign + name)
                 waiting.unlink(missing_ok=True)
 
+    def test_restart_waits_for_update(self):
+        """Keep the pending change, but offer no restart while the image is incomplete."""
+        self.store()
+        state, waiting = GUEST/'tmp/uf-update/state', GUEST/'tmp/uf-restart.needed'
+        for path in (state, waiting):
+            self.addCleanup(path.unlink, True)
+        state.parent.mkdir(exist_ok=True)
+        waiting.touch()
+        for stage in ('writing 0', 'broken'):
+            state.write_text(stage+'\n')
+            for page in ('/admin/network/devices', '/admin/system/reboot'):
+                shown = self.page(page)
+                self.assertIn('Open the Update page' if stage == 'broken' else 'The router is updating.', shown)
+                self.assertNotIn('value="restart"', shown)
+        state.unlink()
+        self.assertIn('value="restart"', self.page('/admin/network/devices'))
+
     def test_restart(self):
         """The button, the plan, and the notice after a change that waits for a restart."""
         flash, page = self.store(serial='TEST00000000'), '/admin/system/reboot'

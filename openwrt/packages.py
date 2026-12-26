@@ -89,7 +89,7 @@ def check_files(files):
         else:
             names.append(line)
     here = {path for path, (mode, _, _) in files.items() if not stat.S_ISDIR(mode) and not stat.S_ISCHR(mode) and not path.startswith(PLACES)}
-    check(len(paths) == len(set(paths)) and set(paths) == here, 'The package list differs from the files')
+    check(len(paths) == len(here) and set(paths) == here, 'The package list differs from the files')
     digest = hashlib.sha256('\n'.join(names).encode()).hexdigest()
     check(digest == PACKAGES, 'Packages differ from the pinned ones: ' + digest)
     excluded = {*OWN, DATABASE, *OFFICIAL}

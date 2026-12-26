@@ -1696,7 +1696,7 @@ class OfflineTests(unittest.TestCase):
                 (mac, 'interrupts', nodes['/ethernet-switch@1b000000']['interrupts']),
                 (mac, 'clocks', nodes[mac]['resets']), (mac, 'resets', nodes[other]['resets']),
                 (other, 'status', b'okay\0'), (other, 'phandle', nodes[mac]['phandle']),
-                (cpu, 'ethernet', b'\0' * 4), (cpu, 'phy-mode', b'mii\0'),
+                (cpu, 'status', b'disabled\0'), (cpu, 'ethernet', b'\0' * 4), (cpu, 'phy-mode', b'mii\0'),
                 (cpu + '/fixed-link', 'speed', bytes.fromhex('00000064')),
                 ('/soc/reset-controller@600', 'compatible', b'snps,dw-high-reset\0')):
             changed = dict(nodes)
