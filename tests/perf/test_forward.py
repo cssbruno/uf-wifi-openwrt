@@ -55,10 +55,12 @@ LINKS = {'ipoe': 'pon0', 'vlan': 'pon0.600', 'pppoe': 'ppp-wan'}
 # worth its price, or that saves instructions, copy the new numbers from the
 # output.
 MEASURED = {
-    'ipoe.fast.up': 1664, 'ipoe.fast.down': 1564, 'ipoe.new.up': 11778, 'ipoe.slow.up': 8657, 'ipoe.slow.down': 8533,
-    'vlan.fast.up': 1883, 'vlan.fast.down': 1727, 'vlan.new.up': 12392, 'vlan.slow.up': 9301, 'vlan.slow.down': 8822,
-    'pppoe.fast.up': 1904, 'pppoe.fast.down': 1819, 'pppoe.new.up': 13226, 'pppoe.slow.up': 10096, 'pppoe.slow.down': 9897,
+    'ipoe.fast.up': 1675, 'ipoe.fast.down': 1575, 'ipoe.new.up': 11784, 'ipoe.slow.up': 8659, 'ipoe.slow.down': 8535,
+    'vlan.fast.up': 1895, 'vlan.fast.down': 1738, 'vlan.new.up': 12512, 'vlan.slow.up': 9303, 'vlan.slow.down': 8824,
+    'pppoe.fast.up': 1916, 'pppoe.fast.down': 1829, 'pppoe.new.up': 13232, 'pppoe.slow.up': 10098, 'pppoe.slow.down': 9898,
 }
+# About 11 of them on the fast path make the counters of a VLAN exact: a frame
+# that the driver refuses counts as dropped, not as sent.
 # The fast path does not depend on the random numbers of the guest. The other
 # two do, by up to 0.8% between seeds, once a change moves the start-up.
 MARGIN = {'fast': 0.005, 'new': 0.02, 'slow': 0.02}

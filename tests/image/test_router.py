@@ -206,6 +206,7 @@ def trial(vid, env, server):
         ip('addr', 'add', GW+'/24', 'dev', 'br-lan')
         ip('link', 'set', 'br-lan', 'up')
         (LAB/'br-lan/bridge').mkdir(parents=True, exist_ok=True)
+        (LAB/'br-lan/brif').mkdir(exist_ok=True)
         (LAB/'br-lan/ifindex').write_text(str(socket.if_nametoindex('br-lan'))+'\n')
         if vid == '303':
             # A restart forgets every lease. The clients still hold theirs.
