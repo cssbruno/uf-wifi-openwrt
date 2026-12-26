@@ -68,7 +68,8 @@ offer() {
         n=split(ENVIRON["PREFIXES"], list, " ")
         for (i=1; i<=n && prefix==""; i++) {
             m=split(list[i], f, ",")
-            if (m<3 || split(f[1], p, "/")!=2 || p[1] !~ /^[23][0-9a-f]?[0-9a-f]?[0-9a-f]?:[0-9a-f:]*::$/ || length(p[1])>39 ||
+            if (m<3 || split(f[1], p, "/")!=2 || p[1] !~ /^[23][0-9a-f][0-9a-f][0-9a-f](:[0-9a-f][0-9a-f]?[0-9a-f]?[0-9a-f]?)*::$/ ||
+                split(p[1], groups, ":")>6 ||
                 !number(p[2]) || p[2]<32 || p[2]>64 || !number(f[2]) || !number(f[3]) || f[2]+0<1 || f[3]+0<1) continue
             prefix=f[1]; ttl=f[3]
         }
@@ -222,6 +223,15 @@ open() {
     read -r mtu < "$net/$link/mtu" && [ "$mtu" -ge 1280 ] || return 1
     [ "$mtu" -le 1500 ] || mtu=1500
     prefix=$wanted way=$gate link_open=$link hushed=again due=0
+    # Match the exact /64 address in /proc without starting ip on every look.
+    lan_address= rest=${prefix%/*}
+    while [ -n "${rest%%:*}" ]; do
+        group=${rest%%:*} rest=${rest#*:}
+        case ${#group} in 1) group=000$group ;; 2) group=00$group ;; 3) group=0$group ;; esac
+        lan_address=$lan_address$group
+    done
+    while [ "${#lan_address}" -lt 16 ]; do lan_address=${lan_address}0000; done
+    lan_address=${lan_address}0000000000000001
     echo "$prefix $link" > "$dir/open" &&
     ip -6 addr add "${prefix%/*}1/64" dev br-lan || return 1
     # What no device uses must not travel back and forth to the provider.
@@ -239,8 +249,9 @@ open() {
 # The bridge loses its address when it goes down, for example for a new setup.
 whole() {
     is "$six/br-lan/force_forwarding" 1 && is "$six/$link/force_forwarding" 1 || return 1
-    while read -r _ _ _ scope _ name; do
-        [ "$name" = br-lan ] && [ "$scope" = 00 ] && return 0
+    while read -r address _ mask scope _ name; do
+        [ "$name" = br-lan ] && [ "$scope" = 00 ] && [ "$mask" = 40 ] &&
+            [ "$address" = "$lan_address" ] && return 0
     done < /proc/net/if_inet6
     return 1
 }
@@ -276,8 +287,9 @@ quit() {
 # "UPTIME PREFIX GATEWAY" or "none", see offer.
 take() {
     event=
-    read -r event 2>/dev/null < "$session/event" || return 0
-    rm -f "$session/event"
+    # Claim the current file before reading. A later offer keeps its own name.
+    [ -f "$session/event" ] && mv -f "$session/event" "$session/taken" || return 0
+    read -r event 2>/dev/null < "$session/taken" || return 0
     wanted= gate=
     [ "$event" = none ] || read -r until wanted gate <<EOF
 $event

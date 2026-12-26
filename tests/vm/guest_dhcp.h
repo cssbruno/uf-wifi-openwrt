@@ -161,6 +161,7 @@ static void check_request(const unsigned char *buf, size_t len, int type, int nu
 	int message = 0, address = 0, server = 0;
 	size_t pos = 240;
 
+	CHECK(pos < len && buf[pos] == 53);
 	while (pos < len) {
 		unsigned int code = buf[pos++], size;
 

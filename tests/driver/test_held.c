@@ -18,7 +18,7 @@ static struct lab {
 	unsigned int dig02, dig03, dig18, state;
 	unsigned int early;	/* DONE after the mode: 0 absent, 1 cleared by reset, 2 stuck */
 	unsigned int lock, tick, revoke, late, drift_at, drift_reg, drift_mask;
-	unsigned int prepared, finished, writes_at_drift;
+	unsigned int prepared, finished, writes_at_drift, baseline_reads;
 	bool violation;
 } lab;
 
@@ -52,6 +52,8 @@ int regmap_read(struct regmap *m, unsigned int reg, unsigned int *v)
 		break;
 	default: lab.violation = true; return -EINVAL;
 	}
+	if (lab.drift_at && m->reads < lab.drift_at && reg == lab.drift_reg)
+		lab.baseline_reads++;
 	if (lab.drift_at && m->reads >= lab.drift_at && reg == lab.drift_reg) {
 		if (!lab.writes_at_drift)
 			lab.writes_at_drift = 1 + m->writes;
@@ -222,7 +224,7 @@ static int test_faults(unsigned int early, unsigned int *cases)
 				/* Burst timing and unrelated clock bits have no required
 				 * value. A change before their baseline is the baseline. */
 				CHECK(!lab.writes_at_drift ||
-				      (lab.writes_at_drift == 1 && (k == 2 || k == 3 || k == 6)));
+				      (lab.writes_at_drift == 1 && !lab.baseline_reads && (k == 2 || k == 3 || k == 6)));
 				continue;
 			}
 			CHECK(lab.writes_at_drift && lab.map.writes == lab.writes_at_drift - 1);

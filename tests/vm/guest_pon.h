@@ -101,7 +101,8 @@ static int guest_pon_write(unsigned int reg, unsigned int value)
 		sid = queue == GUEST_OMCC_QUEUE ? 64 : queue == 75 ? 87 : queue == 93 ? 88 : 0;
 		/* The stream must be closed before, or it refills the queue.
 		 * The register holds one command. */
-		if (value != (queue << 3 | 6) || !sid || pon.draining || guest_pon_valid(sid))
+		if (value != (queue << 3 | 6) || !sid || pon.draining ||
+		    (pon.foreign && !pon.skip) || guest_pon_valid(sid))
 			goto bad;
 		if (sid != 64) {
 			if (!qhw.direct || !hw.reserved || hw.queues.layout.tx_sid != sid ||

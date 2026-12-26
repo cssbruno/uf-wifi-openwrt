@@ -179,7 +179,41 @@ async function backupFile() {
 	assert.match(file.error, /too large/);
 }
 
+function automaticDarkMode() {
+	const script = new Script(source('header.ut').match(/<script>([\s\S]*?)<\/script>/)[1]);
+	for (const legacy of [false, true]) {
+		let changed;
+		const seen = [], document = { querySelector: () => ({ setAttribute: (_, value) => seen.push(value) }) };
+		const media = legacy ? { addListener: fn => { changed = fn; } } : { addEventListener: (_, fn) => { changed = fn; } };
+		script.runInNewContext({ document, window: { matchMedia: () => ({ ...media, matches: true }) } });
+		changed({ matches: false });
+		assert.deepEqual(seen, [true, false]);
+	}
+}
+
+async function copyPassword() {
+	let copy;
+	const button = { dataset: { copy: 'word' }, addEventListener: (_, fn) => { copy = fn; } };
+	const timers = new Set();
+	new Script(source('uf-wifi.js')).runInNewContext({
+		document: { querySelectorAll: selector => selector === '[data-copy]' ? [button] : [],
+			getElementById: () => ({ textContent: 'test' }) },
+		navigator: { clipboard: { writeText: async () => {} } }, _: word => word,
+		setTimeout: fn => { timers.add(fn); return fn; }, clearTimeout: fn => timers.delete(fn)
+	});
+	await copy();
+	const [first] = timers;
+	await copy();
+	assert.equal(button.textContent, 'Copied');
+	assert.equal(timers.size, 1);
+	assert.equal(timers.has(first), false);
+	[...timers][0]();
+	assert.equal(button.textContent, 'Copy password');
+}
+
 async function test() {
+	automaticDarkMode();
+	await copyPassword();
 	await backupFile();
 	await login();
 	menuSearch();
@@ -287,4 +321,7 @@ async function test() {
 	assert.equal(rates.tiles[0].lastElementChild.textContent, '8 bit/s');
 }
 
-test().catch(error => { console.error(error); process.exitCode = 1; });
+// An unresolved promise alone does not keep Node running.
+const deadline = setTimeout(() => { throw new Error('Panel polling test stalled'); }, 15000);
+test().catch(error => { console.error(error); process.exitCode = 1; })
+	.finally(() => clearTimeout(deadline));

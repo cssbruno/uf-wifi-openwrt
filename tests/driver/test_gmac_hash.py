@@ -2,14 +2,13 @@
 """Check openwrt/gpon/gmac-hash.patch on this computer and as a MIPS program."""
 import os, subprocess, sys, tempfile, unittest
 from pathlib import Path
+from driver_tools import CROSS, QEMU
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from common import ROOT, pinned_gmac, router_driver
 
 WORK = ROOT/'work'
 SOURCE = WORK/'uf-wifi-build/linux-6.18.68.tar.xz'
-CROSS = WORK/'openwrt/out/toolchain/bin/mips-openwrt-linux-musl-gcc'
-QEMU = Path(os.environ.get('UF_QEMU_MIPS', WORK/'emulation/usr/bin/qemu-mips-static'))
 
 
 def section(source, start, end):
@@ -26,7 +25,9 @@ class Hash(unittest.TestCase):
             driver = (stage/'rtl960x_gmac.c').read_text()
             body = section(driver, 'static int rtl960x_gmac_rx(', '\n}\n')
             # Only a frame that PON did not claim, before the stack sees it.
-            self.assertLess(body.index('uf_gmac_ingress_receive('), body.index('rtl960x_gmac_rx_hash('))
+            self.assertEqual(body.count('rtl960x_gmac_rx_hash('), 1)
+            self.assertRegex(body, r'if \(!uf_gmac_ingress_receive\(&priv->management, index, skb\)\) \{\s+'
+                                   r'rtl960x_gmac_rx_hash\(priv, skb\);')
             self.assertLess(body.index('rtl960x_gmac_rx_hash('), body.index('list_add_tail('))
             self.assertIn('priv->rx_seed = get_random_u32();', driver)
             (stage/'gmac_hash.inc').write_text(section(driver, 'static void rtl960x_gmac_rx_hash(', '\n}\n')+'\n}\n')
@@ -40,7 +41,7 @@ class Hash(unittest.TestCase):
             subprocess.run(['cc', *flags, '-fsanitize=undefined', '-fsanitize-undefined-trap-on-error',
                             '-o', stage/'host'], check=True)
             print(subprocess.run([stage/'host'], check=True, capture_output=True, text=True, timeout=300).stdout.strip())
-            if not (CROSS.exists() and QEMU.exists()):
+            if not (CROSS.is_file() and QEMU.is_file()):
                 self.skipTest('No MIPS compiler or QEMU here')
             subprocess.run([CROSS, *flags, '-static', '-o', stage/'mips'], check=True,
                            env={**os.environ, 'STAGING_DIR': str(CROSS.parents[1])})

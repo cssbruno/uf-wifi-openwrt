@@ -7,7 +7,8 @@ const conn = require('luci.controller.ufconn');
 const state = lan.devices(), dns = lan.name_servers();
 const url = dispatcher.build_url('admin/network/devices/apply');
 const page = dispatcher.build_url('admin/network/devices');
-const one = edit ? filter(state.list, d => d.mac === edit)[0] ?? { mac: edit, name: '', host: '' } : null;
+let one = edit ? { mac: edit, name: '', host: '' } : null;
+if (edit) for (let d in state.list) if (d.mac === edit) { one = d; break; }
 // After a refused form the fields keep what was typed.
 const again = feedback && !feedback[0] && http.formvalue('action') === 'device';
 const typed = (name, value) => entityencode('' + (again ? http.formvalue(name) ?? '' : value ?? ''), true);

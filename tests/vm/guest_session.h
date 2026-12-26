@@ -68,7 +68,7 @@ static int session_restarts(void)
 		if (ctl->io.running || (!line.held && lane.supply))
 			goto out;
 	}
-	if (i == 4000 || !s->wanted || ctl->gtc.epoch != epoch || ctl->io.last_trip != UF_TRIP_SIGNAL)
+	if (lane.enables < enables + 3 || !s->wanted || ctl->gtc.epoch != epoch || ctl->io.last_trip != UF_TRIP_SIGNAL)
 		goto out;
 	step++;
 	alarm_bits = 0;

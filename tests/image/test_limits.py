@@ -78,7 +78,8 @@ class Limits(unittest.TestCase):
         body = b'net.ipv4.ip_forward=0\n'
         self.assertEqual(router.steady(body), body + router.STEADY)
         # Linux takes a redirect if one of the two flags allows it on a link that does not forward.
-        self.assertEqual({line.split(b'=')[0].split(b'.')[3]: line.split(b'=')[1] for line in router.STEADY.splitlines()}, {b'all': b'0', b'default': b'0'})
+        self.assertCountEqual(router.STEADY.splitlines(), [b'net.ipv4.conf.all.accept_redirects=0',
+                                                           b'net.ipv4.conf.default.accept_redirects=0'])
         for wrong in (b'', body[:-1], router.steady(body), body + b'net.ipv4.conf.all.accept_redirects=1\n'):
             with self.assertRaises(ValueError):
                 router.steady(wrong)

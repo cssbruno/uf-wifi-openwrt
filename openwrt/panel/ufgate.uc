@@ -91,8 +91,12 @@ function passed(session) {
         let sid = mark(session);
         if (!sid) return;
         kept.known[sid] = now;
-        while (length(kept.known) > browsers)
-            delete kept.known[sort(keys(kept.known), (a, b) => kept.known[a] - kept.known[b])[0]];
+        while (length(kept.known) > browsers) {
+            let oldest = null;
+            for (let id, at in kept.known)
+                if (oldest == null || at < kept.known[oldest]) oldest = id;
+            delete kept.known[oldest];
+        }
     });
     key = null;
 }

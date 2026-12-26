@@ -76,7 +76,7 @@ struct uf_ldd {
 	unsigned char image[UF_LDD_REGS];	/* what the settings must read */
 	unsigned int kelvin;			/* of the last correction */
 	unsigned int bad;			/* device << 8 | register, for the log */
-	bool loaded, started, steering;
+	bool loaded, started, steering, changing;
 };
 
 struct uf_ldd_view {
@@ -212,7 +212,7 @@ static inline int uf_ldd_reset(struct uf_ldd *l)
 
 	if (err)
 		return err;
-	l->loaded = l->started = l->steering = false;
+	l->loaded = l->started = l->steering = l->changing = false;
 	l->kelvin = 0;
 	l->ops->write(l->ctx, UF_LDD_STAT, 0x99, value | 1);
 	l->ops->wait(l->ctx, UF_LDD_RESET_US);
@@ -243,6 +243,7 @@ static inline int uf_ldd_begin(struct uf_ldd *l, const struct uf_europa *p)
 static inline int uf_ldd_load(struct uf_ldd *l, enum uf_eu_part part, unsigned int off)
 {
 	const struct uf_europa *p = l->profile;
+	int err;
 
 	if (!p || l->started)
 		return -EPERM;
@@ -254,9 +255,10 @@ static inline int uf_ldd_load(struct uf_ldd *l, enum uf_eu_part part, unsigned i
 	case UF_EU_A4:
 		return uf_ldd_put(l, UF_LDD_SET, off, uf_ldd_setting(p, off));
 	case UF_EU_POWER:
-		l->loaded = off == 2;
-		return uf_ldd_put(l, UF_LDD_SET, off == 2 ? 0x3d : 0x3a + off,
-				  off == 2 ? p->pavg : off ? p->p1 : p->p0);
+		err = uf_ldd_put(l, UF_LDD_SET, off == 2 ? 0x3d : 0x3a + off,
+				 off == 2 ? p->pavg : off ? p->p1 : p->p0);
+		l->loaded = !err && off == 2;
+		return err;
 	default:
 		return -EINVAL;
 	}
@@ -353,8 +355,10 @@ static inline int uf_ldd_latch(struct uf_ldd *l)
 {
 	int err = uf_ldd_put(l, UF_LDD_SET, 0x46, 0xbf);
 
+	if (err)
+		return err;
 	l->ops->wait(l->ctx, 200);
-	return err ? err : uf_ldd_put(l, UF_LDD_SET, 0x46, 0x3f);
+	return uf_ldd_put(l, UF_LDD_SET, 0x46, 0x3f);
 }
 
 /* Offsets of the five comparators, averaged over the factory's rounds. Bit 6
@@ -600,8 +604,10 @@ static inline int uf_ldd_steering(struct uf_ldd *l)
 
 	if (!l->started)
 		return -EPERM;
-	if (l->steering)
+	if (l->steering && !l->changing)
 		return 0;
+	/* A partial transition leaves neither loop confirmed. */
+	l->changing = true;
 	err = uf_ldd_temperature(l, &kelvin);
 	if (!err)
 		err = uf_ldd_put(l, UF_LDD_SET, 0x3d, uf_ldd_steer(l->profile));
@@ -621,8 +627,10 @@ static inline int uf_ldd_steering(struct uf_ldd *l)
 		err = uf_ldd_get(l, UF_LDD_STAT, 0x20, &modulation);
 	if (!err && (bias < 0x10 || modulation < 0x15))
 		err = uf_ldd_floor(l, bias, modulation);
-	if (!err)
+	if (!err) {
 		l->steering = true;
+		l->changing = false;
+	}
 	return err;
 }
 
@@ -636,15 +644,18 @@ static inline int uf_ldd_integration(struct uf_ldd *l)
 
 	if (!l->started)
 		return -EPERM;
-	if (!l->steering)
+	if (!l->steering && !l->changing)
 		return 0;
+	l->changing = true;
 	err = UF_LDD_STEPS(l, slow);
 	if (err)
 		return err;
 	l->ops->wait(l->ctx, 500);
 	err = uf_ldd_put(l, UF_LDD_SET, 0x45, 0x11);
-	if (!err)
+	if (!err) {
 		l->steering = false;
+		l->changing = false;
+	}
 	return err;
 }
 
@@ -655,7 +666,7 @@ static inline int uf_ldd_track(struct uf_ldd *l)
 	unsigned int kelvin, far;
 	int err;
 
-	if (!l->started)
+	if (!l->started || l->changing)
 		return -EPERM;
 	err = uf_ldd_temperature(l, &kelvin);
 	if (err)

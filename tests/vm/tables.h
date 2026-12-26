@@ -321,8 +321,6 @@ static int guest_pin_data(void *ctx, const struct uf_pon_service *s)
 	hw.queues = hw.staged;
 	hw.queues.generation = hw.reserved;
 	hw.queues.rx_idle = hw.queues.tx_idle = 1;
-	hw.queues.layout.rx_sid = s->tx_sid == 88 ? 57 : 53;
-	hw.queues.layout.tx_sid = s->tx_sid;
 	hw.queue_reads = 0;
 	hw.observations = 0;
 	hw.protection.generation = hw.reserved;
@@ -705,7 +703,7 @@ static int test_tables(struct device *dev)
 		return -EPROTO;
 	hw.tx[103] ^= 1;
 	before_remove = hw.calls;
-	if (uf_tables_remove(&l, &s))
+	if (uf_tables_remove(&l, &s) || hw.rx[127] != 0x80000013 || hw.tx[103] != 0x40000789)
 		return -EIO;
 	count += hw.calls - before_remove;
 	for (i = 1; i <= count; i++) {

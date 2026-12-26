@@ -73,12 +73,13 @@ static int oam_reports(void)
 		goto out;
 	next = ctl->errors.next_ns;
 	step++;
-	if (!oam_answered(start) || ctl->errors.next_ns != next)
+	key_bus.errors = 19;
+	if (!oam_answered(start) || ctl->errors.next_ns != next || key_bus.errors != 19)
 		goto out;
 	for (i = 0; i < 17; i++) {
-		key_bus.errors = i == 1 ? 0x00010002 : i;
+		key_bus.errors = !i ? 19 : i == 1 ? 0x00010002 : i;
 		oam_tick();
-		if (!oam_reported(i == 1 ? 0x00010002 : i, i & 15) ||
+		if (!oam_reported(!i ? 19 : i == 1 ? 0x00010002 : i, i & 15) ||
 		    ctl->errors.next_ns != ctl->errors.period_ns)
 			goto out;
 	}

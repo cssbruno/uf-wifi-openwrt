@@ -20,7 +20,11 @@ start_service() {
 }
 
 reload_service() {
-	/usr/libexec/uf-packages store 2>&1 | logger -t uf-packages
+	local message status
+	message=$(/usr/libexec/uf-packages store 2>&1)
+	status=$?
+	[ -z "$message" ] || printf '%s\n' "$message" | logger -t uf-packages
+	[ "$status" = 0 ] || return "$status"
 }
 
 service_triggers() {

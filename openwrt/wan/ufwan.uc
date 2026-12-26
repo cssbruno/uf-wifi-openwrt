@@ -29,14 +29,15 @@ function instance() {
     if (type(args) != 'array' || length(args) != 2 || args[0] !== path ||
         (args[1] !== 'untagged' && !valid_vlan(args[1])))
         return null;
-    return { running: true, vlan: args[1] };
+    // A stopped instance still owns the connection during the respawn delay.
+    return { running: true, restarting: item.running === false, vlan: args[1] };
 }
 
 function status() {
     let service = instance(), phase = null;
     if (service?.running) {
         let line = match(fs.readfile('/tmp/uf-wan/state') ?? '', /^wan=v1 vid=(0|[1-9][0-9]{0,3}) phase=([a-z]+)\n$/);
-        if (line && line[1] === (service.vlan === 'untagged' ? '0' : service.vlan))
+        if (!service.restarting && line && line[1] === (service.vlan === 'untagged' ? '0' : service.vlan))
             phase = phases[line[2]];
         phase ??= 'Starting';
     }
@@ -109,7 +110,7 @@ function update() {
     else if (!valid_vlan(vlan)) return [false, 'The VLAN must be a number from 1 to 4083, or empty.'];
     let user = http.formvalue('user'), secret = http.formvalue('secret');
     for (let v in [user, secret])
-        if (type(v) != 'string' || !match(v, /^[!-~]+$/) || length(v) > 63)
+        if (type(v) != 'string' || length(v) > 63 || !match(v, /^[!-~]+$/))
             return [false, 'Check the username and password. Use up to 63 letters, numbers or symbols, without spaces or accents.'];
     // A flash that refuses the data must not cost the connection.
     let kept = saved.save({ user, secret, vlan });

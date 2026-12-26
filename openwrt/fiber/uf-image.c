@@ -52,6 +52,7 @@ static unsigned int header(const unsigned char *head)
 static int read_file(const char *path, unsigned int room, struct file *f)
 {
 	struct stat st;
+	unsigned int size;
 	int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW), bad;
 
 	if (fd < 0)
@@ -70,9 +71,10 @@ static int read_file(const char *path, unsigned int room, struct file *f)
 	close(fd);
 	if (bad)
 		return fail("Could not read the file.");
-	if (memcmp(f->data, "\x27\x05\x19\x56", 4) || !header(f->data))
+	size = header(f->data);
+	if (!size)
 		return fail("This is not an image of this router.");
-	if (header(f->data) != f->size || uf_crc(f->data + HEAD, f->size - HEAD) != uf_get32(f->data + 24))
+	if (size != f->size || uf_crc(f->data + HEAD, f->size - HEAD) != uf_get32(f->data + 24))
 		return fail("The file is incomplete or damaged.");
 	f->crc = uf_crc(f->data, f->size);
 	return 0;
@@ -154,7 +156,8 @@ static int replace(int fd, int lock, unsigned int room, const struct file *f)
 		if (!at)
 			memcpy(next, MARK, sizeof(MARK));
 		err = renew(fd, at);
-		flock(lock, LOCK_UN);
+		if (!at)
+			flock(lock, LOCK_UN);
 		printf("%u %u\n", ++done, all);
 		fflush(stdout);
 	}

@@ -9,7 +9,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from common import GPON
-from test_shared import section
+from test_shared import section, without_comments
 
 
 class Isolation(unittest.TestCase):
@@ -29,7 +29,7 @@ class Isolation(unittest.TestCase):
 
     def test_before_the_line_opens(self):
         body = section((GPON/'rtl9607c_fiber.c').read_text(), 'int uf_fiber_open(', '\n}\n')
-        self.assertRegex(body, re.compile(r'rtnl_lock\(\);\s+uf_fiber_isolate\(c\);\s+rtnl_unlock\(\);\s+'
+        self.assertRegex(without_comments(body), re.compile(r'rtnl_lock\(\);\s+uf_fiber_isolate\(c\);\s+rtnl_unlock\(\);\s+'
                                           r'err = uf_uplink_open\('))
 
 

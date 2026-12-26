@@ -151,6 +151,9 @@ static int guest_ring_faults(void)
 		    uf_gmac_omcc_rx_pristine(guest_rx))
 			return -EPROTO;
 		if (!i) {
+			/* The v3 archive and the cold programming sequence require 22 accesses. */
+			if (ring_lab.calls != 22)
+				return -EPROTO;
 			ring_lab.probes = ring_lab.calls;
 		} else {
 			if (ring_lab.calls != i || uf_omcc_arm_rx(ctl) != -EBUSY)

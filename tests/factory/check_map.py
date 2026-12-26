@@ -97,16 +97,17 @@ def descriptor_base(kernel):
                 continue
             extent, needed = MAP[reg]
             shape = (0x200000 if extent else 0, 0, extent<<16)
-            if (stride,first,last) != shape:
+            if reg in found or (stride,first,last) != shape:
+                found.clear()
                 break
             fields = [(lsb,width) for tag,lsb,width in
                       FIELD.iter_unpack(kernel[field_off:field_off+n*FIELD.size]) if tag]
-            if not all(f in fields for f in needed) or reg in found:
+            if not all(f in fields for f in needed):
                 break
             found.add(reg)
-            if len(found)==len(MAP):
-                hits.append(start)
-                break
+        # A later duplicate still invalidates an otherwise complete table.
+        if len(found) == len(MAP):
+            hits.append(start)
     require(len(hits) == 1, 'Register layout absent or ambiguous')
     return hits[0]
 

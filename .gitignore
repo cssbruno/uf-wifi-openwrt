@@ -24,6 +24,8 @@ __pycache__/
 *.py[cod]
 .venv/
 # Generated images, kernel modules and archives
+.uf-stage-*/
+.uf-previous-*/
 *.uImage
 *.dtb
 *.bin

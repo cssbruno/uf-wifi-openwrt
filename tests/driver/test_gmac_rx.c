@@ -2,6 +2,7 @@
 /* The receive loop of openwrt/gpon/gmac-rx.patch against a small model of the
  * ring. Every buffer has one owner at a time. Allocations, mappings and skb
  * builds fail at random, frames are bad at random, and some belong to the PON. */
+#undef NDEBUG
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>

@@ -219,8 +219,11 @@ static inline int uf_rx_temperature(void *ctx, const struct uf_rx_ops *ops, unsi
 		high = t > high ? t : high;
 		sum += t;
 	}
-	*kelvin = sum / 3;
-	return low < UF_RX_COLD || high > UF_RX_HOT ? -ERANGE : high - low > 4 ? -EAGAIN : 0;
+	if (low < UF_RX_COLD || high > UF_RX_HOT)
+		return -ERANGE;
+	/* Zero denotes three valid but unsteady readings, never a bus error. */
+	*kelvin = high - low > 4 ? 0 : sum / 3;
+	return 0;
 }
 
 /* Receiver bias for the measured temperature. A wrong one can damage the
@@ -234,6 +237,8 @@ static inline int uf_rx_bias(void *ctx, const struct uf_rx_ops *ops,
 
 	if (err)
 		return err;
+	if (!kelvin)
+		return r->step == UF_RX_RUNNING ? 0 : -EAGAIN;
 	r->now.kelvin = kelvin;
 	far = kelvin > r->bias_kelvin ? kelvin - r->bias_kelvin : r->bias_kelvin - kelvin;
 	if (far < 2)
@@ -659,9 +664,6 @@ static inline int uf_rx_watch(void *ctx, const struct uf_rx_ops *ops,
 		err = uf_rx_dark(ctx, ops);
 	if (!err)
 		err = uf_rx_bias(ctx, ops, p, r);
-	/* Unsteady temperature readings keep the bias already set. */
-	if (err == -EAGAIN)
-		err = 0;
 	for (i = 0; !err && i < 2; i++) {
 		err = uf_rx_voltage(ctx, ops, &uv, s.adc);
 		if (err == -ENODATA) {

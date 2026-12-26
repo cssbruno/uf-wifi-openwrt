@@ -41,43 +41,53 @@ def function(text, name):
 
 
 class Conntrack(unittest.TestCase):
-    def test_hashes(self):
+    @classmethod
+    def setUpClass(cls):
         if not SOURCE.is_file():
-            self.skipTest('No kernel source here')
-        with tempfile.TemporaryDirectory() as name:
-            stage = Path(name)
-            subprocess.run(['tar', 'xJf', SOURCE, '-C', stage, '--strip-components=1', '--occurrence=1',
-                            *('linux-6.18.68/'+path for path in FILES)], check=True)
-            subprocess.run(['patch', '--batch', '--fuzz=0', '--silent', '-p1', '-i', ROOT/'openwrt/gpon/conntrack.patch'],
-                           cwd=stage, check=True)
-            core, nat = ((stage/path).read_text() for path in (CORE, NAT))
-            keys = [re.search(rf'^static .*\b{key}( __read_mostly)?;$', text, re.M)[0] for key, text in
-                    (('nf_conntrack_hash_rnd', core), ('nf_nat_hash_rnd', nat))]
-            hashes = function(core, 'hash_conntrack_raw'), function(nat, 'hash_by_src')
-            for body in (*keys, *hashes):
-                self.assertNotRegex(body, r'\bsiphash')
-            (stage/'hash.inc').write_text('\n'.join((*keys, *hashes)))
-            # The identifier of a connection can leave the kernel. It keeps the long hash.
-            self.assertIn('siphash(&ct->tuplehash', core)
-            kunit = (stage/FILES[4]).read_text().split('#else')[-1]
-            vectors = kunit.split('test_vectors_hsiphash[64] = {')[1].split('}')[0]
-            self.assertEqual(vectors.count('0x'), 64)
-            (stage/'vectors.inc').write_text(vectors)
-            (stage/'types.h').write_text(TYPES)
-            (stage/'linux').mkdir()
-            for header in ('types', 'kernel', 'unaligned'):
-                (stage/'linux'/(header+'.h')).write_text('')
-            (stage/'linux/siphash.h').write_text((stage/FILES[3]).read_text())
-            (stage/'siphash.c').write_text((stage/FILES[2]).read_text())
-            flags = ['-std=gnu11', '-O2', '-Wall', '-Wextra', '-Werror', '-Wno-sign-compare', '-fno-strict-aliasing',
+            raise unittest.SkipTest('No kernel source here')
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.stage = stage = Path(tmp.name)
+        subprocess.run(['tar', 'xJf', SOURCE, '-C', stage, '--strip-components=1', '--occurrence=1',
+                        *('linux-6.18.68/'+path for path in FILES)], check=True)
+        subprocess.run(['patch', '--batch', '--fuzz=0', '--silent', '-p1', '-i', ROOT/'openwrt/gpon/conntrack.patch'],
+                       cwd=stage, check=True)
+        core, nat = ((stage/path).read_text() for path in (CORE, NAT))
+        keys = [re.search(rf'^static .*\b{key}( __read_mostly)?;$', text, re.M)[0] for key, text in
+                (('nf_conntrack_hash_rnd', core), ('nf_nat_hash_rnd', nat))]
+        hashes = function(core, 'hash_conntrack_raw'), function(nat, 'hash_by_src')
+        for body in (*keys, *hashes):
+            if re.search(r'\bsiphash', body):
+                raise AssertionError('Unexpected hash in patched path')
+        (stage/'hash.inc').write_text('\n'.join((*keys, *hashes)))
+        # The identifier of a connection can leave the kernel. It keeps the long hash.
+        if 'siphash(&ct->tuplehash' not in core:
+            raise AssertionError('Connection identifier changed')
+        kunit = (stage/FILES[4]).read_text().split('#else')[-1]
+        vectors = kunit.split('test_vectors_hsiphash[64] = {')[1].split('}')[0]
+        if vectors.count('0x') != 64:
+            raise AssertionError('Expected 64 kernel test vectors')
+        (stage/'vectors.inc').write_text(vectors)
+        (stage/'types.h').write_text(TYPES)
+        (stage/'linux').mkdir()
+        for header in ('types', 'kernel', 'unaligned'):
+            (stage/'linux'/(header+'.h')).write_text('')
+        (stage/'linux/siphash.h').write_text((stage/FILES[3]).read_text())
+        (stage/'siphash.c').write_text((stage/FILES[2]).read_text())
+        cls.flags = ['-std=gnu11', '-O2', '-Wall', '-Wextra', '-Werror', '-Wno-sign-compare', '-fno-strict-aliasing',
                      '-I', stage, Path(__file__).with_suffix('.c')]
-            subprocess.run(['cc', *flags, '-o', stage/'host'], check=True)
-            print(subprocess.run([stage/'host'], check=True, capture_output=True, text=True).stdout.strip())
-            if not (CROSS.exists() and QEMU.exists()):
-                self.skipTest('No MIPS compiler or QEMU here')
-            subprocess.run([CROSS, *flags, '-static', '-o', stage/'mips'], check=True,
-                           env={**os.environ, 'STAGING_DIR': str(CROSS.parents[1])})
-            print(subprocess.run([QEMU, stage/'mips'], check=True, capture_output=True, text=True).stdout.strip())
+
+    def test_hashes(self):
+        stage, flags = self.stage, self.flags
+        subprocess.run(['cc', *flags, '-o', stage/'host'], check=True)
+        print(subprocess.run([stage/'host'], check=True, capture_output=True, text=True).stdout.strip())
+
+    @unittest.skipUnless(CROSS.is_file() and QEMU.is_file(), 'No MIPS compiler or QEMU here')
+    def test_hashes_mips(self):
+        stage, flags = self.stage, self.flags
+        subprocess.run([CROSS, *flags, '-static', '-o', stage/'mips'], check=True,
+                       env={**os.environ, 'STAGING_DIR': str(CROSS.parents[1])})
+        print(subprocess.run([QEMU, stage/'mips'], check=True, capture_output=True, text=True).stdout.strip())
 
 
 if __name__ == '__main__':

@@ -17,7 +17,7 @@ typedef uint64_t u64;
 struct gpio_desc { int input, low, slow, latch, stuck; };
 enum { TXDIS, TXPWR, CHIP, INHIBITED, POWERED, PINS };
 static struct gpio_desc pins[PINS];
-static struct { u64 now; unsigned int calls, fail, slept, routed, asked; int error; bool chip, glow; } sim;
+static struct { u64 now; unsigned int calls, fail, slept, routed, asked; int error; bool chip, glow, wake_fault; } sim;
 
 /* Undriven, both laser pads rest high and the enable rests low. */
 static int level(const struct gpio_desc *p)
@@ -81,7 +81,15 @@ static int gpiod_set_value(struct gpio_desc *p, int value)
 }
 static u64 ktime_get_boottime_ns(void) { return sim.now += 100; }
 static void usleep_range(unsigned int lo, unsigned int hi) { assert(lo <= hi); sim.now += lo * NSEC_PER_USEC; }
-static void msleep(unsigned int ms) { sim.slept += ms; }
+static void msleep(unsigned int ms)
+{
+	sim.slept += ms;
+	if (sim.wake_fault && ms == 100) {
+		assert(level(pins + CHIP));
+		pins[TXPWR].latch = 0;
+		sim.wake_fault = false;
+	}
+}
 
 #include "rtl9607c_ufwifi.h"
 
@@ -174,8 +182,8 @@ static void check_chip(void)
 	/* The laser supply came back while the chip was waking up. */
 	b = fresh();
 	assert(!uf_ufwifi_hold(&b));
-	pins[TXPWR].latch = 0;
-	assert(uf_ufwifi_chip(&b, true) == -EIO && !level(pins + CHIP) && !b.awake);
+	sim.wake_fault = true;
+	assert(uf_ufwifi_chip(&b, true) == -EIO && !level(pins + CHIP) && !b.awake && !sim.wake_fault);
 	pins[TXPWR].latch = 1;
 	pins[CHIP].stuck = 2;
 	assert(!uf_ufwifi_chip(&b, true));

@@ -172,7 +172,10 @@ static ssize_t uf_panel_write(struct file *file, const char __user *data, size_t
 out:
 	memzero_explicit(line, sizeof(line));
 	memzero_explicit(&order, sizeof(order));
-	return err ? err : (ssize_t)count;
+	if (err)
+		return err;
+	*pos += count;
+	return count;
 }
 
 static const struct file_operations uf_panel_fops = {
@@ -254,6 +257,11 @@ void rtl9607c_panel_debugfs(struct device *dev, struct rtl960x_dsa *sw)
 		err = uf_panel_packet(p);
 	}
 	p->entry = debugfs_create_file("uf_fiber", 0600, NULL, p, &uf_panel_fops);
+	if (IS_ERR_OR_NULL(p->entry)) {
+		dev_err(dev, "UF-WIFI fiber control unavailable (%d)\n", PTR_ERR_OR_ZERO(p->entry) ?: -ENOMEM);
+		uf_panel_free(p);
+		return;
+	}
 	if (devm_add_action_or_reset(dev, uf_panel_remove, p))
 		return;
 	if (err)

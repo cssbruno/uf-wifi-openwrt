@@ -21,7 +21,8 @@
 #define ADDR(a, b, c, d) ((uint32_t)(a) << 24 | (b) << 16 | (c) << 8 | (d))
 #define PUBLIC ADDR(198, 51, 100, 20)
 #define SERVER ADDR(203, 0, 113, 7)
-#define STATION ADDR(192, 168, 58, 100)
+#define STATION ADDR(192, 168, 58, 20)
+#define STATIONS 200
 #define SERVICE 7000
 #define FLOWS 1536
 #define BATCH 32
@@ -73,7 +74,7 @@ static void die(const char *what)
 	exit(1);
 }
 
-static uint32_t station(unsigned int n) { return STATION + n / 2 % 4; }
+static uint32_t station(unsigned int n) { return STATION + n / 2 % STATIONS; }
 static uint32_t server(unsigned int n) { return SERVER + n / 8 % 2; }
 static unsigned int port(unsigned int n) { return 20000 + n / 8; }
 

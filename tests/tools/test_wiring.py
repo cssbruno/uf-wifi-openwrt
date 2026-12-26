@@ -128,8 +128,12 @@ class Wiring(unittest.TestCase):
             row['independent'] = False
             self.conflict('independent')
             row['independent'] = True
+            old = row['source']
             row['source'] = self.pins['txdis']['target']
             self.conflict('same point')
+            row['source'] = old
+        for role in wiring.FEEDBACK:
+            self.pins[role]['source'] = self.pins['txdis']['target']
         self.conflict('same electrical source')
         self.pins['scl']['exclusive'] = False
         self.conflict('exclusive')
@@ -169,7 +173,8 @@ class Wiring(unittest.TestCase):
     def test_local_cli(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/'map.json'
-            for value, code in [(self.record, 0), (wiring.empty(CRC), 1), ({'private': True}, 2)]:
+            for value, code in [(self.record, 0), (wiring.empty(CRC), 1),
+                                (dict(self.record, crc32='bad'), 2), ({'private': True}, 2)]:
                 path.write_text(json.dumps(value))
                 result = offline_cli(path, module=wiring)
                 self.assertEqual(result.returncode, code)

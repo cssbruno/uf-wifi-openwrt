@@ -262,6 +262,8 @@ def run(folder, link):
 
 
 def measure(folder):
+    # Original sources and build outputs must belong to this kernel release.
+    folder = folder / f"bench-{KERNEL}"
     folder.mkdir(parents=True, exist_ok=True)
     folder = folder.resolve()
     with (folder/'lock').open('w') as lock:

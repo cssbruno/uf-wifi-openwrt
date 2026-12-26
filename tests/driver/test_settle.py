@@ -28,6 +28,7 @@ class Settle(unittest.TestCase):
 
     def test_only_when_detached(self):
         body = section((GPON/'rtl9607c_rx2.c').read_text(), 'int uf_rx2_unbind(', '\n}\n')
+        self.assertEqual(len(re.findall(r'\buf_rx2_settle\s*\(', body)), 1)
         self.assertRegex(body, re.compile(r'if \(c->net\.conduit \|\| c->omcc\.poller \|\| c->omcc\.rx\)\s+return -EBUSY;\s+'
                                           r'if \(uf_rx2_data_busy\(b\)\) \{\s+rc = uf_rx2_settle\(b, c\);\s+if \(rc\)\s+return rc;'))
 

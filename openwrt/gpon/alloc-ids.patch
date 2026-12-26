@@ -10,7 +10,7 @@ Applied at the end, after priority-tx.patch. Checked by tests/driver/test_fuzz.p
 ---
 --- a/rtl9607c_channel.h
 +++ b/rtl9607c_channel.h
-@@ -165,7 +165,7 @@ struct uf_channel {
+@@ -165,7 +165,7 @@
  	int (*room)(void *ctx, unsigned long long epoch);
  	int (*map_path)(void *ctx, unsigned long long epoch, unsigned int revision,
  			const struct uf_path *next);
@@ -19,7 +19,7 @@ Applied at the end, after priority-tx.patch. Checked by tests/driver/test_fuzz.p
  	struct uf_path path;
  	struct uf_mib mib;
  	/* The draft of a bridge command and the reply under construction stay
-@@ -275,6 +275,11 @@ static inline int uf_channel_commit(stru
+@@ -275,6 +275,11 @@
  		return uf_channel_fail(ch, err ? err : -ENOLINK);
  	if (uf_path_equal(next, &ch->path))
  		return 0;
@@ -31,7 +31,20 @@ Applied at the end, after priority-tx.patch. Checked by tests/driver/test_fuzz.p
  	err = uf_channel_revise(ch);
  	if (err)
  		return err;
-@@ -316,7 +321,7 @@ static inline int uf_channel_links(struc
+@@ -299,8 +304,10 @@
+ 	err = uf_channel_commit(ch, a, &next);
+ 	if (err)
+ 		return err;
+-	*changed |= !!memcmp(&ch->links, &ch->spare, sizeof(ch->links));
+-	memcpy(&ch->links, &ch->spare, sizeof(ch->links));
++	if (memcmp(&ch->links, &ch->spare, sizeof(ch->links))) {
++		*changed = 1;
++		memcpy(&ch->links, &ch->spare, sizeof(ch->links));
++	}
+ 	return 0;
+ }
+ 
+@@ -316,7 +323,7 @@
  		if (m[2] != 0x4f)
  			return -EOPNOTSUPP;
  		memset(&ch->spare, 0, sizeof(ch->spare));
@@ -40,7 +53,26 @@ Applied at the end, after priority-tx.patch. Checked by tests/driver/test_fuzz.p
  		return uf_channel_select(ch, a, &none, changed);
  	}
  	memcpy(&ch->spare, &ch->links, sizeof(ch->spare));
-@@ -869,6 +874,22 @@ static inline int uf_channel_ignored(int
+@@ -402,7 +409,8 @@
+ 	if (err)
+ 		return err;
+ 	*changed = !!memcmp(&ch->draft, &ch->bridge, sizeof(ch->draft));
+-	memcpy(&ch->bridge, &ch->draft, sizeof(ch->bridge));
++	if (*changed)
++		memcpy(&ch->bridge, &ch->draft, sizeof(ch->bridge));
+ 	return code;
+ }
+ 
+@@ -795,7 +803,7 @@
+ 	ch->key.staged = ch->key.armed = 0;
+ 	ch->key.index = (ch->key.index + 1) & 255;
+ 	err = ch->keys.load(ch->ctx, epoch, key);
+-	for (i = 0; i < UF_KEY_FRAGMENTS; i++)
++	for (i = 0; !err && i < UF_KEY_FRAGMENTS; i++)
+ 		uf_key_fragment(a->id, ch->key.index, i, key, &part[i]);
+ 	uf_key_wipe(key, sizeof(key));
+ 	if (!err)
+@@ -869,6 +877,22 @@
  	return err == -ENOENT || err == -EOPNOTSUPP || err == -EAGAIN || err == -EINVAL;
  }
  
@@ -63,7 +95,7 @@ Applied at the end, after priority-tx.patch. Checked by tests/driver/test_fuzz.p
  static inline int uf_channel_rx(struct uf_channel *ch, struct uf_activation *a)
  {
  	struct uf_channel_sample s, after;
-@@ -980,6 +1001,9 @@ static inline int uf_channel_rx(struct u
+@@ -980,6 +1004,9 @@
  			return parsed;
  	}
  	if (!parsed && change.type) {
@@ -73,7 +105,7 @@ Applied at the end, after priority-tx.patch. Checked by tests/driver/test_fuzz.p
  		if (!ch->configure || !uf_tx_allowed(ch, &s) || !uf_tx_allowed(ch, &after))
  			return uf_channel_fail(ch, -ENOLINK);
  		/* A withdrawal must take effect at once. If its reply does not
-@@ -992,7 +1016,8 @@ static inline int uf_channel_rx(struct u
+@@ -992,7 +1019,8 @@
  			if (err)
  				return err;
  		}
@@ -83,7 +115,7 @@ Applied at the end, after priority-tx.patch. Checked by tests/driver/test_fuzz.p
  			err = uf_channel_revise(ch);
  			if (err)
  				return err;
-@@ -1004,21 +1029,23 @@ static inline int uf_channel_rx(struct u
+@@ -1004,21 +1032,23 @@
  		err = 0;
  		uf_o5_commit(&ch->assignments, &change);
  		if (change.changed && (change.type == UF_CONFIG_PORT ||

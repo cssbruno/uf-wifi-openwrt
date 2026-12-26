@@ -177,7 +177,7 @@ class Evidence(unittest.TestCase):
             self.assertNotIn('LOCAL_DATA', output.getvalue())
 
     def test_attempts_require_unique_complete_records(self):
-        for change in ({'Attempt': ' 1 '}, {'Date': '2026-02-30'}, {'Environment': 'external'},
+        for change in ({'Attempt': '1'}, {'Attempt': ' 1 '}, {'Date': '2026-02-30'}, {'Environment': 'external'},
                        {'CRC32': '1234'}, {'ID': 'GPON-00'}, {'Acceptance criterion': 'LOCAL_DATA'},
                        {'Result': 'failed'}, {'Result': 'inconclusive'}, {'Result': 'other'},
                        {'Result': 'not applicable'}, {'Local reference': ' '}, {'Limit': ''}):

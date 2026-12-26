@@ -8,7 +8,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from common import GPON, INCLUDES
-from test_shared import section
+from test_shared import section, without_comments
 
 
 class Outage(unittest.TestCase):
@@ -28,7 +28,7 @@ class Outage(unittest.TestCase):
             sp.run([folder/'test'], check=True, timeout=60)
 
     def test_the_fiber_line_has_the_second_stop(self):
-        self.assertRegex((GPON/'rtl9607c_fiber.c').read_text(), r'\.stop = uf_fiber_discard,')
+        self.assertRegex(without_comments((GPON/'rtl9607c_fiber.c').read_text()), r'\.stop\s*=\s*uf_fiber_discard,')
 
 
 if __name__ == '__main__':

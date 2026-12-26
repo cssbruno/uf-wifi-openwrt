@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* A dedicated OMCC gate and independent DMA feedback, entirely in RAM. */
+#undef NDEBUG
 #include <assert.h>
 #include <errno.h>
 #include <stdbool.h>

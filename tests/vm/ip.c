@@ -149,13 +149,17 @@ static unsigned long long transfer(int src, int dst, size_t len, int seed)
 {
 	unsigned char tx[32768], rx[32768];
 	unsigned long long start, end;
+	int type;
+	socklen_t size = sizeof(type);
 	size_t i;
 
+	CHECK(!getsockopt(dst, SOL_SOCKET, SO_TYPE, &type, &size));
+	CHECK(type == SOCK_DGRAM || type == SOCK_STREAM);
 	for (i = 0; i < len; i++)
 		tx[i] = (unsigned char)(i * 29 + seed);
 	start = clock_ns();
 	CHECK(send(src, tx, len, MSG_NOSIGNAL) == (ssize_t)len);
-	CHECK(recv(dst, rx, len, MSG_WAITALL) == (ssize_t)len);
+	CHECK(recv(dst, rx, len, type == SOCK_DGRAM ? MSG_TRUNC : MSG_WAITALL) == (ssize_t)len);
 	end = clock_ns();
 	CHECK(!memcmp(tx, rx, len));
 	return end - start;

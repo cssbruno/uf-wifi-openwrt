@@ -137,7 +137,7 @@ class Note(unittest.TestCase):
             (root/'collect').write_text(f'#!/bin/sh\necho x >> {root}/collected\n')
             (root/'collect').chmod(0o755)
             text = NOTE.replace('/tmp/', folder+'/').replace('/usr/libexec/uf-events', f'{root}/collect')
-            done = sp.run(['bash', '--posix', '-c', text+'\nset -eu\nfor i in $(seq 40); do note net silent; done; wait; sleep .3'],
+            done = sp.run(['bash', '--posix', '-c', text+'\nset -eu\nfor i in $(seq 40); do note net silent; [ "$notes" -eq $((i % 16)) ] || exit 1; done; wait'],
                           capture_output=True, text=True, timeout=20)
             self.assertEqual((done.returncode, done.stdout, done.stderr), (0, '', ''))
             lines = (root/'uf-events/new').read_text().split('\n')

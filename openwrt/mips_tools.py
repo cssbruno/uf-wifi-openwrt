@@ -38,6 +38,8 @@ def extract_tools(root, *, web=False, router=False):
             dest = root / 'lib' / path.name
         else:
             continue
+        if dest.exists() or dest.is_symlink():
+            raise ValueError(f'Duplicate tool destination: {dest.name}')
         if stat.S_ISLNK(mode):
             target = body.rstrip(b'\0').decode()
             if Path(target).name != target or target in ('.', '..'):

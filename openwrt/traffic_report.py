@@ -22,7 +22,7 @@ PAYLOAD = {'udp': (32, 8 * (64 + 512 + 1280 + 1472)), 'tcp': (16, 16 * 8192)}
 
 def export(output, crc, series):
     # The caller validates every selected line before saving the document.
-    lines = [line.decode('ascii') for line in output.splitlines()
+    lines = [line.decode('ascii') for line in (m[0] for m in re.finditer(rb'[^\r\n]+', output))
              if line.startswith((b'Path ', b'Guest path ', b'Guest binding ', b'wan=', b'Guest WAN ',
                                  b'Guest DHCP ', b'Guest VLAN 600 lost ', b'Lease bound ',
                                  b'Lease renewed ', b'Lease recovered ')) or

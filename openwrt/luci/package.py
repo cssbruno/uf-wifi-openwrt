@@ -45,7 +45,10 @@ def auth(private=HERE.parents[1]/'private'):
     if note.is_symlink() or note.stat().st_mode & 0o077:
         raise ValueError('Check permissions on private/UF-WIFI-LuCI.txt')
     # Files written by earlier versions have the Portuguese label.
-    password = re.sub('^(Password|Senha) ', '', note.read_text().splitlines()[2])
+    lines = note.read_text().splitlines()
+    if len(lines) < 3:
+        raise ValueError('Check private LuCI access file')
+    password = re.sub('^(Password|Senha) ', '', lines[2])
     if not re.fullmatch(r'[a-zA-Z0-9_-]{24}', password):
         raise ValueError('Check private LuCI access file')
     digest = subprocess.check_output(['openssl', 'passwd', '-6', '-salt', 'ufwifiLuCI', '-stdin'],

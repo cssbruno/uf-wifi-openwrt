@@ -19,6 +19,7 @@
 
 	document.querySelectorAll('[data-copy]').forEach(button => {
 		const word = document.getElementById(button.dataset.copy);
+		let reset;
 		button.hidden = false;
 		button.addEventListener('click', async () => {
 			let done = true;
@@ -28,7 +29,8 @@
 				done = document.execCommand('copy');
 			}
 			button.textContent = done ? _('Copied') : _('Select it and copy');
-			setTimeout(() => { button.textContent = _('Copy password'); }, 3000);
+			clearTimeout(reset);
+			reset = setTimeout(() => { button.textContent = _('Copy password'); }, 3000);
 		});
 	});
 

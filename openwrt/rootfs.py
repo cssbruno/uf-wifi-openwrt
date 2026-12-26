@@ -165,7 +165,8 @@ for i,(name,(kind,content,mode)) in enumerate(sorted(files.items())):
         field=temp/str(i)
         field.write_bytes(content)
         if content.startswith(b'\x7fELF'):
-            assert content[4:6]==b'\x01\x02' and content[18:20]==b'\x00\x08'
+            if content[4:6] != b'\x01\x02' or content[18:20] != b'\x00\x08':
+                raise SystemExit(f'Expected 32-bit big-endian MIPS ELF: {name}')
             deps=subprocess.check_output(['readelf','-d',field],text=True,stderr=subprocess.DEVNULL)
             for lib in re.findall(r'\(NEEDED\).*?\[(.*?)\]',deps):
                 if not any(prefix+lib in files for prefix in ('lib/','usr/lib/')): missing.add((name,lib))

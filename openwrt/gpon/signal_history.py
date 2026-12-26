@@ -31,7 +31,8 @@ def capture(output):
     if lines.count(BEFORE) != 1 or lines.count(AFTER) != 1:
         raise ValueError('Incomplete LOS recovery milestones')
     start, end = lines.index(BEFORE) + 1, lines.index(AFTER)
-    if end - start != 14 or [i for i, row in enumerate(lines) if row.startswith((b'opttrace=', b'ot '))] != list(range(start, end)):
+    if end - start != 14 or any(row.startswith((b'opttrace=', b'ot ')) != (start <= i < end)
+                                for i, row in enumerate(lines)):
         raise ValueError('Signal loss sequence duplicated or shifted')
     header = re.fullmatch(rb'opttrace=v1 epoch=([1-9][0-9]{0,19}) generation=([1-9][0-9]{0,9})', lines[start])
     if not header:

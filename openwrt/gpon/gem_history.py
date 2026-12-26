@@ -67,9 +67,11 @@ def guest_route(crc, *, table=None, plan=None):
 
 def guest(rows, trials, traffic, route, *, samples=None):
     """The unsuspended guest uses one boot for outage, engine and traffic times."""
+    if len(rows) != 3:
+        raise ValueError('The three recoveries with a GEM engine reading are missing')
     paths = offline.traffic_report.decode(traffic)
     changes = [(a, b) for a, b in zip(paths, paths[1:]) if a['fault'] in CAUSES]
-    if (len(rows) != 3 or [a['fault'] for a, b in changes] != list(CAUSES) or
+    if ([a['fault'] for a, b in changes] != list(CAUSES) or
             [t['reason'] for t in trials] != ['signal', *CAUSES]):
         raise ValueError('The three recoveries with a GEM engine reading are missing')
     report = []

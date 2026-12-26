@@ -6,7 +6,7 @@ value() {
 }
 
 uname -sr
-cat /proc/device-tree/model
+value /proc/device-tree/model
 echo
 grep -E '^(MemTotal|MemAvailable):' /proc/meminfo
 [ ! -e /proc/mtd ] && echo 'No MTD subsystem'

@@ -14,11 +14,8 @@ root=/rom
 compile() {	# file, mode of the result, options of the compiler
     file=$1 mode=$2
     shift 2
-    if ucode "$@" -s -o "$file.new" "$file" && chmod "$mode" "$file.new"; then
-        mv "$file.new" "$file"
-    else
-        rm -f "$file.new"
-    fi
+    ucode "$@" -s -o "$file.new" "$file" && chmod "$mode" "$file.new" &&
+        mv "$file.new" "$file" || rm -f "$file.new"
 }
 
 compile $root/www/cgi-bin/luci 755 -cinterp=/usr/bin/ucode

@@ -88,9 +88,11 @@ class OpticalSeries(unittest.TestCase):
                 (self.onu['readings'][0]['rx'], 'ns', 1 << 63)]:
             with self.subTest(key=key):
                 old, record[key] = record[key], bad
-                with self.assertRaises(ValueError):
-                    self.compare()
-                record[key] = old
+                try:
+                    with self.assertRaises(ValueError):
+                        self.compare()
+                finally:
+                    record[key] = old
 
     def test_partial_identification(self):
         for item, key in ((self.onu, 'board'), (self.onu, 'calibration'), (self.onu, 'transceiver'),

@@ -200,11 +200,52 @@ static const struct uf_qmap_pair guest_pairs[] = {
 	{ 11, 2, 0, 0 }, { 11, 2, 0, 0 }, { 29, 1, 0, 0 },
 };
 
+/* Exercise the other packed selector and valid bit independently.
+ * Model a live sample under RTNL without publishing a new grant. */
+static int guest_qmap_alternate(void)
+{
+	struct uf_qmap q = guest_qmap;
+	struct uf_queue_sample saved = hw.queues;
+	u32 b = qhw.b, ds = qhw.ds, valid = qhw.valid;
+	int rc = -EPROTO;
+
+	q.pair = guest_pairs[2];
+	q.held.epoch = saved.epoch;
+	q.held.revision = saved.revision;
+	q.held.generation = saved.generation;
+	q.held.tx_sid = hw.queues.layout.tx_sid = 88;
+	q.held.rx_sid = hw.queues.layout.rx_sid = 57;
+	q.held.queues = hw.queues.layout;
+	hw.queues.rx_enabled = hw.queues.tx_enabled = 1;
+	qhw.b = GUEST_US_B | 93;
+	qhw.ds = GUEST_DS | BIT(18);
+	qhw.valid = GUEST_VALID | BIT(24);
+	if (uf_qmap_sample(&q, UF_QMAP_LIVE, NULL))
+		goto out;
+	qhw.b ^= BIT(0);
+	if (uf_qmap_sample(&q, UF_QMAP_LIVE, NULL) != -ESTALE)
+		goto out;
+	qhw.b ^= BIT(0);
+	qhw.ds ^= BIT(18);
+	if (uf_qmap_sample(&q, UF_QMAP_LIVE, NULL) != -ESTALE)
+		goto out;
+	qhw.ds ^= BIT(18);
+	qhw.valid ^= BIT(24);
+	if (uf_qmap_sample(&q, UF_QMAP_LIVE, NULL) == -ESTALE)
+		rc = 0;
+out:
+	qhw.b = b;
+	qhw.ds = ds;
+	qhw.valid = valid;
+	hw.queues = saved;
+	return rc;
+}
+
 static int guest_qmap_faults(struct uf_controller *c)
 {
 	unsigned int i, before = qhw.writes;
 
-	if (!hw.published || hw.tx_sid != 87 || hw.rx_sid != 53)
+	if (!hw.published || hw.tx_sid != 87 || hw.rx_sid != 53 || guest_qmap_alternate())
 		return -EPROTO;
 	for (i = 1; i <= 12; i++) {
 		int rc;

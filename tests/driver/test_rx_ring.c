@@ -116,7 +116,7 @@ static struct ring_sim {
 	/* The fail_at-th access returns error, or no value if omit is set. */
 	unsigned int calls, fail_at, writes, drop, barriers, bases, enables, scans, scan_fault;
 	int error;
-	bool omit, change;
+	bool omit, omitted_read, change;
 	unsigned int drain, drain_polls, page_polls, pages, page_word, drains, page_reads;
 	u64 now;
 } sim;
@@ -214,8 +214,10 @@ static int pon_read(unsigned int reg, unsigned int *value)
 static int regmap_read(struct regmap *map, unsigned int reg, unsigned int *value)
 {
 	assert(!(reg & 3));
-	if (++sim.calls == sim.fail_at && (sim.error || sim.omit))
+	if (++sim.calls == sim.fail_at && (sim.error || sim.omit)) {
+		sim.omitted_read = sim.omit;
 		return sim.error;
+	}
 	if (map == &pon)
 		return pon_read(reg, value);
 	assert(map == &bus && port.poller.lock);
@@ -369,7 +371,7 @@ static void check_failures(void)
 			if (!rc)
 				rc = observe();
 			/* An omitted value counts only for a read, and reads as wrong. */
-			assert(i == 2 ? rc <= 0 : rc == (i ? -EIO : -ENXIO));
+			assert(i == 2 ? (sim.omitted_read ? rc < 0 : rc <= 0) : rc == (i ? -EIO : -ENXIO));
 			assert(!port.poller.lock && !sim.enables && !rx.running && sim.bases <= 1);
 			if (i == 2 && !rc)
 				assert(sim.calls == total);
@@ -716,6 +718,11 @@ static void check_drain(void)
 		pages = 77;
 		assert(!uf_pon_pages(&pon, i, &pages) && pages == i && sim.page_word == (i | 0x80));
 	}
+	sim.pages = 128;
+	assert(!uf_pon_pages(&pon, 127, &pages) && pages == 128);
+	assert(!uf_pon_idle(&pon, 127, 0));
+	sim.pages = 0x1fff;
+	assert(!uf_pon_pages(&pon, 0, &pages) && pages == 0x1fff);
 	assert(uf_pon_pages(&pon, 128, &pages) == -EINVAL);
 	/* The page count never becomes ready, then takes all but one read. */
 	sim.page_polls = ~0U;

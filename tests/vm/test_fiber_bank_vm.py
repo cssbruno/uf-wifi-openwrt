@@ -51,7 +51,11 @@ case "$order" in
         publish onu_service service=detached
         publish onu_status "$(sed "$resting" onu_status)"
         # The real file does not answer for a moment after an order.
-        rm -f uf_fiber; say off 1 uf_fiber.next ;;
+        rm -f uf_fiber; say off 1 uf_fiber.next
+        if [ -e pause-off ]; then
+            touch paused-off
+            while [ -e pause-off ]; do sleep 1; done
+        fi ;;
     laser-on*)
         [ ! -e refuse ] || { rm refuse; echo 'fiber=v1 state=off error=-67 ended=0 restarts=0 releases=0 registration=1 last=none' > uf_fiber; exit; }
         touch lit
@@ -240,7 +244,8 @@ def contents():
     edit(lua + 'controller/ufnet.uc', (b'/sys/class/net/pon0/onu_identity', b'/tmp/pon0/identity'))
     # A plain file cannot answer an order, and nobody updates the handoffs.
     edit(lua + 'uflaser.uc', (b'/sys/kernel/debug/uf_fiber', b'/tmp/pon0/uf_fiber'),
-         (b'fs.writefile(node, line);', b"system(['/usr/bin/test-laser', trim(line)]);"))
+         # system returns zero on success, while fs.writefile returns the number of bytes.
+         (b'fs.writefile(node, line);', b"system(['/usr/bin/test-laser', trim(line)]) == 0 ? length(line) : null;"))
     edit('usr/libexec/uf-laser', (b'/sys/kernel/debug/uf_fiber', b'/tmp/pon0/uf_fiber'), pon)
     edit(lua + 'controller/ufconn.uc', pon, (b"pon + 'statistics/", b"'/sys/class/net/pon0/statistics/"),
          (b"pon + 'onu_identity'", b"pon + 'identity'"))
@@ -315,9 +320,15 @@ def dropped(guest, vlan, say):
     # The program that works is killed between "off" and "on".
     count = len(guest.orders())
     sender = threading.Thread(target=lambda: guest.leave(3, 'wan', 'save', **good))
+    guest.ok('touch /tmp/pon0/pause-off')
     sender.start()
-    guest.until(f"[ $(wc -l < /tmp/pon0/orders) -gt {count} ] && kill -9 $(pgrep -f /www/cgi-bin/luci)", 30)
-    sender.join()
+    try:
+        guest.until('[ -e /tmp/pon0/paused-off ] && kill -9 $(pgrep -f /www/cgi-bin/luci)', 30)
+        assert guest.orders()[count:] == ['laser-off']
+        guest.ok('[ ! -e /tmp/pon0/lit ]')
+    finally:
+        guest.ok('rm -f /tmp/pon0/pause-off /tmp/pon0/paused-off')
+        sender.join()
     guest.until(ONLINE, 120)
     assert guest.orders()[-1].startswith('laser-on')
     say('killed in the middle, the service turned the laser on again')
@@ -1059,13 +1070,16 @@ class Six(Guest):
     def advert(self, text):
         """The router announces itself again when a device asks."""
         for _ in range(6):
+            before = int(self.ok("wc -l < /tmp/peer"))
             self.ok('echo solicit > /tmp/command; sleep 4')
-            if re.fullmatch('peer: advert ' + text, self.heard('advert')):
+            fresh = self.ok(f"sed -n '{before+1},$p' /tmp/peer | grep 'peer: advert ' | tail -n 1")
+            if re.fullmatch('peer: advert ' + text, fresh.strip()):
                 return
         raise AssertionError(self.heard('advert'))
 
     def save(self, **fields):
-        assert self.press('wan', 'save', **{**self.good, **fields}) == (True, 'Data saved. Connecting with it now.')
+        result = self.press('wan', 'save', **{**self.good, **fields})
+        assert result == (True, 'Data saved. Connecting with it now.'), result
 
     def closed(self):
         assert self.probe('forward6') == NOTHING
@@ -1821,7 +1835,7 @@ def system_scenes(folder):
         assert 'meantime' in undo(seen='1') and 'Tick' in undo(sure='') and guest.ok('uf-settings get all') == before
         body = undo()
         assert 'The settings from before the last save are back.<' in body and notice not in body, body
-        assert get('dns') == '' and get('vlan') == '600' and guest.run('grep -q "^dns 9.9.9.9" /tmp/uf-router/lan')[0]
+        assert get('dns') == '' and get('vlan') == '600' and guest.run('grep -q "^dns 9[.]9[.]9[.]9" /tmp/uf-router/lan')[0] == 1
         # A second time, and the settings of before are there again.
         undo()
         assert guest.ok('uf-settings get all') == before

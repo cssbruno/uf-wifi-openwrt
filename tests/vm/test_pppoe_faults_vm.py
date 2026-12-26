@@ -142,7 +142,8 @@ ended retry 1 60
 read -r after _ < /proc/uptime
 # Three unanswered echo requests, ten seconds apart.
 waited=$((${after%%.*} - ${before%%.*}))
-[ "$waited" -ge 25 ] && [ "$waited" -le 50 ]
+[ "$waited" -ge 25 ]
+[ "$waited" -le 50 ]
 closed
 order 'mute 0'
 up 2 40

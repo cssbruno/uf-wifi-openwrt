@@ -3,6 +3,7 @@
  * partition snapshots on stdin, never prints their contents. */
 #include <stdio.h>
 #include <stdlib.h>
+#undef NDEBUG
 #include <assert.h>
 #include "rtl8290_profile.h"
 

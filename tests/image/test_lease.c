@@ -354,10 +354,17 @@ static ssize_t fake_read(int fd, void *data, size_t size)
 
 static ssize_t fake_write(int fd, const void *data, size_t size)
 {
-	(void)data;
 	assert(fd == STDOUT_FILENO);
-	written += size;
-	return fails() ? -1 : (ssize_t)size;
+	for (unsigned int i = 0; i < 3; i++) {
+		size_t n = strlen(records[i]);
+
+		assert(size >= n && !memcmp(data, records[i], n));
+		data = (const char *)data + n;
+		size -= n;
+		written += n;
+	}
+	assert(!size);
+	return fails() ? -1 : (ssize_t)written;
 }
 
 #define socket fake_socket

@@ -229,7 +229,8 @@ static void test_encryption(void)
 	/* A full reply queue costs one reply, not the session or the service. */
 	b.fail = SEND;
 	b.code = -ENOSPC;
-	assert(!take(&b, on) && b.maps == 2 && b.ch.operational && !b.ch.fault);
+	i = b.sent;
+	assert(!take(&b, on) && b.sent == i + 1 && b.maps == 2 && b.ch.operational && !b.ch.fault);
 	b.fail = NONE;
 	/* Without a key engine only a port in the clear can be confirmed. */
 	b.ch.keys = (struct uf_key_ops){0};

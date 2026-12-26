@@ -42,7 +42,7 @@ static int guest_chip(u16 addr, char rw, u8 reg, int size, union i2c_smbus_data 
 		return -EIO;
 	/* The reset and the controller's own four status reads are the only
 	 * transfers that nobody repeats. */
-	if (++chip_lab.transfers % 97 == 0 && !eu.batch && !(addr == 0x55 && reg == 0x99)) {
+	if (!eu.batch && !(addr == 0x55 && reg == 0x99) && ++chip_lab.transfers % 97 == 0) {
 		chip_lab.failed++;
 		return -ENXIO;
 	}

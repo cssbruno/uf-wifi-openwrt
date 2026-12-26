@@ -3,12 +3,11 @@
 computer and as a MIPS program."""
 import os, re, subprocess, tempfile, unittest
 from pathlib import Path
+from driver_tools import CROSS, QEMU
 
 ROOT = Path(__file__).resolve().parents[2]
 WORK = ROOT/'work'
 SOURCE = WORK/'uf-wifi-build/linux-6.18.68.tar.xz'
-CROSS = WORK/'openwrt/out/toolchain/bin/mips-openwrt-linux-musl-gcc'
-QEMU = Path(os.environ.get('UF_QEMU_MIPS', WORK/'emulation/usr/bin/qemu-mips-static'))
 PATCHED = ['net/core/dev.c', 'net/netfilter/nf_flow_table_core.c', 'net/netfilter/nf_flow_table_ip.c']
 HEADERS = ['include/linux/jhash.h', 'include/linux/netdevice.h', 'include/linux/skbuff.h',
            'include/net/netfilter/nf_flow_table.h']
@@ -16,9 +15,9 @@ HEADERS = ['include/linux/jhash.h', 'include/linux/netdevice.h', 'include/linux/
 
 def block(text, start):
     """The definition that begins with this line, up to its closing brace."""
-    found = re.findall(r'^' + re.escape(start) + r'.*?^\}[^\n]*\n', text, re.M | re.S)
-    # Skip prototypes, which run into the next definition.
-    found = [part for part in found if ';' not in part[:part.index('{')]]
+    # A declaration must stop at its semicolon, before the next definition.
+    signature = '' if start.endswith('{') else r'[^;{]*\{'
+    found = re.findall(r'^' + re.escape(start) + signature + r'.*?^\}[^\n]*\n', text, re.M | re.S)
     if len(found) != 1:
         raise AssertionError(f'{start!r} appears {len(found)} times')
     return found[0]
@@ -74,7 +73,7 @@ class FastPath(unittest.TestCase):
                      '-I', stage, '-I', stage/'stub', Path(__file__).with_suffix('.c')]
             subprocess.run(['cc', *flags, '-fsanitize=undefined', '-fsanitize-undefined-trap-on-error', '-o', stage/'host'], check=True)
             print(subprocess.run([stage/'host'], check=True, capture_output=True, text=True).stdout.strip())
-            if not (CROSS.exists() and QEMU.exists()):
+            if not (CROSS.is_file() and QEMU.is_file()):
                 self.skipTest('No MIPS compiler or QEMU here')
             subprocess.run([CROSS, *flags, '-static', '-o', stage/'mips'], check=True,
                            env={**os.environ, 'STAGING_DIR': str(CROSS.parents[1])})

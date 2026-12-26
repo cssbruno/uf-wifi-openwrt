@@ -232,6 +232,7 @@ static void every_bit(void)
 			CHECK(s->damaged);
 			if (bit < 64) {
 				CHECK(s->current == slot && !strcmp(s->slot[slot].fields.v[F_USER], "u@test"));
+				CHECK(!strcmp(s->slot[slot].fields.v[F_SERIAL], copies == 2 ? "NEXT00000002" : "TEST00ABCDEF"));
 				CHECK(!change("serial=LAST00000003\n"));
 				s = now();
 				CHECK(!s->damaged && s->current == !slot && !strcmp(s->slot[!slot].fields.v[F_USER], "u@test"));

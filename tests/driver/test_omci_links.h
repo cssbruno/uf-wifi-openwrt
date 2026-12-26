@@ -359,7 +359,7 @@ static void test_many_choice(struct lab *l)
 {
 	const struct lab_rule pass = { 15, 4096, 8, MANY_VID(1), 0, 0, 1, 15, 8, MANY_VID(1), 0 };
 	const struct lab_rule stacked = { 8, 4096, 8, 4096, 0, 0, 0, 15, 15, 0, 0 };
-	const unsigned int same[] = { MANY_VID(1) }, own[] = { MANY_VID(2) }, later[] = { MANY_VID(4), 0 };
+	const unsigned int same[] = { MANY_VID(1) }, own[] = { MANY_VID(2) }, later[] = { 0, MANY_VID(4) };
 	unsigned int i;
 
 	/* Two connections with one VLAN. Neither can be preferred. */
@@ -512,7 +512,11 @@ static void test_many_answers(struct lab *l)
 	assert(!LAB(l, SET, 277, 0x8000, 0x03, 0, W(0x8007), 10));
 	assert(!LAB(l, GET, 277, 0x8000, 0x03, 0) && uf_be16(l->r + value) == 0x8007 &&
 	       l->r[value + 2] == 10);
+	assert(!LAB(l, GET, 277, 0x8000, 0x04, 0));
+	unsigned int related = uf_be32(l->r + value);
+
 	assert(LAB(l, SET, 277, 0x8000, 0x04, 0, W(0x8002), W(0)) == 3);
+	assert(!LAB(l, GET, 277, 0x8000, 0x04, 0) && uf_be32(l->r + value) == related);
 	/* Cardholders and circuit packs: Ethernet, virtual port and PON. */
 	for (i = 0; i < 3; i++) {
 		unsigned int id = 0x100 | (!i ? LAB_UNI >> 8 : i == 1 ? LAB_VEIP >> 8 : 0x80);

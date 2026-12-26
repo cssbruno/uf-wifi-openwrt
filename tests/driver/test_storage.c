@@ -27,6 +27,8 @@ int main(void)
 		b[i/8] ^= 1 << (i%8);
 		assert(uf_profile_select(a, b, initial, &got) == 2);
 		assert(got.generation == 1 && !got.bench && got.edit.serial.present);
+		assert(!memcmp(got.edit.serial.bytes, "LabS\x01\xab\x00\xff", 8));
+		assert(!memcmp(got.edit.mac, "\x02\x00\x00\xca\xfe\x01", 6));
 		assert(uf_profile_select(erased, b, initial, &got) == -EINVAL);
 		b[i/8] ^= 1 << (i%8);
 	}

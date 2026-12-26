@@ -115,12 +115,16 @@ def check(record, crc):
                 trials=[check_run(run, mode) for mode, run in zip(modes, runs, strict=True)])
 
 
-def parse(raw, crc):
+def decode(raw):
     try:
         record = json.loads(raw, object_pairs_hook=offline.unique)
     except (ValueError, RecursionError):
         raise ValueError('Invalid JSON or repeated field') from None
-    return check(record, crc)
+    return record
+
+
+def parse(raw, crc):
+    return check(decode(raw), crc)
 
 
 def main():
@@ -130,11 +134,13 @@ def main():
     options.add_argument('--record', type=Path, help='Check a filled-in local copy')
     args = parser.parse_args()
     try:
+        if args.record is not None:
+            record = decode(offline.read_local(args.record))
         crc = offline.report()['crc32']
         if args.model is not None:
             result = template(crc, args.model)
         else:
-            result = parse(offline.read_local(args.record), crc)
+            result = check(record, crc)
     except OSError:
         sys.exit('Could not read the local files')
     except ValueError as exc:

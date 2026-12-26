@@ -43,7 +43,7 @@ class Hours(unittest.TestCase):
 
     def step(self, when=None, order='apply'):
         """The orders to the radio at "day hour:minute", with Monday as day 1."""
-        if when:
+        if when is not None:
             (self.at/'now').write_text(when.replace(' ', '').replace(':', '')+'\n')
         (self.at/'orders').write_text('')
         done = sp.run(['sh', self.at/'uf-wifi', order], capture_output=True, text=True, timeout=20)
@@ -91,6 +91,36 @@ class Hours(unittest.TestCase):
         self.plan('')
         self.assertEqual((self.step('4 21:10'), self.step('4 21:20'), self.state()), (['up'], [], 'new'))
 
+    def test_failed_wake_is_retried(self):
+        self.clock()
+        self.plan('7f22000600')
+        self.step('1 12:00')
+        self.assertEqual(self.step('1 23:00'), ['down'])
+        helper = self.at/'tools/ubus'
+        original = helper.read_text()
+        helper.write_text('#!/bin/sh\nexit 1\n')
+        for action in ('on', 'apply'):
+            (self.at/'now').write_text('20700\n')
+            done = sp.run(['sh', self.at/'uf-wifi', action], capture_output=True, timeout=5)
+            self.assertEqual((done.returncode, self.state()), (1, 'off'))
+        helper.write_text(original)
+        self.assertEqual((self.step('2 07:00'), self.state()), (['up'], 'out'))
+
+    def test_guest_bridge_without_an_address(self):
+        with (self.at/'uci').open('a') as out:
+            out.write("wireless.guest=wifi-iface\nwireless.guest.network='guest'\nwireless.guest.mode='ap'\nwireless.guest.isolate='1'\n")
+        bridge = self.at/'net/br-guest'
+        bridge.mkdir(parents=True)
+        (bridge/'ifindex').write_text('9\n')
+        for cmd in ('ip', 'sleep', 'nft', 'dnsmasq'):
+            tool = self.at/'tools'/cmd
+            tool.write_text('#!/bin/sh\n' + (f'echo called >> {self.at}/served\n' if cmd == 'dnsmasq' else 'exit 0\n'))
+            tool.chmod(0o755)
+        for _ in range(2):
+            self.assertEqual(self.step(), ['up'])
+            self.assertEqual((self.at/'wifi/problem').read_text(), 'gateway\n')
+            self.assertFalse((self.at/'served').exists())
+
     def test_saved_in_the_middle(self):
         """Whoever saves the hours over Wi-Fi does not lose the page at once."""
         self.clock()
@@ -125,14 +155,15 @@ class Hours(unittest.TestCase):
 
     def test_broken_hours(self):
         self.clock()
-        for text in ('7f2200060', '7f220006000', 'ff22000600', '7g22000600', "7f22000600'; reboot", '$(reboot)xx', '7F22000600', '7f22600600'):
+        for text in ('7f2200060', '7f220006000', 'ff22000600', '7g22000600', "7f22000600'; reboot", '$(reboot)xx', '7F22000600', '7f22600600', '7f25200600', '7f22002400'):
             self.plan(text)
             self.step('1 12:00')
             self.assertEqual(self.step('1 23:00'), [], text)
+            self.assertEqual(self.state(), 'new', text)
         self.plan('7f22000600')
         self.step('1 12:00')
         for now in ('', '0 23:00', '1 2:00', 'x'):
-            self.assertEqual(self.step(now) if now else self.step('9'), [], now)
+            self.assertEqual(self.step(now), [], now)
 
     def test_every_half_hour_of_a_week(self):
         self.clock()

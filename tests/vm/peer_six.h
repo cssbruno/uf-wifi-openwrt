@@ -4,6 +4,7 @@
  * delivers DHCP without PPPoE. All prefixes are from the documentation range. */
 static unsigned int six;	/* 0 refuse IPV6CP, 1 a /56, 2 no prefix, 3 another one, a /64 */
 static unsigned int plain;
+static u8 probe_address[16];
 static unsigned int six_heard, six_syn, six_back, six_udp, six_noise, six_error, six_foreign, six_mss;
 
 static const u8 near[16] = { 0xfe, 0x80, [15] = 1 }, all_nodes[16] = { 0xff, 2, [15] = 1 };
@@ -182,7 +183,6 @@ static void from_onu6(const u8 *p, unsigned int n)
 /* What the router sends to the station. */
 static void station6(const u8 *f, unsigned int n)
 {
-	static char told[200];
 	const u8 *p = f + 14;
 	u8 a[128] = { 0 };
 	unsigned int size;
@@ -203,8 +203,7 @@ static void station6(const u8 *f, unsigned int n)
 			else if (p[i] == 25)
 				at += sprintf(line + at, " dns");
 		}
-		if (strcmp(line, told))
-			puts(strcpy(told, line));
+		puts(line); /* A repeated solicitation can get an identical reply. */
 	} else if (p[6] == 58 && p[40] == 135 && p[63] == 0x64 && (p[8] || p[9])) {
 		a[40] = 136;
 		a[44] = 0x60;
@@ -216,7 +215,8 @@ static void station6(const u8 *f, unsigned int n)
 	} else if (p[6] == 58 && p[40] == 1) {
 		six_error = 100 + p[41];
 	} else if (!memcmp(p + 8, server6, 16)) {
-		if (p[6] == 17 && get16(p + 40) == ECHO)
+		if (p[6] == 17 && get16(p + 40) == ECHO && get16(p + 42) == 5002 &&
+		    !memcmp(p + 24, probe_address, 16))
 			six_udp++;
 		else if (p[6] == 6 && p[53] == 0x12 && get16(p + 62) <= six_mss)
 			six_back++;
@@ -229,6 +229,7 @@ static void probe6(const u8 *from, const char *name)
 {
 	u8 p[128] = { 0 };
 
+	memcpy(probe_address, from, sizeof(probe_address));
 	six_heard = six_syn = six_back = six_udp = six_noise = six_error = six_foreign = six_mss = 0;
 	for (unsigned int i = 0; i < 3; i++) {
 		lan6(p, segment6(p, from, server6, 40000 + (now() & 1023), 80, 2));

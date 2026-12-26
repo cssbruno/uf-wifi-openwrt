@@ -69,9 +69,13 @@ if [[ $(cat "$work/tree/.uf-stack" 2>/dev/null) != "$stamp" ]]; then
     trap - EXIT
 fi
 cd "$work/tree"
-if [[ ! -e package/feeds/luci/luci-base ]]; then
+packages=(luci luci-ssl luci-app-firewall luci-app-attendedsysupgrade luci-app-package-manager owut px5g-mbedtls)
+installed="$stamp ${packages[*]}"
+if [[ ! -e package/feeds/luci/luci-base || $(cat .uf-feeds 2>/dev/null) != "$installed" ]]; then
+    rm -f .uf-feeds
     ./scripts/feeds update -a
-    ./scripts/feeds install luci luci-ssl luci-app-firewall luci-app-attendedsysupgrade luci-app-package-manager owut px5g-mbedtls
+    ./scripts/feeds install "${packages[@]}"
+    echo "$installed" > .uf-feeds
 fi
 cp "$here/seed.config" .config
 make defconfig

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
+#undef NDEBUG
 #include <assert.h>
 #include <stdio.h>
 #include "rtl9607c_channel.h"
@@ -1111,7 +1112,8 @@ static void test_extended_inventory(void)
 		m[i / 8] ^= 1U << (i % 8);
 	}
 	assert(!WIRE(sizeof(get)) && reply.len == sizeof(response) && !memcmp(r, response, sizeof(response)));
-	assert(!WIRE(sizeof(get)) && !memcmp(r, response, sizeof(response)));
+	memset(&reply, 0, sizeof(reply));
+	assert(!WIRE(sizeof(get)) && reply.len == sizeof(response) && !memcmp(r, response, sizeof(response)));
 	m[1]--;
 	assert(!extended(&b, m, 1966, &reply));
 	m[1975] ^= 1;

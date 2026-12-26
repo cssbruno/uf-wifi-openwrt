@@ -16,6 +16,7 @@ CHECK_RX_API(uf_rx_source_ack);
 CHECK_RX_API(uf_rx_source_fence);
 #else
 /* Standalone synthetic regmap for native and big-endian MIPS tests. */
+#undef NDEBUG
 #include <assert.h>
 #include <stdbool.h>
 #include <errno.h>

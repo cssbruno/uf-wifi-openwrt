@@ -109,8 +109,13 @@ function begin(...order) {
     let words = join(' ', order);
     if (state().busy) return [false, _('The router is still working on another program. Wait until it is done.')];
     if (order[0] === 'install' && length(wanted()) >= 24) return [false, _('The router keeps up to 24 programs. Remove one first.')];
-    fs.writefile(work + 'state', sprintf('%J', { order: order[0], name: order[1], result: 'busy' }));
-    system(`setsid ${worker} ${words} </dev/null >/dev/null 2>&1 9>&- &`);
+    let mark = sprintf('%J', { order: order[0], name: order[1], result: 'busy' });
+    // The worker may also fail before taking the lock and publishing its own state.
+    if (fs.writefile(work + 'state', mark) !== length(mark) ||
+        system(`command -v setsid >/dev/null && test -x ${worker} || exit 1; (setsid ${worker} ${words} || rm -f ${work}state) </dev/null >/dev/null 2>&1 9>&- &`) !== 0) {
+        fs.unlink(work + 'state');
+        return [false, _('The operation did not start. Try again.')];
+    }
     return null;
 }
 

@@ -113,13 +113,14 @@ static int guest_rx2_stale(struct uf_controller *c, unsigned int *refused)
 
 static int guest_rx2_setup(void)
 {
-	struct uf_omcc_ops sentinel, out;
+	struct uf_omcc_ops sentinel, out, original;
 	struct uf_rx2 copy = guest_rx2;
 	unsigned int i, reads = irq_lab.samples;
 	int rc;
 
 	ASSERT_RTNL();
 	copy.self = &copy;
+	memcpy(&original, &ctl->omcc.ops, sizeof(original));
 	memset(&sentinel, 0xa5, sizeof(sentinel));
 	for (i = 0; i < 20; i++) {
 		struct uf_rx2_service service = guest_management;
@@ -153,7 +154,8 @@ static int guest_rx2_setup(void)
 		guest_rx->epoch = 0;
 		ctl->net.conduit = NULL;
 		if (rc != (i <= 10 ? -EINVAL : i <= 13 ? -ESTALE : -EBUSY) ||
-		    memcmp(&out, &sentinel, sizeof(out)) || ctl->omcc.ops.tx_dev) {
+		    memcmp(&out, &sentinel, sizeof(out)) ||
+		    memcmp(&ctl->omcc.ops, &original, sizeof(original))) {
 			pr_err("Guest RX2 profile %u returned %d\n", i, rc);
 			return -EPROTO;
 		}
@@ -998,6 +1000,7 @@ static int guest_stop_faults(void)
 		rc = uf_rx2_before_stop(&guest_port, &r);
 		if (rc != (i < 2 ? -ESTALE : -EBUSY) || rx_hw.acks != acks ||
 		    ring_lab.writes != writes || !uf_rx2_bound(&guest_rx2, ctl) ||
+		    guest_tx.pending != (i == 2) || guest_tx.data_pending != (i == 3) ||
 		    rx_hw.status != (i == 5 ? (GUEST_LAN | GUEST_MGMT) : 0) ||
 		    guest_rx->data[0] != (i == 7)) {
 			pr_err("Guest GMAC stop refusal %u returned %d\n", i, rc);

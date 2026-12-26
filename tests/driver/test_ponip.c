@@ -30,6 +30,7 @@ static struct {
 	unsigned int calls, fail, sticky, reports, joined, writes, busy, allocated, no_memory, skew;
 	unsigned int reg[WORDS], word[WORDS], used, garbage;
 	char memory[2];
+	bool held[2];
 } sim;
 static struct regmap map;
 static struct device dev;
@@ -140,13 +141,19 @@ static void *dma_alloc_coherent(struct device *d, size_t bytes, dma_addr_t *dma,
 	assert(d == &dev && bytes == 0x101000 && !flags && !sim.rtnl && which < 2);
 	if (sim.no_memory == which + 1)
 		return NULL;
+	assert(!sim.held[which]);
+	sim.held[which] = true;
 	sim.allocated++;
 	*dma = (which ? DOWN_DMA : UP_DMA) + sim.skew;
 	return sim.memory + which;
 }
 static void dma_free_coherent(struct device *d, size_t bytes, void *p, dma_addr_t dma)
 {
-	assert(d == &dev && bytes == 0x101000 && p && (dma & ~0xfffU) >= UP_DMA && sim.allocated);
+	unsigned int which = p == sim.memory + 1;
+
+	assert(d == &dev && bytes == 0x101000 && p == sim.memory + which && sim.allocated);
+	assert(sim.held[which] && dma == (which ? DOWN_DMA : UP_DMA) + sim.skew);
+	sim.held[which] = false;
 	sim.allocated--;
 }
 

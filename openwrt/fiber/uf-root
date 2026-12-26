@@ -41,10 +41,14 @@ update() (
         [ -f "$list" ] || continue
         while read -r path; do
             path=${path#/}
-            case "$path" in etc/init.d/*) rm -f -- "$path" ;; ''|etc/*|*..*) ;; *) [ -d "$path" ] || rm -f -- "$path" ;; esac
-        done < "$list"
+            case "$path" in
+                etc/init.d/*) rm -f -- "$path" || exit 1 ;;
+                ''|etc/*|*..*) ;;
+                *) [ -d "$path" ] || rm -f -- "$path" || exit 1 ;;
+            esac
+        done < "$list" || exit 1
     done
-    rm -rf lib/apk
+    rm -rf lib/apk || exit 1
     [ ! -s etc/uf-packages/wanted ] || : > etc/uf-packages/again
     find . ! -type d | while read -r path; do
         path=${path#./}
@@ -88,9 +92,9 @@ open() {
     if [ "$now" != "$new" ]; then
         if [ -d "$flash/upper" ]; then
             say 'New image, keeping settings and files'
-            update
+            update || { umount "$flash"; echo other; return; }
         fi
-        keep image "$new"
+        keep image "$new" || { umount "$flash"; echo other; return; }
     fi
     join || { rm -f "$flash/spare"; join; } || { umount "$flash"; echo other; return; }
     # Check only the file metadata. Reading the reserve would fetch 192 KiB

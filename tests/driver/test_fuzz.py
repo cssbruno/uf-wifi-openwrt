@@ -2,14 +2,13 @@
 """Fuzz what the provider sends: PLOAM, OMCI, GEM and VLAN tables, key exchange. Fixed seeds, no hardware."""
 import os, shutil, subprocess, sys, tempfile, unittest
 from pathlib import Path
+from driver_tools import CROSS, QEMU
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from common import GPON, ROOT, TESTS, router_last
 from test_shared import section
 
 DRIVER = TESTS/'driver'
-CROSS = ROOT/'work/openwrt/out/toolchain/bin/mips-openwrt-linux-musl-gcc'
-QEMU = Path(os.environ.get('UF_QEMU_MIPS', ROOT/'work/emulation/usr/bin/qemu-mips-static'))
 FLAGS = ['-std=gnu11', '-O2', '-Wall', '-Wextra', '-Werror', '-fsanitize=undefined', '-fsanitize-undefined-trap-on-error']
 
 
@@ -68,7 +67,7 @@ class TestFuzz(unittest.TestCase):
             subprocess.run([build(folder)], check=True, timeout=120)
 
     def test_provider_input_mips(self):
-        if not (CROSS.exists() and QEMU.exists()):
+        if not (CROSS.is_file() and QEMU.is_file()):
             self.skipTest('No MIPS compiler or QEMU here')
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)

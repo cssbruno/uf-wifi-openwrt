@@ -42,8 +42,10 @@ function valid(s) {
     for (let e in s.list)
         if (type(e) != 'object' || !number(e.first) || !number(e.last) || !number(e.n) ||
             type(e.code) != 'string' || type(e.args) != 'array') return false;
-    for (let g in s.gaps)
-        if (type(g) != 'array' || length(g) != 4 || length(filter(g, v => !number(v)))) return false;
+    for (let g in s.gaps) {
+        if (type(g) != 'array' || length(g) != 4) return false;
+        for (let value in g) if (!number(value)) return false;
+    }
     return true;
 }
 
@@ -212,18 +214,20 @@ function read() {
     }
     // "taken" is left over only if the last time was cut short.
     if (mine) {
-        for (let name in [ 'history', 'taken', 'new' ]) plain(folder + name);
-        if (!fs.stat(folder + 'taken')) fs.rename(folder + 'new', folder + 'taken');
+        for (let name in [ 'history', 'taken', 'overflow', 'new' ]) plain(folder + name);
+        if (!fs.stat(folder + 'taken') && !fs.rename(folder + 'overflow', folder + 'taken'))
+            fs.rename(folder + 'new', folder + 'taken');
     }
-    let taken = tail(folder + 'taken'), rest = tail(folder + 'new');
-    let news = lines(taken), later = lines(rest), s = load(length(news) ? news : later);
+    let taken = tail(folder + 'taken'), overflow = tail(folder + 'overflow'), rest = tail(folder + 'new');
+    let news = lines(taken), later = lines(overflow == null ? rest : overflow + '\n' + (rest ?? ''));
+    let s = load(length(news) ? news : later);
     for (let item in news) take(s, item.t, item.words);
     if (mine && (taken != null || !fs.stat(folder + 'history')) && store(s)) fs.unlink(folder + 'taken');
     for (let item in later) take(s, item.t, item.words);
-    // After recovery the next read can rotate "new". Limit its growth only
-    // while an unsaved batch still blocks rotation.
+    // Keep the latest overflow while an unsaved batch blocks rotation.
+    // Rename so a concurrent writer never appends to a discarded copy of "new".
     if (mine && (fs.stat(folder + 'new')?.size ?? 0) > 2 * unread && fs.stat(folder + 'taken'))
-        fs.unlink(folder + 'new');
+        fs.rename(folder + 'new', folder + 'overflow');
     if (lock) lock.close();
     return s;
 }

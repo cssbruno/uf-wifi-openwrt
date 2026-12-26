@@ -133,7 +133,8 @@ def recognize(c, now, target, known=()):
     if whole and (NAME in info or FIBER in info):
         return 'older'
     # The power failed while the first block was changing.
-    check(all(v in (NOTHING, *target, *known) for v in now[1:]),
+    allowed = {NOTHING, *target, *known}
+    check(all(v in allowed for v in now[1:]),
           'Bank 1 holds unknown content. Nothing was written.')
     return 'interrupted'
 
@@ -231,7 +232,9 @@ def install(c, blob, send, known=(), note=lambda now: None):
             note(now)
         send()
         c.verify(blob)
-        checked(c, f'mw.b {STAGE + len(blob):x} ff {len(padded(blob)) - len(blob) or BLOCK:x}')
+        padding = -len(blob) % BLOCK
+        if padding:
+            checked(c, f'mw.b {STAGE + len(blob):x} ff {padding:x}')
         # Never write to the bank that boots. Until here the old image is whole
         # and stays the boot choice.
         if selected(c) == 1:

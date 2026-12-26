@@ -53,6 +53,8 @@ static int uf_lane_observe(void *ctx, struct uf_conditions *out, u64 *now)
 	if (err)
 		return err;
 	before = ktime_get_boottime_ns();
+	if (before >= w->start_end)
+		return -ETIMEDOUT;
 	err = w->owner.observe(w->owner.ctx, out, &stamp);
 	if (err)
 		return err < 0 ? err : -EIO;
@@ -166,10 +168,12 @@ static int uf_lane_ready(struct uf_lane_bus *b, u64 end)
 
 	for (;;) {
 		err = uf_word(b, uf_lane_bus_read, UF_MAC_LANE, &word);
-		if (err || (word & UF_MAC_LANE_UP))
+		if (err)
 			return err;
 		if (ktime_get_boottime_ns() - start >= UF_LANE_READY_NS)
 			return -ETIMEDOUT;
+		if (word & UF_MAC_LANE_UP)
+			return 0;
 		err = uf_lane_sample(b->window, end);
 		if (err)
 			return err;

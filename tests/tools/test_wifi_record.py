@@ -85,7 +85,7 @@ class WifiRecord(unittest.TestCase):
     def test_topology(self):
         for run in self.record['trials']:
             for p in run['phases']:
-                for value in (not p['active_lans'], 1-p['active_lans'], 2, None):
+                for value in (False, True, 1-p['active_lans'], 2, None):
                     self.refuse(p, 'active_lans', value)
                 for value in (True, 0, 2, None):
                     self.refuse(p, 'dhcp_sources', value)

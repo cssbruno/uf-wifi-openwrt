@@ -282,14 +282,17 @@ def service_test(lab):
     def flood(port, other):
         # Only this experimental EtherType is admitted to the test sockets.
         frame = b'\xff' * 6 + macs[port] + b'\x88\xb5' + os.urandom(1500)
-        assert receivers[port].send(frame) == len(frame)
+        if receivers[port].send(frame) != len(frame):
+            raise AssertionError('Incomplete test frame')
         targets = {receivers[p] for p in other}
         until = time.monotonic() + 1
         while targets:
             pending = select.select(list(receivers.values()), [], [], max(0, until-time.monotonic()))[0]
-            assert pending, (port, other)
+            if not pending or time.monotonic() > until:
+                raise AssertionError((port, other))
             for sock in pending:
-                assert sock in targets and sock.recv(1600) == frame
+                if sock not in targets or sock.recv(1600) != frame:
+                    raise AssertionError('Unexpected flood response')
                 targets.remove(sock)
         assert not select.select(list(receivers.values()), [], [], .03)[0]
 

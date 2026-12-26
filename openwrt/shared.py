@@ -9,7 +9,7 @@ import image
 from luci.package import LOCAL
 from verify import check
 
-LEASE_SHA256 = '260c889af45ef514e81a69fcbbf252ac90721ebb94a0727ff981aff855e92ac7'
+LEASE_SHA256 = '88a5dde78a0a4d4a9212e2c1c5ff9b1e8aa0f37aa2ace4fb520e02da7adeae23'
 PX5G_SHA256 = 'dae32f4634dea2627f3bcb3619a3767c036e263f327f437d9f54a9f2b972e34d'
 IPOE_LUCI = {
     'usr/share/luci/menu.d/uf-ipoe.json': 'ipoe-menu',
@@ -95,10 +95,14 @@ in_use() {
     # Linux gives a new index to a link with another VLAN ID.
     case " $tagged " in *" $1:$index "*) return 0;; esac
     grep -Eq'''),
-        ('''[[:space:]]*pon0[[:space:]]*$" "$table"
-''', '''[[:space:]]*pon0[[:space:]]*$" "$table" || return 1
-    tagged="$tagged $1:$index"
-'''),
+        # Commit the cache only after validating every requested link.
+        ('    for v in $want; do owned "$v" || return 1; done',
+         '''    checked=
+    for v in $want; do
+        owned "$v" || return 1
+        checked="$checked $v:$index"
+    done
+    tagged=$checked'''),
         ('''            current=$(cat "$net/pon0.$v/ifindex") || return 1
             [ "$current" = "$idx" ] || continue
 ''', '''            is "$net/pon0.$v/ifindex" "$idx" || { [ -n "$found" ] || return 1; continue; }

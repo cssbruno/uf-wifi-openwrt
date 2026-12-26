@@ -146,7 +146,7 @@ function binding(line, extended) {
 // registration at the far end. Reject torn snapshots and unknown text.
 function service(raw) {
     let unknown = { omcc: 'No reading', queues: 'No reading', data: 'No reading' };
-    let before = read('onu_binding');
+    let before = match(raw, / driver_tx=enabled /) ? read('onu_binding') : null;
     let line = read('onu_service');
     if (line == 'service=detached' && match(raw, / driver_tx=disabled registration=unsupported$/))
         return { omcc: 'No controller attached', queues: 'Inactive', data: 'No service' };
@@ -300,6 +300,8 @@ function apply(http) {
         return configure_vlans(http.formvalue('policy'), http.formvalue('extra'));
     if (action === 'forget')
         return fs.unlink(secret) || !fs.stat(secret) ? [true, 'SLID removed.'] : [false, 'Could not erase the SLID.'];
+    if (action !== 'identity' && action !== 'slid' && action !== 'mode')
+        return [false, 'Unknown action.'];
     if (!status().ready)
         return [false, busy];
     if (action === 'slid') {
@@ -313,8 +315,6 @@ function apply(http) {
             return [false, 'The driver did not confirm the selected mode.'];
         return [true, 'OLT mode updated in RAM.'];
     }
-    if (action !== 'identity')
-        return [false, 'Unknown action.'];
     let sn = http.formvalue('sn'), mac = http.formvalue('mac');
     if (type(sn) != 'string' || type(mac) != 'string' || (!sn && !mac))
         return [false, 'Fill in at least one of the two fields.'];

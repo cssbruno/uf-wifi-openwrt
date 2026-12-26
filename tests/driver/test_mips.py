@@ -124,6 +124,7 @@ class TestMipsService(unittest.TestCase):
                 ('both', pair, f'both {serial_number} {mac}'),
                 ('serial', serial_number+'\n', f'serial {serial_number}'),
                 ('mac', mac+'\n', f'mac {mac}')):
+            request.unlink(missing_ok=True)
             self.assertIn('verified in RAM', invoke('set '+field, data))
             self.assertEqual(request.read_text(), expected+'\n')
         (self.lab/'address').write_text('02:00:00:00:00:02\n')

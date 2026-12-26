@@ -372,17 +372,25 @@ int main(void)
 					static const char *const text[] = {
 						"serial=NEXT00000002\n", "user=\nsecret=\nvlan=\n", "slid=ZZZZZ99999\n",
 					};
+					struct uf_fields expected = { 0 };
 					int before, err;
 
 					fresh();
 					for (int i = 0; i < history; i++)
 						CHECK(!change(i ? good[2] : good[7]));
-					before = history ? (int)now().slot[now().current].generation : 0;
+					s = now();
+					before = history ? (int)s.slot[s.current].generation : 0;
+					if (history)
+						expected = s.slot[s.current].fields;
+					CHECK(!uf_parse(text[kind], strlen(text[kind]), &expected));
 					board.budget = step;
 					board.partial = partial;
 					err = change(text[kind]);
 					board.budget = -1;
 					s = now();
+					if (s.current >= 0 && (int)s.slot[s.current].generation == before + 1)
+						for (int i = 0; i < F_COUNT; i++)
+							CHECK(holds(&s, i, expected.v[i]));
 					if (!err) {
 						CHECK(s.current >= 0 && !s.damaged);
 						if (step > 8)

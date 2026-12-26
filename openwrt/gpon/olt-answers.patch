@@ -95,7 +95,7 @@ after tag-rows.patch. Checked by tests/driver/test_fuzz.py.
 +		holder->value[2] = pack->value[1] = 1;
 +		if (i == 2)
 +			pack->value[27] = p->tconts;
-+		for (j = 0; j < p->queues; j++)
++		for (j = 0; slot && j < p->queues; j++)
 +			pack->value[28] += i == 2 ? p->queue[j].id >> 15 :
 +				!(p->queue[j].id & 0x8000) && p->queue[j].port >> 8 == slot;
 +	}

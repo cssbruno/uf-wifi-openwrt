@@ -245,7 +245,8 @@ for vid in 4084 4094; do
 done
 if ip link add link pon0 name provider type vlan protocol 802.1ad id 44; then exit 55; fi
 if ip link add link pon0.600 name nested type vlan id 303; then exit 56; fi
-[ ! -e /sys/class/net/pon0.600/master ] && [ ! -e /sys/class/net/pon0/master ]
+[ ! -e /sys/class/net/pon0.600/master ]
+[ ! -e /sys/class/net/pon0/master ]
 ip link del dev testport
 ip link del dev testbr
 cat /sys/module/onu_lab/parameters/lan_guard

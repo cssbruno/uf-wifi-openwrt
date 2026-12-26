@@ -134,9 +134,10 @@ static int guest_gpio_init(void)
 	 * second hold cannot erase the earlier missing feedback. */
 	if (uf_gpio_bind(&probe, &cfg))
 		return -EPROTO;
+	gpio_lab.inhibited = 0;
 	gpio_lab.fail_feedback = true;
 	if (uf_gpio_assert_inhibit(&probe) != -ENXIO || gpio_lab.fail_feedback ||
-	    uf_gpio_assert_inhibit(&probe) != -ENXIO || !line.held ||
+	    uf_gpio_assert_inhibit(&probe) != -ENXIO || !line.held || gpio_lab.inhibited != 2 ||
 	    uf_gpio_power(&probe, true, U64_MAX) != -ENXIO ||
 	    gpio_lab.holds != 2 || gpio_lab.on || gpio_lab.off || gpio_lab.bad)
 		return -EPROTO;

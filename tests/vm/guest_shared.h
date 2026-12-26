@@ -3,7 +3,7 @@
  * The RX address is a guest token, like in_addr(). The guest never
  * performs MMIO or touches a physical device. */
 static struct {
-	u32 word[UF_GMAC_FIELDS];
+	u32 word[UF_GMAC_FIELDS], flip;
 	unsigned int reads, fault_at, mode;
 } shared;
 
@@ -19,7 +19,7 @@ static int guest_read_ring(struct uf_gmac_tx_port *p, enum uf_gmac_field field, 
 		case 1: return -EIO;
 		case 2: return 1;
 		case 3: return 0; /* Success without filling the output. */
-		default: *value = ~shared.word[field]; return 0;
+		default: *value = shared.word[field] ^ (shared.flip ?: U32_MAX); return 0;
 		}
 	}
 	*value = shared.word[field];
@@ -61,6 +61,10 @@ static const struct attribute_group guest_gmac_group = {
 
 static int guest_shared_checks(struct uf_scheduler *ops)
 {
+	static const u32 required[UF_GMAC_FIELDS] = {
+		0x40000030, 0x70010000, BIT(2), BIT(31),
+		U32_MAX, 0xff0f, 0xff0000f0, U32_MAX,
+	};
 	unsigned int i, mode;
 	struct uf_gmac_omcc_rx bad;
 	int err;
@@ -69,6 +73,20 @@ static int guest_shared_checks(struct uf_scheduler *ops)
 	shared.reads = 0;
 	if (uf_gmac_check_shared(&guest_port) || shared.reads != 16)
 		return -EPROTO;
+	/* Each required bit must reject drift independently on either pass. */
+	for (i = 1; i <= 16; i++) {
+		u32 bits = required[(i - 1) % UF_GMAC_FIELDS];
+
+		for (; bits; bits &= bits - 1) {
+			shared.reads = shared.mode = 0;
+			shared.fault_at = i;
+			shared.flip = bits & -bits;
+			err = uf_gmac_check_shared(&guest_port);
+			shared.fault_at = shared.flip = 0;
+			if (err != -ESTALE || shared.reads != i)
+				return -EPROTO;
+		}
+	}
 	/* Drift, bus failure, unexpected positive result and missing
 	 * output in every field, on either pass, before optical staging. */
 	for (mode = 0; mode < 4; mode++) {

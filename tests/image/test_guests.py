@@ -365,7 +365,7 @@ if __name__ == '__main__':
     elif role == 'private':
         main()
     else:
-        for tool in ('nft', 'ip', 'bridge', 'unshare'):
+        for tool in ('nft', 'ip', 'bridge', 'unshare', 'dnsmasq'):
             if not shutil.which(tool):
                 raise SystemExit(f'The test of the guest network needs {tool}')
         raise SystemExit(sp.call(['unshare', '--user', '--map-root-user', '--net', '--mount', '--pid', '--fork',

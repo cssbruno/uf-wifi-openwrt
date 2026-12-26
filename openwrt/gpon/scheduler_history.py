@@ -92,7 +92,8 @@ def _sid_totals(rows, totals, stream=False):
     return sid, engine
 
 
-def _sid_rows(output, totals):
+def _sid_rows(output, totals, stream):
+    # SID_END and omcctx= also occur together in pre-SID RX2 histories.
     if b'sidgate=' not in output and SID_BEGIN not in output:
         return []
     markers = (b'scheduler=', SID_BEGIN, b'sidgate=', SID_END, b'omcctx=', b'qmap=')
@@ -101,7 +102,7 @@ def _sid_rows(output, totals):
             or selected[6] != SID_END or not selected[8].startswith(b'qmap=')):
         raise ValueError('Misplaced SID gate history')
     rows = [selected[5], selected[7]]
-    _sid_totals(rows, totals, has_stream(output))
+    _sid_totals(rows, totals, stream)
     return rows
 
 
@@ -126,14 +127,13 @@ def _data_totals(rows, *, drain=False, stream=False):
     return owner, data
 
 
-def _data_rows(output, sid):
+def _data_rows(output, sid, stream):
     drain = b'queuedrain=' in output
     if b'datafeedback=' not in output:
         if drain:
             raise ValueError('Queue drain without data engine observations')
         return []
     rows = output.splitlines()
-    stream = has_stream(output)
     _, _, engine, drained = result_rows(stream)
     sample = EARLY_FEEDBACK if EARLY_FEEDBACK in rows else engine
     block = [OWNER_BEGIN, OWNER_RESULT, sample] + ([drained] if drain else []) + [OWNER_END]
@@ -157,7 +157,8 @@ def _data_rows(output, sid):
 def check_guest(output):
     try:
         progress, totals = _check(_rows(output))
-        _data_rows(output, _sid_rows(output, totals))
+        stream = has_stream(output)
+        _data_rows(output, _sid_rows(output, totals, stream), stream)
         return progress, totals
     except ValueError as exc:
         raise RuntimeError(str(exc)) from exc
@@ -166,9 +167,9 @@ def check_guest(output):
 def export(output, crc):
     """Call only after validating the complete guest against the image."""
     rows = _rows(output)
-    sid = _sid_rows(output, _check(rows)[1])
-    data = _data_rows(output, sid)
     stream = has_stream(output)
+    sid = _sid_rows(output, _check(rows)[1], stream)
+    data = _data_rows(output, sid, stream)
     if stream and len(data) != 3:
         raise ValueError('Missing data engine observations')
     return b'\n'.join([_header(crc, bool(sid), bool(data), len(data) == 3, stream), *rows, *sid, *data, b''])

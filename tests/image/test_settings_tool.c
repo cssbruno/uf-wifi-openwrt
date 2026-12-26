@@ -235,15 +235,16 @@ struct job {
 static struct job start(const char *input, size_t size, const char *action, const char *field)
 {
 	struct job job;
-	int in[2], to[2], bad[2];
+	int in, to[2], bad[2];
 
 	fflush(stdout);
 	dice = dice * 69069 + 1;	/* Every process rolls its own numbers */
 	dice += !dice;
-	if (pipe2(in, O_CLOEXEC) || pipe2(to, O_CLOEXEC) || pipe2(bad, O_CLOEXEC))
+	/* An oversized input can exceed the pipe capacity before the reader starts. */
+	in = memfd_create("settings-input", MFD_CLOEXEC);
+	if (in < 0 || pipe2(to, O_CLOEXEC) || pipe2(bad, O_CLOEXEC))
 		abort();
-	/* The whole input fits in the pipe. */
-	if (size && write(in[1], input, size) != (ssize_t)size)
+	if (size && (write(in, input, size) != (ssize_t)size || lseek(in, 0, SEEK_SET)))
 		abort();
 	job.pid = fork();
 	if (job.pid < 0)
@@ -251,11 +252,11 @@ static struct job start(const char *input, size_t size, const char *action, cons
 	if (!job.pid) {
 		char *args[] = { "uf-settings", (char *)action, (char *)field, NULL };
 
-		dup2(in[0], 0), dup2(to[1], 1), dup2(bad[1], 2);
-		close(in[1]);
+		dup2(in, 0), dup2(to[1], 1), dup2(bad[1], 2);
+		close(in);
 		exit(tool(1 + !!action + !!field, args));
 	}
-	close(in[0]), close(in[1]), close(to[1]), close(bad[1]);
+	close(in), close(to[1]), close(bad[1]);
 	job.out = to[0], job.err = bad[0];
 	return job;
 }

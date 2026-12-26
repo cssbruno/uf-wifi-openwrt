@@ -102,7 +102,8 @@ def main():
         writer.writeheader()
         writer.writerows(result)
     else:
-        print(json.dumps(dict(source='qemu', physical_trial=False, crc32=crc, measurements=result), indent=2))
+        json.dump(dict(source='qemu', physical_trial=False, crc32=crc, measurements=result), sys.stdout, indent=2)
+        print()
 
 
 if __name__ == '__main__':

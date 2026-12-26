@@ -58,7 +58,10 @@ function leases() {
     let all = {};
     for (let line in split(fs.readfile('/proc/net/arp') ?? '', '\n')) {
         let x = match(line, /^192\.168\.58\.([0-9]+) .* 0x[0-9a-f]*[2367abef] +([0-9a-f:]{17}) .* br-lan$/);
-        if (x) (all[plain(x[2])] ??= {}).now = x[1];
+        if (x) {
+            (all[plain(x[2])] ??= {}).now = x[1];
+            continue;
+        }
         x = match(line, /^(192\.168\.59\.[0-9]+) .* 0x[0-9a-f]*[2367abef] +([0-9a-f:]{17}) .* br-guest$/);
         if (x) (all[plain(x[2])] ??= {}).guest = x[1];
     }
@@ -100,10 +103,13 @@ function look(own) {
 
 // The owner opened these.
 function know(...macs) {
-    let known = load('known');
-    if (length(known) > 4 * most) known = {};
-    for (let mac in macs) known[mac] = 1;
-    store('known', known);
+    let known = load('known'), changed = length(known) > 4 * most;
+    if (changed) known = {};
+    for (let mac in macs) if (!known[mac]) {
+        known[mac] = 1;
+        changed = true;
+    }
+    if (changed) store('known', known);
 }
 
 // What a device is, from the name that it or its owner uses. The first match counts.

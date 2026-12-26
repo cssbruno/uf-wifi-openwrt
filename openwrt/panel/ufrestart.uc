@@ -40,7 +40,7 @@ function update() {
     if (action === 'plan') return { feedback: save_plan() };
     if (action !== 'restart') return { feedback: [false, _('Invalid option.')] };
     // It waits for this page to leave, and for the flash.
-    return system('/usr/libexec/uf-restart now </dev/null >/dev/null 2>&1 &') ?
+    return system(['/usr/libexec/uf-restart', 'request']) !== 0 ?
         { feedback: [false, _('The restart did not begin. Try again.')] } : { going: true };
 }
 

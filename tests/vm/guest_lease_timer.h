@@ -65,8 +65,17 @@ static void lease_timer_test(int base, int remote, int server, unsigned int gene
 	 * until the client's own deconfig event, including rebinding. */
 	for (;;) {
 		CHECK(poll(fds, 2, 26000) > 0);
-		if (fds[1].revents == POLLIN)
-			break;
+		if (fds[1].revents == POLLIN) {
+			unsigned char head[243];
+
+			/* Drain any earlier REQUEST first, but leave DISCOVER
+			 * for the next phase. Option 53 is always first. */
+			if (fds[0].revents != POLLIN)
+				break;
+			CHECK(recv(server, head, sizeof(head), MSG_PEEK) == sizeof(head));
+			if (head[242] != 3)
+				break;
+		}
 		CHECK(fds[0].revents == POLLIN && unicast + broadcast < 20);
 		if (dhcp_exchange(server, &renewed, mac, NULL, 3, 1, 0)) {
 			if (!broadcast)

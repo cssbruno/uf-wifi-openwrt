@@ -327,7 +327,7 @@ static int watch(uint32_t index)
 {
 	pid_t parent = getppid();
 
-	if (prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != parent)
+	if (parent <= 1 || prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != parent)
 		return 2;
 	sleep(5);
 	while (is_live(index))

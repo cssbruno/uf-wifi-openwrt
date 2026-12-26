@@ -293,7 +293,11 @@ class Faults(Lab):
     def sweep(self, fault, offset):
         for kind, life in SHORT.items():
             where = points(self, kind, life)
-            self.assertGreater(len(where), 60)
+            # WAN reads the client's arguments with shell builtins. They
+            # produce no separate process to interrupt.
+            self.assertGreaterEqual(len(where), 59 if kind == 'wan' else 61)
+            self.assertTrue({'ip', 'nft', 'uf-lease', 'mv', 'rm', 'ls', 'kill'} <=
+                            {point.split()[0] for point in where})
             self.each(lambda point: self.one(kind, life, point, fault), where[offset % STRIDE::STRIDE])
 
     def one(self, kind, life, point, fault):
@@ -368,9 +372,9 @@ class Faults(Lab):
                 finally:
                     lab.end()
         opened = [name for name in self.each(one, [(kind, tool) for kind in KINDS for tool in tools]) if name]
-        # Only the tuning of interrupts and the list of LAN ports may be
-        # missing. LAN4 does not use mkfifo.
-        self.assertEqual(opened, ['dhcp ls', 'dhcp sed', 'bank ls', 'bank sed', 'pppoe sed', 'wan sed', 'wan mkfifo'])
+        # The list of LAN ports is required for all profiles. Only interrupt
+        # tuning is optional, and LAN4 does not use mkfifo.
+        self.assertEqual(opened, ['dhcp sed', 'bank sed', 'pppoe sed', 'wan sed', 'wan mkfifo'])
 
 
 class Lives(Lab):
@@ -396,7 +400,23 @@ class Lives(Lab):
             self.safe(lab)
             self.assertEqual(lab.start(SHORT['dhcp']), 0, lab.describe())
             self.assertIn('installed on pon0.303', lab.read('log'))
-            self.assertEqual(lab.read('broken'), '')
+            self.assertEqual((lab.read('broken'), lab.leftovers()), ('', []), lab.describe())
+
+    def test_replaced_vlan(self):
+        """A different interface may reuse the name before recovery."""
+        lab = board(self, 'dhcp', vid='303')
+        lab.start(SHORT['dhcp'], 'nft 1 killed')
+        self.safe(lab)
+        self.assertTrue(lab.read('tmp/uf-ipoe/created'), lab.describe())
+        link = 'sys/class/net/pon0.303/'
+        lab.write(link+'ifindex', '78\n')
+        lab.write(link+'flags', '0x1002\n')
+        lab.write('addr/pon0.303', '')
+        lab.write('routes', '')
+        lab.write('proc/net/route', lab.read('proc/net/route').splitlines()[0]+'\n')
+        self.assertEqual(lab.start(SHORT['dhcp']), 0, lab.describe())
+        self.assertEqual(lab.read(link+'ifindex'), '78\n', lab.describe())
+        self.assertNotIn('link del dev pon0.303', lab.read('trace'))
 
     def test_rules(self):
         """Each rule that lets a frame pass depends on the short permission."""
@@ -873,7 +893,7 @@ class Surroundings(Lab):
             self.assertEqual(opened, expected, lab.describe())
         self.each(one, (
                 (True, gone('proc/interrupts')), (True, gone('proc/irq')), (True, gone('sys/devices')),
-                (True, gone(net+'eth0')), (True, gone(net+'br-lan/brif')), (True, gone('proc/sys/net/ipv6')),
+                (True, gone(net+'eth0')), (False, gone(net+'br-lan/brif')), (True, gone('proc/sys/net/ipv6')),
                 (True, text('proc/interrupts', ' 29: 1 mt7603e\n 30: 1 mt7603e\n')),
                 (False, gone('proc/mounts')), (False, gone('proc/net/route')), (False, gone('proc/net/vlan/config')),
                 (False, gone('tmp/uf-router')), (False, gone('tmp/uf-router/dnsmasq.pid')), (False, gone('tmp/uf-router/options')),

@@ -17,7 +17,11 @@ start_service() {
 }
 
 reload_service() {
-	/usr/libexec/uf-keep store 2>&1 | logger -t uf-keep
+	local message status
+	message=$(/usr/libexec/uf-keep store 2>&1)
+	status=$?
+	[ -z "$message" ] || printf '%s\n' "$message" | logger -t uf-keep
+	[ "$status" = 0 ] || return "$status"
 }
 
 service_triggers() {

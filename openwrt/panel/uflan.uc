@@ -280,11 +280,12 @@ function update_devices() {
     let mac = hardware(field('mac')), list = own_devices();
     if (!mac) return { feedback: [false, _('Use a MAC address like 02:11:22:33:44:55.')] };
     if (list == null) return { feedback: [false, silent()] };
-    let entry = filter(list, d => d.mac === mac)[0] ?? { mac, host: '', name: '', paused: '0', times: '', type: '' };
     // Whoever opens a device has met it.
     seen.know(mac);
     if (action === 'edit') return { edit: mac };
     if (action === 'allow') return { feedback: allow(mac) };
+    let entry = { mac, host: '', name: '', paused: '0', times: '', type: '' };
+    for (let d in list) if (d.mac === mac) { entry = d; break; }
     if (action === 'device') {
         let feedback = save_device(list, entry);
         return { feedback, edit: feedback[0] ? null : mac };

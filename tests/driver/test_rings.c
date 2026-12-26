@@ -178,6 +178,7 @@ static void *bare(struct sk_buff *skb, u32 size)
 #define netdev_alloc_frag_align(size, align) bare(netdev_alloc_skb(priv->dev, RX_BUF_SIZE), size)
 static dma_addr_t dma_map_page(struct device *dev, u8 *buf, u32 offset, u32 size, enum dma_data_direction dir)
 {
+	assert(offset == NET_SKB_PAD);
 	buffer_frame(buf)->data = buf + offset;
 	return dma_map_single(dev, buf + offset, size, dir);
 }
@@ -612,6 +613,8 @@ static void rx_fetch(void)
 		w->kind = RX_LAN;
 	/* With the checksum of the wire. */
 	w->len = (rnd() % 8 ? 72 + rnd() % 60 : 72 + rnd() % 1451) + ETH_FCS_LEN;
+	if (w->kind == RX_LAN && !(w->id % 16))
+		w->len = ETH_ZLEN + ETH_FCS_LEN;
 	hw.log[hw.log_in++ % ARRAY_SIZE(hw.log)] = w->kind;
 	hw.rx_fly[hw.rx_count++] = hw.rx_next;
 	hw.rx_next = last ? 0 : hw.rx_next + 1;
@@ -1222,6 +1225,8 @@ static void omci_send(void)
 		wire[3] = 11;
 		wire[8] = (len - 14) >> 8;
 		wire[9] = len - 14;
+	} else {
+		wire[3] = wire[8] = wire[9] = 0;
 	}
 	switch (pick) {
 	case 0: tx.epoch--; break;
@@ -1288,11 +1293,23 @@ static void napi_run(void)
 	rung = 0;
 	full = seen.full;
 	sent = seen.lan;
+#ifdef UF_DRIVER
+	/* A final NAPI poll can flush a PON batch after stop has fenced
+	 * the engine. A nested end_list may get to that batch first. */
+	bool late = !gm.io_cmd && gm.tx.unkicked;
+	u32 late_before = seen.late_bells;
+#endif
 	done = rtl960x_gmac_poll(&gm.napi, budget);
 	processor = was;
 #ifndef UF_DRIVER
 	(void)full, (void)sent;
 #else
+	if (late && seen.late_bells == late_before) {
+		assert(!gm.tx.unkicked && changing && !hw.on);
+		m.data.faults++;
+		m.failed = true;
+		seen.late_bells++;
+	}
 	/* No frame waits for a doorbell that nobody rings, and the loop rings
 	 * once for eight frames of the ring, unless its own ring is full. */
 	assert(!gm.tx.unkicked || (busy & ON_PON));
@@ -1658,8 +1675,11 @@ static void world(u32 tx_count, u32 rx_count, u32 steps, bool harsh)
 	gm.rx_ring_dma = rx->base;
 #endif
 	faults = true;
-	for (;;) {
+	for (u32 attempt = 0; ; attempt++) {
 		u32 kept = block_count;
+
+		/* A permanent allocation failure must not spin forever. */
+		assert(attempt < 64);
 
 		rc = uf_gmac_tx_alloc(&gm.tx, &dma_device, tx_count);
 		if (!rc)

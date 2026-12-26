@@ -459,8 +459,18 @@ static void trace(void)
 		if (!rnd(500))
 			R->data.failed = false; /* as a new service would */
 		switch (rnd(16)) {
-		case 0 ... 8: lan(20 + rnd(1500), !rnd(500)); break;
-		case 9 ... 11: upstream(68 + rnd(1455), rnd(2)); break;
+		case 0 ... 8: {
+			bool misroute = !rnd(500);
+
+			lan(20 + rnd(1500), misroute);
+			break;
+		}
+		case 9 ... 11: {
+			bool tagged = rnd(2);
+
+			upstream(68 + rnd(1455), tagged);
+			break;
+		}
 		case 12: if (!rnd(8)) omci(); break;
 		default:
 			transmit(phase == 3 ? 1 : 1 + rnd(phase == 2 ? 8 : 40));

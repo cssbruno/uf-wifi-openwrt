@@ -36,20 +36,22 @@
      };
  }
  
-@@ -298,16 +303,34 @@
+@@ -298,23 +303,42 @@
      let action = http.formvalue('action');
      if (action === 'vlans')
          return configure_vlans(http.formvalue('policy'), http.formvalue('extra'));
 -    if (action === 'forget')
 -        return fs.unlink(secret) || !fs.stat(secret) ? [true, 'SLID removed.'] : [false, 'Could not erase the SLID.'];
+-    if (action !== 'identity' && action !== 'slid' && action !== 'mode')
+-        return [false, 'Unknown action.'];
 -    if (!status().ready)
 -        return [false, busy];
 +    let forget = { 'forget-serial': 'serial', 'forget-mac': 'mac', 'forget-slid': 'slid' }[action ?? ''];
 +    if (forget) {
 +        if (!saved.save({ [forget]: '' }))
 +            return [false, 'Could not erase. The value is still saved.'];
-+        if (forget == 'slid')
-+            fs.unlink(secret);
++        if (forget == 'slid' && !fs.unlink(secret) && fs.stat(secret))
++            return [false, 'Could not erase. Try again.'];
 +        return [true, forget == 'slid' ? 'SLID erased.' :
 +            'Erased. The value in use only changes when the router is turned off and on.'];
 +    }
@@ -58,7 +60,8 @@
 +            return [false, 'Tick the confirmation to erase everything.'];
 +        if (!saved.erase())
 +            return [false, 'Could not erase all the data. Try again.'];
-+        fs.unlink(secret);
++        if (!fs.unlink(secret) && fs.stat(secret))
++            return [false, 'Could not erase. Try again.'];
 +        return [true, 'All saved data was erased. What is already in use stays until the router is turned off.'];
 +    }
 +    // Saving never depends on the driver. The fiber test keeps it busy.
@@ -77,7 +80,14 @@
          let mode = http.formvalue('mode');
          if ((mode !== 'auto' && mode !== 'bench') || !write('onu_profile', mode) || read('onu_profile') !== mode)
              return [false, 'The driver did not confirm the selected mode.'];
-@@ -336,13 +359,22 @@
+         return [true, 'OLT mode updated in RAM.'];
+     }
++    if (action !== 'identity')
++        return [false, 'Unknown action.'];
+     let sn = http.formvalue('sn'), mac = http.formvalue('mac');
+     if (type(sn) != 'string' || type(mac) != 'string' || (!sn && !mac))
+         return [false, 'Fill in at least one of the two fields.'];
+@@ -336,13 +360,24 @@
                  if (mac == lc(address))
                      return [false, 'The MAC is already reserved by another interface.'];
      }
@@ -91,14 +101,16 @@
 +    let fields = {};
 +    if (sn) fields.serial = sn;
 +    if (mac) fields.mac = mac;
-+    let kept = saved.save(fields), used = false;
++    let kept = saved.save(fields), used = false, sent = false;
 +    if (ready(read('onu_status'))) {
 +        let request = sn && mac ? 'both ' + sn + ' ' + mac : sn ? 'serial ' + sn : 'mac ' + mac;
-+        let sent = write('onu_identity', request);
++        sent = write('onu_identity', request);
 +        let actual = sent ? split(read('onu_identity'), ' ') : null;
 +        used = sent && length(actual) == 2 && (!sn || actual[0] == sn) && (!mac || actual[1] == mac) &&
 +            read('address') == actual[1];
 +    }
++    if (!kept && sent && !used)
++        return [false, 'Could not save. Check which data the driver is using before trying again.'];
 +    if (!kept)
 +        return [false, used ? 'Could not save. The data only lasts until the router is turned off.' :
 +            'Could not save. The previous data was kept.'];

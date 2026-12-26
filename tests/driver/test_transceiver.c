@@ -174,6 +174,13 @@ int main(void)
 		stop(0);
 		assert(lab.discards == 1);
 	}
+	/* With the source intact the recheck must detect destination drift. */
+	setup(2);
+	start();
+	assert(!uf_eu_apply(&lab.profile, &lab.target));
+	lab.bank[3][0] ^= 1;
+	assert(uf_eu_recheck(&lab.profile, &lab.target) == -EIO && lab.reads > 104);
+	stop(0);
 	/* A changed source and matching destination must not corroborate each other. */
 	setup(2);
 	start();

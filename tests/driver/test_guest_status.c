@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Use only in-memory records. No test opens a device or sysfs file. */
 #define _GNU_SOURCE
+#undef NDEBUG
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>

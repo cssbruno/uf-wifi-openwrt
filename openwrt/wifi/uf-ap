@@ -289,11 +289,15 @@ if [ "$mode" = off ]; then
     cmp -s "$profile" "$template" || grep -qx '# Managed by uf-ap' "$profile" ||
         fail 'Unrecognized wireless profile. No changes made.'
 fi
+# Defer signals until cleanup knows we own the lock and the temporary file.
+interrupted=0
+trap 'interrupted=1' HUP INT TERM
 mkdir "$lock" 2>/dev/null || fail 'Another uf-ap session is running.'
 rollback=0
 tmp=$(mktemp /etc/config/.uf-ap.XXXXXX) || { rmdir "$lock"; exit 1; }
 trap finish EXIT
 trap 'exit 1' HUP INT TERM
+[ "$interrupted" = 0 ] || exit 1
 if [ "$mode" = off ]; then
     stop_radio || exit 1
 else

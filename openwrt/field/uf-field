@@ -80,8 +80,13 @@ react() {
     case "$signal" in
         light-no-frames)
             if [ "$relocked" = 0 ] && [ "$held" -ge 45 ]; then
-                relocked=1
-                order relock && note 'second lane start' || note 'second lane start refused'
+                if order relock; then
+                    relocked=1
+                    note 'second lane start'
+                else
+                    since=$now
+                    note 'second lane start refused'
+                fi
             fi ;;
         no-light)
             if [ "$held" -ge 60 ]; then order ignore-los && note 'searching without the light signal'; fi ;;

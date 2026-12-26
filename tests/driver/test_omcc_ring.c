@@ -698,6 +698,7 @@ int main(void)
 		assert(!uf_gmac_omcc_rx_pristine(&r));
 		assert(!uf_omcc_retire_rx(&c));
 		r.buffers += 4;
+		assert(!uf_gmac_omcc_rx_valid(&r));
 		assert(uf_omcc_arm_rx(&c) == -ENOLINK && !r.owner);
 	}
 	check_kept(&c);

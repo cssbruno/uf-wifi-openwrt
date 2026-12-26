@@ -23,7 +23,7 @@ only. Applied after port-tcont.patch. Checked by tests/driver/test_ready.py.
 +
 +static inline int uf_eu_again(int err, unsigned int tries)
 +{
-+	if (!err || tries == UF_EU_TRIES)
++	if (!err || err == -EOPNOTSUPP || tries == UF_EU_TRIES)
 +		return 0;
 +#ifdef __KERNEL__
 +	usleep_range(100U << tries, 150U << tries);

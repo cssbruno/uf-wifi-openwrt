@@ -159,7 +159,7 @@ static int bell(struct uf_gmac_tx_port *p, bool empty)
 	rings++;
 	timers += empty;
 	for (u32 i = r->tail; i != r->head; i = (i + 1) & (r->count - 1))
-		if (!r->slot[i].skb || (!(r->desc[i].opts1 & BIT(31)) && i == r->head - 1))
+		if (!r->slot[i].skb || (!(r->desc[i].opts1 & BIT(31)) && i == ((r->head - 1) & (r->count - 1))))
 			broken++;
 	return kick_fails ? -EIO : 0;
 }

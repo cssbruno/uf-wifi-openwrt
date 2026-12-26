@@ -61,9 +61,10 @@ class Options(unittest.TestCase):
     def test_no_ram_above_the_direct_map(self):
         # Without HIGHMEM the kernel reaches only the first 512 MiB of the bus.
         text = (OPENWRT/'uf-wifi.dts').read_text()
-        nodes = re.findall(r'memory@\w+ \{[^}]*?reg = <(0x\w+) (0x\w+)>;', text)
+        self.assertEqual(len(re.findall(r'\bmemory@\w+\s*\{', text)), 1)
+        nodes = re.findall(r'memory@\w+\s*\{[^}]*?reg\s*=\s*<\s*(\w+)\s+(\w+)\s*>;', text)
         self.assertEqual(len(nodes), 1)
-        at, size = (int(value, 16) for value in nodes[0])
+        at, size = (int(value, 0) for value in nodes[0])
         self.assertEqual((at, size), (0, 256 << 20))
         self.assertLessEqual(at + size, 512 << 20)
         for tree in OPENWRT.glob('*/*.dts'):

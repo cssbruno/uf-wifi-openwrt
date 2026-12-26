@@ -241,8 +241,11 @@ class ProtectionTests(unittest.TestCase):
         self.assertIn('saturated', ' '.join(self.check()[1]))
         row['guard_before'] = 'guard=idle last=profile phase=0 trips=4294967294'
         self.assertIn('saturated', ' '.join(self.check()[1]))
-        row['guard_before'] = 'guard=blocked last=shutdown phase=0 trips=4294967294'
-        self.assertTrue(self.check()[1])
+        row['guard_after'] = 'guard=idle last=profile phase=0 trips=2'
+        row['guard_before'] = 'guard=idle last=profile phase=0 trips=1'
+        self.assertFalse(self.check()[1])
+        row['guard_before'] = 'guard=blocked last=shutdown phase=0 trips=1'
+        self.assertIn('Protection not idle at the start', ' '.join(self.check()[1]))
 
     def test_strict_protection(self):
         for change in ({'extra': 1}, {'source': 'network'}, {'trials': {}},
@@ -456,7 +459,7 @@ class ServiceTests(unittest.TestCase):
                     result = json.loads(run.stdout)
                     self.assertFalse(result['physical_trial'])
                     self.assertEqual(result['crc32'], crc)
-                    self.assertEqual(bool(result['differences']), bool(code))
+                    self.assertEqual(result['differences'], ['Traffic CRC32 differs from the local image'] if code else [])
 
     @staticmethod
     def descriptor_example():
@@ -1141,18 +1144,24 @@ int main(void)
         self.assertFalse(errors)
         self.assertEqual(summary['discards_without_service'], 1)
         for phase in offline.PHASES:
-            trial[phase].pop('ingress')
+            partial = {**trial, phase: trial[phase].copy()}
+            partial[phase].pop('ingress')
             with self.assertRaises(ValueError):
-                offline.compare_recovery(json.dumps(trial), trial['crc32'])
+                offline.compare_recovery(json.dumps(partial), trial['crc32'])
+        for phase in offline.PHASES:
+            trial[phase].pop('ingress')
         trial['recovery'] = 'v2'
         summary, errors = offline.compare_recovery(json.dumps(trial), trial['crc32'])
         self.assertNotIn('discards_without_service', summary)
         self.assertEqual(summary['pending_at_failure'], 1)
         self.assertFalse(errors)
         for phase in offline.PHASES:
-            trial[phase].pop('data')
+            partial = {**trial, phase: trial[phase].copy()}
+            partial[phase].pop('data')
             with self.assertRaises(ValueError):
-                offline.compare_recovery(json.dumps(trial), trial['crc32'])
+                offline.compare_recovery(json.dumps(partial), trial['crc32'])
+        for phase in offline.PHASES:
+            trial[phase].pop('data')
         trial['recovery'] = 'v1'
         summary, errors = offline.compare_recovery(json.dumps(trial), trial['crc32'])
         self.assertNotIn('pending_at_failure', summary)

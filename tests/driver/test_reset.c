@@ -279,7 +279,13 @@ static int test_writer(void)
 	CHECK(snapshot.optical == 7 && !snapshot.cdr && snapshot.superframe == 1234);
 	CHECK(r.map.downstream == 5);
 	checks = r.checks;
+#ifndef UF_PACKAGED_TEST
+	unsigned int reads = r.map.reads;
+#endif
 	CHECK(run_writer(&r) == -EPROTO && r.map.writes == 2);
+#ifndef UF_PACKAGED_TEST
+	CHECK(r.map.reads == reads);
+#endif
 
 	for (i = 0; i < 3; i++) {
 		CHECK(!prepare(&r));
@@ -801,6 +807,7 @@ int main(void)
 		}
 		CHECK(f.attempts == UF_MAX_POLLS);
 	}
+	CHECK(UF_MAX_POLLS == 65535);
 	CHECK(!test_writer());
 	CHECK(!test_phase_deadlines());
 	CHECK(!test_reset_boundaries());

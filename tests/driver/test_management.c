@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Pure byte-array tests of the dedicated management profile. */
+#undef NDEBUG
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

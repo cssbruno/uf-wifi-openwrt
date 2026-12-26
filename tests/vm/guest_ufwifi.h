@@ -56,7 +56,7 @@ static int ufw_reg_read(void *ctx, unsigned int reg, unsigned int *value)
 
 static int ufw_reg_write(void *ctx, unsigned int reg, unsigned int value)
 {
-	if (reg != 0x38 || (ufw_lab.out & 3) != 3 || (value & 0x80000003) != 0x80000003)
+	if (ufw_lab.stuck || reg != 0x38 || (ufw_lab.out & 3) != 3 || (value & 0x80000003) != 0x80000003)
 		ufw_lab.bad++;
 	if (!ufw_lab.refuse)
 		ufw_lab.route = value;

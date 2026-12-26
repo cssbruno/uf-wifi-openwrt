@@ -136,7 +136,7 @@ function store(asked) {
             continue;
         }
         text += name + '=' + code + '\n';
-        changed[name] = body;
+        changed[name] = { body, code };
     }
     let result = length(waiting) ? 3 : length(long) ? 1 : 0;
     report(long, waiting);
@@ -148,10 +148,10 @@ function store(asked) {
         report([ ...long, ...keys(changed) ]);
         return 1;
     }
-    for (let name, body in changed) {
-        mark(name, body);
-        remember(name, b64enc(body));
-        note(name, b64enc(body));
+    for (let name, change in changed) {
+        mark(name, change.body);
+        remember(name, change.code);
+        note(name, change.code);
     }
     warn('uf-keep: saved ' + join(', ', keys(changed)) + '\n');
     return result;
@@ -183,13 +183,14 @@ function restore_panel() {
 
 // The scheduled tasks have a file of their own. In the store they are part of the system settings.
 function pack_tasks() {
-    let c = uci.cursor(), text = trim(fs.readfile(tasks) ?? '');
-    if (text === (c.get('system', 'tasks', 'text') ?? '')) return;
+    let c = uci.cursor(), text = fs.readfile(tasks);
+    if (text == null || fs.stat(tasks)?.type !== 'file') return false;
+    text = trim(text);
+    if (text === (c.get('system', 'tasks', 'text') ?? '')) return true;
     if (length(text)) {
-        c.set('system', 'tasks', 'tasks');
-        c.set('system', 'tasks', 'text', text);
-    } else c.delete('system', 'tasks');
-    c.commit('system');
+        if (!c.set('system', 'tasks', 'tasks') || !c.set('system', 'tasks', 'text', text)) return false;
+    } else if (!c.delete('system', 'tasks')) return false;
+    return c.commit('system');
 }
 
 function unpack_tasks() {
@@ -224,7 +225,10 @@ case 'wireless':	// Success means that a saved file is in place
 case 'mark':
     exit(mark('wireless') ? 0 : 1);
 case 'tasks':
-    pack_tasks();
+    if (!pack_tasks()) {
+        warn('uf-keep: scheduled tasks not saved\n');
+        exit(1);
+    }
     exit(store());
 case 'store':
     exit(store(ARGV[1]));

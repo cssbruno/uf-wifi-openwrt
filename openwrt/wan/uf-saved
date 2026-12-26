@@ -98,6 +98,7 @@ wait_test() {
         grep -qs '^receive=not-run' "$test" || return 0
         sleep 1
     done
+    ! grep -qs '^receive=not-run' "$test"
 }
 
 case "$#:${1:-}" in
@@ -109,7 +110,7 @@ case "$#:${1:-}" in
     1:login) login ;;
     1:vlans) vlans ;;
     1:set|1:erase)
-        wait_test
+        wait_test || exit 1
         uf-settings "$1" > /dev/null
         result=$?
         publish

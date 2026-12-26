@@ -50,7 +50,7 @@ static int guest_gate_write(unsigned int reg, unsigned int value)
 {
 	lockdep_assert_held(&guest_poller.lock);
 	/* The driver must record a running ring before it asks for one. */
-	if (value != (LAB_GATE_IO | UF_GATE_RX2) || gate_lab.io != LAB_GATE_IO ||
+	if (reg != UF_GATE_IO1 || value != (LAB_GATE_IO | UF_GATE_RX2) || gate_lab.io != LAB_GATE_IO ||
 	    !guest_rx->running || ring_lab.base != guest_rx->base ||
 	    guest_rx->owner != ctl || guest_poller.owner != ctl ||
 	    !guest_poller.enabled || guest_poller.armed || !rx_hw.masked ||

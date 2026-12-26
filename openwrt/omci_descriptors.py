@@ -103,7 +103,7 @@ def check_descriptors(record, crc, binding=None, queues=None):
         raise ValueError('Invalid RX ring readings')
     if len(rx['readings']) != 2:
         issues.append('GMAC · Two consecutive readings of the same RX setup are required')
-    for i, row in enumerate(rx['readings'], 1):
+    for i, row in enumerate(rx['readings'][:2], 1):
         fields(row, (*shape, 'base_matches'))
         flag(row['base_matches'], True, f'RX · Reading {i} · Base not confirmed', issues)
         for name in shape:

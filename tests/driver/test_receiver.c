@@ -206,7 +206,13 @@ int main(void)
 		{ 0x1d000, 1 }, { UF_LOS, 0x51f }, { UF_DS_STATUS, 3 },
 		{ UF_FORCE_BEN, 3 }, { UF_DIG02, 0xf00 }, { UF_DIG03, 0x70 }, { UF_DIG18, 0x7ffc },
 	};
-	unsigned int order[26], i, j, k, held, changed = 0, stable = 0, ready;
+	static const unsigned int order[] = {
+		0x1d000, UF_MODEL, UF_VERSION, UF_RESET, UF_SDS0, UF_SDS0, UF_RESET,
+		UF_LOS, UF_DS_STATUS, UF_FORCE_BEN, UF_DIG02, UF_DIG03, UF_DIG18,
+		UF_DIG18, UF_DIG03, UF_DIG02, UF_FORCE_BEN, UF_DS_STATUS, UF_LOS,
+		UF_MODEL, UF_VERSION, UF_RESET, UF_SDS0, UF_SDS0, UF_RESET, 0x1d000,
+	};
+	unsigned int i, j, k, held, changed = 0, stable = 0, ready;
 
 	profiles();
 	reset(true);
@@ -215,7 +221,7 @@ int main(void)
 	reset(true);
 	assert(!run() && lab.reads == 26);
 	for (i = 0; i < 26; i++)
-		order[i] = lab.order[i];
+		assert(order[i] == lab.order[i]);
 	for (i = 1; i <= 26; i++) {
 		for (j = 1; j <= 6; j++) {
 			if (j == 5)

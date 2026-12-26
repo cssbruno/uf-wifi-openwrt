@@ -49,12 +49,13 @@ static inline int uf_pins_idle(void *ctx, const struct uf_pins_ops *ops)
 	struct uf_tx_settings tx;
 	int err = uf_startup_read(ctx, ops->read, &s);
 
-	if (!err)
-		err = uf_tx_pair(ctx, ops->read, &tx);
 	if (err)
 		return err;
 	if (s.mode != UF_MODE_OFF || s.soft_rst || s.rst_done)
 		return -EBUSY;
+	err = uf_tx_pair(ctx, ops->read, &tx);
+	if (err)
+		return err;
 	return tx.force == UF_BEN_MODE ? 0 : -EPERM;
 }
 

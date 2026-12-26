@@ -92,7 +92,8 @@ int main(void)
 		for (first = 1; first <= 13; first++)
 			for (length = 1; length <= 13; length++) {
 				fresh();
-				assert(!uf_switch_open(&map, &c.fabric) && c.fabric.owned && !apart());
+				assert(!uf_switch_open(&map, &c.fabric) && c.fabric.owned);
+				assert((map.iso[5] & BIT(9)) && (map.iso[9] & BIT(5)));
 				map.calls = 0;
 				map.first = first;
 				map.last = first + length - 1;

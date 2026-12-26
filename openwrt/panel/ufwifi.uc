@@ -133,8 +133,10 @@ function save(change) {
 
 // The answer must still reach a phone that is about to lose its connection.
 function apply_soon() {
+    if (system('test -x /usr/libexec/uf-wifi || exit 1; (sleep 2; /usr/libexec/uf-wifi apply) < /dev/null > /dev/null 2>&1 9>&- &') !== 0)
+        return [false, require('luci.controller.ufrestart').later(_('Saved. Restart the router to apply the Wi-Fi settings.'))];
     fs.writefile(applied, '');
-    system('(sleep 2; /usr/libexec/uf-wifi apply) < /dev/null > /dev/null 2>&1 9>&- &');
+    return null;
 }
 
 // Up to 32 bytes, as the standard counts them.
@@ -196,6 +198,7 @@ function wrong_kind(kind) {
 }
 
 function save_home() {
+    let unchanged = false;
     let name = field('name'), word = text_of('password'), kind = field('kind');
     let problem = wrong_name(name) ?? wrong_kind(kind) ?? (length(word) ? wrong_password(word) : null);
     problem ??= save(c => {
@@ -210,11 +213,12 @@ function save_home() {
             home = { '.name': 'ufiber' };
         }
         if (kind && kind !== 'wpa2' && security(home) !== 'password' && !length(word)) return _('Choose a password for the new network.');
+        unchanged = name === trim(home.ssid ?? '') && !length(word) && (!kind || kind === protection(home));
         set_network(c, home, name, word, kind);
     });
     if (problem) return [ false, problem ];
-    apply_soon();
-    return [ true, _('Saved. The Wi-Fi stops for a few seconds. Join it again on each device if you changed the name, the password or the protection.') ];
+    if (unchanged) return [true, _('Nothing was changed.')];
+    return apply_soon() ?? [ true, _('Saved. The Wi-Fi stops for a few seconds. Join it again on each device if you changed the name, the password or the protection.') ];
 }
 
 function turn(on) {
@@ -225,8 +229,7 @@ function turn(on) {
         if (on) c.delete('wireless', home['.name'], 'disabled');
     });
     if (problem) return [ false, problem ];
-    apply_soon();
-    return [ true, on ? _('The Wi-Fi is starting. It takes up to half a minute.') :
+    return apply_soon() ?? [ true, on ? _('The Wi-Fi is starting. It takes up to half a minute.') :
         _('The Wi-Fi is turning off, and stays off after a restart. A LAN cable brings you back to this page.') ];
 }
 
@@ -252,8 +255,7 @@ function open_guests() {
     fs.mkdir('/tmp/uf-wifi', 0700);
     if (hours) fs.writefile(until, (uptime() + hours * 3600) + '\n');
     else fs.unlink(until);
-    apply_soon();
-    return [ true, _('The guest network is starting. The Wi-Fi may stop for a few seconds.') ];
+    return apply_soon() ?? [ true, _('The guest network is starting. The Wi-Fi may stop for a few seconds.') ];
 }
 
 function close_guests() {
@@ -263,8 +265,7 @@ function close_guests() {
     });
     if (problem) return [ false, problem ];
     fs.unlink(until);
-    apply_soon();
-    return [ true, _('The guest network is turning off.') ];
+    return apply_soon() ?? [ true, _('The guest network is turning off.') ];
 }
 
 // uf-wifi reads the new hours by itself within a few seconds.
@@ -322,8 +323,7 @@ function use_channel() {
         c.set('wireless', radio['.name'], 'channel', number);
     });
     if (problem) return [ false, problem ];
-    apply_soon();
-    return [ true, sprintf(_('Changing to channel %s. The Wi-Fi stops for a few seconds, and the devices come back by themselves.'), number) ];
+    return apply_soon() ?? [ true, sprintf(_('Changing to channel %s. The Wi-Fi stops for a few seconds, and the devices come back by themselves.'), number) ];
 }
 
 function update() {
@@ -334,8 +334,9 @@ function update() {
     if (action === 'suggest' || action === 'suggest-guest') return { suggested: strong() };
     if (action === 'on' || action === 'off') return { feedback: turn(action === 'on') };
     if (action === 'wake') {
+        if (system([ '/usr/libexec/uf-wifi', 'on' ]) !== 0)
+            return { feedback: [false, _('The Wi-Fi did not start. Try again.')] };
         fs.writefile(applied, '');
-        system([ '/usr/libexec/uf-wifi', 'on' ]);
         return { feedback: [ true, _('The Wi-Fi is starting, and stays on until its hours begin again.') ] };
     }
     if (action === 'hours') return { feedback: save_hours() };

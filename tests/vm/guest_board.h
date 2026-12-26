@@ -113,6 +113,7 @@ static int guest_board_summary(char *buf, const struct kernel_param *kp)
 {
 	if (board_lab.refused != 9 || board_lab.attached != 3 || board_lab.halts != 3 ||
 	    board_lab.retained != 7 || board_lab.released != 1 || board_lab.power ||
+	    board_lab.powered || board_lab.halt ||
 	    guest_board.self || guest_board.dma_error)
 		return -EPROTO;
 	return sysfs_emit(buf, "board=v1 refused=%u attached=%u halts=%u retained=%u released=%u\n",

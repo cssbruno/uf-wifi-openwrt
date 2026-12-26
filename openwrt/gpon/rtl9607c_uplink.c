@@ -84,7 +84,8 @@ static int uf_uplink_lane_off(struct uf_uplink *u)
 		err = regmap_read(u->cfg.lane, UF_RESET, &word);
 		if (err || !(word & (UF_RST_DONE | UF_SOFT_RST)))
 			return err;
-		usleep_range(1000, 1100);
+		if (tries + 1 < 20)
+			usleep_range(1000, 1100);
 	}
 	return err ?: -ETIMEDOUT;
 }

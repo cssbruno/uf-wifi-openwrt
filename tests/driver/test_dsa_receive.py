@@ -19,7 +19,8 @@ class Receive(unittest.TestCase):
             subprocess.run(['patch', '--batch', '--fuzz=0', '--silent', 'tag.c', ROOT/'openwrt/gpon/dsa-receive.patch'],
                            cwd=stage, check=True)
             text = (stage/'tag.c').read_text()
-            start = text.index('\tif (dsa_skb_defer_rx_timestamp(p, skb))')
+            marker = 'dev_sw_netstats_rx_add(skb->dev, skb->len + ETH_HLEN);'
+            start = text.index(marker) + len(marker)
             body = text[start:text.index('\n}\n', start)+3]
             self.assertIn('netif_receive_skb(skb);', body)
             self.assertIn('gro_cells_receive(&p->gcells, skb);', body)

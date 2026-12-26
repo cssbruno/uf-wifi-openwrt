@@ -12,12 +12,11 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from driver_tools import CROSS, QEMU
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from common import GPON, OPENWRT, ROOT, TESTS, pinned_gmac, staged_router
 
-CROSS = ROOT/'work/openwrt/out/toolchain/bin/mips-openwrt-linux-musl-gcc'
-QEMU = Path(os.environ.get('UF_QEMU_MIPS', ROOT/'work/emulation/usr/bin/qemu-mips-static'))
 FLAGS = ['-std=gnu11', '-O2', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-Wno-unused-parameter',
          '-Wno-unused-variable', '-fno-strict-aliasing']
 
@@ -69,7 +68,7 @@ class Joined(unittest.TestCase):
         self.check('cc', '-fsanitize=undefined', '-fsanitize-undefined-trap-on-error')
 
     def test_frame_mips(self):
-        if not (CROSS.exists() and QEMU.exists()):
+        if not (CROSS.is_file() and QEMU.is_file()):
             self.skipTest('No MIPS compiler or QEMU here')
         self.sides()
         self.check(CROSS, '-static', runner=[QEMU])

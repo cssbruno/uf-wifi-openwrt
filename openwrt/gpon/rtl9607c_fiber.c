@@ -122,7 +122,7 @@ static int uf_fiber_witness(void *ctx, enum uf_gpio_state want)
 		return -EINVAL;
 	for (i = 0; i < UF_FIBER_SETTLE; i++) {
 		err = uf_ldd_witness(&f->chip, state[want]);
-		if (err != -ENOLINK && err != -EPERM)
+		if ((err != -ENOLINK && err != -EPERM) || i + 1 == UF_FIBER_SETTLE)
 			break;
 		uf_fiber_wait(f, 1000);
 	}

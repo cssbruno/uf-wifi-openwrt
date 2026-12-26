@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* The x86 guest exercises the Linux I2C core. Here run the additional MIPS
  * route predicate with synthetic device-tree properties on both CPUs. */
+#undef NDEBUG
 #include <assert.h>
 #include <errno.h>
 #include <stdbool.h>

@@ -56,16 +56,34 @@ progress() {
     printf '%s\n' "$wan_state" > "$lock/state.new" && mv -f "$lock/state.new" "$lock/state"
 }
 
-is_pppd() { [ "$(cat "/proc/$1/comm" 2>/dev/null)" = pppd ]; }
+is_pppd() {
+    case "$1" in ''|0*|1|*[!0-9]*) return 1 ;; esac
+    local process= arg= previous=
+    read -r process 2>/dev/null < "/proc/$1/comm" && [ "$process" = pppd ] || return 1
+    # BusyBox ash can read NUL-delimited arguments directly. A filename
+    # matching the session is insufficient without the ipparam option.
+    while IFS= read -r -d '' arg; do
+        if [ "$previous" = ipparam ]; then [ "$arg" = "$session" ]; return; fi
+        previous=$arg
+    done 2>/dev/null < "/proc/$1/cmdline"
+    return 1
+}
 
 # Safe to repeat. It also removes what a killed supervisor left behind.
 clear_all() {
     clean=0 tables='uf_ipoe uf_ppp uf_wan'
     # The deny policy stays if the LAN could still forward.
     [ ! -e "$net/br-lan" ] || echo 0 > "$router_conf/br-lan/forwarding" || clean=1 tables='uf_ppp uf_wan'
-    if [ -f "$lock/client" ] && read -r old < "$lock/client"; then
+    old=$client
+    if [ -n "$old" ] || { [ -f "$lock/client" ] && read -r old < "$lock/client"; }; then
         for try in 1 2 3 4 5 6 7 8; do
-            is_pppd "$old" || break
+            # A stop can arrive between fork and exec. Give our own child
+            # one turn to start, then require the full identity again.
+            if ! is_pppd "$old"; then
+                [ "$try" = 1 ] && [ "$old" = "$client" ] && kill -0 "$old" 2>/dev/null || break
+                sleep 1
+                continue
+            fi
             kill "$old" 2>/dev/null || :
             sleep 1
         done

@@ -22,7 +22,7 @@ def quantity(value, *, nonnegative=False):
 
 def check_measurements(record, crc):
     keys = {'measurements', 'crc32', 'source', 'attenuation_db', 'burst_meter', 'los', 'rx', 'tx'}
-    if (type(record) is not dict or set(record) != keys or record['measurements'] != 'v1'
+    if (type(record) is not dict or record.keys() != keys or record['measurements'] != 'v1'
             or record['source'] not in ('simulation', 'bench')
             or type(record['crc32']) is not str or not re.fullmatch('[0-9a-f]{8}', record['crc32'])
             or (record['burst_meter'] is not None and type(record['burst_meter']) is not bool)
@@ -95,7 +95,7 @@ def check_protection(record, crc, parse_guard):
         keys.add('controller')
         if 'gpio' in record:
             keys.add('gpio')
-    if (type(record) is not dict or set(record) != keys or record['protection'] not in ('v1', 'v2', 'v3')
+    if (type(record) is not dict or record.keys() != keys or record['protection'] not in ('v1', 'v2', 'v3')
             or record['source'] not in ('simulation', 'bench')
             or type(record['crc32']) is not str or not re.fullmatch('[0-9a-f]{8}', record['crc32'])
             or type(record['trials']) is not dict):

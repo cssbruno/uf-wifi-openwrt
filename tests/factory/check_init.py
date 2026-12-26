@@ -514,7 +514,8 @@ def profile_evidence(ui, server):
     require(names == [(b'isUbnt', b'1'), (b'isHuawei', b'2'), (b'isFiberHome', b'3'), (b'isZte', b'4')],
             'Unexpected OLT profile identifiers')
     menu = unique(re.findall(rb'<select name="oltvendor"[^>]*>(.{1,600}?)</select>', ui), 'profile menu')
-    require(re.findall(rb'<option value="(\d+)">Profile \1</option>', menu) == [v for _,v in names],
+    require(len(re.findall(rb'<option\b', menu, re.I)) == len(names) and
+            re.findall(rb'<option value="(\d+)">Profile \1</option>', menu) == [v for _,v in names],
             'Profile menu mismatch')
     return ('GPON settings require vendorSelection. Four compiled options. '
             'Runtime flag, optical operation and OLT compatibility unknown.')

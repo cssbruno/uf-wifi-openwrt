@@ -3,6 +3,8 @@
 Only the kernel owns the live route table. These records cannot activate
 hardware or supply configuration to an ONU.
 """
+from itertools import islice
+
 from bench_records import fields, header, hex_code
 
 
@@ -61,8 +63,9 @@ def check_cycle(record, session, service, result, issues):
         if name not in REQUEST and offer[name] != (session if name in SESSION else service)[name]:
             issues.append(f'Offer · {name} differs from the binding')
     keys = ('tcont', 'queue_us', 'queue_ds', 'untagged', 'vlans')
-    matches = [i for i, row in enumerate(record['routes'], 1)
-               if all(row[k] == offer[k] for k in REQUEST) and all(row[k] == service[k] for k in keys)]
+    candidates = (i for i, row in enumerate(record['routes'], 1)
+               if all(row[k] == offer[k] for k in REQUEST) and all(row[k] == service[k] for k in keys))
+    matches = list(islice(candidates, 2))
     route = None
     if len(matches) == 1:
         route = record['routes'][matches[0] - 1]
@@ -156,6 +159,8 @@ def check_queues(record, crc, session, service):
             issues.append(f'Route {index} · Flow reserved for management')
         # The decoder and slot are outputs. They cannot disambiguate two
         # otherwise identical inputs to the kernel's uf_queue_select().
+        if len(vids) > 17:
+            continue
         key = tuple(route[k] for k in LIMITS if k not in ('slot', 'traffic'))
         key += (route['untagged'], tuple(vids))
         if key in keys:

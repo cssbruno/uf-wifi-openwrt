@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Run the MIPS-specific firmware and clock checks without a live adapter,
  * electrical I/O or a kernel. Only the property accessors are simulated. */
+#undef NDEBUG
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>

@@ -183,9 +183,9 @@ def _line(value):
 
 
 def _counter(value):
-    if not re.fullmatch(r'0|[1-9][0-9]{0,9}', value) or int(value) >= 1 << 32:
+    if not re.fullmatch(r'0|[1-9][0-9]{0,9}', value) or (count := int(value)) >= 1 << 32:
         raise ValueError('Invalid counter')
-    return int(value)
+    return count
 
 
 def _guard(value):
@@ -393,11 +393,12 @@ def qemu_series(raw, crc, *, captures=None):
                 dm = _counters('dma', trial[phase]['dma'])
                 if dm['tx'] > dm['rx']:
                     issues.append(f'{phase.capitalize()} · More OMCC responses than accepted requests')
+            initial = normalize(before['olt'])
             if profile is None:
-                profile = normalize(before['olt'])
+                profile = initial
                 if profile['vlans'] != [600] or profile['untagged'] or profile['encrypted']:
                     issues.append('Service differs from the simulated profile on VLAN 600')
-            if any(normalize(row['olt']) != profile for row in (before, after)):
+            if initial != profile or normalize(after['olt']) != profile:
                 issues.append('Virtual OLT profile changed during the series')
             if previous is not None:
                 last = results[-1]['after']
@@ -769,4 +770,5 @@ def main():
 
 
 if __name__ == '__main__':
+    sys.stdout.reconfigure(errors='backslashreplace')
     sys.exit(main())

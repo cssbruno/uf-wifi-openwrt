@@ -6,14 +6,13 @@ Ethernet driver, from the pinned OpenWrt source with our patches.
 """
 import os, re, subprocess, tempfile, unittest
 from pathlib import Path
+from driver_tools import CROSS, QEMU
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from common import INCLUDES, ROOT, TESTS, pinned_gmac, router_driver
 
 WORK = ROOT/'work'
-CROSS = WORK/'openwrt/out/toolchain/bin/mips-openwrt-linux-musl-gcc'
-QEMU = Path(os.environ.get('UF_QEMU_MIPS', WORK/'emulation/usr/bin/qemu-mips-static')).absolute()
 
 
 def section(source, start, end):
@@ -58,7 +57,7 @@ class Rings(unittest.TestCase):
             subprocess.run(['cc', *build, folder/'host', '-fsanitize=undefined',
                             '-fsanitize-undefined-trap-on-error'], check=True)
             self.run_binary(folder, folder/'host')
-            if not (CROSS.exists() and QEMU.exists()):
+            if not (CROSS.is_file() and QEMU.is_file()):
                 self.skipTest('No MIPS compiler or QEMU here')
             subprocess.run([CROSS, *build, folder/'mips', '-static'], check=True,
                            env={**os.environ, 'STAGING_DIR': str(CROSS.parents[1])})

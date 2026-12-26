@@ -85,6 +85,14 @@ static void prepare(unsigned int sid, bool published)
 	};
 }
 
+static void check_sample(const struct uf_encryption_sample *out)
+{
+	assert(out->state == observed.state && out->epoch == svc.epoch && out->revision == svc.revision &&
+	       out->generation == svc.generation && out->onu_id == svc.onu_id &&
+	       out->alloc == svc.alloc && out->gem == svc.gem &&
+	       out->rx_sid == svc.rx_sid && out->tx_sid == svc.tx_sid);
+}
+
 static void check(int expected)
 {
 	struct uf_encryption_sample out, saved;
@@ -98,11 +106,8 @@ static void check(int expected)
 	if (rc) {
 		assert(!memcmp(&saved, &out, sizeof(out)));
 	} else {
-		assert(sim.calls == EVENTS && out.state == observed.state);
-		assert(out.epoch == svc.epoch && out.revision == svc.revision &&
-		       out.generation == svc.generation && out.onu_id == svc.onu_id &&
-		       out.alloc == svc.alloc && out.gem == svc.gem &&
-		       out.rx_sid == svc.rx_sid && out.tx_sid == svc.tx_sid);
+		assert(sim.calls == EVENTS);
+		check_sample(&out);
 	}
 	assert(!sim.writes && !sim.opens && !sim.closes && !memcmp(&bus, &previous, sizeof(bus)));
 }
@@ -170,8 +175,8 @@ static void timed_measurements(void)
 		assert(!uf_gem_measure(&source, &ctl, &m));
 		assert(m.start_ns == 1000 && m.end_ns == 1049 &&
 		       m.first_ns == (i <= FIRST ? 1049 : 1000) &&
-		       m.last_ns == (i <= LAST ? 1049 : 1000) &&
-		       m.sample.state == observed.state && m.sample.generation == svc.generation);
+		       m.last_ns == (i <= LAST ? 1049 : 1000));
+		check_sample(&m.sample);
 		assert(sim.calls == EVENTS && !sim.writes && !sim.opens && !sim.closes);
 		prepare(87, true);
 		sim.elapsed_at = i;

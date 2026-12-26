@@ -35,7 +35,7 @@ function change() {
     let next = http.formvalue('next');
     let problem = refused(http.formvalue('current'), _('The current password does not match.'));
     if (problem) return [false, problem];
-    if (type(next) != 'string' || !match(next, /^[ -~]+$/) || length(next) < 8 || length(next) > 64)
+    if (type(next) != 'string' || length(next) < 8 || length(next) > 64 || !match(next, /^[ -~]+$/))
         return [false, _('Use 8 to 64 letters, numbers or symbols, without accents.')];
     if (next !== http.formvalue('again')) return [false, _('The two new passwords are not the same.')];
     let secret = hash(next), login = null;

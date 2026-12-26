@@ -14,8 +14,10 @@ for (let i = 0; i < 3 && length(rows) < 8; i++) push(rows, { vid: '', name: '', 
 for (let i = 0; i < 8 && policy != null; i++)
     if (form('vid' + i) != null) rows[i] = { vid: form('vid' + i), name: form('name' + i) ?? '', priority: form('priority' + i) ?? '0' };
 // A number from the driver or from the worker, with the name that the owner gave it.
+const tags = {};
+for (let item in extras.list) tags[item.vid] = item;
 const named = (text) => join(', ', map(split(text, ', '), vid => {
-    let own = vid === state.saved?.vlan ? tag : filter(extras.list, item => item.vid === vid)[0];
+    let own = vid === state.saved?.vlan ? tag : tags[vid];
     return (vid === 'untagged' ? _('untagged') : vid) + (own?.name ? ' (' + own.name + ')' : '');
 }));
 include('header');

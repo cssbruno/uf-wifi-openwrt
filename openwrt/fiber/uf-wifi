@@ -76,6 +76,7 @@ $(uci -q show wireless)
 EOF
     [ "$radio" != off ] || radio=
     case "$plan" in
+        ??2[4-9]*|??????2[4-9]*) plan= ;;
         [0-7][0-9a-f][0-2][0-9][0-5][0-9][0-2][0-9][0-5][0-9]) ;;
         *) plan= ;;
     esac
@@ -126,12 +127,14 @@ hours() {
             [ -z "$fresh" ] || ! /usr/libexec/uf-restart was-planned || next=down state=off
         fi
     fi
+    # Keep "off" after a failed wake, so the next look retries it.
+    if [ "$next" = up ]; then
+        radio up || return 1
+        say 'Wi-Fi on again'
+    fi
     # Written first: a radio that is off must be known to be off by the hours.
     echo "$state $plan" > "$dir/hours.new" && mv "$dir/hours.new" "$dir/hours" || return 0
-    case "$next" in
-        down) say 'Wi-Fi off, as its daily hours say' ;;
-        up) say 'Wi-Fi on again'; radio up ;;
-    esac
+    [ "$next" != down ] || say 'Wi-Fi off, as its daily hours say'
     # Other changes to the settings may have started it again.
     [ "$state" = off ] || return 0
     radio=
@@ -149,9 +152,11 @@ in_time() {
 
 # A provider that gives out the same addresses comes first.
 clash() {
-    ip -4 addr show | awk '/^[0-9]/ { name=$2 }
+    gateway=$(ip -4 addr show | awk '/^[0-9]/ { name=$2 }
         name != "br-guest:" && / 192\.168\.59\./ { found=1 }
-        END { exit !found }'
+        name == "br-guest:" && / 192\.168\.59\.1\/24 / { ready=1 }
+        END { if (found) print "clash"; else if (ready) print "ready" }')
+    [ "$gateway" = clash ]
 }
 
 # The process that gives the addresses, if it belongs to this bridge.
@@ -200,17 +205,23 @@ guests() {
         close_guests 'no protection'
         reason=guard
     else
-        if [ ! -e "$net/br-guest" ]; then
+        if [ "$gateway" != ready ] || [ ! -e "$net/br-guest" ]; then
             say 'Guest network on'
             switch up
-            for try in 1 2 3 4 5; do
-                ip -4 addr show dev br-guest 2>/dev/null | grep -q ' 192\.168\.59\.1/24 ' && break
-                sleep 1
+            gateway=
+            for try in 0 1 2 3 4 5; do
+                ip -4 addr show dev br-guest 2>/dev/null | grep -q ' 192\.168\.59\.1/24 ' && { gateway=ready; break; }
+                [ "$try" = 5 ] || sleep 1
             done
         fi
         index=
         read -r index 2>/dev/null < "$net/br-guest/ifindex"
-        [ -z "$index" ] || serving "$index" || serve "$index" || reason=server
+        if [ "$gateway" != ready ] || [ -z "$index" ]; then
+            reason=gateway
+            stop_serving
+        else
+            serving "$index" || serve "$index" || reason=server
+        fi
     fi
     echo "$reason" > "$dir/problem"
 }
@@ -223,11 +234,11 @@ step() (
     settings
     if [ "${1:-}" = on ]; then
         read -r state old 2>/dev/null < "$dir/hours" && [ "$state" = off ] || exit 0
-        echo "skip $old" > "$dir/hours"
+        radio up || exit 1
+        echo "skip $old" > "$dir/hours" || exit 1
         say 'Wi-Fi on again, as asked on the page'
-        radio up
     fi
-    hours 9>&-
+    hours 9>&- || exit 1
     guests 9>&-
 )
 

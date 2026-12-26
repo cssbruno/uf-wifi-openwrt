@@ -98,6 +98,8 @@ static inline void uf_links_offers(const struct uf_links *l, const struct uf_pat
 			seen |= 1U << at;
 			own |= path->created && l->path[at].iw == path->iw;
 		}
+		if (!seen)
+			continue;
 		for (at = 0; at < UF_LINKS; at++) {
 			if (!(seen & (1U << at)))
 				continue;
@@ -105,8 +107,6 @@ static inline void uf_links_offers(const struct uf_links *l, const struct uf_pat
 			if (own && l->path[at].iw != path->iw)
 				o->gem[o->lost++] = l->path[at].gem;
 		}
-		if (!seen)
-			continue;
 		named = uf_offers_filter(o, uf_links_me(l, 84, ani->id));
 		/* Without a list of its own, the ports on the other side count. */
 		for (j = 0, n = named; !n && j < UF_LINK_MES; j++) {

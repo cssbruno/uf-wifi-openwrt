@@ -12,6 +12,7 @@ import stat
 import struct
 import subprocess
 from tempfile import TemporaryDirectory
+from threading import RLock
 import zlib
 
 import image
@@ -184,8 +185,9 @@ def check_files(files):
         for name, source in {**shared.LOCAL, **shared.IPOE_LUCI}.items():
             if name not in custom:
                 check(files[name][1] == (HERE/'luci'/source).read_bytes(), name)
+    network = (HERE/'network').read_bytes()
     for path in ('etc/config/network', 'usr/share/uf-wifi/network'):
-        check(files[path][1] == (HERE/'network').read_bytes(), path)
+        check(files[path][1] == network, path)
     check(files['etc/rc.local'][1] == (HERE/'gpon/rc.local').read_bytes(), 'Passive WAN')
     check(files['etc/config/wireless'][1] == (HERE/'wifi/wireless').read_bytes(), 'Radio defaults')
     board = json.loads(files['etc/board.json'][1])
@@ -243,7 +245,8 @@ def build(linux, source_dtb, output):
     match = re.search(r'\.appended_dtb\s+NOBITS\s+([0-9a-f]+)', sections)
     check(image.zboot_entry(elf) == image.LOAD and match
           and int(match[1], 16) == image.LOAD+len(wrapper), 'zboot entry and DTB')
-    blob = header(wrapper+dtb) + wrapper + dtb
+    payload = wrapper + dtb
+    blob = header(payload) + payload
     raw, _ = check_router(blob, dtb)
     check(raw == (linux/'arch/mips/boot/compressed/vmlinux.bin').read_bytes(), 'Linux mismatch')
     symbols = {p[2]: int(p[0], 16) for line in (linux/'System.map').read_text().splitlines()
@@ -272,16 +275,20 @@ BASE_PROFILE = dict(NAME=NAME, FILENAME=FILENAME, LABEL=LABEL, check_config=chec
                     verify_tree=verify_tree, check_files=check_files, check_router=check_router)
 
 
+_profile_lock = RLock()
+
+
 @contextmanager
 def profile(overrides):
     """Run a build or a check, then restore the calling profile even on failure."""
-    current = globals()
-    previous = {name: current[name] for name in BASE_PROFILE}
-    current.update({name: overrides.get(name, default) for name, default in BASE_PROFILE.items()})
-    try:
-        yield
-    finally:
-        current.update(previous)
+    with _profile_lock:
+        current = globals()
+        previous = {name: current[name] for name in BASE_PROFILE}
+        current.update({name: overrides.get(name, default) for name, default in BASE_PROFILE.items()})
+        try:
+            yield
+        finally:
+            current.update(previous)
 
 
 if __name__ == '__main__':

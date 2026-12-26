@@ -315,7 +315,7 @@ static dma_addr_t dma_map_single(struct device *dev, void *data, u32 size, enum 
 	struct sk_buff *skb = &frames[i];
 
 	(void)dev;
-	assert(i < FRAMES && skb->used && !skb->dir && (dir == DMA_TO_DEVICE ? data == skb->data : 1));
+	assert(i < FRAMES && skb->used && !skb->dir && data == skb->data);
 	if (chance(map_odds)) {
 		map_failures++;
 		rx_map_failures += dir == DMA_FROM_DEVICE;

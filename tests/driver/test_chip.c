@@ -15,7 +15,7 @@ enum { ALWAYS, NEEDS_30, ABSENT, STUCK, WRONG, FLIPS };
 
 struct model {
 	unsigned int route, dir, latch, pads, mode, config, cmd, adr, rd, lane, reset, force;
-	unsigned int ops, fail, ignore, drop, polls, transfers, driven_ms, id2;
+	unsigned int ops, fail, ignore, ignored, drop, polls, transfers, driven_ms, id2;
 	unsigned char bank2[2], bank3, status;	/* 0x254, 0x25e, others, 0x383 */
 	/* Pins that may be driven, and how the chip reacts. */
 	unsigned int allow, low_ops, low_transfers;
@@ -136,8 +136,12 @@ static int up(void *ctx, unsigned int reg, unsigned int mask, unsigned int value
 		return -EINVAL;
 	}
 	/* A failed or ignored write leaves the register unchanged. */
-	if (err || m->ops == m->ignore)
+	if (err)
 		return err;
+	if (m->ops == m->ignore) {
+		m->ignored++;
+		return 0;
+	}
 	*word = (*word & ~mask) | value;
 	if (reg == UF_I2C_CMD && value)
 		transfer(m);
@@ -161,8 +165,10 @@ static int bank_write(void *ctx, int data, unsigned int value)
 
 	if (step(m))
 		return -EIO;
-	if (m->ops == m->ignore)
+	if (m->ops == m->ignore) {
+		m->ignored++;
 		return 0;
+	}
 	*(data ? &m->latch : &m->dir) = value;
 	watch(m);
 	return 0;
@@ -282,7 +288,7 @@ int main(void)
 		/* An input hides its latch. A lost latch write must stop the test at once. */
 		CHECK(!m.driven_low || (r.error == -EIO && !m.driven_ms && !r.phase[1].done));
 		lows += m.driven_low;
-		bad++;
+		bad += m.ignored;
 		m = board(NEEDS_30); m.drop = i;
 		uf_chip_run(&m, &ops, &r);
 		CHECK(!m.violation && restored(&m) && !r.restore_error);
@@ -293,7 +299,7 @@ int main(void)
 			drops++;
 		}
 	}
-	CHECK(drops > 20 && lows == 1);
+	CHECK(drops > 20 && lows == 1 && bad && bad < total);
 	printf("UF CHIP SIM ONLY: accesses=%u faults=%u ignored=%u laser-drops=%u OK\n",
 	       total, faults, bad, drops);
 	return 0;

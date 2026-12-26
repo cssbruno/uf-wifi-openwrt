@@ -101,12 +101,13 @@ def capture(fd, output, seconds, report=None):
                 report('Serial input detected')
                 seen = True
             # Show only recognized labels, never serial data, identifiers or secrets.
-            window = tail + packet
-            for needle in list(pending):
-                if needle in window:
-                    report(pending.pop(needle))
-                    progress = True
-            tail = window[-64:]
+            if pending:
+                window = tail + packet
+                for needle in list(pending):
+                    if needle in window:
+                        report(pending.pop(needle))
+                        progress = True
+                tail = window[-64:]
             # Keep milestones visible without forcing a write for each byte.
             now = time.monotonic()
             if progress or now >= flush_at:

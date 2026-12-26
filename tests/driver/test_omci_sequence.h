@@ -25,6 +25,7 @@ static void test_mib_contents(void)
 		struct uf_path p = { .assigned = 1, .alloc = 0x5ab };
 		struct uf_mib mib = { 0 };
 		unsigned int revision = ext ? 6 : 2;
+		unsigned char seen[11][6];
 
 		if (ext) {
 			p = provisioned;
@@ -34,7 +35,7 @@ static void test_mib_contents(void)
 		request[2] = 0x4d;
 		assert(uf_mib_upload(&mib, &profile, &b.a.serial, 0x8001, &p, &none, NULL, 1000,
 				     request, output, ext) == 2);
-		assert(uf_be16(output) == (ext ? 11U : 10U));
+		assert(uf_be16(output) == (ext ? 11U : 10U) && mib.count == uf_be16(output));
 		for (i = 0; i < mib.count; i++) {
 			unsigned char *row = output + (ext ? 2 : 0);
 			unsigned int n, actual;
@@ -44,6 +45,10 @@ static void test_mib_contents(void)
 			actual = uf_mib_upload(&mib, &profile, &b.a.serial, 0x8001, &p, &none, NULL, 1001 + i,
 					       request, output, ext);
 			assert(actual >= 8);
+			/* A class, instance and attribute mask may appear only once. */
+			for (unsigned int j = 0; j < i; j++)
+				assert(memcmp(seen[j], row, sizeof(seen[j])));
+			memcpy(seen[i], row, sizeof(seen[i]));
 			n = guest_mib_expected(b.a.serial.bytes, revision, uf_be16(row),
 					       uf_be16(row + 2), uf_be16(row + 4), expected);
 			assert(n && n + 8 == actual && !memcmp(expected, row + 6, n));

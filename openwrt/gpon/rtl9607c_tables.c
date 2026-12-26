@@ -352,8 +352,8 @@ static bool valid(const struct uf_table_lease *lease, const struct uf_pon_servic
 /* Low request level, optional 12-bit operand, then one rising edge.
  * Completion is bounded. Never retry a request after a bus error.
  */
-static int cam(struct regmap *map, unsigned int reg, unsigned int slot,
-	       unsigned int op, unsigned int id, bool present)
+static int cam_access(struct regmap *map, unsigned int reg, unsigned int slot,
+		      unsigned int op, unsigned int id, bool present, bool *hit)
 {
 	unsigned int cmd = (op << 8) | slot, status, result;
 	int err;
@@ -373,6 +373,10 @@ static int cam(struct regmap *map, unsigned int reg, unsigned int slot,
 		return -EIO;
 	if (op != CAM_READ)
 		return 0;
+	if (hit) {
+		*hit = !!(status & HIT);
+		return 0;
+	}
 	if (!present)
 		return (status & HIT) ? -EBUSY : 0;
 	if (!(status & HIT))
@@ -381,6 +385,12 @@ static int cam(struct regmap *map, unsigned int reg, unsigned int slot,
 	if (err)
 		return err;
 	return result != ~0U && (result & ID_MASK) == id ? 0 : -ESTALE;
+}
+
+static int cam(struct regmap *map, unsigned int reg, unsigned int slot,
+	       unsigned int op, unsigned int id, bool present)
+{
+	return cam_access(map, reg, slot, op, id, present, NULL);
 }
 
 static int verify_field(struct regmap *map, unsigned int reg, unsigned int mask,
@@ -396,9 +406,10 @@ static int verify_field(struct regmap *map, unsigned int reg, unsigned int mask,
 
 static int cam_empty(struct regmap *map, unsigned int reg, unsigned int slot)
 {
-	int err = cam(map, reg, slot, CAM_READ, 0, false);
+	bool hit;
+	int err = cam_access(map, reg, slot, CAM_READ, 0, false, &hit);
 
-	if (err != -EBUSY)
+	if (err || !hit)
 		return err;
 	err = cam(map, reg, slot, CAM_CLEAR, 0, false);
 	return err ?: cam(map, reg, slot, CAM_READ, 0, false);

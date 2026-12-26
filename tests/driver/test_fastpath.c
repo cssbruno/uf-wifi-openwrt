@@ -327,11 +327,12 @@ static unsigned int frames(void)
 					.encapsulation = state >> 6 & 1, .unreadable = state >> 7 & 1,
 					.ip_summed = state >> 8 & 3, .sk = state >> 10 & 1 ? &device : NULL,
 					.vlan_proto = htons(state >> 11 & 1 ? 0x88a8 : 0x8100),
-				}, copy = frame, *before, *after;
+				}, copy, *before, *after;
 				bool plain = !(state & 0x43d) && frame.ip_summed != CHECKSUM_PARTIAL, again = false;
 				typeof(record) first;
 
 				memset(&record, 0, sizeof(record));
+				memcpy(&copy, &frame, sizeof(frame));
 				before = validate_xmit_old(&frame, &device, &again);
 				first = record;
 				memset(&record, 0, sizeof(record));

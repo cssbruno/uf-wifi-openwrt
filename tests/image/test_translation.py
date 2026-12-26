@@ -56,7 +56,8 @@ def tables(files):
     menu = json.loads((OPENWRT/'panel/menu.json').read_text())
     header, script = files[panel.HEADER], files[panel.WWW+'resources/uf-menu.js']
     seen = files[panel.LUCI+'ufseen.uc']
-    words = script[script.index('const words = {'):script.index('};')]
+    start = script.index('const words = {')
+    words = script[start:script.index('};', start)]
     titles = header[header.index('const title ='):header.index("}[ctx.request_path")]
     return [*(entry['title'] for entry in menu.values() if 'title' in entry), *re.findall(": '([^']+)'", words),
             *re.findall(": '([^']+)'", titles), *re.findall(r"\b[a-z]: \[ '([^']+)'", seen[seen.index('const types = {'):])]

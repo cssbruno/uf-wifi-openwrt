@@ -123,7 +123,7 @@ int main(void)
 {
 	/* The tag of the switch, two VLANs and PPPoE. */
 	static const u32 above[] = { 8, 12, 16, 20, 24 };
-	u32 most = 0, full = 0, frames = 0, i, in, out;
+	u32 most = 0, full = 0, frames = 0, padded = 0, i, in, out;
 
 	for (i = 0; i < 400000; i++) {
 		u32 way = rnd() % 8, len = 60 + rnd() % 1463;
@@ -131,14 +131,16 @@ int main(void)
 
 		in = above[rnd() % 5];
 		out = above[rnd() % 5];
-		if (len < 14 + in + 60)
-			len = 14 + in + 60;
+		u32 ip = i % 4 ? 40 : 20;
+
+		if (len < 14 + in + ip + 20)
+			len = 14 + in + ip + 20;
 		skb = frame(len, way != 1);
 		if (way == 2) {
 			/* It took the slow way. Anything may have changed. */
 			put(skb.data, skb.len);
 		} else {
-			forward(&skb, in, out, 40);
+			forward(&skb, in, out, ip);
 		}
 		if (way == 3) {
 			/* A copy in a new head, which the CPU wrote. */
@@ -149,6 +151,7 @@ int main(void)
 		if (skb.len < 68) {
 			put(skb.data + skb.len, 68 - skb.len);
 			skb.len = 68;
+			padded++;
 		}
 		send(&skb);
 		if (way > 3 && skb.len > 300 && lines > most)
@@ -180,6 +183,6 @@ int main(void)
 		assert(!skb.ring_passed && uf_gmac_tx_map(&dev, &skb, &dma) == -EINVAL);
 	}
 	printf("Passing frames: %u, at most %u lines of a large one written back, %u before\n", frames, most, full);
-	assert(most <= 7);
+	assert(padded && most <= 7);
 	return 0;
 }

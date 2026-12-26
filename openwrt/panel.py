@@ -216,10 +216,14 @@ def ungated(body):
     return edited(body, *((after, before) for before, after in reversed(GATE)))
 
 
-@functools.cache
 def catalogues():
     # The scripts, and the titles of the menu, which one of them translates.
     scripts = ''.join((HERE/name).read_text() for path, name in OWN.items() if path.endswith('.js') or name == 'menu.json')
+    return _catalogues(scripts)
+
+
+@functools.lru_cache(maxsize=1)
+def _catalogues(scripts):
     return translation.files(official, scripts)
 
 

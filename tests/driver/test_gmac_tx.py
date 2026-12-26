@@ -2,14 +2,13 @@
 """Compare the Ethernet transmit path of the router images with and without openwrt/gpon/gmac-tx.patch."""
 import os, re, subprocess, sys, tempfile, unittest
 from pathlib import Path
+from driver_tools import CROSS, QEMU
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from common import INCLUDES, ROOT, pinned_gmac, router_driver
 from test_shared import section
 
 WORK = ROOT/'work'
-CROSS = WORK/'openwrt/out/toolchain/bin/mips-openwrt-linux-musl-gcc'
-QEMU = Path(os.environ.get('UF_QEMU_MIPS', WORK/'emulation/usr/bin/qemu-mips-static'))
 
 
 def generate(folder):
@@ -83,7 +82,7 @@ class GmacTx(unittest.TestCase):
         self.compare(self.build('owner'), self.build('fast-owner'))
 
     def test_mips(self):
-        if not (CROSS.exists() and QEMU.exists()):
+        if not (CROSS.is_file() and QEMU.is_file()):
             self.skipTest('No MIPS compiler or QEMU here')
         env = {**os.environ, 'STAGING_DIR': str(CROSS.parents[1])}
         self.compare(self.build('plain', CROSS, ['-static'], env), self.build('fast-owner', CROSS, ['-static'], env), QEMU)
@@ -103,6 +102,7 @@ class GmacTx(unittest.TestCase):
         before = build[:build.index('\npaths="$ROOT/paths"\n')]
         self.assertLess(build.index('if [[ $laser ]]; then cp "$owner_driver" "$gmac"; fi'), len(before))
         self.assertNotIn('gmac-tx', before)
+        self.assertIn('gmac-tx', re.search(r'for name in (onu-receive [^;]+); do', build)[1].split())
 
 
 if __name__ == '__main__':

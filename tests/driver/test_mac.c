@@ -134,6 +134,12 @@ static void check_order(void)
 	fresh();
 	assert(!uf_mac_timing(&lab, &ops, &standby, &serial));
 	assert(lab.first == UF_BURST_BYTE(0) && lab.delays == 1 && lab.used == 14);
+	for (i = 0; i < 12; i++) {
+		static const unsigned char delimiter[] = { 0xab, 0x59, 0x83 };
+
+		assert(lab.reg[i] == 0x705080 + 4 * i);
+		assert((lab.word[i] & 0xff) == (i < 9 ? 0xaa : delimiter[i - 9]));
+	}
 	assert(*cell(UF_BURST_SETUP) == 0x5a5a5839 && *cell(UF_EQ_DELAY) == 0x58589800);
 	ops_first = lab.ops;
 	/* O4 sends the header of O3 after the same delay. */
@@ -144,7 +150,8 @@ static void check_order(void)
 	ranged.phase = UF_OPERATION;
 	ranged.eqd_bits = 0x12345;
 	fresh();
-	assert(!uf_mac_timing(&lab, &ops, &serial, &ranged) && lab.used == 14);
+	assert(!uf_mac_timing(&lab, &ops, &serial, &ranged) && lab.used == 2);
+	assert(lab.first == UF_BURST_SETUP && lab.delays == 1 && (*cell(UF_BURST_SETUP) & 0xfff) == 0x819);
 	moved = ranged;
 	moved.eqd_bits++;
 	fresh();

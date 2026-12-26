@@ -101,9 +101,13 @@ int main(void)
 		build(g, s, d, ports, protocol);
 		assert(run(&priv, g) == was);
 		/* Now damage one or two bytes of the headers. */
-		g[12 + rnd() % 34] ^= 1U << rnd() % 8;
-		if (rnd() % 2)
-			g[12 + rnd() % 34] = rnd();
+		u32 at = 12 + rnd() % 34;
+
+		g[at] ^= 1U << rnd() % 8;
+		if (rnd() % 2) {
+			at = 12 + rnd() % 34;
+			g[at] = rnd();
+		}
 		now = run(&priv, g);
 		assert(!!now == common(g));
 		if (now && (word(g + 34) != s || word(g + 38) != d || word(g + 42) != ports))

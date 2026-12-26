@@ -802,7 +802,7 @@ def check_ipoe_dns(lines, ifindex, dev=b'pon0.600'):
     return int(dns[1])
 
 
-def check_ipoe_path(lines, idle, previous):
+def check_ipoe_path(lines, idle, previous, previous_closed):
     """Compare the two base devices with the driver's DMA and ingress counts."""
     def one(prefix):
         values = [row[len(prefix):] for row in lines if row.startswith(prefix)]
@@ -858,7 +858,7 @@ def check_ipoe_path(lines, idle, previous):
         index, r, t, *errors, begin = endpoint(b'before', dev)
         *totals, end = endpoint(b'after', dev)
         if (totals != [index, r + received, t + sent, *errors] or
-                not begin < dns_stamp < end < int(outage[2])):
+                not previous_closed < begin < dns_stamp < end < int(outage[2])):
             raise ValueError('IPoE interface counters disagree with DMA')
     return session['generation'], up, down, int(outage[3])
 
@@ -896,7 +896,7 @@ def check_ipoe(output):
         parent = start[1]
         check_ipoe_dns(lines[active:done], int(live[1]), dev)
     print('Verified DHCP, DNS, TCP and cleanup on native pon0 and a temporary VLAN 303.')
-    generation = 0
+    generation = closed_ns = 0
     for n, cause in enumerate((b'los', b'supply', b'isolation', b'watchdog')):
         window = events[3 + n*8:11 + n*8]
         begin, ready, lease, active, passed, failure, closed, end = (lines[i] for i in window)
@@ -911,7 +911,7 @@ def check_ipoe(output):
                 or (failure, closed) != expected
                 or end != b'IPoE withdrawal verified: WAN closed, lease cleared, DNS restored, LAN preserved.'):
             raise ValueError('Unexpected IPoE client or withdrawal sequence')
-        generation, up, down, closed_ns = check_ipoe_path(lines[window[0]:window[-1]], idle, generation)
+        generation, up, down, closed_ns = check_ipoe_path(lines[window[0]:window[-1]], idle, generation, closed_ns)
         print(f'Verified IPoE generation {generation} through {cause.decode()} withdrawal '
               f'with {up} TX and {down} RX frames.')
     resumed = [i for i, row in enumerate(lines) if row.startswith(b'Reconnect ')]

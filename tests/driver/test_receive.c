@@ -431,21 +431,25 @@ int main(void)
 	m = board(); m.nack_reset = 1;
 	CHECK(!uf_rx_begin(&m, &ops, &profile, &r) && r.step == UF_RX_RUNNING && !m.violation);
 
-	/* One failed or lost access at every point of the start and two samples. */
+	/* One failed or lost access at every point of the start and three samples. */
 	for (i = 1; i <= total; i++) {
 		m = board(); m.fail = i;
-		if (!uf_rx_begin(&m, &ops, &profile, &r))
-			while (r.samples < 2 && !uf_rx_watch(&m, &ops, &profile, &r))
-				;
-		CHECK(safe(&m, &r));
+		if (!uf_rx_begin(&m, &ops, &profile, &r) &&
+		    !uf_rx_watch(&m, &ops, &profile, &r) && !uf_rx_watch(&m, &ops, &profile, &r)) {
+			m.temperature = 313;
+			uf_rx_watch(&m, &ops, &profile, &r);
+		}
+		CHECK(m.ops >= i && safe(&m, &r));
 		CHECK(i > begin || r.error == -EIO || r.error == -EPERM);
 		held += r.stop_error != 0;
 		faults++;
 		m = board(); m.ignore = i;
-		if (!uf_rx_begin(&m, &ops, &profile, &r))
-			while (r.samples < 2 && !uf_rx_watch(&m, &ops, &profile, &r))
-				;
-		CHECK(safe(&m, &r));
+		if (!uf_rx_begin(&m, &ops, &profile, &r) &&
+		    !uf_rx_watch(&m, &ops, &profile, &r) && !uf_rx_watch(&m, &ops, &profile, &r)) {
+			m.temperature = 313;
+			uf_rx_watch(&m, &ops, &profile, &r);
+		}
+		CHECK(m.ops >= i && safe(&m, &r));
 		lost++;
 	}
 	/* A failed access while stopping keeps GPIO 2 driven high. */

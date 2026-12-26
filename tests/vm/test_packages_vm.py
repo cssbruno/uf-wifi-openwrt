@@ -343,8 +343,9 @@ def cuts(folder, moments):
                 guest.ok(': > /tmp/uf-clock')
                 guest.until('[ ! -e /etc/uf-packages/again ]', 90)
                 guest.until(good, 60)
-                size = guest.run('wc -c < /usr/share/medium')[1].split()[0]
-                assert (size == str(FREE // 3)) == asked == ('medium' in guest.ok('cat /etc/apk/world').split()), (moment, action, asked, size)
+                size = guest.ok('if [ -e /usr/share/medium ]; then wc -c < /usr/share/medium; else echo absent; fi').strip()
+                assert size == (str(FREE // 3) if asked else 'absent'), (moment, action, asked, size)
+                assert asked == ('medium' in guest.ok('cat /etc/apk/world').split()), (moment, action, asked)
                 assert guest.run("find /overlay/upper -name '.apk.*' -type f | grep -q .")[0] == 1
                 if asked != (action == 'install'):
                     guest.ok(f'/usr/libexec/uf-packages {action} medium', 60)

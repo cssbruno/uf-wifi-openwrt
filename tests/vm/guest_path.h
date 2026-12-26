@@ -182,7 +182,14 @@ static void duplex(int client, int peer, int tcp, unsigned long long marker)
 				buf[8] = src;
 				buf[9] = n;
 				buf[10] = i;
-				CHECK(send(fd[src], buf, len, MSG_NOSIGNAL) == len);
+				for (unsigned int sent = 0; sent < len;) {
+					ssize_t written = send(fd[src], buf + sent, len - sent, MSG_NOSIGNAL);
+
+					if (written < 0 && errno == EINTR)
+						continue;
+					CHECK(written > 0 && (tcp || (unsigned int)written == len));
+					sent += written;
+				}
 			}
 		}
 		for (unsigned int i = 0; i < window; i++) {

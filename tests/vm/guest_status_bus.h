@@ -190,6 +190,7 @@ static int guest_status_preflight(const struct uf_scheduler *ops)
 	struct uf_scheduler copy = *ops;
 	struct uf_eu_target target = guest_target;
 	unsigned int i, enables = lane.enables;
+	int rc;
 
 	copy.optics = &optics;
 	for (i = 0; i < 5; i++) {
@@ -200,14 +201,13 @@ static int guest_status_preflight(const struct uf_scheduler *ops)
 		case 3: guest_status.profile.bus_hz = 125000; break;
 		case 4: eu.unsupported = 1; break;
 		}
-		if (uf_status_attach(&guest_status, ctl, gmac, &copy) !=
-		    (i < 3 ? -ESTALE : -ENODEV))
-			return -EPROTO;
+		rc = uf_status_attach(&guest_status, ctl, gmac, &copy);
 		optics.calibration = &guest_target;
 		guest_target = target;
 		guest_status.profile.bus_hz = 100000;
 		eu.unsupported = 0;
-		if (lane.enables != enables || status_lab.transfers || ctl->io.monitor.status_bus ||
+		if (rc != (i < 3 ? -ESTALE : -ENODEV) || lane.enables != enables ||
+		    status_lab.transfers || ctl->io.monitor.status_bus ||
 		    ctl->io.monitor.status_client || ctl->net.conduit)
 			return -EPROTO;
 		status_lab.checked++;

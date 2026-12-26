@@ -2,6 +2,7 @@
 /* Shared memory-only scheduler and service status bus. */
 #ifndef UF_TEST_QMAP_BUS_H
 #define UF_TEST_QMAP_BUS_H
+#undef NDEBUG
 #include <assert.h>
 #include <errno.h>
 #include <stdbool.h>
@@ -62,7 +63,7 @@ static struct {
 	struct uf_queue_sample feedback;
 	unsigned int calls, fail, writes, drop, opens, closes, expire, short_at;
 	int error;
-	bool online;
+	bool online, busy_sample;
 	unsigned int sleeps, sleep_fault, samples, rx_busy, tx_busy;
 	unsigned int change, change_at, elapsed_at;
 	u64 elapsed_ns;
@@ -132,7 +133,7 @@ static int regmap_update_bits(struct regmap *map, unsigned int reg, unsigned int
 		assert(!value || sim.feedback.rx_enabled);
 	} else {
 		assert(!sim.feedback.rx_enabled && !sim.feedback.tx_enabled);
-		assert(sim.feedback.rx_idle && sim.feedback.tx_idle);
+		assert(sim.feedback.rx_idle && sim.feedback.tx_idle && !sim.busy_sample);
 		if (addr == &bus.us[tx >> 2])
 			assert(mask == (127U << ((tx & 3) * 7)));
 		else
@@ -160,6 +161,7 @@ static int sample(void *ctx, struct uf_queue_sample *out)
 			out->rx_idle = 0;
 		if (n < 32 && sim.tx_busy & (1U << n))
 			out->tx_idle = 0;
+		sim.busy_sample = !out->rx_idle || !out->tx_idle;
 		if (sim.samples == sim.change_at) {
 			switch (sim.change) {
 			case 1: out->rx_enabled = 1; break;

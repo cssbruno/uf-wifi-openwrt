@@ -32,10 +32,10 @@ CONFIG = '46dcd5067041a090cca3580afb4d22d5ae7831fe85d5cff6ef805d55e32efe7c'
 # The owner's programs and files, up to the blank block before the unit's records.
 DATA = 0x1a30000, 0x560000
 # The programs that only this image has, as openwrt/build.sh makes them.
-TOOLS = {'usr/bin/uf-settings': 'd2781909d9b708f152296b85b97d069bb3b19b7bd5842061172063511cf2fc0c',
-         'usr/bin/uf-image': '1cc8f2f6d911665cd1206bea7cd04995424c1cc171d50fa2d33eec891cbb1336',
+TOOLS = {'usr/bin/uf-settings': '7e722974fe21b6da293c21b877ae70a282f8e5fda6d1721cc44a932da5d33c8c',
+         'usr/bin/uf-image': '7b06eb201048c77bc6ffd9525e6e3f75cad5087ac603dc9819c846a15bca5d06',
          'usr/libexec/uf-upnp': '61cbf7b517645f3ad6b6930d6d0b6a72065e9418a21ecc093bc75434731cc47c',
-         'usr/libexec/uf-priority': 'c6d31af555cfb9aecbb5e0473fabf0bdc8e569471c3e11a60d724000a091fcb3'}
+         'usr/libexec/uf-priority': 'a4527b2150c144d10cf216de2eb29a78af7f1927f93a88b5d88333c9a358fda8'}
 LUCI = 'usr/share/ucode/luci/'
 # The panel has one menu. The bench page's controller stays as a library.
 REMOVED = ('usr/share/luci/menu.d/uf-gpon.json', 'usr/share/luci/menu.d/uf-ipoe.json', LUCI+'template/ipoe.ut')
@@ -74,7 +74,7 @@ prioritize() {
         # A new device starts with 0.
         case " $ready " in
             *" $entry:$priority "*) ;;
-            *) case "$priority:$ready" in 0:*" $entry:"*|[1-7]:*) /usr/libexec/uf-priority "pon0.$v" "$priority" ;; esac ;;
+            *) case "$priority:$ready" in 0:*" $entry:"*|[1-7]:*) /usr/libexec/uf-priority "pon0.$v" "$priority" || continue ;; esac ;;
         esac
         next="$next $entry:$priority"
     done
@@ -203,7 +203,8 @@ def check_tree(dtb):
     laser.take_laser(base, tree)
     wan.take_flash(base, tree, bank=bank.SIZE, **{'uf-data': DATA})
     check(tree == base, 'Board tree differs from the bench reference')
-    check(image.sha(dtb) == TREE, 'Unexpected tree of the fiber image for bank 1: ' + image.sha(dtb))
+    digest = image.sha(dtb)
+    check(digest == TREE, 'Unexpected tree of the fiber image for bank 1: ' + digest)
 
 
 def check_config(data):
@@ -213,7 +214,8 @@ def check_config(data):
                    'NF_CONNTRACK_PPTP', 'NF_NAT_PPTP', 'NF_CT_PROTO_GRE', 'JFFS2_FS', 'JFFS2_SUMMARY', 'JFFS2_FS_XATTR', 'JFFS2_LZMA', 'JFFS2_RTIME', 'OVERLAY_FS'):
         check(f'CONFIG_{option}=y'.encode() in lines, option)
     check(not any(line.startswith((b'CONFIG_JFFS2_ZLIB=', b'CONFIG_JFFS2_FS_WRITEBUFFER=')) for line in lines), 'File system in flash')
-    check(image.sha(data) == CONFIG, 'Kernel configuration differs from the pinned one: ' + image.sha(data))
+    digest = image.sha(data)
+    check(digest == CONFIG, 'Kernel configuration differs from the pinned one: ' + digest)
 
 
 def edited(text, *changes):
@@ -395,7 +397,8 @@ def apply(files, root):
     panel.apply(files)
     tools = {path: (0o755, (root/Path(path).name).read_bytes()) for path in TOOLS}
     for path, (mode, body) in tools.items():
-        check(image.sha(body) == TOOLS[path], f'Unexpected MIPS build of {path}: {image.sha(body)}')
+        digest = image.sha(body)
+        check(digest == TOOLS[path], f'Unexpected MIPS build of {path}: {digest}')
     for path, (mode, content) in {**overlay(), **private_files(), **tools}.items():
         files[path] = 'file', content, mode
     for path, target in LINKS.items():

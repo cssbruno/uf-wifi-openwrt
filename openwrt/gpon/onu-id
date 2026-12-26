@@ -82,6 +82,8 @@ finish() {
 
 undo_sn=0
 undo_mac=0
+# The new lock must have an EXIT handler before a signal can end this shell.
+trap '' HUP INT TERM
 mkdir "$lock" 2>/dev/null || fail 'Another identity edit is running or the RAM directory is unavailable.'
 trap finish EXIT
 trap 'exit 1' HUP INT TERM
@@ -153,7 +155,9 @@ if [ "$new_mac" != - ]; then
     if [ "$base_mac" = - ]; then base_mac=$old_mac; fi
     last_mac=$new_mac
 fi
-printf '%s %s %s %s\n' "$base_sn" "$last_sn" "$base_mac" "$last_mac" > "$lock/new"
+if [ "$action" != restore ]; then
+    printf '%s %s %s %s\n' "$base_sn" "$last_sn" "$base_mac" "$last_mac" > "$lock/new"
+fi
 if [ "$new_sn" != - ] && [ "$new_sn" != "$old_sn" ]; then
     offline && [ "$(read_serial)" = "$old_sn" ] || fail 'GPON state changed before setup.'
     undo_sn=1

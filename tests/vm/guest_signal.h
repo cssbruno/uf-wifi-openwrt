@@ -28,7 +28,7 @@ static void guest_signal_step(enum guest_signal_event step, u32 value)
 		guest_signal.sampled[i] = guest_signal.frame_ns;
 		guest_signal.frame[i] = guest_signal.last_frame;
 	}
-	guest_signal.next++;
+	smp_store_release(&guest_signal.next, i + 1);
 }
 
 static void guest_signal_irq(enum guest_signal_event step, u32 value)
@@ -47,7 +47,7 @@ static int guest_signal_show(char *buf, const struct kernel_param *kp)
 	int n;
 
 	BUILD_BUG_ON(ARRAY_SIZE(names) != SIG_COUNT);
-	if (guest_signal.next != SIG_COUNT || guest_signal.failed || !guest_signal.epoch ||
+	if (smp_load_acquire(&guest_signal.next) != SIG_COUNT || guest_signal.failed || !guest_signal.epoch ||
 	    !guest_signal.generation || ctl->gtc.epoch != guest_signal.epoch + 1 ||
 	    ctl->stream.generation != guest_signal.generation + 1 || !ctl->online)
 		return -EPROTO;

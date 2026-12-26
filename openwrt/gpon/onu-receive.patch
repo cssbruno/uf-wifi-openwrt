@@ -6,7 +6,17 @@ onu-ipoe.patch.
 ---
 --- a/rtl9607c_onu.c
 +++ b/rtl9607c_onu.c
-@@ -671,23 +671,35 @@
+@@ -134,7 +134,7 @@
+ 	} else {
+ 		err = uf_onu_idle(ndev);
+ 	}
+-	if (!err && edit.change_serial) {
++	if (!err && edit.change_serial && memcmp(&onu->serial, &edit.serial, sizeof(edit.serial))) {
+ 		uf_onu_retire(onu);
+ 		onu->serial = edit.serial;
+ 	}
+@@ -670,25 +670,37 @@
+ 	return uf_tag_tx(frame + 2 * ETH_ALEN, sid);
  }
  
 -/* eth_type_trans() on the lower GMAC already pulled ETH_HLEN. */
@@ -19,10 +29,11 @@ onu-ipoe.patch.
  {
 +	unsigned int cut = UF_TAG_LEN;
  	unsigned char *frame;
-+	__be16 *inner;
- 
+-
 -	if (skb->len < UF_TAG_LEN || skb->len > VLAN_ETH_FRAME_LEN - ETH_HLEN + UF_TAG_LEN ||
 -	    !pskb_may_pull(skb, UF_TAG_LEN))
++	__be16 *inner;
++
 +	if (skb->len < VLAN_ETH_HLEN + UF_TAG_LEN || skb->len > VLAN_ETH_FRAME_LEN + UF_TAG_LEN ||
 +	    !pskb_may_pull(skb, VLAN_ETH_HLEN + UF_TAG_LEN))
  		return -EMSGSIZE;
@@ -51,14 +62,18 @@ onu-ipoe.patch.
 +	/* The GMAC's offsets still point into the stripped tags. */
  	skb_reset_network_header(skb);
  	skb_reset_transport_header(skb);
-@@ -706,5 +718,5 @@
+ 	skb_reset_mac_len(skb);
+@@ -705,7 +717,7 @@
+ 	static const u8 rx[] = { 0x88, 0x99, 4, 204, 0x15, 0xc5, 0, 1 };
  	struct sk_buff *skb;
  	u8 *p, *original;
 -	unsigned int i;
 +	unsigned int i, cut = vlan ? VLAN_HLEN : 0;
  	int err = -EIO;
  
-@@ -740,8 +752,16 @@
+ 	skb = alloc_skb(len + UF_TAG_LEN, GFP_KERNEL);
+@@ -739,10 +751,18 @@
+ 	skb->protocol = eth_type_trans(skb, lower);
  	if (skb->protocol != htons(netdev_uses_dsa(lower) ? ETH_P_XDSA : ETH_P_REALTEK) ||
  	    uf_tag_rx(skb->data - 2, 86) != -EACCES ||
 -	    uf_tag_rx(skb->data - 2, 87) || uf_rx_frame(skb, ndev) ||
@@ -77,7 +92,9 @@ onu-ipoe.patch.
 +		   len - 2 * ETH_ALEN - cut))
  		goto out;
  	err = 0;
-@@ -940,9 +960,10 @@
+ out:
+@@ -939,11 +959,12 @@
+ 
  	if (onu->service.generation != generation)
  		return false;
 -	skb->protocol = eth_type_trans(skb, onu->service.lower);
@@ -90,3 +107,4 @@ onu-ipoe.patch.
 +			       (skb_vlan_tag_present(skb) ? VLAN_HLEN : 0));
  	return true;
  }
+ 

@@ -52,6 +52,7 @@ def check_profile(profile):
     issues = []
     if instances[266] and (not instances[268] or not instances[272]):
         issues.append('Ethernet interworking requires GEM CTP and GAL')
+    masks = {}
     for i, row in enumerate(profile['requests'], 1):
         if (type(row) is not dict or set(row) != {'format', 'class', 'instance', 'operation', 'mask'}
                 or row['format'] not in ('basic', 'extended') or row['operation'] not in OPERATIONS
@@ -68,7 +69,9 @@ def check_profile(profile):
         if entity not in CLASSES:
             issues.append(prefix + 'Class not implemented')
             continue
-        readable = readable_mask(entity, inventory)
+        if entity not in masks:
+            masks[entity] = readable_mask(entity, inventory)
+        readable = masks[entity]
         if not readable:
             issues.append(prefix + 'Board inventory required')
             continue

@@ -189,6 +189,7 @@ next
         for token in ('4084=1', '4094=3', '4095=3', '0=1', '1=0', '1=yes', '../1=1', '003=1',
                       '1=4294967296', '13=1 13=2', '1=1 2=2 3=3 4=4 5=5 6=6 7=1 8=1 9=1'):
             self.assertIsNone(self.reconcile('live=1 untagged=0 other=0 '+token))
+            self.assertFalse((self.root/'net/pon0.13').exists())
         for line in ('live=0 untagged=0 other=0 300=1', 'live=0 untagged=1 other=0',
                      'live=1 untagged=0 other=4294967296', 'live=1 wrong=0 other=0'):
             self.assertIsNone(self.reconcile(line))

@@ -50,9 +50,9 @@ ring gets a smaller share of it. Faster lines keep the whole share.
 +
 +	b->moved_ns = now;
 +	if (waited >= target && b->room > UF_GMAC_DATA_FEW) {
-+		/* Keep division off the fast path and 32-bit on MIPS. A delay
-+		 * beyond four seconds is already past the service timeout. */
-+		u32 usec = waited > (u64)~0U ? ~0U : (u32)waited / 1000U;
++		/* Divide by 8 first so 32-bit division covers 34 seconds.
++		 * A delay above that puts even the whole ring at the minimum. */
++		u32 usec = (waited >> 3) > (u64)~0U ? ~0U : (u32)(waited >> 3) / 125U;
 +		WRITE_ONCE(b->room, clamp(r->data_pending * UF_GMAC_DATA_WAIT * 1000U / usec,
 +					  UF_GMAC_DATA_FEW, b->room));
 +		b->refused = false;

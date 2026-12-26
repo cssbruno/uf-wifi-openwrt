@@ -363,7 +363,7 @@ static void check_allocs(void)
 				waiting[count++] = which;
 		}
 		for (used = i = 0; i < 5; i++) {
-			assert(held[i] || uf_plan_find(&p.plan, &p.allocs, 1024 + i) == plan.slots);
+			assert(uf_plan_find(&p.plan, &p.allocs, 1024 + i) == (held[i] ? held[i] - 1 : plan.slots));
 			for (j = 0; held[i] && j < i; j++)
 				assert(held[i] != held[j]);
 			used += !!held[i];

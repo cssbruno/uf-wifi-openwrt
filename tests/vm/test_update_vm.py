@@ -175,8 +175,7 @@ def broken(self):
             assert 'value="write"' in send(guest, NEW)
             begin(guest, NEW)
             guest.ok(f'kill -9 $(pgrep -f "[u]f-update write") $(pidof uf-image)' if victim == 'uf-update' else 'kill -9 $(pidof uf-image)')
-            guest.until('! pidof uf-image', 10)
-            time.sleep(1)
+            guest.until('! pidof uf-image && ! pgrep -f "[u]f-update write"', 15)
             body = guest.request(PAGE)[1]
             assert HELD in body and crc(NEW) in body and 'No whole image' in body and 'value="write"' in body and 'id="uf-image"' in body, body
             assert HELD in guest.request('/admin/network/wan')[1]

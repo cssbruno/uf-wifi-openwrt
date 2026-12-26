@@ -6,8 +6,10 @@ import * as fs from 'fs';
 
 function sample() {
 	let mac = fs.readfile('/sys/kernel/debug/uf_ports');
+	if (!mac)
+		return null;
 	let gtc = fs.readfile('/sys/kernel/debug/uf_gtc');
-	if (!mac || !gtc)
+	if (!gtc)
 		return null;
 
 	let lines = split(gtc, '\n');

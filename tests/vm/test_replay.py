@@ -41,33 +41,34 @@ class IpoeTests(unittest.TestCase):
                          f'Path DNS {dev} stamp_ns=5 source=ok ifindex={index} management=unreachable',
                          f'Handoff verified {dev} DHCP DNS TCP cleanup'])
         for generation, cause in enumerate(('los', 'supply', 'isolation', 'watchdog'), 11):
+            base = (generation - 11) * 60
             binding = template.replace('generation=9', f'generation={generation}')
             rows.extend(['IPoE begin ' + cause, 'IPoE ready ' + wan(generation)])
             for phase, n in (('before', 0), ('after', 1)):
                 if n:
                     rows.extend(['uf-ipoe: IPv4 lease, default route and DNS installed on pon0.600.',
                                  'IPoE active ' + wan(generation, 1),
-                                 'fib=v1 active pon0.600 stamp_ns=30 index=7 peer=direct dns=gateway mgmt=separate lookups=8',
-                                 'Path DNS pon0.600 stamp_ns=30 source=ok ifindex=7 management=unreachable',
+                                 f'fib=v1 active pon0.600 stamp_ns={base+30} index=7 peer=direct dns=gateway mgmt=separate lookups=8',
+                                 f'Path DNS pon0.600 stamp_ns={base+30} source=ok ifindex=7 management=unreachable',
                                  'Guest WAN ' + wan(generation, 1)])
                 rows.extend([f'Path {phase} {binding}',
                              f'Path {phase} data=v1 posted={20*n} completed={20*n} discarded=0 pending=0 busy=0 faults=0',
                              f'Path {phase} ingress=v1 accepted={15*n} stale=0 inactive=0 rejected=0'])
                 for dev, index, rx, tx in (('pon0', 6, 15, 20), ('ufwan0', 4, 20, 15)):
                     rows.append(f'endpoint=v1 {phase} pon0.600 {dev} index={index} rx={rx*n} tx={tx*n} '
-                                f'rx_errors=0 tx_errors=0 rx_dropped=0 tx_dropped=0 ns={10+n*30+index}')
+                                f'rx_errors=0 tx_errors=0 rx_dropped=0 tx_dropped=0 ns={base+10+n*30+index}')
             watch = cause == 'watchdog'
             rows.extend(['IPoE default route verified: DHCP, UDP 1472, DNS and TCP 32768 each way.',
-                         f'fib=v1 withdrawn {cause} closed_ns=60 peer=absent dns=absent lookups=8',
-                         f'Path outage {cause} start_ns=50 closed_ns=60',
+                         f'fib=v1 withdrawn {cause} closed_ns={base+60} peer=absent dns=absent lookups=8',
+                         f'Path outage {cause} start_ns={base+50} closed_ns={base+60}',
                          'uf-ipoe: Waiting for a newer GPON grant.' if watch else 'uf-ipoe: GPON service or VLAN changed.',
                          ('IPoE waiting ' if watch else 'IPoE stopped ') + wan(),
                          'IPoE withdrawal verified: WAN closed, lease cleared, DNS restored, LAN preserved.'])
         rows.extend(['Recovery watchdog after onu ' + template.replace('generation=9', 'generation=15'),
                      'Reconnect discover ' + wan(15, 1).replace('ipv4=1', 'ipv4=0'),
                      'Reconnect active ' + wan(15, 1),
-                     'fib=v1 active pon0.600 stamp_ns=70 index=7 peer=direct dns=gateway mgmt=separate lookups=8',
-                     'Path DNS pon0.600 stamp_ns=70 source=ok ifindex=7 management=unreachable',
+                     'fib=v1 active pon0.600 stamp_ns=250 index=7 peer=direct dns=gateway mgmt=separate lookups=8',
+                     'Path DNS pon0.600 stamp_ns=250 source=ok ifindex=7 management=unreachable',
                      'Reconnect stopped ' + wan(15),
                      'Reconnect verified: same supervisor, fresh DHCP address and DNS, TCP and clean stop.'])
         return ('\r\n'.join(rows) + '\r\n').encode()
@@ -81,7 +82,7 @@ class IpoeTests(unittest.TestCase):
                              (b'generation=11', b'generation=10'), (b'ipv4=1', b'ipv4=0'),
                              (b'completed=20', b'completed=19'), (b'accepted=15', b'accepted=16'),
                              (b'rx=20', b'rx=21'), (b'tx_dropped=0', b'tx_dropped=1'),
-                             (b'source=ok', b'source=bad'), (b'ns=16', b'ns=31'),
+                             (b'source=ok', b'source=bad'), (b'ns=16', b'ns=31'), (b'ns=76', b'ns=60'),
                              (b'start_ns=50', b'start_ns=45'), (b'closed_ns=60', b'closed_ns=61'),
                              (b'outage los', b'outage supply'), (b'peer=absent', b'peer=direct'),
                              (b'lease cleared', b'lease left')):
@@ -108,8 +109,8 @@ class IpoeTests(unittest.TestCase):
                    (b'generation=15', b'generation=14'), (b'Reconnect discover', b'Reconnect active'),
                    (b'Reconnect active wan=v2 vid=600 ifindex=7', b'Reconnect active wan=v2 vid=600 ifindex=9'),
                    (b'generation=15 state=5', b'generation=15 state=4'),
-                   (b'stamp_ns=70', b'stamp_ns=60'), (b'stamp_ns=70 index=7', b'stamp_ns=70 index=9'),
-                   (b'stamp_ns=70 source=ok', b'stamp_ns=70 source=wrong'),
+                   (b'stamp_ns=250', b'stamp_ns=240'), (b'stamp_ns=250 index=7', b'stamp_ns=250 index=9'),
+                   (b'stamp_ns=250 source=ok', b'stamp_ns=250 source=wrong'),
                    (b'Reconnect stopped ', b'missing '), (b'Reconnect verified:', b'Reconnect failed:')]
         for old, new in changes:
             with self.subTest(old=old), redirect_stdout(StringIO()), self.assertRaises(ValueError):
@@ -491,7 +492,7 @@ class ReplayTests(unittest.TestCase):
                 with self.subTest(line=line), self.assertRaises(ValueError):
                     history.export(output.replace(line, changed), crc, traffic, report)
                 with self.assertRaises(ValueError):
-                    history.read_export(raw.replace(line.strip(), changed.strip() or b'absent'), crc, traffic)
+                    history.read_export(raw.replace(line.strip(), changed.replace(b'\r\n', b'\n').strip() or b'absent'), crc, traffic)
             with self.assertRaises(ValueError):
                 history.export(line + output.replace(line, b''), crc, traffic, report)
         for tag in (b'stamp_ns=', b'closed_ns=', b'index=', b'peer=direct', b'dns=gateway', b'mgmt=separate'):
@@ -764,10 +765,13 @@ class ReplayTests(unittest.TestCase):
         for key in (b'epoch=3', b'gem=427', b'sid=64', b'rx=8/2048/2', b'checks=2', b'tx=16/4/1', b'pairs=84'):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 history.export(good.replace(lines[0], lines[0].replace(key, key+b'0')), '1234abcd', queues)
+        offset = len(good) - sum(map(len, lines))
         for row in lines:
+            after = offset + len(row)
             for replacement in (b'', row * 2):
-                with self.assertRaises(ValueError):
-                    history.export(good.replace(row, replacement, 1), '1234abcd', queues)
+                with self.subTest(offset=offset), self.assertRaises(ValueError):
+                    history.export(good[:offset] + replacement + good[after:], '1234abcd', queues)
+            offset = after
         for bad in (good.replace(lines[2]+lines[3], lines[3]+lines[2], 1),
                     good.replace(b'od 0 9 ', b'od 0 09 ', 1), good.replace(b'od 0 9 ', b'od 0 8 ', 1),
                     good.replace(b'od 0 9 ', b'od 1 9 ', 1), good.replace(lines[2], b'gap\n'+lines[2], 1),
@@ -1494,7 +1498,7 @@ class ReplayTests(unittest.TestCase):
         for replacement in (b'', storage * 2, storage + b'extra\n',
                             storage.replace(b'bind=4', b'bind=3'),
                             storage.replace(b'unbind=10', b'unbind=9'),
-                            storage + storage.replace(b'bind=4', b'bind=04')):
+                            storage.replace(b'bind=4', b'bind=04')):
             malformed.append(output.replace(storage, replacement))
         malformed.extend((output + counters, output.replace(b'118', b'117'),
                           output.replace(b'201', b'201 extra'), output + b'UF_ONU_VM_OK\n',

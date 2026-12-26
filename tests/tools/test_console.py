@@ -62,6 +62,7 @@ class Adapter(unittest.TestCase):
             self.probe.assert_called_with(['fuser', '-s', self.port], capture_output=True, timeout=3)
             fake.main.assert_called_once_with()
             self.assertEqual(sys.argv[-2:], [str(self.port), '115200'])
+            self.assertEqual(sys.argv[-4:-2], ['-f', 'uf-clean'])
             self.assertIs(fake.TRANSFORMATIONS['uf-clean'], CleanDisplay)
 
     def test_recheck_after_probe_and_unset_selector(self):

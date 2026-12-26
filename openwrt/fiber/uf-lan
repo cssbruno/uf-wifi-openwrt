@@ -38,8 +38,15 @@ read -r now _ < /proc/uptime
     NR==3 && NF { print "dns", $1, $2 }
     NR==4 && $0=="done" { done=1 }
     END { if (NR!=4 || !done) exit 1 }' > "$dir/lan.new" || exit 1
-chmod 644 "$dir/hosts.new" "$dir/lan.new" &&
-mv -f "$dir/hosts.new" "$dir/hosts" && mv -f "$dir/lan.new" "$dir/lan" || exit 1
+chmod 644 "$dir/hosts.new" "$dir/lan.new" || exit 1
+changed=0
+if cmp -s "$dir/hosts.new" "$dir/hosts"; then
+    rm -f "$dir/hosts.new"
+else
+    mv -f "$dir/hosts.new" "$dir/hosts" || exit 1
+    changed=1
+fi
+mv -f "$dir/lan.new" "$dir/lan" || exit 1
 result=0
 /usr/libexec/uf-guard || result=1
 # The programs for UPnP and for the list of dangerous networks only run while the owner wants them.
@@ -54,6 +61,7 @@ for pair in u:uf-upnp b:uf-drop; do
 done
 case "$choices" in *u*) ;; *) rm -f "$dir/upnp" ;; esac
 # dnsmasq reads the addresses again. If it is not running, it does so when it starts.
+[ "$changed" = 1 ] || exit "$result"
 read -r pid 2>/dev/null < "$dir/dnsmasq.pid" || exit "$result"
 case "$pid" in ''|0*|1|*[!0-9]*) exit "$result" ;; esac
 read -r name 2>/dev/null < "/proc/$pid/comm" && [ "$name" = dnsmasq ] && kill -HUP "$pid"

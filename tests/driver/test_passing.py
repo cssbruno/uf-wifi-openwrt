@@ -4,13 +4,12 @@ cache, on this computer and as a MIPS program. The forwarding benchmark
 (tests/perf) checks the same rule with the kernel's own fast path."""
 import os, re, subprocess, sys, tempfile, unittest
 from pathlib import Path
+from driver_tools import CROSS, QEMU
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from common import GPON, ROOT, pinned_gmac, router_driver
 
 WORK = ROOT/'work'
-CROSS = WORK/'openwrt/out/toolchain/bin/mips-openwrt-linux-musl-gcc'
-QEMU = Path(os.environ.get('UF_QEMU_MIPS', WORK/'emulation/usr/bin/qemu-mips-static'))
 
 
 def section(source, start, end):
@@ -35,7 +34,7 @@ class Passing(unittest.TestCase):
         flags = ['-std=gnu11', '-O2', '-Wall', '-Wextra', '-Werror', '-I', self.stage, Path(__file__).with_suffix('.c')]
         subprocess.run(['cc', *flags, '-fsanitize=undefined', '-fsanitize-undefined-trap-on-error', '-o', self.stage/'host'], check=True)
         print(subprocess.run([self.stage/'host'], check=True, capture_output=True, text=True).stdout.strip())
-        if not (CROSS.exists() and QEMU.exists()):
+        if not (CROSS.is_file() and QEMU.is_file()):
             self.skipTest('No MIPS compiler or QEMU here')
         subprocess.run([CROSS, *flags, '-static', '-o', self.stage/'mips'], check=True,
                        env={**os.environ, 'STAGING_DIR': str(CROSS.parents[1])})
@@ -45,11 +44,12 @@ class Passing(unittest.TestCase):
     def test_marks(self):
         """One place sets each mark. The first is on a buffer that the CPU owns again."""
         driver = (self.stage/'rtl960x_gmac.c').read_text()
-        self.assertEqual(re.findall(r'ring_\w+ = .*;', driver), ['ring_frame = 1;'])
+        assignments = r'\b(ring_\w+)\s*=(?!=)\s*([^;]*);'
+        self.assertEqual(re.findall(assignments, driver), [('ring_frame', '1')])
         body = section(driver, 'static int rtl960x_gmac_rx(', '\n}\n')
-        self.assertLess(body.index('dma_unmap_page('), body.index('ring_frame = 1;'))
+        self.assertLess(body.index('dma_unmap_page('), re.search(assignments, body).start())
         self.assertIn('BUILD_BUG_ON(RX_HEADROOM != NET_SKB_PAD || RX_SHIFT != NET_IP_ALIGN);', body)
-        self.assertEqual(re.findall(r'ring_\w+ = .*;', self.kernel), ['ring_passed = skb->ring_frame && !skb_is_nonlinear(skb);'])
+        self.assertEqual(re.findall(assignments, self.kernel), [('ring_passed', 'skb->ring_frame && !skb_is_nonlinear(skb)')])
         # Every producer of the ring maps its frames in one way.
         for name in ('rtl960x_gmac.c', 'rtl9607c_dma.h', 'rtl9607c_onu.c'):
             self.assertNotIn('dma_map_single(', (self.stage/name).read_text())

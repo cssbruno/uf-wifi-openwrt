@@ -37,6 +37,8 @@ add rule ip uf_ipoe aim $router_kind dport $router_a dnat to $router_c$router_to
             *) return 1 ;;
         esac
     done
+    # read leaves the last partial record in its variables on a short file.
+    [ -z "$router_kind$router_a$router_b$router_c$router_d$router_rest" ]
 }
 
 # The ports that devices asked for, see uf-upnp.c. Its program writes the file
@@ -132,7 +134,7 @@ router_visitors() {
 
 # Without the flag nothing that comes from guests is forwarded.
 router_shut() {
-    [ ! -e "$router_conf/br-guest" ] || { echo 0 > "$router_conf/br-guest/forwarding"; } 2>/dev/null ||
+    [ ! -e "$router_conf/br-guest" ] || is "$router_conf/br-guest/forwarding" 0 || { echo 0 > "$router_conf/br-guest/forwarding"; } 2>/dev/null ||
         [ ! -e "$router_conf/br-guest" ]
 }
 

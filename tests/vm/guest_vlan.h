@@ -58,6 +58,7 @@ static int guest_vlan_test(struct uf_controller *c)
 	struct uf_vlan_bank *b = &c->net.bank;
 	unsigned int i, end, writes;
 
+	memset(&vsw, 0, sizeof(vsw));
 	*b = (struct uf_vlan_bank) { .map = table_map, .read = guest_vlan_read,
 				    .write = guest_vlan_write };
 	/* Native CPU + LAN0, transparent LAN, an empty VID and an untagged

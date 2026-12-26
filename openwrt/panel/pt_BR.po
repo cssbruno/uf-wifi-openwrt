@@ -3167,3 +3167,15 @@ msgstr "Sai da lista em %d min."
 
 msgid "Release"
 msgstr "Liberar"
+
+msgid "Could not save. Check which data the driver is using before trying again."
+msgstr "Não foi possível salvar. Confira quais dados o driver está usando antes de tentar de novo."
+
+msgid "Saved. Restart the router to apply the Wi-Fi settings."
+msgstr "Salvo. Reinicie o roteador para aplicar as configurações do Wi-Fi."
+
+msgid "The Wi-Fi did not start. Try again."
+msgstr "O Wi-Fi não iniciou. Tente de novo."
+
+msgid "The operation did not start. Try again."
+msgstr "A operação não iniciou. Tente de novo."

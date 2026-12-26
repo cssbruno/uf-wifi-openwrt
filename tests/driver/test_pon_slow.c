@@ -143,6 +143,10 @@ int main(void)
 	assert(ring.data.room == 96);
 	uf_gmac_data_pace(&ring, deadline, clock_ns + target / 2 - 1);
 	assert(ring.data.room == 97);
+	/* Wait beyond the 32-bit nanosecond boundary, with both delay budgets. */
+	ring.data_pending = ring.data.room = 512;
+	uf_gmac_data_pace(&ring, deadline, clock_ns + 4300000000ULL);
+	assert(ring.data.room == (UF_GMAC_DATA_WAIT == 400 ? 47 : UF_GMAC_DATA_FEW));
 #endif
 	for (u32 i = 0; i < sizeof(rates) / sizeof(*rates); i++) {
 		u64 step = len * 8ULL * 1000000 / rates[i], worst = 0, end, stopped;
@@ -172,6 +176,7 @@ int main(void)
 		/* Now the line takes nothing more. The service has to close in time. */
 		while (open_service() && clock_ns < stopped + 5000 * NSEC_PER_MSEC)
 			clock_ns += NSEC_PER_MSEC;
+		assert(!open_service());
 		printf(" closed %llu ms\n", (unsigned long long)((clock_ns - stopped) / NSEC_PER_MSEC));
 	}
 #ifdef UF_GMAC_DATA_FEW

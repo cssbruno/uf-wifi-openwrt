@@ -261,7 +261,7 @@ function client_runs(action) {
         if (runs('uf-ipoe', 'wan')) return true;
         sleep(200);
     }
-    return false;
+    return runs('uf-ipoe', 'wan');
 }
 
 function client_restarts() {

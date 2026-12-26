@@ -27,7 +27,7 @@ FILENAME = 'UF-WIFI-WAN.uImage'
 NAME = b'UF-WIFI PPPOE ON LAN4 BANK 1'
 CONFIG = '954a8d807e0abd1a53600fe9cc940c19f2171506b105c171d15565c917629e3c'
 TREE = '02636b8126dfa9fab78cc2e4b591cfdc767171dadf3dd0c1c7b18cf357e817b2'
-SETTINGS = '3b11e82f1b52b761354ee70453a3a2740cc39264f1bb7ec8400b56ae09dbee23'
+SETTINGS = 'a3c81d6ceeb5af11333dd93d0af1b9fc3dfa450b3a32d43832adde9c694e9d64'
 KEY, LOGIN = 'etc/uf-field/passphrase', 'etc/config/rpcd'
 LUCI = 'usr/share/ucode/luci/'
 RECEIVER = (b'uf_receive\0', b'receive-laser-blocked\n', b'ignore-los\n',
@@ -42,6 +42,8 @@ SPI = '/soc/spi@1200'
 
 
 def flash_nodes(bank=None, **windows):
+    starts = [0x1030000, 0x1a10000, *(at for at, size in windows.values())]
+    check(len(set(starts)) == len(starts), 'Duplicate flash window')
     cells = {'#address-cells': struct.pack('>I', 1), '#size-cells': struct.pack('>I', 1)}
     def part(label, at, size, **more):
         return {'label': label, 'reg': struct.pack('>II', at, size), **more}
@@ -81,7 +83,8 @@ def check_flash(lines):
     router.check_options(lines, ('MTD', 'MTD_OF_PARTS', 'MTD_SPI_NOR', 'MTD_SPI_NOR_SWP_KEEP'))
     for symbol in ('MTD_BLOCK', 'MTD_PARTITIONED_MASTER', 'MTD_CMDLINE_PARTS', 'MTD_SPI_NOR_USE_4K_SECTORS',
                    'MTD_SPLIT_FIRMWARE', 'MTD_ROOTFS_ROOT_DEV', 'MTD_MTDRAM'):
-        check(not any(line.startswith(f'CONFIG_{symbol}='.encode()) for line in lines), symbol)
+        prefix = f'CONFIG_{symbol}='.encode()
+        check(not any(line.startswith(prefix) for line in lines), symbol)
 
 
 def check_config(data):
@@ -111,9 +114,9 @@ def access_point():
     script = router.replace(shared.radio_script(), """    iw reg set BR
     sleep 1
 """, """    iw reg set BR
-    for try in 1 2 3 4 5 6 7 8 9 last; do
+    for try in 1 2; do
         iw reg get | grep -q '^country BR:' && break
-        [ "$try" != last ] || sleep 1
+        [ "$try" = 2 ] || sleep 1
     done
 """)
     # LuCI rewrites the profile without the marker line. Report what runs.
@@ -144,11 +147,12 @@ def guarded_tools():
     }
 
 
-def overlay():
+def overlay(base=None):
     """Files that differ from the router profile, without the private ones."""
     def text(name):
         return (HERE/name).read_bytes()
-    base = router.overlay()
+    if base is None:
+        base = router.overlay()
     # The same client, with its events delivered to this supervisor.
     ppp = router.replace(base['usr/libexec/uf-ppp'][1].decode(), 'ip-up-script /usr/bin/uf-ipoe',
                          'ip-up-script /usr/libexec/uf-wan')
@@ -214,7 +218,8 @@ def apply(files, tool):
 
 
 def check_files(files):
-    custom = overlay()
+    base = router.overlay()
+    custom = overlay(base)
     check(not set(REMOVED) & files.keys(), 'Unexpected PON internet page')
     for path, (mode, body) in custom.items():
         check(files[path][:2] == (stat.S_IFREG | mode, body), 'WAN file '+path)
@@ -232,7 +237,7 @@ def check_files(files):
     original = {**{path: (0o644, lan) for path in ('etc/config/network', 'usr/share/uf-wifi/network')},
                 **{path: (0o644, (HERE/'luci'/source).read_bytes()) for path, source in
                    {**luci.LOCAL, **shared.IPOE_LUCI}.items() if path in custom or path in REMOVED},
-                **router.overlay()}
+                **base}
     view = {**files, **{path: (stat.S_IFREG | mode, body, None) for path, (mode, body) in original.items()}}
     PARENT['check_files'](view)
 

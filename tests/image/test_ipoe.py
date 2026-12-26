@@ -216,6 +216,7 @@ def offers(env):
                        ('subnet', '255.0.255.0'), ('subnet', '0.0.0.0'), ('router', '198.51.100.20'),
                        ('router', '203.0.113.2'), ('dns', ''), ('dns', '192.168.58.1'),
                        ('dns', '203.0.113.53 bad')):
+        event.write_bytes(saved)
         sp.run([LAB/'callback', 'bound'], env=dict(args, **{key:value}), check=True, timeout=5)
         assert event.read_text() == 'invalid\n', key
     sp.run([LAB/'callback', 'deconfig'], env=args, check=True, timeout=5)
@@ -809,16 +810,33 @@ def alternate(env, vid):
     print(f'MIPS {dev}: explicit and automatic selection, DNS, HTTP, cleanup and refusal to switch verified.')
 
 
+def peer_line(stream, timeout=12):
+    """A partial line must not extend the deadline or hide an early exit."""
+    deadline = time.monotonic() + timeout
+    line = bytearray()
+    while len(line) < 4096:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not select.select([stream], [], [], remaining)[0]:
+            raise TimeoutError('Timed out waiting for test peer')
+        byte = os.read(stream.fileno(), 1)
+        if not byte:
+            raise EOFError('Test peer exited')
+        if byte == b'\n':
+            return line.decode().strip()
+        line.extend(byte)
+    raise ValueError('Overlong line from test peer')
+
+
 def network(vid, *, router_trial=None):
     with sp.Popen(['unshare', '--net', sys.executable, '-B', __file__, 'upstream', os.readlink('/proc/self/ns/net'), vid],
                   stdin=sp.PIPE, stdout=sp.PIPE, text=True, start_new_session=True) as peer:
         try:
-            assert peer.stdout.readline() == 'isolated\n'
+            assert peer_line(peer.stdout) == 'isolated'
             ip('link', 'add', 'pon0', 'type', 'veth', 'peer', 'name', 'olt0')
             ip('link', 'set', 'olt0', 'netns', str(peer.pid))
             peer.stdin.write('configure\n')
             peer.stdin.flush()
-            status, server = peer.stdout.readline().split()
+            status, server = peer_line(peer.stdout).split()
             assert status == 'ready' and int(server) > 1
             env = prepare(vid, router=router_trial is not None)
             if router_trial:

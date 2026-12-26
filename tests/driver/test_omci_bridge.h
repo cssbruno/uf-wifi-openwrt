@@ -115,7 +115,8 @@ static int lab_send(struct lab *l, unsigned int op, unsigned int entity, unsigne
 	l->sent++;
 	first = l->reply;
 	l->r = l->reply.bytes + (l->ext ? 10 : 8);
-	assert(first.len >= 14 && first.bytes[2] == op - 0x20 && !memcmp(first.bytes + 3, m + 3, 5));
+	assert(first.len >= 14 && !memcmp(first.bytes, m, 2));
+	assert(first.bytes[2] == op - 0x20 && !memcmp(first.bytes + 3, m + 3, 5));
 	assert(l->ext ? first.bytes[8] * 256U + first.bytes[9] + 14 == first.len : first.len == 48);
 	crc = uf_omci_crc_n(first.bytes, first.len - 4);
 	assert(uf_be32(first.bytes + first.len - 4) == crc);
@@ -618,8 +619,11 @@ static unsigned int test_derivation(struct lab *l)
 			}
 			assert(l->b.ch.bridge.rules == count + 1);
 		}
-		for (i = 0; i < 12; i++)
-			list[i] = (lab_random(&state) & 7) << 13 | (1 + lab_random(&state) % 21);
+		for (i = 0; i < 12; i++) {
+			unsigned int priority = lab_random(&state) & 7;
+
+			list[i] = priority << 13 | (1 + lab_random(&state) % 21);
+		}
 		assert(!lab_filter(l, 2, op, listed, list));
 		for (i = 0; i < 22; i++) {
 			int out = lab_forward(rule, count, op, list, listed, i);

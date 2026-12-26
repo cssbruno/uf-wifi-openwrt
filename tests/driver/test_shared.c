@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Fixed MMIO model for the board-sized shared rings. No real DMA. */
+#undef NDEBUG
 #include <assert.h>
 #include <errno.h>
 #include <stdbool.h>

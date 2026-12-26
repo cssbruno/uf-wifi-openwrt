@@ -387,7 +387,7 @@ def scenes(folder, vlan):
         guest.until(ONLINE, 120)
         ask(guest, 'forward', 'peer: forward ok')
         guest.sign_in()
-        assert ('Saved, VLAN 600' if vlan else 'Saved, no VLAN') in guest.page('wan')
+        assert (f'Saved, VLAN {vlan}' if vlan else 'Saved, no VLAN') in guest.page('wan')
         no_leaks(guest)
         say('second power-on: identity applied, SLID in place, connected without anyone')
 

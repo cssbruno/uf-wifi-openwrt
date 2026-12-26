@@ -42,11 +42,15 @@ validate() {
 # on line two. An applied WAN saves its active and original addresses too.
 read_field() {
     [ -f "$store/$1" ] && [ ! -L "$store/$1" ] || fail 'Field unavailable.'
-    IFS= read -r saved < "$store/$1" || fail 'Unreadable profile.'
+    {
+        IFS= read -r saved || fail 'Unreadable profile.'
+        if [ "$1" = wan-mac ]; then
+            IFS= read -r active || :
+            IFS= read -r original || :
+        fi
+    } < "$store/$1"
     validate "$1" "$saved" || fail 'Invalid stored profile.'
     if [ "$1" = wan-mac ]; then
-        active=$(sed -n '2p' "$store/wan-mac")
-        original=$(sed -n '3p' "$store/wan-mac")
         if [ -n "$active$original" ]; then
             validate wan-mac "$active" && valid_address "$original" ||
                 fail 'Invalid Ethernet WAN restore data.'
@@ -127,8 +131,8 @@ reload_network() {
         if wan_matches "$1" "$2" &&
            [ "$(cat "$net/br-lan/address" 2>/dev/null)" = "$bridge_mac" ] &&
            [ "$(cat "$net/lan4/carrier" 2>/dev/null)" = 0 ]; then return 0; fi
-        sleep 1
         attempts=$((attempts - 1))
+        [ "$attempts" -eq 0 ] || sleep 1
     done
     return 1
 }
@@ -166,8 +170,14 @@ finish() {
     if [ "$restore" = 1 ]; then
         apply_mac "$current" || echo 'Could not verify rollback. Check the isolated bridge.' >&2
     elif [ "$restore" = wan ]; then
-        mv -f "$backup/old" "$network" && reload_network "$active" "${active:-$original}" ||
-            echo 'Could not verify rollback. Keep lan4 disconnected and reboot the RAM image.' >&2
+        if mv -f "$backup/old" "$network"; then
+            reload_network "$active" "${active:-$original}" ||
+                echo 'Could not verify rollback. Keep lan4 disconnected and reboot the RAM image.' >&2
+        else
+            echo "Rollback failed. Keep lan4 disconnected. Original saved at $backup/old." >&2
+            backup=
+            rc=1
+        fi
     fi
     if [ -n "$backup" ]; then
         rm -f "$backup/old" "$backup/new"

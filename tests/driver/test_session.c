@@ -304,7 +304,7 @@ static void check_dark_start(void)
 		sim.start_error = i ? -EAGAIN : -ENOLINK;
 		assert(!order(true));
 		run(); run();
-		assert(s.phase == UF_S_WAIT && !c.net.conduit && sim.detaches == 1);
+		assert(s.phase == UF_S_WAIT && sim.wait == policy.first_ms && !c.net.conduit && sim.detaches == 1);
 		sim.start_error = 0;
 		run(); run();
 		assert(s.phase == UF_S_RUN && sim.power == 2);

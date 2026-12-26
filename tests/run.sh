@@ -16,7 +16,7 @@ if [[ -z ${1:-} || ${1:-} == --full ]]; then
         echo 'Skipping panel polling test (Node.js unavailable).' >&2
     fi
     for file in tools/test_{console,boot,backlog,wifi_record,optical_series,wiring,olt_profile}.py vm/test_replay.py \
-                image/test_{limits,wan,bank,fiber_bank,translation,events,config,budget,radio,six,guard,upnp}.py perf/test_inputs.py; do
+                image/test_{limits,wan,bank,fiber_bank,translation,events,config,budget,radio,six,guard,upnp,publish}.py perf/test_inputs.py; do
         python3 -B "tests/$file"
     done
     # The full suite breaks every command of the router scripts, not a sample.

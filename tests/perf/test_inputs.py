@@ -55,8 +55,8 @@ class Inputs(unittest.TestCase):
 
     def test_judge(self):
         same = dict(bench.MEASURED)
-        self.assertEqual({name.split('.')[0] for name in same}, set(bench.LINKS))
-        self.assertEqual(len(same), 5*len(bench.LINKS))
+        cases = ('fast.up', 'fast.down', 'new.up', 'slow.up', 'slow.down')
+        self.assertEqual(set(same), {f'{link}.{case}' for link in bench.LINKS for case in cases})
         self.assertEqual(bench.judge(same)[1], [])
         for name, value in same.items():
             with self.subTest(name=name):

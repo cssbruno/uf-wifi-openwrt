@@ -1,6 +1,14 @@
 --- a/spi-realtek-rtl.c
 +++ b/spi-realtek-rtl.c
-@@ -7,6 +7,7 @@
+@@ -1,12 +1,15 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ 
+ #include <linux/module.h>
++#include <linux/of.h>
++#include <linux/of_platform.h>
+ #include <linux/platform_device.h>
+ #include <linux/mod_devicetable.h>
+ #include <linux/spi/spi.h>
  
  struct rtspi {
  	void __iomem *base;
@@ -8,7 +16,7 @@
  };
  
  /* SPI Flash Configuration Register */
-@@ -70,10 +71,17 @@
+@@ -70,10 +73,17 @@
  	__raw_writel(value, REG(RTL_SPI_SFCSR));
  }
  
@@ -27,7 +35,7 @@
  }
  static void send4(struct rtspi *rtspi, const u32 *buf)
  {
-@@ -138,6 +146,8 @@
+@@ -138,6 +148,8 @@
  		}
  	}
  
@@ -36,14 +44,54 @@
  	spi_finalize_current_transfer(ctrl);
  
  	return 0;
-@@ -214,7 +224,14 @@
+@@ -158,12 +170,41 @@
+ 	__raw_writel(value, REG(RTL_SPI_SFCSR));
+ }
+ 
++/* The switch reads factory records through the NOR window during probe.
++ * A late initcall alone cannot order a deferred switch probe. Let the
++ * driver core retry SPI after the switch has actually finished binding.
++ */
++static bool uf_switch_ready(void)
++{
++	struct platform_device *sw;
++	struct device_node *node;
++	bool ready;
++
++	if (!of_machine_is_compatible("ubnt,uf-wifi"))
++		return true;
++	node = of_find_compatible_node(NULL, NULL, "realtek,rtl9607c-switch");
++	if (!node)
++		return false;
++	sw = of_find_device_by_node(node);
++	of_node_put(node);
++	if (!sw)
++		return false;
++	device_lock(&sw->dev);
++	ready = device_is_bound(&sw->dev);
++	device_unlock(&sw->dev);
++	put_device(&sw->dev);
++	return ready;
++}
++
+ static int realtek_rtl_spi_probe(struct platform_device *pdev)
+ {
+ 	struct spi_controller *ctrl;
+ 	struct rtspi *rtspi;
+ 	int err;
+ 
++	if (!uf_switch_ready())
++		return -EPROBE_DEFER;
++
+ 	ctrl = devm_spi_alloc_host(&pdev->dev, sizeof(*rtspi));
+ 	if (!ctrl) {
+ 		dev_err(&pdev->dev, "Error allocating SPI controller\n");
+@@ -214,7 +255,12 @@
  	},
  };
  
 -module_platform_driver(realtek_rtl_spi_driver);
-+/* The PON driver reads the unit's records through the memory window of this
-+ * bus. Start only after every other driver has finished probing.
-+ */
++/* Avoid an extra retry in the usual, synchronous boot sequence. */
 +static int __init realtek_rtl_spi_init(void)
 +{
 +	return platform_driver_register(&realtek_rtl_spi_driver);

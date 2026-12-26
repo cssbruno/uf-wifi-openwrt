@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from common import EXAMPLES, GPON
 from router import verified_files
 from test_bridge import dhcp, wait_forwarding
-from test_ipoe import LAB, NAME, OPTIONS, info, ip, isolated, network, probe
+from test_ipoe import LAB, NAME, OPTIONS, info, ip, isolated, network, peer_line as read, probe
 
 OPTS = Path('/tmp/uf-router')
 FWD = Path('/proc/sys/net/ipv4')
@@ -60,13 +60,6 @@ def provider(client):
         sender.bind((PROVIDER, 0))
         for address in (client, PUBLIC):
             sender.sendto(b'provider', (address, 19070))
-
-
-def read(stream, timeout=12):
-    assert select.select([stream], [], [], timeout)[0], 'Timed out waiting for test peer'
-    line = stream.readline().strip()
-    assert line, 'Test peer exited'
-    return line
 
 
 def downstream():

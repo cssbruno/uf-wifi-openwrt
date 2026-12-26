@@ -240,7 +240,9 @@ def full(board):
         assert guest.ok(STATE) == 'flash\n' and guest.ok('uf-settings get vlan') == '600\n'
         assert guest.run("grep -q '^overlay / overlay rw,' /proc/mounts")[0] == 0
         guest.ok('rm /root/large /root/more; echo again > /root/note; grep again /root/note')
-        guest.ok('dd if=/dev/urandom of=/root/large bs=4k 2>/dev/null; true', 120)
+        code, result = guest.run('dd if=/dev/urandom of=/root/large bs=4k 2>&1', 120)
+        assert code and 'No space left on device' in result, (code, result)
+        guest.ok('test -s /root/large')
         guest.sign_in()
         erase(guest, '/admin/system/admin', 'erase-all')
         guest.shutdown()

@@ -14,7 +14,50 @@ the router images only, applied after frame-sync.patch.
  /* A pass runs every 50 ms or half the limit, plus up to two ticks. What
 --- a/rtl9607c_controller.c
 +++ b/rtl9607c_controller.c
-@@ -2094,10 +2094,12 @@
+@@ -1258,8 +1258,13 @@
+  * does not matter. */
+ static int uf_ctl_line_ready(struct uf_controller *c, unsigned long long epoch)
+ {
+-	int err = uf_ack_select(c, epoch, c->state.id);
+-
++	int err;
++
++	ASSERT_RTNL();
++	err = regmap_write(c->map, UF_ACK_QUEUE, UF_ACK_URGENT);
++	if (err)
++		return err;
++	err = uf_ack_ready(c, epoch, c->state.id);
+ 	return err == -ENOSPC ? 0 : err;
+ }
+ 
+@@ -1383,7 +1388,7 @@
+ 	r->next_ns = ktime_get_ns();
+ 	WRITE_ONCE(r->period_ns, max_t(u64, (u64)interval * UF_FRAME_NS, UF_REPORT_FLOOR_NS));
+ 	r->next_ns += r->period_ns;
+-	schedule_delayed_work(&r->work, nsecs_to_jiffies(r->period_ns));
++	schedule_delayed_work(&r->work, nsecs_to_jiffies(r->period_ns + TICK_NSEC - 1));
+ 	return 0;
+ }
+ 
+@@ -1442,7 +1447,7 @@
+ 		uf_rxtx_stop(c);
+ 		goto out;
+ 	}
+-	schedule_delayed_work(&r->work, max(1UL, (unsigned long)nsecs_to_jiffies(r->next_ns - now)));
++	schedule_delayed_work(&r->work, nsecs_to_jiffies(r->next_ns - now + TICK_NSEC - 1));
+ out:
+ 	rtnl_unlock();
+ }
+@@ -1759,7 +1764,7 @@
+ 	/* Detach and replacement cancel synchronously while holding RTNL. */
+ 	if (!rtnl_trylock()) {
+ 		if (READ_ONCE(c->retry_generation))
+-			schedule_delayed_work(&c->restore, 1);
++			schedule_delayed_work(&c->restore, msecs_to_jiffies(50));
+ 		return;
+ 	}
+ 	gen = c->retry_generation;
+@@ -2094,10 +2099,12 @@
  		if (err)
  			break;
  		done++;
@@ -29,7 +72,7 @@ the router images only, applied after frame-sync.patch.
  		if (before != c->state.phase)
  			break;
  	}
-@@ -2167,7 +2169,12 @@
+@@ -2167,7 +2174,12 @@
  	struct uf_onu_serial serial;
  	int err = c->net.begin(c->net.pon, &serial);
  

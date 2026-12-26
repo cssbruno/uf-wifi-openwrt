@@ -30,9 +30,12 @@ def read_pair(target, cfg, hw, expected=b'', fail=0, change=0):
 
 
 def verify_backup(target, path):
+    before = path.stat()
     verify_profile(path)
     with path.open('rb', buffering=0) as f:
         initial = os.fstat(f.fileno())
+        if not os.path.samestat(before, initial) or before.st_ctime_ns != initial.st_ctime_ns:
+            raise ValueError('Backup changed during verification')
         reference = read_profile(f, PARTITIONS[0])
         pieces = []
         for off, length in PARTITIONS:

@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "traffic check failed at %d\n", __LINE__); exit(1); } } while (0)
@@ -25,6 +26,14 @@ static unsigned long counter(const char *path)
 #define drops() counter("/sys/class/net/pon0/statistics/rx_dropped")
 #define tx_drops() counter("/sys/class/net/pon0/statistics/tx_dropped")
 
+static long long now_ms(void)
+{
+	struct timespec t;
+
+	CHECK(!clock_gettime(CLOCK_MONOTONIC, &t));
+	return t.tv_sec * 1000LL + t.tv_nsec / 1000000;
+}
+
 static void exchange(int fd, unsigned int len, int vlan, unsigned int mode, int accept)
 {
 	static const unsigned char macs[] = {
@@ -38,6 +47,7 @@ static void exchange(int fd, unsigned int len, int vlan, unsigned int mode, int 
 	struct pollfd pfd = { .fd = fd, .events = POLLIN };
 	struct cmsghdr *cmsg;
 	struct tpacket_auxdata aux = { 0 };
+	long long end;
 
 	memcpy(frame, macs, start);
 	if (vlan) {
@@ -51,11 +61,26 @@ static void exchange(int fd, unsigned int len, int vlan, unsigned int mode, int 
 		frame[i] = i * 7 + len;
 
 	CHECK(send(fd, frame, len, 0) == len);
-	CHECK(poll(&pfd, 1, accept ? 2000 : 120) == accept);
-	if (!accept)
-		return;
-	CHECK(recvmsg(fd, &msg, 0) == len - (vlan ? 4 : 0));
-	CHECK(!memcmp(rx, macs + 6, 6) && !memcmp(rx + 6, macs, 6));
+	/* ETH_P_ALL also sees unrelated packets, e.g. IPv6 multicast. */
+	end = now_ms() + (accept ? 2000 : 120);
+	for (;;) {
+		int left = end - now_ms();
+		int ready = left > 0 ? poll(&pfd, 1, left) : 0;
+		ssize_t n;
+
+		if (!ready) {
+			CHECK(!accept);
+			return;
+		}
+		CHECK(ready > 0 && (pfd.revents & POLLIN));
+		msg.msg_controllen = sizeof(control);
+		n = recvmsg(fd, &msg, 0);
+		CHECK(n >= ETH_HLEN);
+		if (memcmp(rx, macs + 6, 6) || memcmp(rx + 6, macs, 6))
+			continue;
+		CHECK(accept && n == len - (vlan ? 4 : 0));
+		break;
+	}
 	CHECK(rx[12] == 0x88 && rx[13] == 0xb5);
 	CHECK(!memcmp(rx + 14, frame + start, len - start));
 	for (cmsg = CMSG_FIRSTHDR(&msg); cmsg; cmsg = CMSG_NXTHDR(&msg, cmsg))

@@ -210,9 +210,11 @@ def _check(rows, traffic, summary, routes=None, lan=None, management=None, excha
 def _failovers(rows, series, crc):
     if series is None:
         raise ValueError('Recovery series required for shared RX observations')
+    if len(rows) != 4:
+        raise ValueError('Incomplete shared RX recovery history')
     captures = []
     _, issues = offline.qemu_series(series, crc, captures=captures)
-    if issues or len(rows) != 4:
+    if issues:
         raise ValueError('Incomplete shared RX recovery history')
     for i, (line, trial) in enumerate(zip(rows, captures, strict=True), 1):
         if line != f'rxfailover=v1 old={i} copper={2*i}'.encode():

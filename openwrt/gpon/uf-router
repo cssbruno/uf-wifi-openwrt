@@ -195,7 +195,8 @@ router_open() {
     # ports need no link yet. The pattern also takes a Wi-Fi network that is
     # added later. The GPON driver still checks every frame.
     router_ports="${dev%%.*}, \"phy0-ap*\""
-    for router_port in $(ls "$net/br-lan/brif"); do
+    router_members=$(ls "$net/br-lan/brif") || return 1
+    for router_port in $router_members; do
         case "$router_port" in "${dev%%.*}"|phy0-ap*) continue ;; esac
         router_ports="$router_ports, $router_port"
     done

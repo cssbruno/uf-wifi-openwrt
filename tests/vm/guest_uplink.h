@@ -394,7 +394,7 @@ static int up_sessions(struct uf_uplink_config *cfg, bool fiber)
 			goto out;
 		chip_lab.glow = false;
 		if (uf_gpio_idle(&u->supply.wiring) || *chip_cell(0x54, 0x54) != 0x81 ||
-		    chip_lab.enables != up_lab.ons || uf_fiber_order(&guest_fiber, true) == -ENODEV ||
+		    chip_lab.enables != up_lab.ons || uf_fiber_order(&guest_fiber, true) ||
 		    uf_fiber_order(&guest_fiber, false))
 			goto out;
 	}

@@ -163,8 +163,11 @@ function lookup() {
     let text = run('nslookup -type=a ' + web, 5), found = [];
     // The first address is the one of the server that was asked.
     for (let part in slice(split(text, /\nName:/), 1)) {
-        let x = match(part, /\nAddress[ 0-9]*:[ \t]*([0-9]{1,3}([.][0-9]{1,3}){3})(\n|$)/);
-        if (x) push(found, x[1]);
+        for (let line in split(part, '\n')) {
+            let x = match(line, /^Address[ 0-9]*:[ \t]*([0-9]{1,3}([.][0-9]{1,3}){3})$/);
+            if (x && index(found, x[1]) < 0) push(found, x[1]);
+            if (length(found) == 2) return found;
+        }
     }
     return found;
 }
@@ -374,7 +377,7 @@ function report_file() {
         sprintf('%.0f%s x%d %s %s', e.first, e.n > 1 ? '-' + sprintf('%.0f', e.last) : '', e.n, e.code, join(' ', e.args))));
     // The names and addresses of devices are in the lines of other programs.
     rows = filter(split(output('logread -l 500'), '\n'), v => match(v, / (kernel|pppd|procd|netifd|init|ntpd|uf-[a-z]+)(\[[0-9]+\])?: /));
-    let log = masked(join('\n', rows), known), kernel = masked(join('\n', slice(split(output('dmesg'), '\n'), -300)), known);
+    let log = masked(join('\n', rows), known), kernel = masked(output('dmesg 2>/dev/null | tail -n 300'), known);
     part('System log', log.text, '(' + log.hidden + ' lines left out)');
     part('Kernel log', kernel.text, '(' + kernel.hidden + ' lines left out)');
     return join('\n', out) + '\n';

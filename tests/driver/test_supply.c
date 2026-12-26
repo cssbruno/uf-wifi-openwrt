@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Compile the driver against a deterministic clock. No bus or real sleeps. */
+#undef NDEBUG
 #include <assert.h>
 #include <errno.h>
 #include <stdbool.h>

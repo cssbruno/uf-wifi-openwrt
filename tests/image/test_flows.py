@@ -670,7 +670,9 @@ def withdrawal(router, lan, provider, total):
     assert provider.wire()['stale'] == stale == 0, 'A frame left with the previous address'
     assert lan.open(group='new', protos=['tcp'], stations=STATIONS, ports=list(range(40000, 40032)),
                     peers=[PEER]) == 128
-    distinct(lan.talk(group='new', text='new'), NEXT)
+    replies = lan.talk(group='new', text='new')
+    assert len(replies) == 128, len(replies)
+    distinct(replies, NEXT)
     router.run('router_close')
     print('After a new address no frame carried the old one, and connections could start again.')
 

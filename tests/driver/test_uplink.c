@@ -296,7 +296,7 @@ static int uf_ponip_start(struct uf_ponip *p, const struct uf_ponip_queue *q, un
 {
 	int err = step();
 
-	assert(p == &packet && sim.rtnl && level(pins + TXDIS) && n == wanted_count &&
+	assert(p == &packet && sim.rtnl && level(pins + TXDIS) && !level(pins + POWERED) && n == wanted_count &&
 	       !memcmp(q, wanted, n * sizeof(*q)));
 	lab.link = 0;
 	lab.buffer = 1;
@@ -516,9 +516,16 @@ static void gone(void)
 
 static void check_missing(void)
 {
+	static const unsigned int expected[] = {
+		UF_WIFI_NO_DARK_TXDIS, UF_WIFI_NO_DARK_TXPWR, UF_WIFI_NO_INHIBITED, UF_WIFI_NO_POWERED,
+		UF_WIFI_NO_TIMES, UF_UP_NO_CALIBRATION, UF_UP_NO_RECEIVER, UF_UP_NO_ORDER,
+		UF_UP_NO_TIMES, UF_UP_NO_TIMES, UF_UP_NO_TIMES, UF_UP_NO_QUEUES, UF_UP_NO_QUEUES,
+		UF_UP_NO_CALIBRATION, UF_UP_NO_QUEUES, UF_UP_NO_CALIBRATION, UF_UP_NO_CALIBRATION,
+		UF_UP_NO_CALIBRATION, UF_UP_NO_CALIBRATION, UF_UP_NO_CALIBRATION, UF_UP_NO_QUEUES,
+	};
 	unsigned int i, seen = 0;
 
-	for (i = 0; i <= 20; i++) {
+	for (i = 0; i < sizeof(expected) / sizeof(expected[0]); i++) {
 		struct uf_uplink_config cfg = config();
 		unsigned int bits;
 
@@ -550,7 +557,7 @@ static void check_missing(void)
 		}
 		fresh();
 		bits = uf_uplink_missing(&cfg);
-		assert(bits && !(bits & (bits - 1)));
+		assert(bits == expected[i]);
 		seen |= bits;
 		assert(uf_uplink_open(&u, &ctl, &cfg) == -ENODATA && !sim.calls && pins[TXDIS].input);
 		assert(sim.reports == 1);

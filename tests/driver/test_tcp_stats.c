@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Synthetic snapshots. No socket or network namespace required. */
 #include <stdio.h>
+#undef NDEBUG
 #include <assert.h>
 #include "uf_tcp_stats.h"
 

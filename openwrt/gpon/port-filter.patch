@@ -32,7 +32,7 @@ auto-vlan.patch. Checked by tests/driver/test_fuzz.py.
  			uf_vid_add(&path->grant, id);
 --- a/rtl9607c_links.h
 +++ b/rtl9607c_links.h
-@@ -355,6 +355,39 @@ static inline const struct uf_me *uf_links_tags(const struct uf_links *l, const
+@@ -358,6 +358,61 @@
  	return NULL;
  }
  
@@ -69,13 +69,13 @@ auto-vlan.patch. Checked by tests/driver/test_fuzz.py.
 +		path->handoff = UF_HANDOFF_WAIT;
 +}
 +
- /* Judge one pair of ports. Return 2 when the MIB alone grants the VLAN.
-  *
-  * Return 1 when only the PON side does: the VLAN filter of the connection
-@@ -380,6 +413,18 @@ static inline int uf_links_judge(const struct uf_mib_profile *p, const struct uf
- 		if (!mapper)
- 			return 0;
- 	}
++/* The ANI tagging table is independent of the candidate UNI. */
++static inline int uf_links_ani(const struct uf_mib_profile *p, const struct uf_links *l,
++			       const struct uf_me *ani, struct uf_bridge_mib *view)
++{
++	struct uf_tag_range range;
++	unsigned int i;
++
 +	/* A tagging table on this side has no equivalent here, unless it
 +	 * passes every frame as it is, like the table of a new entity. */
 +	for (i = 0; i < UF_LINK_MES; i++) {
@@ -88,10 +88,55 @@ auto-vlan.patch. Checked by tests/driver/test_fuzz.py.
 +		    range.to.count || range.not.count)
 +			return 0;
 +	}
- 	for (;; tags = NULL) {
++	return 1;
++}
++
+ /* Judge one pair of ports. Return 2 when the MIB alone grants the VLAN.
+  *
+  * Return 1 when only the PON side does: the VLAN filter of the connection
+@@ -373,17 +428,23 @@
+ 				 const struct uf_me *uni, const struct uf_me *ani,
+ 				 struct uf_bridge_mib *view, struct uf_path *path)
+ {
+-	const struct uf_me *mapper = NULL, *filter = uf_links_me(l, 84, ani->id);
+-	const struct uf_me *table = uf_links_tags(l, uni), *tags = table;
+-	unsigned int pointer, i, vid = p->service_vid, priority;
++	const struct uf_me *mapper = NULL, *filter, *table, *tags;
++	unsigned int pointer = uf_be16(ani->value + 4), i = UF_LINKS, vid = p->service_vid, priority;
+ 	struct uf_tag_range range;
+ 
+ 	if (ani->value[3] == 3) {
+-		mapper = uf_links_me(l, 130, uf_be16(ani->value + 4));
++		mapper = uf_links_me(l, 130, pointer);
+ 		if (!mapper)
+ 			return 0;
+-	}
+-	for (;; tags = NULL) {
++	} else {
++		/* Dropping a tag table cannot change a direct GEM pointer. */
++		i = uf_links_path(l, 266, pointer);
++		if (i == UF_LINKS || l->path[i].passive)
++			return 0;
++	}
++	filter = uf_links_me(l, 84, ani->id);
++	table = uf_links_tags(l, uni);
++	for (tags = table;; tags = NULL) {
  		uf_links_stage(l, 0, 0, view);
  		uf_links_place(l, view, UF_SLOT_BRIDGE, uf_links_me(l, 45, uf_be16(uni->value)));
-@@ -398,6 +443,7 @@ static inline int uf_links_judge(const struct uf_mib_profile *p, const struct uf
+ 		uf_links_place(l, view, UF_SLOT_PORT, uni);
+@@ -392,15 +453,16 @@
+ 		uf_links_place(l, view, UF_SLOT_MAPPER, mapper);
+ 		uf_links_place(l, view, UF_SLOT_TAGS, tags);
+ 		range = (struct uf_tag_range){ .any = 1, .to = { .native = 1 } };
+-		pointer = uf_be16(ani->value + 4);
+ 		if (tags && uf_tag_range(p, view, &range))
+ 			return 0;
+-		if (mapper)
++		if (mapper) {
+ 			pointer = uf_mapper_tp(p, &range, mapper->value);
+-		i = uf_links_path(l, 266, pointer);
++			i = uf_links_path(l, 266, pointer);
++		}
  		if (i != UF_LINKS && !l->path[i].passive) {
  			*path = l->path[i];
  			if (!uf_bridge_derive(p, view, path)) {
@@ -99,3 +144,32 @@ auto-vlan.patch. Checked by tests/driver/test_fuzz.py.
  				if (uf_links_grants(path, vid))
  					break;
  				/* No VLAN from the owner: the only one that the OLT names. */
+@@ -438,7 +500,7 @@
+ 
+ 	for (i = 0; i < UF_LINK_MES; i++) {
+ 		const struct uf_me *ani = &l->me[i];
+-		int rank = 0;
++		int rank = 0, checked = 0;
+ 
+ 		if (!ani->present || ani->entity != 47 || (ani->value[3] != 3 && ani->value[3] != 5))
+ 			continue;
+@@ -452,6 +514,11 @@
+ 				    uni->value[3] != (pass ? 1 : 11) ||
+ 				    uf_be16(uni->value) != uf_be16(ani->value))
+ 					continue;
++				if (!checked) {
++					if (!uf_links_ani(p, l, ani, view))
++						goto next_ani;
++					checked = 1;
++				}
+ 				rc = uf_links_judge(p, l, uni, ani, view, &found);
+ 				if (rc <= rank)
+ 					continue;
+@@ -462,6 +529,7 @@
+ 				if (rank == 2)
+ 					break;
+ 			}
++next_ani:
+ 		hits[rank]++;
+ 		if (hits[2] > 1)
+ 			break;

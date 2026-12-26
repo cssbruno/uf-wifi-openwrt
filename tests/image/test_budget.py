@@ -219,7 +219,7 @@ def fast_memcmp(kernel):
             result = cpu.call(mips_interp.BASE, a+shift, b, count, limit=limit)
             return (result > 0) - (result < 0)
         try:
-            if compare(data, data, 40) == 0 and compare(data, data, 0) == 0 and all(
+            if compare(data, data, 40) == 0 and compare(data, bytes([data[0] ^ 1]) + data[1:], 0) == 0 and all(
                     compare(data[:i]+bytes([data[i]+way])+data[i+1:], data, 40) == way
                     for i in (0, 3, 4, 17, 38, 39) for way in (1, -1)) and \
                     compare(data, data[:39]+b'\xff', 40, 1, 1000) == -1:

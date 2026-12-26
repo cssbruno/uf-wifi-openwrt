@@ -40,9 +40,9 @@ def parse(text):
             else:
                 word, value = re.fullmatch(r'([a-z_]+(?:\[\d\])?)?\s*(".*")\s*', line).groups()
                 at = word or at
-                entry[at] = entry.get(at, '') + json.loads(value)
+                entry.setdefault(at, []).append(json.loads(value))
         if 'msgid' in entry:
-            entries.append(entry)
+            entries.append({k: parts if k == 'refs' else ''.join(parts) for k, parts in entry.items()})
     return entries
 
 
@@ -147,7 +147,10 @@ def files(shown, scripts):
     the own .po file between quotes is one that a browser needs. An own entry that names a file
     of LuCI is for its standard pages, in place of the official translation."""
     header, *mine = own()
-    rule = re.search(r'Plural-Forms: (.*)\n', header['msgstr'])[1]
+    match = re.search(r'^Plural-Forms: (.+)$', header['msgstr'], re.M)
+    if not match:
+        raise ValueError('Missing Plural-Forms in catalogue')
+    rule = match[1]
     programs, pages = official(shown)
     asked = [entry for entry in mine if entry['refs'] or any(quote+entry['msgid'].replace("'", "\\'")+quote in scripts for quote in '\'"')]
     table = {'00000000': rule, **{f'{key:08x}': text for key, (_, text) in sorted(words(pages+asked).items())}}

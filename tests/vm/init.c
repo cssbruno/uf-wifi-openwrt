@@ -3,6 +3,7 @@
  * image's big-endian MIPS BusyBox without host binfmt handlers.
  */
 #define _GNU_SOURCE
+#include <errno.h>
 #include <fcntl.h>
 #include <libgen.h>
 #include <stdio.h>
@@ -95,7 +96,7 @@ static int run_tests(void)
 	if (child < 0 || waitpid(child, &status, 0) != child || status)
 		return 1;
 	return syscall(SYS_delete_module, "onu_lab", O_NONBLOCK) ||
-		!access("/sys/class/net/pon0", F_OK) || kernel_warning();
+		!access("/sys/class/net/pon0", F_OK) || errno != ENOENT || kernel_warning();
 }
 
 int main(int argc, char **argv)

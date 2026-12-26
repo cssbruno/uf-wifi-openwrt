@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# Restart the router in good order: "now" from the page, or "plan DDhhmm" as
+# Restart the router in good order: "request" from the page, "now" after an update, or "plan DDhhmm" as
 # the owner chose it, with the days as in settings.h, Monday first. With
 # "was-planned" it tells uf-wifi whether the last one was the planned one.
 set -u
@@ -73,13 +73,18 @@ began() {
 
 seconds() { read -r now _ < /proc/uptime && now=${now%%.*}; }
 
+now() {
+    sleep 2         # The page goes out first
+    # Nothing takes this long. Then the owner's word counts.
+    quiet 30 || logger -t uf-restart 'The flash is still busy. Restarting anyway.'
+    updating && { logger -t uf-restart 'No restart: the flash holds no whole image.'; exit 1; }
+    leave
+}
+
 case "$#:${1:-}" in
-    1:now)
-        sleep 2         # The page goes out first
-        # Nothing takes this long. Then the owner's word counts.
-        quiet 30 || logger -t uf-restart 'The flash is still busy. Restarting anyway.'
-        updating && { logger -t uf-restart 'No restart: the flash holds no whole image.'; exit 1; }
-        leave ;;
+    # Let the panel check that this script actually started before it says so.
+    1:request) now </dev/null >/dev/null 2>&1 9>&- & ;;
+    1:now) now ;;
     2:plan)
         parse "$2" || exit 2
         seconds
@@ -111,5 +116,5 @@ case "$#:${1:-}" in
     # busy, the planned one comes right after it.
     1:was-planned)
         plan=$(uf-settings get restart 2>/dev/null) && parse "$plan" && began && [ "$passed" -lt 4 ] ;;
-    *) echo 'Usage: uf-restart now | plan DDhhmm | was-planned' >&2; exit 2 ;;
+    *) echo 'Usage: uf-restart request | now | plan DDhhmm | was-planned' >&2; exit 2 ;;
 esac

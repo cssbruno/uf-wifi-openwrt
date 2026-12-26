@@ -87,7 +87,7 @@ def ours(garbage):
 def check(image):
     require(hashlib.sha256(image).hexdigest() == IMAGE, 'Unknown kernel image')
     bits = 0
-    for garbage in (0, 0x5a5a5a5a, 0xa5a5a5a4):
+    for garbage in (0, 0x5a5a5a5a, 0xa5a5a5a5):
         written, factory = bits_written(image, garbage)
         mine = ours(garbage)
         require(factory[OPEN_REG] & OPEN_BIT and not mine[OPEN_REG] & OPEN_BIT, 'Stream of OMCI')

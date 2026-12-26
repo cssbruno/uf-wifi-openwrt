@@ -44,11 +44,11 @@ function order(action, vid, secret, ready, priority) {
     } else if (action !== 'laser-off') {
         return [false, 'Invalid order.'];
     }
-    fs.writefile(node, line);
+    let sent = fs.writefile(node, line);
     // The driver takes the order at once, and then does not answer for a
     // moment while it raises or lowers the supply.
     let now = status();
-    for (let i = 0; !now && i < 30; i++) {
+    for (let i = 0; sent && !now && i < 30; i++) {
         sleep(100);
         now = status();
     }

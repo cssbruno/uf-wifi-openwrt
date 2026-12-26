@@ -55,7 +55,11 @@ union i2c_smbus_data { u8 byte; };
 enum { I2C_SMBUS_WRITE, I2C_SMBUS_READ, I2C_SMBUS_BYTE_DATA };
 static struct { u8 reg[4][256]; u64 from, to; unsigned int resets; } chip;	/* 0x50, 0x51, 0x54, 0x55 */
 
-static u8 *cell(unsigned int dev, unsigned int reg) { return &chip.reg[dev - (dev < 0x54 ? 0x50 : 0x52)][reg]; }
+static u8 *cell(unsigned int dev, unsigned int reg)
+{
+	assert(reg < 256 && (dev == 0x50 || dev == 0x51 || dev == 0x54 || dev == 0x55));
+	return &chip.reg[dev - (dev < 0x54 ? 0x50 : 0x52)][reg];
+}
 
 static void defaults(void)
 {

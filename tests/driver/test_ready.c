@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* A start reads two readiness bytes twice, before and after the profile. */
+#undef NDEBUG
 #include <assert.h>
 #include <errno.h>
 #include <stdbool.h>
@@ -57,6 +58,7 @@ int main(void)
 	unsigned int from, lost, i, trip;
 
 	assert(!ready(0, 0, 0, 0) && lab.asked == 4);
+	assert(ready(1, 1, -EOPNOTSUPP, 0) == -EOPNOTSUPP && lab.asked == 1);
 	for (i = 0; i < 4; i++)
 		for (from = 1; from <= 4; from++) {
 			const int want = errors[i] > 0 ? -EIO : errors[i];

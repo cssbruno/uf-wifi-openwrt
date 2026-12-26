@@ -113,7 +113,7 @@
      set -- "$dev" "$idx" "$address" "$gateway" "$dns1"
      if [ -n "$dns2" ]; then set -- "$@" "$dns2"; fi
      uf-lease "$@" && read -r now _ < /proc/uptime && [ "${now%%.*}" -lt "$expires" ] &&
-@@ -181,38 +213,59 @@
+@@ -182,65 +214,106 @@
  }
  
  withdraw() {
@@ -140,8 +140,11 @@
      fi
      if [ -n "$address" ]; then
          ip -4 addr del "$address" dev "$dev" 2>/dev/null || :
+-        remaining=$(ip -4 addr show dev "$dev") &&
+-            printf '%s\n' "$remaining" | awk -v ip="$address" '$1=="inet" && $2==ip {exit 1}' || return 1
 -        address=
-+        if ip -4 addr show dev "$dev" | awk -v ip="$address" '$1=="inet" && $2==ip {exit 1}'; then
++        if remaining=$(ip -4 addr show dev "$dev") &&
++            printf '%s\n' "$remaining" | awk -v ip="$address" '$1=="inet" && $2==ip {exit 1}'; then
 +            address=
 +        else
 +            route_error=1
@@ -178,23 +181,34 @@
          session=
      fi
      return "$cleanup"
-@@ -223,21 +276,38 @@
+ }
+ 
++remove_created() {
++    same_link && is "$net/$dev/flags" 0x1002 &&
++        remaining=$(ip -4 addr show dev "$dev") &&
++        printf '%s\n' "$remaining" | awk '$1=="inet" {exit 1}' &&
++        same_link && ip link del dev "$dev"
++}
++
+ finish() {
+     result=$?
      trap - EXIT
      trap '' INT TERM HUP
      retire || result=1
 +    router_quit || { result=1; dirty=1; }
      if [ "$created" = 1 ]; then
-         same_link && [ "$(cat "$net/$dev/flags")" = 0x1002 ] &&
-             remaining=$(ip -4 addr show dev "$dev") &&
-             printf '%s\n' "$remaining" | awk '$1=="inet" {exit 1}' &&
-             same_link && ip link del dev "$dev" || result=1
+-        same_link && [ "$(cat "$net/$dev/flags")" = 0x1002 ] &&
+-            remaining=$(ip -4 addr show dev "$dev") &&
+-            printf '%s\n' "$remaining" | awk '$1=="inet" {exit 1}' &&
+-            same_link && ip link del dev "$dev" || result=1
++        remove_created || { result=1; dirty=1; }
      fi
 +    # If something of the session may be left, keep the lock. The next start
 +    # then clears it, as after a killed owner.
 +    [ "$dirty" = 0 ] || exit 1
      if [ -n "$hold" ]; then rm -f "$hold" || result=1; fi
--    rm -f "$lock/state" || result=1
-+    rm -f "$lock/state" "$lock/pid" "$lock/wake" || result=1
+-    rm -f "$lock/state.new" "$lock/state" || result=1
++    rm -f "$lock/state.new" "$lock/state" "$lock/pid" "$lock/wake" "$lock/created" || result=1
      rmdir "$lock" || result=1
      exit "$result"
  }
@@ -219,7 +233,7 @@
          clear|retry)
              withdraw || fail 'VLAN changed.'
              if [ "$1" = retry ]; then progress retry; else progress discover; fi
-@@ -246,33 +316,64 @@
+@@ -249,33 +322,64 @@
      read -r expires data <<EOF
  $1
  EOF
@@ -296,7 +310,7 @@
  }
  
  # Never guess which of several services carries internet and never probe
-@@ -318,12 +419,58 @@
+@@ -321,12 +425,73 @@
      [ -f "$original" ] && [ ! -s "$original" ]
  }
  
@@ -323,14 +337,29 @@
 +    links=$(ls "$router_conf" | grep '^pon0') || return 1
 +    for link in $links; do echo 0 > "$router_conf/$link/forwarding" || return 1; done
 +    for table in uf_ipoe uf_ppp; do nft delete table ip "$table" 2>/dev/null || :; done
++    # Only remove a VLAN this client created, never a pre-existing one or
++    # a replacement with the same name. Recheck both interface indices.
++    local dev= vid= idx= previous_parent=
++    if [ -s "$lock/created" ]; then
++        read -r vid idx previous_parent < "$lock/created" || return 1
++        case "$vid" in ''|0*|600|*[!0-9]*) return 1 ;; esac
++        [ "${#vid}" -le 4 ] && [ "$vid" -le 4083 ] || return 1
++        dev=pon0.$vid
++    fi
 +    for old in $(ls "$lock" | grep '^session[.]' || :); do
 +        read -r old < "$lock/$old/device" || continue
 +        case "$old" in pon0|pon0.[1-9]*) ;; *) return 1 ;; esac
 +        [ -e "$net/$old" ] || continue
++        if [ "$old" = "$dev" ]; then
++            [ "$previous_parent" = "$parent" ] && same_link || continue
++        fi
 +        ip -4 route del default dev "$old" metric 600 2>/dev/null || :
 +        ip -4 addr flush dev "$old" || return 1
 +        [ "$old" = pon0 ] || ip link set dev "$old" down || return 1
 +    done
++    if [ -n "$dev" ] && [ "$previous_parent" = "$parent" ] && same_link; then
++        remove_created || return 1
++    fi
 +    case "$(readlink "$resolver")" in "$lock"/*) ln -sf "$original" "$resolver" || return 1 ;; esac
 +    router_announce off || return 1
 +    rm -rf "$lock" && mkdir "$lock"
@@ -356,7 +385,7 @@
      printf '%s\n' "$guard" | grep -Eq '^guard=(idle|prepared|running) last=[a-z0-9_]+ phase=[0-7] trips=[0-9]+$'
  }
  
-@@ -336,7 +483,7 @@
+@@ -340,7 +505,7 @@
      echo 'uf-ipoe: Waiting for the first GPON grant.'
      previous=
      while [ "$stop" = 0 ]; do
@@ -365,7 +394,7 @@
          [ "$stop" = 0 ] || break
          wait_ready || fail 'GPON guard, interface, routing or resolver changed.'
          binding=$observed
-@@ -378,23 +525,34 @@
+@@ -382,23 +547,35 @@
                  return 0
              fi
          fi
@@ -392,18 +421,19 @@
      progress discover
 +    wan=$dev wan_idx=$idx
 +    # The provider's link carries IPv4 only.
-+    for link in pon0 "$dev"; do
++    for link in "$dev" pon0; do
 +        [ ! -e "/proc/sys/net/ipv6/conf/$link" ] ||
 +            echo 1 > "/proc/sys/net/ipv6/conf/$link/disable_ipv6" || :
 +        # The link can be older than the default of 0 for new ones.
 +        [ ! -e "$router_conf/$link/accept_redirects" ] ||
 +            echo 0 > "$router_conf/$link/accept_redirects" || :
++        [ "$dev" != pon0 ] || break
 +    done
 +    if [ "$access" = pppoe ]; then ppp_dial; return; fi
      # Do not ask for broadcast answers. An OLT can send those on a GEM port
      # of their own, which the driver does not receive.
      UF_IPOE_RUN="$session" udhcpc -f "$@" -t 4 -T 3 -i "$dev" -s /usr/bin/uf-ipoe >/dev/null 2>&1 &
-@@ -402,12 +560,24 @@
+@@ -406,12 +583,24 @@
  }
  
  [ ! -e /proc/mtd ] && grep -q ' / tmpfs ' /proc/mounts || fail 'Expected the RAM image.'
@@ -430,7 +460,15 @@
  # Defer shutdown until the current change is recorded for cleanup.
  trap 'stop=1' HUP INT TERM
  if [ "$mode" = await ]; then
-@@ -440,9 +610,25 @@
+@@ -432,6 +621,7 @@
+     ip link add link pon0 name "$dev" type vlan id "$vid" loose_binding on
+     idx=$(cat "$net/$dev/ifindex")
+     created=1
++    echo "$vid $idx $parent" > "$lock/created"
+ else
+     idx=$(cat "$net/$dev/ifindex")
+     if [ "$native" = 0 ] && [ "$vid" != 600 ]; then
+@@ -444,10 +634,26 @@
  start_session
  while [ "$stop" = 0 ]; do
      count=0 problem=
@@ -438,6 +476,7 @@
 +    if [ -n "$address" ]; then count=$held; fi
      if ! check_service 1 "$count"; then
          problem='GPON service or VLAN changed.'
+-    elif ! kill -0 "$client" 2>/dev/null; then
 +    elif [ "$access" = pppoe ] && [ -z "$client" ]; then
 +        # Between calls. Nothing is configured, so only check for a rival.
 +        if ! unused; then
@@ -454,10 +493,11 @@
 +        [ "$mode" = watch ] || fail "PPPoE session ended ($ppp_phase)."
 +        progress "$ppp_phase"
 +        ppp_report uf-ipoe
-     elif ! kill -0 "$client" 2>/dev/null; then
++    elif [ "$access" = dhcp ] && ! kill -0 "$client" 2>/dev/null; then
          problem='DHCP client stopped.'
      elif [ -z "$address" ] && ! unused; then
-@@ -452,8 +638,9 @@
+         problem='Routing or resolver changed while awaiting DHCP.'
+@@ -456,8 +662,9 @@
          read -r event < "$session/pending"
          rm -f "$session/pending"
          install_offer "$event"
@@ -469,7 +509,7 @@
      fi
      if [ -n "$problem" ]; then
          # A local conflict or failed DHCP client alone never permits a retry.
-@@ -464,6 +651,6 @@
+@@ -468,6 +675,6 @@
          start_session
          continue
      fi

@@ -2,6 +2,7 @@
 /* The receive step of rtl9607c_onu.c before and after onu-receive.patch. Both
  * copies and the kernel's own VLAN code run on the same frames. The stack must
  * get the same frame, and every refusal and counter must be the same. */
+#undef NDEBUG
 #include <assert.h>
 #include <errno.h>
 #include <stdbool.h>

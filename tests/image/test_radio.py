@@ -96,6 +96,8 @@ class Radio(unittest.TestCase):
         devices = router.BOARD['network_device']
         for port in self.ports('lan1', 'lan2', 'lan3', 'lan4')[1:]:
             self.assertTrue(fnmatch.filter(devices, port.strip('"')), port)
+        for index in range(4):
+            self.assertIn(f'phy0-ap{index}', devices)
         self.assertTrue(all(value == {'gro': False} for value in devices.values()))
 
 

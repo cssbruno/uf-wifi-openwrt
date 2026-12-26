@@ -42,8 +42,9 @@
 				    rootElement = document.querySelector(':root'),
 				    setDarkMode = function(match) { rootElement.setAttribute('data-darkmode', match.matches) };
 
-				mediaQuery.addEventListener('change', setDarkMode);
 				setDarkMode(mediaQuery);
+				if (mediaQuery.addEventListener) mediaQuery.addEventListener('change', setDarkMode);
+				else mediaQuery.addListener(setDarkMode);
 			</script>
 		{% endif %}
 		<meta name="viewport" content="width=device-width, initial-scale=1">

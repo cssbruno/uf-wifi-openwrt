@@ -162,25 +162,31 @@ Take work out of every forwarded frame, for the router images only.
  struct nf_flowtable_ctx {
  	const struct net_device	*in;
  	u32			offset;
-@@ -364,8 +381,9 @@
+@@ -364,11 +381,12 @@
  nf_flow_offload_lookup(struct nf_flowtable_ctx *ctx,
  		       struct nf_flowtable *flow_table, struct sk_buff *skb)
  {
 -	struct flow_offload_tuple tuple = {};
 +	struct flow_offload_tuple tuple;
  
-+	nf_flow_tuple_init(&tuple);
  	if (skb->protocol != htons(ETH_P_IP) &&
  	    !nf_flow_skb_encap_protocol(skb, htons(ETH_P_IP), &ctx->offset))
  		return NULL;
-@@ -727,8 +745,9 @@
++	nf_flow_tuple_init(&tuple);
+ 
+ 	if (nf_flow_tuple_ip(ctx, skb, &tuple) < 0)
+ 		return NULL;
+@@ -727,11 +745,12 @@
  			    struct nf_flowtable *flow_table,
  			    struct sk_buff *skb)
  {
 -	struct flow_offload_tuple tuple = {};
 +	struct flow_offload_tuple tuple;
  
-+	nf_flow_tuple_init(&tuple);
  	if (skb->protocol != htons(ETH_P_IPV6) &&
  	    !nf_flow_skb_encap_protocol(skb, htons(ETH_P_IPV6), &ctx->offset))
+ 		return NULL;
++	nf_flow_tuple_init(&tuple);
+ 
+ 	if (nf_flow_tuple_ipv6(ctx, skb, &tuple) < 0)
  		return NULL;

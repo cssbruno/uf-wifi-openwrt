@@ -2,6 +2,7 @@
 """What uf-six takes from the provider. The rest of it runs on the virtual board, see tests/vm/test_fiber_bank_vm.py."""
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess as sp
 import sys
@@ -20,7 +21,7 @@ class Offer(unittest.TestCase):
         """The line that the service would read, without its first number, the end in seconds."""
         with tempfile.TemporaryDirectory() as folder:
             script = Path(folder, 'uf-six')
-            text = (OPENWRT/'fiber/uf-six').read_text().replace('dir=/tmp/uf-six\n', f'dir={folder}\n')
+            text = (OPENWRT/'fiber/uf-six').read_text().replace('dir=/tmp/uf-six\n', f'dir={shlex.quote(folder)}\n')
             script.write_text(text.replace('export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin', 'export LC_ALL=C'))
             run = Path(folder, 'session.x')
             run.mkdir()
@@ -41,6 +42,47 @@ class Offer(unittest.TestCase):
         self.assertEqual(self.offer(PREFIXES=GOOD, RA_ROUTES='2001:db8::/32,fe80::9,1800,512 '+WAY, SERVER='fe80::2'), '2001:db8:7:100::/56 fe80::1')
         self.assertEqual(self.offer(PREFIXES=GOOD, SERVER='2001:db8::2'), '2001:db8:7:100::/56 -')
         self.assertEqual(self.offer(PREFIXES='fd00:1::/48,9,9,1,1 '+GOOD), '2001:db8:7:100::/56 -')
+
+    def test_compact_prefix_and_its_address(self):
+        for prefix, expected in (('2a01::/48', '2a01000000000000'), ('2001:db8:7:100::/56', '20010db800070100')):
+            self.assertEqual(self.offer(PREFIXES=prefix+',9,9'), prefix+' -')
+            with tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                for device in ('br-lan', 'ppp-wan'):
+                    (root/device).mkdir()
+                (root/'ppp-wan/mtu').write_text('1492\n')
+                (root/'addresses').write_text('fd001234000000000000000000000001 02 40 00 00 br-lan\n')
+                source = (OPENWRT/'fiber/uf-six').read_text().split('case "$#:', 1)[0]
+                script = source.replace('/proc/net/if_inet6', '"$dir/addresses"') + """
+dir=$1 net=$1 six=$1 still=$1 wanted=$2 link=ppp-wan gate=-
+ip() { :; }
+nft() { :; }
+allow() { :; }
+advertise() { :; }
+hush() { :; }
+open || exit 2
+if whole; then exit 3; fi
+echo "$3 02 40 00 00 br-lan" >> "$dir/addresses"
+whole
+"""
+                sp.run(['sh', '-c', script, 'check', root, prefix, expected+'0000000000000001'], check=True, timeout=5)
+
+    def test_withdrawal_during_take(self):
+        source = (OPENWRT/'fiber/uf-six').read_text().split('case "$#:', 1)[0]
+        with tempfile.TemporaryDirectory() as folder:
+            script = source + """
+session=$1
+echo '99 2a01::/48 -' > "$session/event"
+mv() {
+    command mv "$@" || return 1
+    echo none > "$session/event"
+}
+take
+[ "$wanted" = '2a01::/48' ] || exit 2
+take
+[ -z "$wanted" ]
+"""
+            sp.run(['sh', '-c', script, 'check', folder], check=True, timeout=5)
 
     def test_bad(self):
         """What the provider sends cannot be an address of this house, a command or a second line."""

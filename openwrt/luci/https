@@ -7,10 +7,14 @@ mkdir -p "$dir"
 if [ "$(date +%s)" -lt 1797619815 ]; then
     date -s @1797619815 >/dev/null
 fi
-if [ ! -s "$dir/cert" ] || [ ! -s "$dir/key" ]; then
+# Both files may be nonempty even if generation was interrupted.
+if [ ! -f "$dir/issued" ] || [ ! -s "$dir/cert" ] || [ ! -s "$dir/key" ]; then
+    rm -f "$dir/issued"
     px5g selfsigned -der -days 3650 -newkey ec -pkeyopt ec_paramgen_curve:P-256 \
         -keyout "$dir/key" -out "$dir/cert" -subj /O=OpenWrt/CN=UF-WIFI \
         -addext extendedKeyUsage=serverAuth -addext subjectAltName=IP:192.168.58.1
+    [ -s "$dir/key" ] && [ -s "$dir/cert" ] || exit 1
+    : > "$dir/issued"
 fi
 # One CGI at a time, no plaintext HTTP, no ubus bridge and no wildcard listener.
 exec /usr/sbin/uhttpd -f -h /www -S -R -n 1 -N 8 -t 25 -T 15 \

@@ -480,7 +480,9 @@ static void real(const char *name)
 	int fd = open(name, O_RDONLY);
 	ssize_t size = fd < 0 ? -1 : read(fd, fresh, ROOM);
 
-	if (size <= 0)
+	unsigned char extra;
+
+	if (size <= 0 || read(fd, &extra, 1) != 0)
 		abort();
 	memset(fresh + size, 0xff, ROOM - size);
 	fresh_size = size;

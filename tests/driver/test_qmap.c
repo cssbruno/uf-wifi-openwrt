@@ -362,9 +362,9 @@ static int flush_queue(void *ctx, unsigned int queue)
 	return flush.error;
 }
 
-static void begin_flush(int error)
+static void begin_flush(unsigned int slot, int error)
 {
-	setup(17, 87, 2);
+	setup(slot, 87, 2);
 	scheduler.flush = flush_queue;
 	memset(&flush, 0, sizeof(flush));
 	flush.error = error;
@@ -378,17 +378,18 @@ static void check_flush(void)
 	static const int errors[] = { -ENXIO, -EBUSY, -ETIMEDOUT, 1 };
 	unsigned int i, calls;
 
-	begin_flush(0);
-	assert(!uf_qmap_stop(&scheduler, &ctl, &svc));
-	/* T-CONT slot 17 sits in the third group of 32 queues. */
-	assert(flush.calls == 1 && flush.queue == 2 * 32 + pair.local_us);
-	assert(!uf_qmap_stop(&scheduler, &ctl, &svc) && flush.calls == 1);
-	assert(!uf_qmap_release(&scheduler, &ctl, &svc, false));
-	assert(flush.calls == 1 && !memcmp(&bus, &initial, sizeof(bus)));
+	for (i = 0; i < 32; i++) {
+		begin_flush(i, 0);
+		assert(!uf_qmap_stop(&scheduler, &ctl, &svc));
+		assert(flush.calls == 1 && flush.queue == (i / 8) * 32 + pair.local_us);
+		assert(!uf_qmap_stop(&scheduler, &ctl, &svc) && flush.calls == 1);
+		assert(!uf_qmap_release(&scheduler, &ctl, &svc, false));
+		assert(flush.calls == 1 && !memcmp(&bus, &initial, sizeof(bus)));
+	}
 
 	/* An uncertain drain keeps the reservation, and is never repeated. */
 	for (i = 0; i < 4; i++) {
-		begin_flush(errors[i]);
+		begin_flush(17, errors[i]);
 		assert(uf_qmap_stop(&scheduler, &ctl, &svc) == (i == 3 ? -EIO : errors[i]));
 		assert(flush.calls == 1 && scheduler.blocked && ctl.net.bank.blocked && !scheduler.stopped);
 		calls = sim.calls;
@@ -399,7 +400,7 @@ static void check_flush(void)
 	}
 	/* Do not drain a queue that may still be fed. */
 	for (i = 0; i < 2; i++) {
-		begin_flush(0);
+		begin_flush(17, 0);
 		if (i) {
 			sim.drop = sim.writes + 1;
 		} else {

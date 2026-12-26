@@ -44,9 +44,10 @@ function abandoned() {
 
 function options() {
     let before = read('onu_binding');
+    if (!match(before, / encrypted=[01] /)) return null;
     let gpon = require('luci.controller.ufgpon').status();
     let grant = gpon.service.grant;
-    if (!grant || !match(before, / encrypted=[01] /) ||
+    if (!grant ||
         !match(read('onu_guard'), /^guard=running last=[a-z0-9_]+ phase=[0-7] trips=[0-9]+$/))
         return null;
     let fields = split(read('onu_handoffs'), ' ');
@@ -135,7 +136,7 @@ function status() {
 function save_login() {
     let user = http.formvalue('user'), secret = http.formvalue('secret');
     for (let v in [user, secret])
-        if (type(v) != 'string' || !match(v, /^[!-~]+$/) || length(v) > 63) return false;
+        if (type(v) != 'string' || length(v) > 63 || !match(v, /^[!-~]+$/)) return false;
     fs.mkdir('/tmp/uf-pppoe', 0700);
     let dir = fs.lstat('/tmp/uf-pppoe');
     if (dir?.type !== 'directory' || dir.uid || dir.perm.group_read || dir.perm.other_read ||

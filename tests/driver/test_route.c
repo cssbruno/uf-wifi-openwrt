@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Only synthetic messages. No socket, interface discovery or live route lookup. */
 #define _GNU_SOURCE
+#undef NDEBUG
 #include <assert.h>
 #include <stdio.h>
 #include "uf_ipv4_route.h"

@@ -2,6 +2,7 @@
 /* The laser chip driver against a chip in memory. With the argument
  * "trace" it reads a 1600-byte profile and the status values from standard
  * input and prints every access, for check_start.py. */
+#undef NDEBUG
 #include <assert.h>
 #include <errno.h>
 #include <stdbool.h>
@@ -182,6 +183,10 @@ static void test_flow(void)
 	assert(uf_ldd_start(&lab.l) == -EPERM && uf_ldd_track(&lab.l) == -EPERM);
 	assert(uf_ldd_steering(&lab.l) == -EPERM && uf_ldd_integration(&lab.l) == -EPERM);
 	assert(uf_ldd_load(&lab.l, UF_EU_A4, 0) == -EPERM);
+	assert(!load() && lab.l.loaded);
+	lab.fail = lab.calls + 1;
+	assert(uf_ldd_load(&lab.l, UF_EU_POWER, 2) == -EIO && !lab.l.loaded);
+	setup();
 	assert(!load() && !lab.on && !uf_ldd_witness(&lab.l, UF_LDD_IS_OFF));
 	assert(*cell(0x54, 0x54) == 0x91 && *cell(0x54, 0x53) == 0x9f);
 	assert(*cell(0x54, 0x3a) == 40 && *cell(0x54, 0x3b) == 160 && *cell(0x54, 0x3d) == 100);
@@ -209,6 +214,11 @@ static void test_flow(void)
 	i = lab.calls;
 	assert(!uf_ldd_steering(&lab.l) && lab.calls == i);
 	assert(*cell(0x54, 0x3d) == (40 * 8 + 160 * 25) / 32 && *cell(0x54, 0x4a) == 0x09);
+	/* A failed change of loop must invalidate the cached steering mode. */
+	lab.fail = lab.calls + 2;
+	assert(uf_ldd_integration(&lab.l) == -EIO && *cell(0x54, 0x44) == 0xf8);
+	i = lab.puts;
+	assert(!uf_ldd_steering(&lab.l) && lab.puts > i && *cell(0x54, 0x44) == 0x81);
 	assert(!uf_ldd_integration(&lab.l) && !lab.l.steering && *cell(0x54, 0x4a) == 0x19);
 	/* One degree is noise. The bias of the laser belongs to the loop. */
 	*cell(0x55, 0x03) = 0x80;

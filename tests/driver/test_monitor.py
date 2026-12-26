@@ -550,7 +550,10 @@ int main(int argc, char **argv)
 {
     CHECK(argc == 2);
     fault = atoi(argv[1]);
-    CHECK(wan_read(1, 1, 1, NULL) == 9 && waits == fault && opens == fault + 1);
+    int generation = wan_read(1, 1, 1, NULL);
+    /* Only a rejection inside wan_read may use the CHECK exit codes. */
+    if (generation != 9 || waits != fault || opens != fault + 1)
+        return 1;
     return 0;
 }
 '''

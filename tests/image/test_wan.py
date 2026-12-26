@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import select
+import shutil
 import stat
 import struct
 import subprocess as sp
@@ -21,6 +22,49 @@ import wan
 
 
 class Native(unittest.TestCase):
+    @unittest.skipUnless(shutil.which('node'), 'Needs node')
+    def test_stopped_instance_has_no_active_phase(self):
+        source = (HERE/'wan/ufwan.uc').read_text()
+        controller = source[source.index("const name ="):source.index('\nreturn {\n    status,')]
+        check = r"""
+const assert = require('assert').strict;
+const item = { running: false, command: [path, '600'] };
+const type = v => Array.isArray(v) ? 'array' : typeof v;
+const length = v => v.length, match = (v, pattern) => v.match(pattern);
+const fs = {readfile: () => 'wan=v1 vid=600 phase=active\n', unlink: () => true};
+const saved = {state: () => null}, http = {formvalue: () => 'stop'};
+let stopped = false;
+const ubus = {error: () => false, call: (_, method) => {
+    if (method === 'delete') stopped = true;
+    return {[name]: {instances: {wan: item}}};
+}};
+assert.equal(status().phase, 'Starting');
+item.running = true;
+assert.match(status().phase, /^Connected/);
+item.running = false;
+assert.equal(update()[0], true);
+assert.equal(stopped, true);
+"""
+        sp.run(['node', '-e', controller + check], check=True, timeout=10)
+
+    @unittest.skipUnless(shutil.which('node'), 'Needs node')
+    def test_unconfirmed_identity_and_erase(self):
+        source = wan.patched(('ufgpon.uc', 'gpon.ut'), HERE/'wan/gpon-panel.patch')['ufgpon.uc'].decode()
+        controller = re.search(r'^function apply\(http\) \{.*?^}', source, re.M | re.S)[0]
+        check = """
+const assert = require('assert').strict;
+const type = v => typeof v, match = (v, pattern) => v.match(pattern), split = (v, sep) => v.split(sep);
+const length = v => v.length, substr = (v, pos, len) => v.substr(pos, len), uc = v => v.toUpperCase();
+const secret = 'ram', fs = {unlink: () => false, stat: () => ({size: 10})};
+const saved = {save: changes => !changes.serial, erase: () => true};
+const ready = () => true, read = () => '', write = () => true;
+const call = action => apply({formvalue: name => ({action, sn: 'TEST00000000', mac: '', sure: 'yes'})[name]});
+assert.equal(call('forget-slid')[0], false);
+assert.equal(call('erase-all')[0], false);
+assert.match(call('identity')[1], /Check which data/);
+"""
+        sp.run(['node', '-e', controller + check], check=True, timeout=10)
+
     def test_nested_profiles(self):
         import fiber_bank
 
@@ -44,6 +88,82 @@ class Native(unittest.TestCase):
 
     def test_receive(self):
         self.compile_and_run('driver/test_receive.c', '-std=c11', '-pedantic')
+
+    def test_switch_probe_before_spi(self):
+        """Run the actual readiness check with an absent, deferred and bound switch."""
+        patch = (HERE/'wan/spi.patch').read_text()
+        source = '\n'.join(line[1:] for line in patch.splitlines() if line.startswith(('+', ' ')))
+        ready = re.search(r'^static bool uf_switch_ready\(void\).*?^}', source, re.M | re.S)[0]
+        self.assertRegex(source, r'if \(!uf_switch_ready\(\)\)\s+return -EPROBE_DEFER;\s+ctrl = devm_spi_alloc_host')
+        fixture = """
+#include <assert.h>
+#include <stdbool.h>
+#include <string.h>
+struct platform_device { int dev; };
+static struct device_node { int value; } node;
+static struct platform_device sw;
+static int stage, nodes, devices, locked;
+static bool of_machine_is_compatible(const char *s) {
+    assert(!strcmp(s, "ubnt,uf-wifi"));
+    return stage >= 0;
+}
+static struct device_node *of_find_compatible_node(void *a, void *b, const char *s) {
+    assert(!a && !b && !strcmp(s, "realtek,rtl9607c-switch"));
+    if (!stage) return NULL;
+    nodes++;
+    return &node;
+}
+static struct platform_device *of_find_device_by_node(struct device_node *p) {
+    assert(p == &node && nodes == 1);
+    if (stage == 1) return NULL;
+    devices++;
+    return &sw;
+}
+static void of_node_put(struct device_node *p) { assert(p == &node); nodes--; }
+static void device_lock(int *p) { assert(p == &sw.dev && !locked); locked++; }
+static bool device_is_bound(int *p) { assert(p == &sw.dev && locked == 1); return stage == 3; }
+static void device_unlock(int *p) { assert(p == &sw.dev); locked--; }
+static void put_device(int *p) { assert(p == &sw.dev && !locked); devices--; }
+""" + ready + """
+int main(void) {
+    for (stage = -1; stage <= 3; stage++) {
+        assert(uf_switch_ready() == (stage < 0 || stage == 3));
+        assert(!nodes && !devices && !locked);
+    }
+}
+"""
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder)/'probe.c'
+            source.write_text(fixture)
+            self.compile_and_run(source, '-std=c11')
+
+    def test_flash_cannot_shadow_reserved_windows(self):
+        for start in (0x1030000, 0x1a10000):
+            with self.assertRaisesRegex(ValueError, 'Duplicate flash window'):
+                wan.flash_nodes(extra=(start, 4096))
+
+    def test_concurrent_profiles(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        import fiber_bank
+
+        started = Event()
+        entered = Event()
+
+        def build():
+            started.set()
+            with fiber_bank.identity():
+                entered.set()
+                return router.FILENAME
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with wan.identity():
+                task = pool.submit(build)
+                self.assertTrue(started.wait(2))
+                self.assertFalse(entered.wait(.1))
+                self.assertEqual(router.FILENAME, wan.FILENAME)
+            self.assertEqual(task.result(timeout=2), fiber_bank.FILENAME)
+        self.assertEqual(router.FILENAME, router.BASE_PROFILE['FILENAME'])
 
     def test_store(self):
         self.compile_and_run('image/test_settings.c', '-std=gnu11', '-D_GNU_SOURCE')
@@ -153,6 +273,15 @@ sleep() { echo >> "$lab/waits"; }
         self.assertEqual((login.read_text(), stat.S_IMODE(login.stat().st_mode)), ('u@x\na"b\\c\n', 0o600))
         self.assertEqual(stat.S_IMODE(login.parent.stat().st_mode), 0o700)
 
+    def test_no_write_while_waiting_for_calibration(self):
+        marker = self.lab/'uf_receive'
+        marker.write_text('receive=not-run\n')
+        for action in ('set', 'erase'):
+            self.assertEqual(self.run_script(action).returncode, 1)
+        self.assertFalse((self.lab/'calls').exists())
+        marker.write_text('receive=running\n')
+        self.assertEqual(self.run_script('set', given='serial=\n').returncode, 0)
+
     def test_set_passes_the_result(self):
         self.assertEqual(self.run_script('set', given='serial=\n').returncode, 0)
         self.assertEqual((self.lab/'given').read_text(), 'serial=\n')
@@ -174,7 +303,7 @@ class Fiber(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.lab = Path(folder.name)
 
-    def run_script(self, reports, wifi_failures=0):
+    def run_script(self, reports, wifi_failures=0, refuse=0):
         """Each read returns the next report. One pass of the loop lasts 10 s."""
         lab = self.lab
         for n, text in enumerate(reports):
@@ -188,7 +317,7 @@ class Fiber(unittest.TestCase):
         fakes = f'''
 : > {lab}/node; : > {lab}/orders
 read_report() {{ cat {lab}/report.$(cat {lab}/reads) 2>/dev/null; }}
-order() {{ echo "$1" >> {lab}/orders; }}
+order() {{ echo "$1" >> {lab}/orders; [ "$(wc -l < {lab}/orders)" -gt {refuse} ]; }}
 uptime_s() {{ cat {lab}/clock; }}
 sleep() {{
     n=$(($(cat {lab}/reads) + 1)); echo $n > {lab}/reads
@@ -226,6 +355,10 @@ echo 0 > {lab}/reads; echo 0 > {lab}/clock
         orders, _ = self.run_script([REPORT.format('light-no-frames', '-27.50')] * 14)
         self.assertEqual(orders, ['relock'])
 
+    def test_refused_relock_is_retried(self):
+        orders, _ = self.run_script([REPORT.format('light-no-frames', '-27.50')] * 20, refuse=1)
+        self.assertEqual(orders, ['relock', 'relock'])
+
     def test_missing_wifi(self):
         _, page = self.run_script([REPORT.format('no-light', 'none')] * 3, wifi_failures=3)
         self.assertIn('use a LAN cable', page)
@@ -252,6 +385,48 @@ wait "$router_guard"
         with tempfile.TemporaryDirectory() as directory:
             sp.run(['bash', '-c', script], cwd=directory, check=True, timeout=5)
             self.assertEqual((Path(directory)/'calls').read_text().split(), ['slow', 'wait'] * 5 + ['slow'])
+
+    def test_is_pppd_checks_the_session(self):
+        body = (HERE/'wan/uf-wan').read_text()
+        helper = body[body.index('is_pppd()'):body.index('# Safe to repeat')].replace('/proc/', './')
+        with tempfile.TemporaryDirectory() as directory:
+            proc = Path(directory)/'143'
+            proc.mkdir()
+            (proc/'comm').write_text('pppd\n')
+            for option, name, expected in [('ipparam', 'session', 0), ('ipparam', 'session2', 1),
+                                           ('ipparam', 'other', 1), ('file', 'session', 1)]:
+                (proc/'cmdline').write_bytes(f'pppd\0{option}\0/tmp/uf-wan/{name}\0file\0/tmp/example\0'.encode())
+                result = sp.run(['bash', '--posix', '-c', helper + '\nsession=/tmp/uf-wan/session\nis_pppd 143'], cwd=directory)
+                self.assertEqual(result.returncode, expected)
+
+    def test_stop_between_fork_and_exec(self):
+        """A child has a PID before it can publish its PPP arguments."""
+        body = (HERE/'wan/uf-wan').read_text()
+        helpers = body[body.index('is_pppd()'):body.index('finish()')].replace('/proc/', './')
+        # Only the supervisor knows the child. Even the PID file is absent.
+        script = r'''
+set -eu
+client=143 lock=lock session=lock/session net=net port=lan4 dev=lan4
+ppp_dev=ppp-wan resolver=dns router_none= original=old
+mkdir 143 lock net
+echo sh > 143/comm
+nft() { return 0; }
+router_announce() { return 0; }
+kill() {
+    echo "signal $*"
+    if [ "$*" = 143 ]; then mv 143 retired; fi
+}
+sleep() {
+    [ -d 143 ] || return 0
+    echo exec
+    printf '%s\0' pppd ipparam "$session" > 143/cmdline
+    echo pppd > 143/comm
+}
+''' + helpers + '\nclear_all\n'
+        with tempfile.TemporaryDirectory() as directory:
+            result = sp.run(['bash', '--posix', '-c', script], cwd=directory, check=True, text=True,
+                            stdout=sp.PIPE, timeout=5)
+            self.assertEqual(result.stdout.splitlines(), ['signal -0 143', 'exec', 'signal 143'])
 
     def test_stale_wan_session_has_one_cleaner(self):
         """A second start must wait while the first is removing the old session."""
@@ -312,16 +487,22 @@ clear_all() {
         """Continue as soon as BR applies, and give a slow one the old second."""
         for text in (wan.access_point().decode(), (HERE/'fiber/uf-start').read_text()):
             part = '    iw reg set BR\n' + text.split('    iw reg set BR\n')[1].split('    done\n')[0] + '    done\n'
-            for ready, asked, slept in ((1, 1, 0), (4, 4, 0), (10, 10, 0), (99, 10, 1)):
+            for ready, asked, slept in ((1, 1, 0), (2, 2, 1), (99, 2, 1)):
                 fakes = f'''set -eu
-asked=0 slept=0
-iw() {{ [ "$*" != "reg set BR" ] || return 0; echo "global"; [ -e answer ] && echo "country BR: DFS-FCC" || echo "country 00: DFS-UNSET"; }}
-grep() {{ asked=$((asked + 1)); [ $asked -lt {ready} ] || : > answer; iw reg get | command grep "$@"; }}
+echo 0 > asked
+slept=0
+iw() {{
+    [ "$*" != "reg set BR" ] || return 0
+    [ "$*" = "reg get" ] || exit 1
+    read -r n < asked
+    echo $((n+1)) > asked
+    if [ $((n+1)) -ge {ready} ]; then echo "country BR: DFS-FCC"; else echo "country 00: DFS-UNSET"; fi
+}}
 sleep() {{ slept=$((slept + $1)); }}
 '''
                 with tempfile.TemporaryDirectory() as folder:
-                    # The last stage of a pipe runs here, so that it can count.
-                    done = sp.run(['bash', '-O', 'lastpipe', '-c', fakes + part + 'echo $asked $slept'], cwd=folder, capture_output=True, text=True)
+                    done = sp.run(['sh', '-c', fakes + part + 'echo "$(cat asked) $slept"'],
+                                  cwd=folder, capture_output=True, text=True, check=True)
                 self.assertEqual((done.stdout, done.stderr), (f'{asked} {slept}\n', ''))
 
     def test_archive_fits_the_kernel_decoder(self):

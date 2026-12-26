@@ -175,6 +175,22 @@ class TestReplay(unittest.TestCase):
             with self.subTest(offset=pos), self.assertRaises(ValueError):
                 init.check_lane_poll(altered,wait,us,rd,wr)
 
+    def test_factory_interpreter_stack(self):
+        from mips_interp import BASE, Interp
+
+        cpu = Interp(b'')
+        cpu.hooks[BASE] = lambda regs: cpu.load(regs[29]+16, 4)
+        self.assertEqual(cpu.call(BASE, 1, 2, 3, 4, 5, preset={29: 0x90000100}), 5)
+
+    def test_factory_settling_wait(self):
+        from check_start import compare, essence
+
+        phase = ('F', 'steering')
+        expected = essence([('D', 500), phase])
+        compare(expected, essence([('D', 600), phase]))
+        with self.assertRaisesRegex(ValueError, 'Shorter wait'):
+            compare(expected, essence([phase]))
+
     def test_profile_evidence(self):
         server = b'\x7fELF\x01\x02\0vendorSelection\0oltvendor.id\0'
         ui = (b'_featureVendorSelection=x.isDefined(d.features.vendorSelection)?d.features.vendorSelection:!1,'
@@ -188,6 +204,8 @@ class TestReplay(unittest.TestCase):
         for field in (b'hasVendorSelection', b'!1', b'name:"gpon"', b'isZte', b'Profile 3'):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 init.profile_evidence(ui.replace(field,b'_'), server)
+        with self.assertRaises(ValueError):
+            init.profile_evidence(ui.replace(b'</select>', b'<option value="5">Other</option></select>'), server)
         for bad in (server[:-3], server+server):
             with self.assertRaises(ValueError):
                 init.profile_evidence(ui, bad)
@@ -198,7 +216,7 @@ class TestReplay(unittest.TestCase):
         with patch.object(init.subprocess,'run',side_effect=[Mock(stdout=script),Mock(stdout=module)]):
             self.assertIn('TXPWR 4',init.inspect_module('dummy'))
         for bad in (script+b' TXPWR_PIN=4',script[:-1]+b'3',script.replace(b'INTR_PIN',b'BAD')):
-            with patch.object(init.subprocess,'run',return_value=Mock(stdout=bad)), self.assertRaises(ValueError):
+            with patch.object(init.subprocess,'run',side_effect=[Mock(stdout=bad), Mock(stdout=module)]), self.assertRaises(ValueError):
                 init.inspect_module('dummy')
 
 

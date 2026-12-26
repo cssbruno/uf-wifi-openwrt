@@ -65,6 +65,8 @@ static unsigned long long lan_https(struct in_addr server, struct in_addr client
 		body = strstr(response, "\r\n\r\n");
 	} while (!body || used < (size_t)(body+4-response) + size);
 	CHECK(used == (size_t)(body+4-response) + size && !memcmp(body+4, page, size));
+	/* Connection: close delimits the body, even across TLS records. */
+	CHECK(SSL_read(tls, response, 1) == 0);
 	SSL_shutdown(tls);
 	SSL_free(tls);
 	SSL_CTX_free(ctx);

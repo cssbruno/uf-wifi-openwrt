@@ -213,7 +213,8 @@ static void check_calibration(unsigned int mask)
 /* Without RTNL. One write to one pin, no field changed, even if it fails. */
 static void check_cut(unsigned int mask, int error)
 {
-	struct uf_supply_gpio s = bound(mask), before = s, empty = {0};
+	struct uf_supply_gpio s = bound(mask), empty = {0};
+	unsigned char before[sizeof(s)];
 	unsigned int writes = sim.writes;
 
 	uf_gpio_cut(NULL);
@@ -223,8 +224,9 @@ static void check_cut(unsigned int mask, int error)
 		sim.fail_write = sim.writes + 1;
 		sim.error = error;
 	}
+	memcpy(before, &s, sizeof(s));
 	uf_gpio_cut(&s);
-	assert(sim.writes == writes + 1 && !memcmp(&s, &before, sizeof(s)));
+	assert(sim.writes == writes + 1 && !memcmp(&s, before, sizeof(s)));
 	assert(error || !uf_gpio_sample(&s.wiring, UF_GPIO_INHIBITED, true));
 }
 

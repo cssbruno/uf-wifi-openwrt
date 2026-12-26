@@ -41,9 +41,9 @@ def read_tree(blob):
             name = stream[pos:end].decode('ascii')
             check('/' not in name and (bool(name) if stack else not name and not tree), "DT node name")
             if stack:
-                parents.add("/".join(stack) or "/")
-            stack.append(name)
-            path = "/".join(stack) or "/"
+                parents.add(stack[-1])
+            path = (stack[-1].rstrip('/') + '/' + name) if stack else '/'
+            stack.append(path)
             check(path not in tree, "duplicate DT node")
             tree[path] = {}
             pos = (end+4) & ~3
@@ -52,7 +52,7 @@ def read_tree(blob):
             stack.pop()
         elif token == 3:
             check(stack and pos + 8 <= nstruct, "DT property header")
-            path = "/".join(stack) or "/"
+            path = stack[-1]
             check(path not in parents, "DT property after child")
             length, off = struct.unpack_from(">II", stream, pos)
             pos += 8
@@ -70,8 +70,10 @@ def read_tree(blob):
 
 
 def verify_tree(dtb):
-    check_tree(read_tree(dtb))
+    tree = read_tree(dtb)
+    check_tree(tree)
     check(hashlib.sha256(dtb).hexdigest() == TREE_SHA256, "Board tree differs from the bench reference")
+    return tree
 
 
 def check_soc(dt):
@@ -218,7 +220,9 @@ def read_cpio(buf):
 
 def verify_rootfs(files):
     def resolve(name):
-        for _ in range(12):
+        seen = set()
+        while name not in seen:
+            seen.add(name)
             mode, content, _ = files[name]
             if not stat.S_ISLNK(mode):
                 return mode, content

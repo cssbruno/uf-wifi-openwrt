@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -162,11 +163,16 @@ class WifiModes(unittest.TestCase):
         else:
             script = (image.WIFI/'uf-ap').read_text()
             recovery = recovery_script()
-        for prefix in ('/sys/', '/etc/', '/proc/', '/var/', '/usr/', '/root/'):
-            script = script.replace(prefix, lab.name + prefix)
-            recovery = recovery.replace(prefix, lab.name + prefix)
-            identity = identity.replace(prefix, lab.name + prefix)
+        def relocate(text):
+            return re.sub(r'/(?:sys|etc|proc|var|usr|root)/', lambda m: lab.name + m[0], text)
+        script, recovery, identity = map(relocate, (script, recovery, identity))
         stub = r"""
+mv() {
+    if [ "$FAULT" = restore-move ]; then
+        case "$2" in */old) return 1 ;; esac
+    fi
+    command mv "$@"
+}
 ip() {
     [ "$1 $2 $3 $4 $5" = 'link set dev br-lan address' ] || return 1
     echo change >> "$LAB/events"
@@ -194,7 +200,7 @@ ubus() {
     if [ ! -e "$LAB/fault" ]; then
         touch "$LAB/fault"
         case "$FAULT" in
-            failure) return 1 ;;
+            failure|restore-move) return 1 ;;
             ignored) echo "$PORT_MAC" > "$net/lan4/address" ;;
             enslaved) mkdir -p "$net/br-lan/brif/lan4" ;;
             signal) kill -TERM "$$" ;;
@@ -279,7 +285,8 @@ ubus() {
         self.assertEqual(result.returncode == 0, success, out)
         self.assertFalse((self.lab/'var/run/uf-ap.lock').exists())
         self.assertFalse(list(self.store.glob('.change.*')))
-        self.assertFalse(list(self.store.glob('.network.*')))
+        if fault != 'restore-move':
+            self.assertFalse(list(self.store.glob('.network.*')))
         return out.strip()
 
     def test_inventory(self):
@@ -416,6 +423,13 @@ ubus() {
         self.assertEqual(self.network.read_text(),'# external edits\n')
         self.assertFalse((self.lab/'events').exists())
 
+    def test_wan_keeps_backup_on_failed_restore(self):
+        self.identity('set', 'wan-mac', self.mac)
+        failure = self.identity('apply', 'wan-mac', success=False, fault='restore-move')
+        saved, = self.store.glob('.network.*/old')
+        self.assertIn(str(saved), failure)
+        self.assertEqual(saved.read_bytes(), self.default_network)
+
     def test_wan_failed_apply_and_restore(self):
         self.identity('set','wan-mac',self.mac)
         for fault in ('failure','ignored','signal','enslaved'):
@@ -551,6 +565,22 @@ ubus() {
         self.assertEqual((self.lab/'probes').read_text(), 'probe\n')
         self.assertEqual((self.lab/'events').read_text(), 'up radio0\n')
         self.run_ap('off')
+        self.assert_stopped()
+
+    def test_signal_during_lock_acquisition(self):
+        # A signal after mkdir succeeds but before the temporary file is ready.
+        inject = 'mkdir() { command mkdir "$@" && kill -TERM "$$"; }\n'
+        self.script = self.script.replace('mkdir "$lock"', inject+'mkdir "$lock"')
+        self.recovery = self.recovery.replace('mkdir "$lock"', inject+'mkdir "$lock"')
+        for mode in ('on', 'recover'):
+            self.run_ap(mode, False)
+            self.assert_stopped()
+
+    def test_cable_arrives_during_healthy_report(self):
+        self.run_ap('repeat')
+        self.recovery = self.recovery.replace('echo probe >> "$LAB/probes";',
+                                             'echo 1 > "$LAB/sys/class/net/lan3/carrier"; echo probe >> "$LAB/probes";')
+        self.assertIn('conflicts', self.run_ap('recover', False))
         self.assert_stopped()
 
     def test_recover_ap_and_station(self):

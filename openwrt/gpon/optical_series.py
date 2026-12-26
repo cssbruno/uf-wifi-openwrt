@@ -146,7 +146,8 @@ def check_instrument(spec, onu, meter):
     result = {}
     for key, (low, high, floor, duration) in modes.items():
         prefix = 'Instrument · ' + key.upper() + ' · '
-        margins, windows = [], []
+        smallest = shortest = None
+        complete = True
         for row in meter['readings']:
             point = row[key]
             power = quantity(point['dbm'])
@@ -157,17 +158,20 @@ def check_instrument(spec, onu, meter):
                 issues.append(pair + 'uncertainty in dB below the declared minimum')
             if None not in (power, error, low, high):
                 margin = min(power - error - low, high - power - error)
-                margins.append(margin)
+                smallest = margin if smallest is None else min(smallest, margin)
                 if margin < 0:
                     issues.append(pair + 'power interval outside the documented range')
+            else:
+                complete = False
             if None not in (start, end, clock, duration):
                 width = end - start - 2 * clock
-                windows.append(width)
+                shortest = width if shortest is None else min(shortest, width)
                 if width < duration:
                     issues.append(pair + 'guaranteed window shorter than the documented minimum')
-        if len(margins) == len(windows) == len(meter['readings']):
-            shortest = min(windows)
-            result[key] = dict(range_margin_db=str(min(margins)), shortest_window_ns=shortest,
+            else:
+                complete = False
+        if complete and shortest is not None:
+            result[key] = dict(range_margin_db=str(smallest), shortest_window_ns=shortest,
                                window_min_ns=duration, window_margin_ns=shortest - duration)
     return result, issues
 
@@ -333,7 +337,7 @@ def main():
     except (OSError, ValueError, RecursionError, RuntimeError) as exc:
         # Do not print supplied labels, paths or malformed data.
         parser.error(str(exc) if type(exc) is ValueError else 'Could not check the local records')
-    print(json.dumps(result, indent=2, ensure_ascii=False))
+    print(json.dumps(result, indent=2))
     return int(bool(result['open_items']))
 
 

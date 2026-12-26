@@ -238,6 +238,9 @@ add_link() {
 drop_link() {
     [ -e "$W/sys/class/net/$1" ] || return 0
     command rm -rf "$W/sys/class/net/$1" "$W/proc/sys/net/ipv4/conf/$1" "$W/proc/sys/net/ipv6/conf/$1" "$W/addr/$1"
+    case "$1" in
+        pon0.*) without "$W/proc/net/vlan/config" "$1 | ${1#pon0.} | pon0" || : ;;
+    esac
     without "$W/routes" "default dev $1 metric 600" || :
     routes
 }
@@ -341,8 +344,8 @@ client() {
     read -r pid _ < /proc/self/stat
     trap 'client_ends "$pid"; exit 5' TERM INT HUP
     command mkdir "$W/proc/$pid"
+    printf '%s\0' "$@" > "$W/proc/$pid/cmdline"
     echo "$1" > "$W/proc/$pid/comm"
-    printf '%s\0%s/usr/bin/uf-ipoe\0' "$1" "$W" > "$W/proc/$pid/cmdline"
     echo "$pid" > "$W/client.new"
     command mv "$W/client.new" "$W/client"
     while :; do
@@ -362,14 +365,14 @@ client_ends() {
 udhcpc() {
     echo "$UF_IPOE_RUN" > "$W/session"
     echo "$*" >> "$W/clients"
-    client udhcpc
+    client udhcpc "$@"
 }
 
 pppd() {
     [ ! -e "$W/client" ] || broken 'two PPP clients'
     [ -e "$W/nft/uf_ppp" ] || broken 'dialed without the guard'
     echo "$*" >> "$W/clients"
-    client pppd
+    client pppd "$@"
 }
 
 # What the timeline of a test can do. The supervisor is in "sleep" meanwhile.

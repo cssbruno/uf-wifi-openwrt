@@ -366,12 +366,13 @@ static void established(const char *kind, uint16_t from)
 
 int main(void)
 {
+	const char *link = getenv("link");
 	uint64_t total = 0;
 
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	CHECK(!mount("p", "/proc", "proc", 0, NULL) && !mount("d", "/dev", "devtmpfs", 0, NULL));
-	CHECK(!strcmp(getenv("link") ?: "", "ipoe") || (vlan = !strcmp(getenv("link"), "vlan")) ||
-	      (vlan = pppoe = !strcmp(getenv("link"), "pppoe")));
+	CHECK(link && (!strcmp(link, "ipoe") || (vlan = !strcmp(link, "vlan")) ||
+		       (vlan = pppoe = !strcmp(link, "pppoe"))));
 	control = socket(AF_INET, SOCK_DGRAM, 0);
 	CHECK(control >= 0);
 	/* No frame of the guest's own may slip into a measurement. */

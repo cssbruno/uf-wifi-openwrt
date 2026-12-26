@@ -46,9 +46,11 @@ class Connection(Panel):
     def setUpClass(cls):
         super().setUpClass()
         # The emulator cannot start a second MIPS program. Lend the guest a shell.
-        for name in ('bash', 'cat', 'sleep', 'yes'):
+        for name in ('bash', 'cat', 'sleep', 'yes', 'tail'):
             path = shutil.which(name)
-            write('bin/sh' if name == 'bash' else 'bin/'+name, Path(path).read_bytes(), 0o755)
+            # Replace the actual BusyBox links. /usr/bin precedes /bin in the page's PATH.
+            target = {'bash': 'bin/sh', 'tail': 'usr/bin/tail', 'yes': 'usr/bin/yes'}.get(name, 'bin/'+name)
+            write(target, Path(path).read_bytes(), 0o755)
             for library in re.findall(r'(/lib\S+|/usr/lib\S+) \(', sp.check_output(['ldd', path], text=True)):
                 write('lib64/'+Path(library).name, Path(library).read_bytes(), 0o755)
         for name, body in TOOLS.items():
@@ -65,7 +67,10 @@ class Connection(Panel):
     def driver(cls):
         """The fiber driver: takes an order and then shows the new state."""
         while not Connection.closing:
-            text = DRIVER.read_text() if DRIVER.exists() else ''
+            try:
+                text = DRIVER.read_text()
+            except FileNotFoundError:
+                text = ''
             if text.startswith('laser-'):
                 with (GUEST/'tmp/calls').open('a') as calls:
                     calls.write(text)
@@ -265,6 +270,18 @@ class Connection(Panel):
         self.note('x' * 131072, '12.00 up dhcp 600')
         for _ in range(3):
             self.assertEqual([e[0] for e in self.events()], ['boot', 'line', 'up'])
+        self.assertEqual(sorted(path.name for path in LOG.iterdir()), ['history', 'lock'])
+
+    def test_overflow_during_failed_store(self):
+        self.note('10.00 line up', name='taken')
+        self.note('x' * 131072, '12.00 up dhcp 600')
+        (LOG/'history.new/x').mkdir(parents=True)
+        for _ in range(2):
+            self.assertEqual([e[0] for e in self.events()], ['boot', 'line', 'up'])
+        self.note('14.00 down lease')
+        shutil.rmtree(LOG/'history.new')
+        for _ in range(4):
+            self.assertEqual([e[0] for e in self.events()], ['boot', 'line', 'up', 'down'])
         self.assertEqual(sorted(path.name for path in LOG.iterdir()), ['history', 'lock'])
 
     def test_clock_that_jumps(self):
@@ -669,6 +686,13 @@ timers[1][0](); press({ file: '' }); press({ file: '' }); console.log(JSON.strin
         write('sys/class/net/pon0/onu_channel', CHANNEL.replace('los=0', 'los=1'))
         fails('Light', 'No usable light')
 
+    def test_multiple_addresses_for_one_name(self):
+        write('tmp/nslookup', FOUND.replace('Name:\\texample.com\\nAddress: 192.0.2.11', 'Address: 192.0.2.11'))
+        self.addCleanup((GUEST/'tmp/tried').unlink, True)
+        write('tmp/nc', 'if [ ! -f /tmp/tried ]; then : >/tmp/tried; exit 1; fi\n' + ANSWER)
+        self.assertEqual(self.outcome()[-1][:2], ('Web', 'works'))
+        self.assertEqual(self.calls().splitlines()[-2:], ['nc 192.0.2.10 80', 'nc 192.0.2.11 80'])
+
     def test_time_and_size_have_a_limit(self):
         write('tmp/nslookup', 'exec sleep 60\n')
         begin = time.monotonic()
@@ -693,9 +717,11 @@ timers[1][0](); press({ file: '' }); press({ file: '' }); console.log(JSON.strin
                         pass
         thread = threading.Thread(target=watch)
         thread.start()
-        self.assertEqual(self.outcome()[-1][:2], ('Web', 'works'))
-        over.set()
-        thread.join()
+        try:
+            self.assertEqual(self.outcome()[-1][:2], ('Web', 'works'))
+        finally:
+            over.set()
+            thread.join()
         self.assertLessEqual(largest, 32*1024)
         self.assertEqual(sorted(path.name for path in LOG.iterdir()), ['history', 'lock', 'test'])
 

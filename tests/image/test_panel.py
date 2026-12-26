@@ -322,6 +322,7 @@ class Orders(Panel):
         for name in ('null', 'urandom'):
             if not (GUEST/'dev'/name).exists():
                 (GUEST/'dev'/name).touch()
+                self.addCleanup((GUEST/'dev'/name).unlink)
                 sp.run(['mount', '--bind', '/dev/'+name, GUEST/'dev'/name], check=True)
                 self.addCleanup(sp.run, ['umount', GUEST/'dev'/name], check=True)
         self.token = re.search('name="token" value="([0-9a-f]+)"', self.page('/admin/system/admin'))[1]
@@ -538,6 +539,11 @@ class PanelPages(Panel):
         self.assertEqual([row[0].split()[0] for row in self.rows(body.split('id="uf-found"')[1])], ['tool', *names[:39]])
         write('usr/bin/apk', '#!/bin/sh\ncase "$*" in *"--from installed"*) echo \'[{"name":"here"}]\' ;; *) cat /tmp/found ;; esac\n', 0o755)
         write('tmp/found', json.dumps(found))
+        helper = GUEST/'usr/libexec/uf-packages'
+        helper.chmod(0o644)
+        self.assertEqual(self.post(page, action='update')[:2], (False, 'The operation did not start. Try again.'))
+        self.assertFalse((work/'state').exists())
+        helper.chmod(0o755)
         # One at a time.
         self.assertIn('Installing tool…', self.post(page, action='install', name='tool')[2])
         self.assertIn('still working on another program', self.post(page, action='update')[1])
@@ -645,6 +651,7 @@ class PanelPages(Panel):
         # "Undo" or a restored copy.
         (flash/'packages').write_text(pack({'names': ['tool'], 'files': {'/etc/tool.d/deep/one': [0o640, encode('two')]}}))
         self.assertEqual((boot(), one.read_text()), (('tool\n', True), 'two'))
+        (home/'again').unlink()
         (flash/'packages').unlink()
         self.assertEqual(boot(), ('', True))
 
@@ -662,9 +669,13 @@ class PanelPages(Panel):
         path.write_text(text)
         self.assertEqual(self.keep('tasks'), (0, 'uf-keep: saved system\n'))
         self.assertEqual(self.keep('tasks'), (0, ''))
+        # A missing file must not clear the saved schedule. An empty file can.
+        before = (GUEST/'etc/config/system').read_text()
+        path.unlink()
+        self.assertEqual(self.keep('tasks')[0], 1)
+        self.assertEqual((GUEST/'etc/config/system').read_text(), before)
         # A start-up from the store alone.
         write('etc/config/system', original)
-        path.unlink()
         shutil.rmtree(GUEST/'tmp/uf-keep')
         shutil.rmtree(GUEST/'etc/uf-keep')
         self.assertEqual((self.keep('boot'), path.read_text()), ((0, ''), text))
@@ -1328,16 +1339,16 @@ for (let step in json(fs.readfile('/tmp/orders.json'))) {
         self.assertEqual([row[3] for row in self.rows(body)], ['Cable · Online now · Internet paused', 'Wi-Fi · Online now · Internet paused', 'Not seen since power-on'])
         self.assertEqual((body.count('value="resume"'), body.count('value="pause"')), (2, 1))
         # A new name does not end the pause.
-        device = dict(action='device', mac='02000000000a', name='TV', address='20')
+        device = dict(action='device', mac='02000000000a', name='TV 2', address='20')
         self.assertTrue(self.post(page, **device)[0])
         self.assertTrue(self.post(page, action='resume', mac='02000000000b')[0])
-        self.assertEqual((flash/'devices').read_text(), '02000000000a:20:5456:1:')
+        self.assertEqual((flash/'devices').read_text(), '02000000000a:20:54562032:1:')
         self.assertTrue(self.post(page, action='resume', mac='02000000000a')[0])
         self.assertNotIn('quiet', lan.read_text())
 
         hours = {'from': '21:00', 'to': '07:30', 'day0': '1', 'day6': '1'}
         self.assertTrue(self.post(page, **device, **hours)[0])
-        self.assertEqual((flash/'devices').read_text(), '02000000000a:20:5456:0:4121000730')
+        self.assertEqual((flash/'devices').read_text(), '02000000000a:20:54562032:0:4121000730')
         self.assertIn('times 02:00:00:00:00:0a 65 12100 10730\n', lan.read_text())
         body = self.page(page)
         self.assertEqual(self.rows(body)[0][3], 'Cable · Online now No internet from 21:00 to 07:30, Mon Sun')
@@ -1585,8 +1596,11 @@ for (let step in json(fs.readfile('/tmp/orders.json'))) {
         self.page(page+'/apply', {'action': 'restart', 'token': '0'*32})
         self.assertEqual(self.post(page, action='x')[1], 'Invalid option.')
         self.assertEqual(calls(), '')
+        write('usr/libexec/uf-restart', '#!/bin/sh\nexit 1\n', 0o755)
+        self.assertEqual(self.post(page, action='restart')[:2], (False, 'The restart did not begin. Try again.'))
+        write('usr/libexec/uf-restart', '#!/bin/sh\necho "$*" >> /tmp/restarts\n', 0o755)
         body = self.post(page, action='restart')[2]
-        self.assertEqual(calls(), 'now\n')
+        self.assertEqual(calls(), 'request\n')
         # Without JavaScript the page says how long it takes and has a way back.
         self.assertIn('This takes about two minutes.', body)
         self.assertRegex(body, r'<noscript><meta http-equiv="refresh" content="1[0-9]{2}; url=/"></noscript>')

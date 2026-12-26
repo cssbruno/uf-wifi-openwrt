@@ -11,6 +11,8 @@ const sent = http.formvalue('action') ?? '', refused = suggested || (feedback &&
 const again = (action, name, value) => quoted(refused && (sent === action || sent === 'suggest' + (action === 'guest' ? '-guest' : '')) ? http.formvalue(name) ?? value : value);
 const guest = wifi.guest, daily = wifi.hours, limits = { '1': _('1 hour'), '4': _('4 hours'), '24': _('24 hours') };
 const kinds = { wpa2: _('WPA2 · every device'), both: _('WPA2 and WPA3 · new devices use WPA3'), wpa3: _('WPA3 only · the strongest') };
+const homeKind = again('home', 'kind', wifi.protection), guestKind = again('guest', 'kind', guest.protection);
+const guestHours = again('guest', 'hours', guest.hours);
 const typed = (name, value) => quoted(refused && sent === 'hours' ? http.formvalue(name) ?? '' : value);
 const ticked = (i) => refused && sent === 'hours' ? http.formvalue('day' + i) === '1' : !daily || daily.bits & (1 << i);
 include('header');
@@ -49,7 +51,7 @@ include('header');
 <input id="password" name="password" type="{{ suggested && sent == 'suggest' ? 'text' : 'password' }}" maxlength="63" autocomplete="new-password" autocapitalize="none" spellcheck="false" placeholder="{{ wifi.name && wifi.security != 'open' ? _('Leave empty to keep the current one') : _('From 8 to 63 characters') }}" value="{{ sent == 'suggest' ? quoted(suggested) : '' }}"></div>
 <div><label for="kind">{{ _('Protection') }}</label>
 <select id="kind" name="kind">{% if (!wifi.protection): %}<option value="">{{ _('As set on the Wireless page') }}</option>{% endif %}
-{% for (let value, text in kinds): %}<option value="{{ value }}"{{ again('home', 'kind', wifi.protection) == value ? ' selected' : '' }}>{{ text }}</option>{% endfor %}
+{% for (let value, text in kinds): %}<option value="{{ value }}"{{ homeKind == value ? ' selected' : '' }}>{{ text }}</option>{% endfor %}
 </select></div>
 </div>
 <div class="uf-buttons">
@@ -83,11 +85,11 @@ include('header');
 <input id="guest-password" name="password" type="{{ suggested && sent == 'suggest-guest' ? 'text' : 'password' }}" maxlength="63" autocomplete="new-password" autocapitalize="none" spellcheck="false" placeholder="{{ guest.name && !guest.open ? _('Leave empty to keep the current one') : _('From 8 to 63 characters') }}" value="{{ sent == 'suggest-guest' ? quoted(suggested) : '' }}"></div>
 <div><label for="guest-kind">{{ _('Protection') }}</label>
 <select id="guest-kind" name="kind">{% if (!guest.protection): %}<option value="">{{ _('As set on the Wireless page') }}</option>{% endif %}
-{% for (let value, text in kinds): %}<option value="{{ value }}"{{ again('guest', 'kind', guest.protection) == value ? ' selected' : '' }}>{{ text }}</option>{% endfor %}
+{% for (let value, text in kinds): %}<option value="{{ value }}"{{ guestKind == value ? ' selected' : '' }}>{{ text }}</option>{% endfor %}
 </select></div>
 <div><label for="hours">{{ _('On for') }}</label>
 <select id="hours" name="hours"><option value="">{{ _('Until I turn it off') }}</option>
-{% for (let value, text in limits): %}<option value="{{ value }}"{{ again('guest', 'hours', guest.hours) == value ? ' selected' : '' }}>{{ text }}</option>{% endfor %}
+{% for (let value, text in limits): %}<option value="{{ value }}"{{ guestHours == value ? ' selected' : '' }}>{{ text }}</option>{% endfor %}
 </select></div>
 </div>
 <div class="uf-buttons">

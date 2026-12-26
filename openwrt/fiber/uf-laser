@@ -11,14 +11,26 @@ guard=/sys/class/net/pon0/onu_guard
 answer=/tmp/uf-laser.log
 # Whoever gives an order holds this, see ufnet.uc.
 exec 9> /tmp/uf-laser.lock
-child= last=
+child= last= stopped= starting=
 # An order must not follow after this service was stopped.
-trap '[ -z "$child" ] || { kill "$child" 2>/dev/null; wait "$child" 2>/dev/null; }; exit 0' HUP INT TERM
+stop() {
+    trap '' HUP INT TERM
+    [ -z "$child" ] || { kill "$child" 2>/dev/null; wait "$child" 2>/dev/null; }
+    exit 0
+}
+# Between launch and $! defer the stop until we know which child to reap.
+trap 'stopped=1; [ -n "$starting" ] || stop' HUP INT TERM
+join() {
+    starting=
+    [ -z "$stopped" ] || stop
+    wait "$child"
+}
 
 pause() {
+    starting=1
     sleep "$1" &
     child=$!
-    wait "$child"
+    join
     child=
 }
 
@@ -63,11 +75,12 @@ while :; do
             # The page is at it. If it does not get to the end, this does.
             flock -n 9 || { pause 10; continue; }
             # LuCI hands its pages a connection to ubus. Here nobody does.
+            starting=1
             ucode -L '/usr/share/ucode/*.uc' -e '
                 global.ubus = require("ubus").connect();
                 exit(require("luci.controller.ufnet").power_on() ? 0 : 1);' > "$answer" 2>&1 &
             child=$!
-            wait "$child"
+            join
             result=$?
             child=
             flock -u 9

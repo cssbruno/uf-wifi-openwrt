@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Same protocol object as the native driver. Synthetic 1.24416 Gbit/s grants. */
+#undef NDEBUG
 #include <assert.h>
 #include <stdio.h>
 #include "onu_activation.h"

@@ -76,6 +76,14 @@ static int cal_write(void *ctx, unsigned int window, unsigned int offset,
 {
 	if (cal_window(ctx, window, offset, len) || cal_lab.reads)
 		return -EPROTO;
+	/* These spans contain identical bytes. Also verify which part of
+	 * the calibration snapshot was used for each mapped transfer. */
+	if (!window && offset >= 37 && offset < 220 &&
+	    src != cal_trx->cal.expected + 256 + 45 + (offset - 37))
+		return -EPROTO;
+	if (window == 1 && offset >= 45 && offset < 228 &&
+	    src != cal_trx->cal.expected + 37 + (offset - 45))
+		return -EPROTO;
 	eu.writes = cal_trx->cal.written + 1;
 	cal_lab.writes++;
 	if (eu.miscount == eu.writes || (cal_lab.fault == 11 && cal_lab.writes == 52))

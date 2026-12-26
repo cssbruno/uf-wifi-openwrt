@@ -10,6 +10,7 @@ KEEP_CAL(uf_cal_begin);
 KEEP_CAL(uf_cal_transfer);
 KEEP_CAL(uf_cal_retire);
 #else
+#undef NDEBUG
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>

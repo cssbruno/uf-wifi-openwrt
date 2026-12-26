@@ -11,12 +11,25 @@ fast=("$wrt"/backport-6.18/706-0[123]-*.patch "$wrt"/pending-6.18/700-netfilter-
 for name in memcmp memmove conntrack flowtable fastpath passing cache-lines; do fast+=("$root/openwrt/gpon/$name.patch"); done
 fast+=("${more[@]}")		# What one board alone needs
 stamp=$(cat "${fast[@]}" | sha256sum)
-if [[ $(cat ../fast-paths.stamp 2>/dev/null) != "$stamp" ]]; then
+if [[ ! -f ../fast-paths.restore || $(cat ../fast-paths.stamp 2>/dev/null) != "$stamp" ]]; then
     rm -f ../fast-paths.stamp
     touched() { sed -n 's|^+++ b/\([^[:space:]]*\).*|linux-6.18.68/\1|p' "${fast[@]}" | sort -u; }
     created() { sed -n '/^--- \/dev\/null/{n;s|^+++ b/\([^[:space:]]*\).*|linux-6.18.68/\1|p}' "${fast[@]}" | sort -u; }
-    touched | sed 's|^|../|' | xargs rm -f
-    comm -23 <(touched) <(created) | xargs tar xmf ../../linux-6.18.68.tar.xz -C ..
+    # Keep the previous paths until the tree has been restored. Record this
+    # pass before patching, so a failed patch can also be undone on retry.
+    comm -23 <(touched) <(created) > ../fast-paths.restore.new
+    created > ../fast-paths.created.new
+    for kind in restore created; do
+        file=../fast-paths.$kind
+        [[ -f $file ]] || : > "$file"
+        sort -u "$file" "$file.new" > "$file.all"
+        if grep -Ev '^linux-6\.18\.68/([a-zA-Z0-9_.+-]+/)*[a-zA-Z0-9_.+-]+$' "$file.all" ||
+           grep -F '/..' "$file.all"; then exit 1; fi
+        sed 's|^|../|' "$file.all" | xargs -r rm -f --
+    done
+    tar xmf ../../linux-6.18.68.tar.xz -C .. -T ../fast-paths.restore.all
+    mv ../fast-paths.restore.new ../fast-paths.restore
+    mv ../fast-paths.created.new ../fast-paths.created
     for file in "${fast[@]}"; do patch --batch --fuzz=0 -p1 < "$file"; done
     echo "$stamp" > ../fast-paths.stamp
 fi

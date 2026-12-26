@@ -22,6 +22,7 @@ STEPS = ('1024 connections, each with a public port of its own',
 INIT = r'''#!/bin/sh
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 step=boot
+table=/proc/sys/net/netfilter
 failed() {
     set +e
     echo "FLOWS_VM_FAILED after: $step"
@@ -36,7 +37,6 @@ mount -t proc proc /proc
 mount -t sysfs sysfs /sys
 mount -t devtmpfs devtmpfs /dev
 mount -t tmpfs tmpfs /tmp
-table=/proc/sys/net/netfilter
 mkdir -p /tmp/uf-router /var/run
 echo 0 > /proc/sys/net/ipv4/ip_forward
 ip link set lo up

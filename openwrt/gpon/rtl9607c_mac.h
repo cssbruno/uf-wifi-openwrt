@@ -124,8 +124,10 @@ static inline int uf_mac_timing(void *ctx, const struct uf_mac_ops *ops,
 			last = ~0U;
 	}
 	if (memcmp(&burst, &live, sizeof(burst))) {
-		for (i = 0; !err && i < burst.bytes; i++)
-			err = uf_mac_put(ctx, ops, UF_BURST_BYTE(i), 0xff, burst.byte[i]);
+		/* The same bytes may be repeated for a different length. */
+		if (burst.bytes != live.bytes || memcmp(burst.byte, live.byte, burst.bytes))
+			for (i = 0; !err && i < burst.bytes; i++)
+				err = uf_mac_put(ctx, ops, UF_BURST_BYTE(i), 0xff, burst.byte[i]);
 		if (!err)
 			err = uf_mac_put(ctx, ops, UF_BURST_SETUP, 0xfff, burst.setup);
 	}

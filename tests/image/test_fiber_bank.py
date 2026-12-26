@@ -79,6 +79,119 @@ choose_root
                 self.assertEqual(state.read_text(), 'flash\n' if fail == 'none' else 'other\n')
                 self.assertEqual('release /joined/overlay' in result.stderr, fail == '/joined/rom')
 
+    def test_cleanup_retries_before_removing_lists(self):
+        script = (HERE/'fiber/uf-root').read_text().split('case "$#:', 1)[0]
+        upper = self.lab/'upper'
+        packages = upper/'lib/apk/packages'
+        packages.mkdir(parents=True)
+        (upper/'tool').touch()
+        entries = packages/'tool.list'
+        entries.write_text('/tool\n')
+        run = script + """
+flash=$1 low=$1/low
+rm() { if [ "$3" = tool ]; then return 1; fi; command rm "$@"; }
+update
+"""
+        refused = sp.run(['bash', '-c', run, 'check', self.lab], capture_output=True, timeout=5)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertTrue(entries.exists())
+        sp.run(['sh', '-c', script + '\nflash=$1 low=$1/low\nupdate', 'check', self.lab], check=True, timeout=5)
+        self.assertFalse(entries.exists())
+        self.assertFalse((upper/'tool').exists())
+
+    def test_torn_last_rule_discards_the_list(self):
+        source = (HERE/'fiber/uf-lists').read_text()
+        for end, expected in (('\n', '1.1.1.1'), ('', '')):
+            (self.lab/'lan').write_text('10\ndns 1.1.1.1\nquiet 02000000000a'+end)
+            result = sp.run(['sh', '-uc', source + '\nrouter_opts=$1\nrouter_read\necho "$router_dns"', 'check', self.lab],
+                            check=True, text=True, capture_output=True)
+            self.assertEqual(result.stdout.strip(), expected)
+
+    def test_reload_reports_save_errors(self):
+        for name in ('init-keep', 'init-cron', 'init-packages'):
+            source = (HERE/'panel'/name).read_text().replace('/usr/libexec/uf-keep', 'save').replace('/usr/libexec/uf-packages', 'save')
+            for status in (0, 3):
+                result = sp.run(['sh', '-c', source + """
+save() { echo refused; return "$result"; }
+logger() { cat; }
+start() { echo restarted; }
+result=$1
+reload_service
+""", 'check', str(status)], capture_output=True, text=True)
+                self.assertEqual(result.returncode, status, name)
+                self.assertEqual('restarted' in result.stdout, name == 'init-cron' and status == 0)
+                self.assertIn('refused', result.stdout)
+
+    def test_certificate_must_be_complete(self):
+        script = (HERE/'luci/https').read_text().replace('dir=/tmp/uf-luci', 'dir=$1').replace('exec /usr/sbin/uhttpd', 'echo served')
+        stub = """
+date() { echo 2000000000; }
+px5g() {
+    echo generated
+    echo key > "$dir/key"
+    echo certificate > "$dir/cert"
+    [ "$fail" = 0 ]
+}
+fail=$2
+"""
+        for failure, expected in ((1, True), (0, True), (0, False)):
+            result = sp.run(['sh', '-c', stub + script, 'check', self.lab, str(failure)], capture_output=True, text=True)
+            self.assertEqual(('generated' in result.stdout, 'served' in result.stdout), (expected, not failure))
+            self.assertEqual(result.returncode, failure)
+
+    def test_update_after_failed_status_rename(self):
+        # Keep every command in the lab, including the restart after a successful write.
+        source = (HERE/'fiber/uf-update').read_text().replace('/tmp/uf-update', str(self.lab))
+        source = source.replace('exec /usr/libexec/uf-restart now', 'echo restart; exit 0')
+        stub = """
+logger() { :; }
+uf-image() { return 0; }
+mv() { if grep -q '^done$' "$1"; then return 1; fi; command mv "$@"; }
+"""
+        result = sp.run(['bash', '-c', stub + source, 'check', 'write', '00000000'], capture_output=True, text=True, check=True)
+        self.assertEqual(result.stdout, 'restart\n')
+        self.assertFalse((self.lab/'state').exists())
+
+    def test_failed_delay_does_not_mark_boot(self):
+        script = (HERE/'fiber/init-root').read_text()
+        command = re.search("procd_set_param command /bin/sh -c '([^']+)'", script)[1]
+        command = command.replace('/usr/libexec/uf-root good', 'echo good')
+        for status, expected in ((0, 'good\n'), (1, '')):
+            result = sp.run(['sh', '-c', f'sleep() {{ return {status}; }}\n' + command],
+                            capture_output=True, text=True, timeout=5)
+            self.assertEqual((result.returncode, result.stdout), (status, expected))
+
+    def test_incomplete_note(self):
+        path = self.lab/wan.luci.NOTE
+        path.write_text('test\nincomplete\n')
+        path.chmod(0o600)
+        with self.assertRaisesRegex(ValueError, 'Check private LuCI access file'):
+            wan.luci.auth(self.lab)
+
+    def test_failed_compile_rename_removes_temporary_file(self):
+        source = (HERE/'panel/uf-compile').read_text()
+        compile_one = re.search(r'^compile\(\) \{.*?^}', source, re.M | re.S)[0]
+        path = self.lab/'test'
+        path.write_text('source')
+        sp.run(['sh', '-c', compile_one + """
+ucode() { echo compiled > "$3"; }
+mv() { return 1; }
+compile "$1" 644
+""", 'check', path], check=True)
+        self.assertEqual(path.read_text(), 'source')
+        self.assertFalse((self.lab/'test.new').exists())
+
+    def test_failed_log_append_does_not_trigger_collection(self):
+        source = (HERE/'fiber/uf-note').read_text().replace('/tmp/uf-events', str(self.lab))
+        (self.lab/'new').mkdir()
+        result = sp.run(['sh', '-c', source + """
+tidy() { echo collected; }
+notes=15
+note line up
+echo "$notes"
+"""], text=True, capture_output=True, check=True)
+        self.assertEqual(result.stdout, '15\n')
+
     def test_lan_snapshot(self):
         """Only a complete, successful read may replace the active leases and rules."""
         folder = self.lab/'uf-router'
@@ -106,6 +219,10 @@ uf-settings() {{
         for bad, status in [('', 1), ('\n\n\n', 1), ('\n\n', 0), ('\n\n1.1', 0), ('\n\n\n\n', 0)]:
             self.assertEqual(refresh(bad, status), 1)
             self.assertEqual(active(), before)
+        hosts = (folder/'hosts').stat().st_ino
+        self.assertEqual(refresh('02000000000a:50::0:\nt:81:81:50:8080:\n1.1.1.1\n'), 0)
+        self.assertEqual((folder/'hosts').stat().st_ino, hosts)
+        self.assertIn('tcp 81 81 50 8080', active()[1])
         self.assertEqual(refresh('\n\n\n'), 0)
         self.assertEqual(active()[0], '')
         self.assertEqual(len(active()[1].splitlines()), 1)
@@ -569,11 +686,15 @@ class KeepLaser(unittest.TestCase):
             (root/'line').write_text(self.STATE.format(before)+'\n' if before else '')
             for i, (code, state, text) in enumerate(answers):
                 (root/f'answer{i}').write_text(f'{code} {state} {text}\n')
+            interrupt = ''
+            if stop:
+                signal = f': > {root}/ready' if stop == 'starting' else 'kill $PPID'
+                interrupt = f'trap "echo cut >> {root}/trace; exit 0" TERM; {signal}; for i in 1 2 3 4 5 6 7 8 9; do sleep.real .1; done'
             tools = {
                 # Each order takes the next answer. After the last one the test ends.
                 'ucode': f"""n=$(cat {root}/n 2>/dev/null || echo 0); echo $((n+1)) > {root}/n; echo order >> {root}/trace
 [ -e {root}/answer$n ] || {{ kill $PPID; exec sleep.real 5; }}
-{'kill $PPID; trap "echo cut >> '+str(root)+'/trace; exit 0" TERM; for i in 1 2 3 4 5 6 7 8 9; do sleep.real .1; done' if stop else ''}
+{interrupt}
 read -r code state text < {root}/answer$n
 echo "{self.STATE.format('$state')}" > {root}/line; echo "$text"; exit $code""",
                 'sleep': f"""echo "$1" >> {root}/trace
@@ -592,6 +713,12 @@ n=$(grep -c . {root}/trace); [ $n != 1 ] || {release}
                              ('/tmp/uf-laser.log', f'{root}/said'), ('/tmp/uf-laser.lock', f'{root}/lock')):
                 self.assertEqual(script.count(old), 1)
                 script = script.replace(old, new)
+            if stop == 'starting':
+                # Deliver TERM in the parent after the child installs its trap but before the PID assignment.
+                script = script.replace('            child=$!', f"""
+            while [ ! -e {root}/ready ]; do sleep.real .01; done
+            kill -TERM "$$"
+            child=$!""")
             (root/'service').write_text(script)
             done = sp.run(['sh', root/'service'], capture_output=True, text=True, timeout=30,
                           pass_fds=(page.fileno(),) if held == 'once' else ())
@@ -641,7 +768,8 @@ n=$(grep -c . {root}/trace); [ $n != 1 ] || {release}
 
     def test_stop_during_an_order(self):
         """No order may come after the service was stopped."""
-        self.assertEqual(self.run_service('off', [(0, 'running', 'on')], stop=True), (['order', 'cut'], []))
+        for when in (True, 'starting'):
+            self.assertEqual(self.run_service('off', [(0, 'running', 'on')], stop=when), (['order', 'cut'], []))
 
 
 @unittest.skipUnless((fiber_bank.ROOT/fiber_bank.FILENAME).exists(), 'Build the image first')
@@ -694,7 +822,8 @@ class Image(unittest.TestCase):
         """The service asks the page's code for the laser, after the saved data are in place."""
         links = [path for path, target in fiber_bank.LINKS.items() if target.endswith('/uf-laser')]
         self.assertEqual(links, ['etc/rc.d/S98uf-laser'])
-        self.assertLess('etc/rc.d/S94uf-saved', links[0])
+        saved, = (path for path, target in fiber_bank.LINKS.items() if target.endswith('/uf-saved'))
+        self.assertLess(saved, links[0])
         users = {path for path, (mode, body, _) in self.files.items() if stat.S_ISREG(mode) and b'power_on()' in body}
         self.assertEqual(users, {'usr/libexec/uf-laser', fiber_bank.LUCI+'controller/ufnet.uc'})
 

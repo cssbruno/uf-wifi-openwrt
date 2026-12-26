@@ -93,6 +93,15 @@ olt-answers.patch. The recorded image keeps its headers.
  	    (p->ethernet && !(p->ethernet & 255)) || (p->veip && !(p->veip & 255)) ||
 --- a/rtl9607c_bridge.h
 +++ b/rtl9607c_bridge.h
+@@ -290,7 +290,7 @@
+ 		copy->id = id;
+ 		copy->size = b->rules * 16U;
+ 		copy->valid = 1;
+-		memcpy(copy->data, b->rule, sizeof(copy->data));
++		memcpy(copy->data, b->rule, copy->size);
+ 	}
+ 	return 7 + size;
+ }
 @@ -337,6 +337,7 @@
  
  struct uf_tag_rule {
@@ -145,7 +154,7 @@ olt-answers.patch. The recorded image keeps its headers.
  	if (kind != 4 && !(r->tags && !kind) &&
  	    ((kind != 6 && !(r->tags && kind == 2)) || output != 0x8100))
  		return -EINVAL;
-@@ -420,9 +432,22 @@
+@@ -420,9 +432,25 @@
  		at++;
  	if ((at < v->count && v->vid[at] == id) || v->count == UF_SERVICE_VIDS)
  		return;
@@ -163,13 +172,16 @@ olt-answers.patch. The recorded image keeps its headers.
 +{
 +	unsigned int i;
 +
-+	for (i = 0; i < v->count; i++)
-+		if (v->vid[i] == id && !v->priority[i])
-+			v->priority[i] = priority;
++	for (i = 0; i < v->count && v->vid[i] <= id; i++)
++		if (v->vid[i] == id) {
++			if (!v->priority[i])
++				v->priority[i] = priority;
++			return;
++		}
  }
  
  static inline int uf_vid_listed(const struct uf_service_vlans *v, unsigned int id)
-@@ -438,22 +463,40 @@
+@@ -438,22 +466,40 @@
  /* Tags that upstream frames can have after the tagging rules. */
  struct uf_tag_range {
  	unsigned int any; /* Every VID except those in `not`. */
@@ -201,10 +213,11 @@ olt-answers.patch. The recorded image keeps its headers.
  	struct uf_tag_rule r;
 -	unsigned int i, pass, word, id, plain = 0, tagged = 0;
 +	/* `tagged` has the bits of uf_tag_reach(): no later rule counts there. */
-+	unsigned int i, pass, word, id, reach, plain = 0, tagged = 0;
++	unsigned int i, pass, word, id, reach, plain = 0, tagged = 0, defaults = 0;
  
  	*out = (struct uf_tag_range){ 0 };
- 	for (pass = 0; pass < 2; pass++)
+-	for (pass = 0; pass < 2; pass++)
++	for (pass = 0; pass <= defaults; pass++)
  		for (i = 0; i < b->rules && i < UF_TAG_RULES; i++) {
  			/* An OLT that provisions for any ONU also states what to do
  			 * with stacked frames. There are none, so nothing to refuse. */
@@ -213,7 +226,7 @@ olt-answers.patch. The recorded image keeps its headers.
  				if (!b->several)
  					return -EINVAL;
  				/* Nor may a row for one priority or Ethertype end the
-@@ -466,33 +509,44 @@
+@@ -466,33 +512,45 @@
  				    (word != 0xf8000000 || uf_be32(b->rule[i]) != 0xf8000000))
  					plain = 1;
  				id = (word >> 15) & 0x1fff;
@@ -233,6 +246,7 @@ olt-answers.patch. The recorded image keeps its headers.
  				continue;
  			}
 -			if (r.last != pass || r.tags > 1 || (r.tags ? tagged : plain))
++			defaults |= r.last;
 +			if (r.last != pass || r.tags > 1 || (!r.tags && plain))
 +				continue;
 +			/* Only the owner's service is left for this rule. */
@@ -268,7 +282,7 @@ olt-answers.patch. The recorded image keeps its headers.
  		}
  	return 0;
  }
-@@ -572,7 +626,7 @@
+@@ -572,7 +630,7 @@
  		UF_REFUSE(0x0200, (v[0] == 2 && (!p->ethernet || uf_be16(v + 8) != p->ethernet)) ||
  				  (v[0] == 10 && (!p->veip || uf_be16(v + 8) != p->veip)));
  		UF_REFUSE(0x0800, v[7]);
@@ -277,7 +291,7 @@ olt-answers.patch. The recorded image keeps its headers.
  		break;
  	case 264:
  		UF_REFUSE(0x4000, v[2] > 1);
-@@ -770,15 +824,37 @@
+@@ -770,15 +828,37 @@
  	}
  }
  
@@ -324,7 +338,7 @@ olt-answers.patch. The recorded image keeps its headers.
  	for (i = 0; tp == 0xffff && i < 8; i++) {
  		next = uf_be16(v + 2 + 2 * i);
  		if (next == 0xffff || next == only)
-@@ -802,6 +878,7 @@
+@@ -802,6 +882,7 @@
  	unsigned int i, id, kind = 3, ready;
  
  	path->handoff = UF_HANDOFF_NONE;
@@ -332,29 +346,23 @@ olt-answers.patch. The recorded image keeps its headers.
  	memset(&path->grant, 0, sizeof(path->grant));
  	if (!uf_bridged(p))
  		return 0;
-@@ -836,6 +913,8 @@
- 	if (uni->value[3] == 1 ? me[UF_SLOT_UNI].value[2] || me[UF_SLOT_ETHERNET].value[4] :
- 	    me[UF_SLOT_VIRTUAL_UNI].value[2] || me[UF_SLOT_VEIP].value[0])
- 		return 0;
-+	if (tags->present && uf_tag_range(p, b, &range))
-+		return -EINVAL;
- 	id = uf_be16(ani->value + 4);
- 	if (ani->value[3] == 5) {
- 		if (path->mapper || id != path->iw || path->bridge != me[UF_SLOT_BRIDGE].id)
-@@ -847,11 +926,9 @@
+@@ -847,11 +928,11 @@
  		for (i = 0; i < 8 && !b->several; i++)
  			if (uf_be16(mapper->value + 2 + 2 * i) != path->iw)
  				return 0;
 -		if (b->several && uf_mapper_tp(p, mapper->value) != path->iw)
-+		if (b->several && uf_mapper_tp(p, &range, mapper->value) != path->iw)
- 			return 0;
- 	}
+-			return 0;
+-	}
 -	if (tags->present && uf_tag_range(b, &range))
--		return -EINVAL;
++	}
++	if (tags->present && uf_tag_range(p, b, &range))
+ 		return -EINVAL;
++	if (ani->value[3] != 5 && b->several && uf_mapper_tp(p, &range, mapper->value) != path->iw)
++		return 0;
  	if (filter->present)
  		kind = uf_filter_kind(filter->value[24]);
  	path->grant.native = range.to.native && (kind & 1);
-@@ -859,6 +936,8 @@
+@@ -859,6 +940,8 @@
  		for (i = 0; i < range.not.count; i++)
  			if (!uf_vid_listed(&range.to, range.not.vid[i]))
  				uf_vid_add(&path->grant, range.not.vid[i]);
@@ -363,7 +371,7 @@ olt-answers.patch. The recorded image keeps its headers.
  		path->handoff = UF_HANDOFF_OPEN;
  		return 0;
  	}
-@@ -872,6 +951,8 @@
+@@ -872,6 +955,8 @@
  		if (uf_vid_listed(&range.to, id) || (range.any && !uf_vid_listed(&range.not, id)))
  			uf_vid_add(&path->grant, id);
  	}
@@ -372,9 +380,33 @@ olt-answers.patch. The recorded image keeps its headers.
  	if (path->grant.native || path->grant.count)
  		path->handoff = UF_HANDOFF_EXACT;
  	return 0;
+@@ -891,7 +976,7 @@
+ 		return 0;
+ 	if (!path->downstream || path->downstream == 0xffff)
+ 		down = 0;
+-	for (i = 0; i < p->queues; i++) {
++	for (i = 0; (up || down) && i < p->queues; i++) {
+ 		if (p->queue[i].id == path->upstream && (path->upstream & 0x8000) &&
+ 		    p->queue[i].port == tcont)
+ 			up = 0;
 --- a/rtl9607c_links.h
 +++ b/rtl9607c_links.h
-@@ -363,37 +363,50 @@
+@@ -120,9 +120,11 @@
+ 		v->path.gal_present = l->gal[g].present;
+ 		v->path.gal = l->gal[g].id;
+ 		v->path.payload = l->gal[g].payload;
+-		for (i = 0; i < UF_LINKS; i++)
+-			v->path.iw_present |= l->path[i].iw_present && l->gal[g].present &&
+-					      l->path[i].gal == id;
++		for (i = 0; l->gal[g].present && i < UF_LINKS; i++)
++			if (l->path[i].iw_present && l->path[i].gal == id) {
++				v->path.iw_present = 1;
++				break;
++			}
+ 		return;
+ 	case 266:
+ 	case 268:
+@@ -363,37 +365,50 @@
  				 const struct uf_me *uni, const struct uf_me *ani,
  				 struct uf_bridge_mib *view, struct uf_path *path)
  {
@@ -390,19 +422,10 @@ olt-answers.patch. The recorded image keeps its headers.
  		if (!mapper)
  			return 0;
 -		pointer = uf_mapper_tp(p, mapper->value);
- 	}
+-	}
 -	i = uf_links_path(l, 266, pointer);
 -	if (i == UF_LINKS || l->path[i].passive)
--		return 0;
--	uf_links_stage(l, 0, 0, view);
--	uf_links_place(l, view, UF_SLOT_BRIDGE, uf_links_me(l, 45, uf_be16(uni->value)));
--	uf_links_place(l, view, UF_SLOT_PORT, uni);
--	uf_links_place(l, view, UF_SLOT_OTHER_PORT, ani);
--	uf_links_place(l, view, UF_SLOT_FILTER, filter);
--	uf_links_place(l, view, UF_SLOT_MAPPER, mapper);
--	uf_links_place(l, view, UF_SLOT_TAGS, uf_links_tags(l, uni));
--	*path = l->path[i];
--	if (!uf_bridge_derive(p, view, path) && uf_links_grants(path, vid))
++	}
 +	for (;; tags = NULL) {
 +		uf_links_stage(l, 0, 0, view);
 +		uf_links_place(l, view, UF_SLOT_BRIDGE, uf_links_me(l, 45, uf_be16(uni->value)));
@@ -430,15 +453,26 @@ olt-answers.patch. The recorded image keeps its headers.
 +			return 0;
 +	}
 +	if (tags || !table)
- 		return 2;
++		return 2;
++	if (path->handoff != UF_HANDOFF_EXACT)
+ 		return 0;
+-	uf_links_stage(l, 0, 0, view);
+-	uf_links_place(l, view, UF_SLOT_BRIDGE, uf_links_me(l, 45, uf_be16(uni->value)));
+-	uf_links_place(l, view, UF_SLOT_PORT, uni);
+-	uf_links_place(l, view, UF_SLOT_OTHER_PORT, ani);
+-	uf_links_place(l, view, UF_SLOT_FILTER, filter);
+-	uf_links_place(l, view, UF_SLOT_MAPPER, mapper);
+-	uf_links_place(l, view, UF_SLOT_TAGS, uf_links_tags(l, uni));
+-	*path = l->path[i];
+-	if (!uf_bridge_derive(p, view, path) && uf_links_grants(path, vid))
+-		return 2;
 -	if (!vid || !filter || !(uf_filter_kind(filter->value[24]) & 4))
 -		return 0;
 -	view->me[UF_SLOT_TAGS].present = 0;
 -	*path = l->path[i];
 -	if (uf_bridge_derive(p, view, path) || path->handoff != UF_HANDOFF_EXACT ||
 -	    !uf_vid_listed(&path->grant, vid))
-+	if (path->handoff != UF_HANDOFF_EXACT)
- 		return 0;
+-		return 0;
 +	priority = uf_vlan_priority(&path->grant, vid);
  	memset(&path->grant, 0, sizeof(path->grant));
  	uf_vid_add(&path->grant, vid);
@@ -446,6 +480,15 @@ olt-answers.patch. The recorded image keeps its headers.
  	return 1;
  }
  
+@@ -433,6 +448,8 @@
+ 					break;
+ 			}
+ 		hits[rank]++;
++		if (hits[2] > 1)
++			break;
+ 	}
+ 	uf_links_stage(l, 0, 0, view);
+ 	*next = (struct uf_path){ 0 };
 --- a/rtl9607c_plan.h
 +++ b/rtl9607c_plan.h
 @@ -127,12 +127,16 @@

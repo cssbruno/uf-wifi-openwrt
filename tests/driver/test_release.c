@@ -32,7 +32,7 @@ struct uf_onu {
 enum fault {
 	NONE, STOP_ERROR, MISSING, IO_ERROR, POSITIVE, SHORT_READ, OLD_EPOCH,
 	OLD_REVISION, OLD_GRANT, OPEN_RX, OPEN_TX, BUSY_RX, BUSY_TX, SKIP_RX,
-	SKIP_TX, INVALID_RX, INVALID_TX, WRONG_SLOT, WRONG_DOWNSTREAM,
+	SKIP_TX, INVALID_RX, INVALID_TX, WRONG_SLOT, WRONG_DOWNSTREAM, WRONG_TRAFFIC,
 	UNBIND_ERROR, VLAN_ERROR, CAM_ERROR
 };
 static struct {
@@ -86,6 +86,7 @@ static int sample(void *ctx, struct uf_queue_sample *out)
 	case INVALID_TX: out->tx_idle = 2; break;
 	case WRONG_SLOT: out->layout.tcont_slot++; break;
 	case WRONG_DOWNSTREAM: out->layout.downstream++; break;
+	case WRONG_TRAFFIC: out->layout.traffic++; break;
 	default: break;
 	}
 	return 0;
@@ -177,7 +178,7 @@ static void run(enum fault fault, enum uf_table_state state)
 		.service = { .epoch = 123, .revision = 4, .generation = 90,
 			.queues = { .tcont_slot = 6, .downstream = 35, .traffic = 2 } },
 	};
-	bool unsafe = fault >= STOP_ERROR && fault <= WRONG_DOWNSTREAM;
+	bool unsafe = fault >= STOP_ERROR && fault <= WRONG_TRAFFIC;
 	bool installed = state == UF_TABLES_OWNED;
 
 	memset(&trace, 0, sizeof(trace));
@@ -204,6 +205,6 @@ int main(int argc, char **argv)
 	run(NONE, UF_TABLES_UNTOUCHED);
 	run(OPEN_TX, UF_TABLES_UNTOUCHED);
 	run(NONE, UF_TABLES_UNCERTAIN);
-	puts("Service teardown: 25 cases, no VLAN or CAM removal without confirmed queue shutdown");
+	printf("Service teardown: %d cases, no VLAN or CAM removal without confirmed queue shutdown\n", CAM_ERROR + 4);
 	return 0;
 }

@@ -9,7 +9,7 @@
 
 struct model {
 	unsigned int route, dir, data, lane, reset, force;
-	unsigned int reads, banks, writes;
+	unsigned int reads, banks, writes, settled;
 	unsigned int fail_read, fail_bank, fail_write, ignore_write, flip_bank, dir_bank;
 	int violation;
 };
@@ -56,6 +56,8 @@ static int bank(void *ctx, unsigned int *dir, unsigned int *data)
 {
 	struct model *m = ctx;
 
+	if (m->writes == 1 && m->settled != m->banks)
+		m->violation = 1;
 	if (++m->banks == m->fail_bank)
 		return -EIO;
 	*dir = m->dir | (m->banks == m->dir_bank ? 4 : 0);
@@ -65,7 +67,11 @@ static int bank(void *ctx, unsigned int *dir, unsigned int *data)
 
 static void settle(void *ctx)
 {
-	(void)ctx;
+	struct model *m = ctx;
+
+	if (m->writes != 1 || m->settled + 1 != m->banks)
+		m->violation = 1;
+	m->settled++;
 }
 
 static const struct uf_pins_ops ops = { rd, up, bank, settle };
@@ -89,6 +95,7 @@ int main(void)
 	for (i = 0; i < 4; i++) {
 		m = board((i & 1) << 2 | (i >> 1) << 4);
 		CHECK(!uf_pins_run(&m, &ops, &r) && m.writes == 2 && m.route == ROUTE && !m.violation);
+		CHECK(m.settled == UF_PIN_SAMPLES);
 		CHECK(!strcmp(uf_pins_level(&r, 2), names[i & 1]) && !strcmp(uf_pins_level(&r, 4), names[i >> 1]));
 	}
 	reads = m.reads;

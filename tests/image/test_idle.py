@@ -363,6 +363,7 @@ reconcile || exit 8
 PATH=/usr/bin:/bin
 echo 20 > net/pon0.101/ifindex
 reconcile || exit 9
+[ "$tagged" = " 600:18 101:20" ] || exit 11
 echo 21 > net/pon0.101/ifindex
 printf '%s\n' 'pon0.600 | 600 | pon0' 'pon0.101 | 102 | pon0' > table
 reconcile && exit 10

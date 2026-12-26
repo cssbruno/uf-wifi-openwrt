@@ -147,6 +147,7 @@ static void ipoe_handoff(int base, int remote, int dhcp, struct sockaddr_in serv
 	struct ifreq req = { .ifr_name = "pon0" };
 	struct pollfd wait[] = { { .fd = dhcp, .events = POLLIN }, { .events = POLLIN } };
 	unsigned int parent = if_nametoindex("pon0"), index, native = !strcmp(name, "pon0");
+	unsigned int boot = if_nametoindex(WAN_NAME);
 	char line[1024], expected[160];
 	struct in_addr host;
 	int fd, status;
@@ -154,7 +155,7 @@ static void ipoe_handoff(int base, int remote, int dhcp, struct sockaddr_in serv
 	pid_t child;
 
 	alarm(240);
-	CHECK(parent && (native || !if_nametoindex(name)));
+	CHECK(parent && (native || (boot && !if_nametoindex(name))));
 	CHECK(wan_read(!native, 0, 0, NULL) == (native ? 0 : 9));
 	fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
 	CHECK(fd >= 0 && !ioctl(fd, SIOCGIFHWADDR, &req));
@@ -208,7 +209,8 @@ static void ipoe_handoff(int base, int remote, int dhcp, struct sockaddr_in serv
 	require_no_route(offer.dns);
 	require_no_route(host);
 	CHECK(wan_read(1, 0, 0, NULL) == 9);
-	CHECK(if_nametoindex("pon0") == parent && (native || !if_nametoindex(name)));
+	CHECK(if_nametoindex("pon0") == parent && if_nametoindex(WAN_NAME) == boot &&
+	      (native || !if_nametoindex(name)));
 	CHECK(!ioctl(fd, SIOCGIFFLAGS, &req) && (req.ifr_flags & IFF_UP));
 	close(fd);
 	printf("Handoff verified %s DHCP DNS TCP cleanup\n", name);

@@ -190,7 +190,7 @@ def essence(log):
             waited += 0 if measuring or event[1] == 128 else event[1]
         elif event[0] == 'F':
             if event[1] != 'load':
-                out.append((event, 0))
+                out.append((event, waited))
                 waited = 0
         else:
             _, dev, reg, value = event

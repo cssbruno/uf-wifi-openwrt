@@ -164,8 +164,17 @@ static int next(u8 *f, unsigned int size, uint64_t end)
 		uint64_t at = now();
 		ssize_t n;
 
-		if (at >= end || poll(&wait, 1, end - at) != 1)
+		if (at >= end)
 			return 0;
+		n = poll(&wait, 1, end - at);
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (!n)
+			return 0;
+		if (n < 0 || !(wait.revents & POLLIN)) {
+			fprintf(stderr, "station poll failed (events %d)\n", wait.revents);
+			exit(1);
+		}
 		memset(f, 0, size);
 		n = recvfrom(fd, f, size, 0, (void *)&from, &length);
 		if (n < 14 || from.sll_pkttype == PACKET_OUTGOING || !memcmp(f + 6, mac, 6))

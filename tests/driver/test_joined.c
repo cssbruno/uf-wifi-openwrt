@@ -169,13 +169,15 @@ static void pass_both(u32 generation)
 	assert(c->completed == done + 16 && !c->discarded && !c->faults);
 	/* No other VLAN, in either direction. */
 	assert(!upstream(true, 777, 400) && !upstream(false, 0, 400));
-	for (i = 0; i < 8; i++) {
-		skb = downstream(86, i << 13 | 110, i % RX_RING);
-		assert(skb && skb->dev == &pon0 && skb->vlan && skb->vlan_tci == (i << 13 | 110));
+	for (i = 0; i < 16; i++) {
+		u16 tci = (i % 8) << 13 | (i < 8 ? 110 : 900);
+
+		skb = downstream(86, tci, i % RX_RING);
+		assert(skb && skb->dev == &pon0 && skb->vlan && skb->vlan_tci == tci);
 		assert(skb->len == 186 && skb->data[0] == 0x45 && skb->data[185] == 0x5a);
 		free_skb(skb);
 	}
-	assert(x->accepted == accepted + 8 && !x->stale && !x->inactive);
+	assert(x->accepted == accepted + 16 && !x->stale && !x->inactive);
 	assert(!downstream(86, 777, 0) && !downstream(85, 110, 0));
 	assert(!pon_verify());
 }

@@ -5,9 +5,9 @@
 const image = require('luci.controller.ufupdate');
 const page = dispatcher.build_url('admin/system/update'), url = dispatcher.build_url('admin/system/update/apply');
 const now = image.state(), busy = now in [ 'writing', 'done' ], broken = now === 'broken';
-const old = busy || broken ? null : image.running();
 // After a write that did not end the file is still there.
 const ready = busy ? null : found ?? (broken ? image.waiting() : null);
+const old = busy || broken || ready ? null : image.running();
 // Longer than the restart takes, so that the panel answers when the page returns.
 const wait = 150;
 include('header');

@@ -681,21 +681,23 @@ static bool guest_data_open(void)
  * finishes and returns that stream's descriptors. This runs as the
  * transmit interrupt would, outside the switch access. */
 static struct {
-	unsigned int sid;
+	unsigned long pending;
 	struct tasklet_struct task;
 } tx_return;
 
 static void guest_tx_return(struct tasklet_struct *task)
 {
 	struct uf_gmac_tx_ring *r = &guest_tx;
-	bool omcc = tx_return.sid == 64, valid;
+	unsigned long pending = xchg(&tx_return.pending, 0UL);
+	bool valid;
 	struct uf_gmac_reap pass = {};
 	struct sk_buff *skb;
 	u64 cookie;
 
 	spin_lock(&guest_tx_lock);
 	while (r->head != r->tail &&
-	       (omcc ? !!r->slot[r->tail].cookie : !!r->slot[r->tail].generation)) {
+	       ((r->slot[r->tail].cookie && (pending & BIT(1))) ||
+		(r->slot[r->tail].generation && (pending & BIT(0))))) {
 		struct uf_gmac_tx_desc *d = &r->desc[r->tail];
 
 		WRITE_ONCE(d->opts1, d->opts1 & ~BIT(31));
@@ -714,7 +716,8 @@ static void guest_tx_returned(unsigned int sid)
 {
 	if (pon.hold && sid == 64)
 		return;
-	tx_return.sid = sid;
+	/* A single tasklet run may cover both OMCC and data. */
+	set_bit(sid == 64, &tx_return.pending);
 	tasklet_schedule(&tx_return.task);
 }
 

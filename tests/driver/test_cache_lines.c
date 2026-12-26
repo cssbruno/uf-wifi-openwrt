@@ -93,7 +93,7 @@ int main(void)
 		needs_ipi = false;
 		logged[1] = 0;
 		(way ? r4k_dma_cache_inv : r4k_dma_cache_wback_inv)(0x80400000UL, dcache_size);
-		assert(log_[1][0].op == 99);
+		assert(logged[1] && log_[1][0].op == 99);
 	}
 	printf("Cache lines: %u ranges, the same instructions in the same order\n", cases);
 	return 0;

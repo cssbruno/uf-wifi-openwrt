@@ -375,7 +375,7 @@ static int loaded(const u8 *p, unsigned int n, uint32_t src, uint32_t dst)
 {
 	return n >= LOAD + 28 && p[9] == 17 && get16(p + 2) == LOAD + 28 && get32(p + 12) == src &&
 	       get32(p + 16) == dst && !fold(sum(p, 20, 0)) &&
-	       (arrived % 64 || !fold(sum(p + 20, LOAD + 8, sum(p + 12, 8, 17 + LOAD + 8))));
+	       !fold(sum(p + 20, LOAD + 8, sum(p + 12, 8, 17 + LOAD + 8)));
 }
 
 /* The steady exchange between the station and an echo server. */
@@ -966,6 +966,8 @@ static void obey(const char *line)
 int main(int argc, char **argv)
 {
 	int command;
+	char line[128];
+	size_t used = 0;
 
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	if (argc != 5 && argc != 6)
@@ -994,22 +996,30 @@ int main(int argc, char **argv)
 	since = now();
 	puts("peer: ready");
 	for (;;) {
-		char text[128], *rest = text, *line;
+		char text[128];
 		struct pollfd fd = { command, POLLIN, 0 };
 		ssize_t n;
 
 		pump(command, 1000);
 		if (poll(&fd, 1, 0) != 1)
 			continue;
-		n = read(command, text, sizeof(text) - 1);
+		n = read(command, text, sizeof(text));
+		if (n < 0 && errno == EINTR)
+			continue;
 		if (n <= 0)
 			die("command");
-		text[n] = 0;
-		while ((line = strsep(&rest, "\n")))
-			if (*line) {
+		for (ssize_t i = 0; i < n; i++) {
+			if (text[i] != '\n') {
+				if (used == sizeof(line) - 1)
+					die("command too long");
+				line[used++] = text[i];
+			} else if (used) {
+				line[used] = 0;
 				obey(line);
 				if (vid >= 0)
 					printf("peer: did %s\n", line);
+				used = 0;
 			}
+		}
 	}
 }

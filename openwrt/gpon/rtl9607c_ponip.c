@@ -236,8 +236,10 @@ int uf_ponip_reserve(struct uf_ponip *p, struct device *dev, struct regmap *map)
 	p->dev = dev;
 	p->map = map;
 	p->up = dma_alloc_coherent(dev, UF_PONIP_BYTES, &p->up_dma, GFP_KERNEL);
+	if (!p->up)
+		return -ENOMEM;
 	p->down = dma_alloc_coherent(dev, UF_PONIP_BYTES, &p->down_dma, GFP_KERNEL);
-	if (p->up && p->down && !((p->up_dma | p->down_dma) & 0xfff))
+	if (p->down && !((p->up_dma | p->down_dma) & 0xfff))
 		return 0;
 	uf_ponip_release(p);
 	return -ENOMEM;

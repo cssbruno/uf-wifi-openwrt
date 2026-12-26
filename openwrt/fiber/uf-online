@@ -23,6 +23,7 @@ while [ "$stop" = 0 ]; do
     [ "$stop" = 0 ] || break
     sleep 10 &
     client=$!
+    [ "$stop" = 0 ] || kill "$client" 2>/dev/null
     wait "$client"
     client=
 done

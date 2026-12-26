@@ -309,7 +309,10 @@ read -r before _ < /proc/uptime
 kill "$owner"
 wait "$owner" || :
 read -r after _ < /proc/uptime
-echo "The owner stopped in $((${after%%.*} - ${before%%.*})) s"
+elapsed=$((${after%%.*} - ${before%%.*}))
+echo "The owner stopped in $elapsed s"
+# An orderly stop should complete within one forwarding permission.
+[ "$elapsed" -le 10 ]
 clean
 [ -z "$(nft list tables)" ]
 ''',

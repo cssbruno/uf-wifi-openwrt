@@ -128,7 +128,7 @@ static inline int uf_label(const char *s)
 {
 	unsigned int n = 0;
 
-	while (uf_hex(s[n]) && (s[n] < 'A' || s[n] > 'F'))
+	while (n <= 2 * UF_LABEL && uf_hex(s[n]) && (s[n] < 'A' || s[n] > 'F'))
 		n++;
 	return n % 2 || n > 2 * UF_LABEL ? -1 : (int)n;
 }
@@ -454,10 +454,12 @@ static inline int uf_field_ok(int field, const char *s)
 	case F_KNOWN:
 		return uf_known_ok(s);
 	case F_SAVED:
+		if (n != 10 || s[0] == '0')
+			return 0;
 		for (i = 0; i < n; i++)
 			if (s[i] < '0' || s[i] > '9')
 				return 0;
-		return n == 10 && s[0] != '0';
+		return 1;
 #endif
 	default:
 		return n <= 63;
@@ -554,9 +556,10 @@ static inline void uf_decode(unsigned char *raw, unsigned int index, struct uf_s
 /* Blank also covers a first write that stopped inside the magic itself:
  * programming only clears bits, on the way from 0xff to each byte.
  */
-static inline int uf_blank(const struct uf_flash *f, unsigned int slot, int cut)
+static inline int uf_empty_state(const struct uf_flash *f, unsigned int slot)
 {
 	unsigned char part[1024];
+	int state = SLOT_BLANK;
 
 	for (unsigned int at = 0; at < UF_BLOCK; at += sizeof(part)) {
 		int err = f->read(f->ctx, slot, at, part, sizeof(part));
@@ -564,13 +567,14 @@ static inline int uf_blank(const struct uf_flash *f, unsigned int slot, int cut)
 		if (err)
 			return err;
 		for (unsigned int i = 0; i < sizeof(part); i++) {
-			unsigned char bits = cut && at + i < 8 ? UF_MAGIC[i] : 0xff;
-
-			if ((part[i] & bits) != bits)
-				return 0;
+			if (part[i] == 0xff)
+				continue;
+			if (at + i >= 8 || (part[i] & UF_MAGIC[i]) != UF_MAGIC[i])
+				return SLOT_FOREIGN;
+			state = SLOT_TORN;
 		}
 	}
-	return 1;
+	return state;
 }
 
 /* Bank 1 starts above 16 MiB. A bus that lost the fourth address byte
@@ -607,13 +611,11 @@ static inline int uf_load(const struct uf_flash *f, struct uf_store *s)
 			return err;
 		uf_decode(raw, i, &s->slot[i]);
 		if (s->slot[i].state == SLOT_FOREIGN) {
-			err = uf_blank(f, i, 0);
-			if (err > 0)
-				s->slot[i].state = SLOT_BLANK;
-			else if (!err && (err = uf_blank(f, i, 1)) > 0)
-				s->slot[i].state = SLOT_TORN;
-			if (err < 0)
-				return err;
+			int state = uf_empty_state(f, i);
+
+			if (state < 0)
+				return state;
+			s->slot[i].state = state;
 		}
 		if (s->slot[i].state == SLOT_VALID &&
 		    (s->current < 0 || s->slot[i].generation > s->slot[s->current].generation))
@@ -653,7 +655,7 @@ static inline int uf_save(const struct uf_flash *f, struct uf_store *s, const st
 	n = uf_encode(fields, generation, raw);
 	err = s->slot[slot].state == SLOT_BLANK ? 0 : f->erase(f->ctx, slot);
 	if (!err)
-		err = uf_blank(f, slot, 0) == 1 ? 0 : -EIO;
+		err = uf_empty_state(f, slot) == SLOT_BLANK ? 0 : -EIO;
 	if (!err)
 		err = f->program(f->ctx, slot, 0, raw, 8);
 	if (!err)
@@ -704,7 +706,7 @@ static inline int uf_replace(const struct uf_flash *f, struct uf_store *s, const
 		return -ENODEV;
 	err = f->erase(f->ctx, old);
 	if (!err)
-		err = uf_blank(f, old, 0) == 1 ? 0 : -EIO;
+		err = uf_empty_state(f, old) == SLOT_BLANK ? 0 : -EIO;
 	return err ? err : uf_load(f, s);
 }
 

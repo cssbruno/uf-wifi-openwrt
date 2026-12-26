@@ -16,7 +16,7 @@
 #include "panel_code.h"
 
 /* One owner of the line, driven only through the three calls. */
-static struct { int reads, read_error, opens, ons, offs, closes, open_error, order_error, close_error; bool stage_left; } owner;
+static struct { int reads, read_error, opens, ons, offs, closes, open_error, order_error, close_error; bool stage_left, expect_password; } owner;
 static struct net_device lan = { 9 };
 static struct dsa_port cpu = { &lan };
 static struct dsa_switch ds = { &cpu };
@@ -63,7 +63,10 @@ int uf_fiber_open(struct uf_fiber *f, struct uf_controller *c, const struct uf_f
 	assert(!sim.rtnl && sim.mutex && c == &ctl && board->dev == &sw && board->lower == &lan);
 	assert(!board->lane && !board->channel && !f->line.stage);
 	assert(board->packet && board->packet->up == &pbo);
-	assert(service->vid == 600 && service->priority == (service->password ? 5U : 0U) && (!service->password || service->password[9] == '7'));
+	assert(service->vid == 600 && service->priority == (owner.expect_password ? 5U : 0U));
+	assert(!!service->password == owner.expect_password);
+	if (owner.expect_password)
+		assert(!memcmp(service->password, "\0\xff" "01234567", UF_FIBER_PASSWORD));
 	/* The copy read at probe, never a new read of the flash. */
 	assert(board->reference && board->reference->read == 1 && owner.reads == 1);
 	owner.opens++;
@@ -143,7 +146,7 @@ static bool shows(const char *text)
 	struct seq_file seq = { sim.panel, "" };
 
 	assert(!uf_panel_show(&seq, NULL) && !sim.mutex && !sim.rtnl);
-	return !!strstr(seq.text, text);
+	return !strncmp(text, "fiber=", 6) ? !strcmp(seq.text, text) : !!strstr(seq.text, text);
 }
 
 /* The page asks while the session powers the line up or down under RTNL. */
@@ -194,6 +197,12 @@ static void check_switch(void)
 	loff_t pos = 0;
 	int i;
 
+	/* Failed publication releases both resets and the packet buffer. */
+	sim.no_file = true;
+	rtl9607c_panel_debugfs(&sw, &sw);
+	assert(sim.freed && !sim.remove && !sim.file && !pbo.held);
+	assert(pbo.block.gets == pbo.block.puts && pbo.clock.gets == pbo.clock.puts);
+	memset(&sim, 0, sizeof(sim));
 	/* Reading and stopping never open anything. */
 	setup();
 	seq.private = sim.panel;
@@ -202,8 +211,9 @@ static void check_switch(void)
 	assert(order(on) == -EPERM && !owner.opens);
 	sim.allowed = true;
 	assert(uf_panel_write(&file, "laser-off\n\0x", 12, &pos) == -EINVAL);
-	pos = 1;
-	assert(uf_panel_write(&file, off, strlen(off), &pos) == -EINVAL);
+	assert(uf_panel_write(&file, off, strlen(off), &pos) == (ssize_t)strlen(off));
+	assert(pos == (loff_t)strlen(off));
+	assert(uf_panel_write(&file, on, strlen(on), &pos) == -EINVAL && !owner.opens);
 	cpu.conduit = NULL;
 	assert(order(on) == -ENODEV && !owner.opens && shows("state=off error=-19"));
 	cpu.conduit = &lan;
@@ -211,6 +221,7 @@ static void check_switch(void)
 	assert(!order(on) && owner.opens == 1 && owner.ons == 1 && shows("state=receiving error=0"));
 	assert(order(on) == -EBUSY && owner.opens == 1 && shows("state=receiving error=-16"));
 	assert(!order(off) && owner.offs == 1 && owner.closes == 1 && shows("state=off error=0"));
+	owner.expect_password = true;
 	assert(!order("laser-on vlan=600 priority=5 password=" HEX "\n") && owner.opens == 2);
 	teardown(true);
 	assert(owner.offs == 2 && owner.closes == 2);

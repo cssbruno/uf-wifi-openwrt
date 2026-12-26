@@ -41,7 +41,7 @@ class Interp:
 
     def call(self, pc, *args, limit=300000, preset=None):
         r = [0]*32
-        r[29], r[31] = 0x90000000, END
+        r[29], r[31] = (preset or {}).get(29, 0x90000000), END
         for i, value in enumerate(args):
             if i < 4:
                 r[4+i] = value & MASK

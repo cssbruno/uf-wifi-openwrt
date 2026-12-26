@@ -317,6 +317,8 @@ def check_lane(f, c, lane):
     rest = log[modes[1]+2:]
     require(rest[:2] == [('field', 0x108, 0, 3, 1), ('sleep', 10)], 'Lane reset')
     final = list(rows(c.field_at, 4, 1))
+    # The last entry sets the local LOS mask, outside the six shared steps.
+    require(final[6:] == [(0x701040, 0, 5, 3)], 'Unexpected lane finish after the shared sequence')
     # The whole-switch reset in between stays out of ours on purpose.
     require([l[1:] for l in rest[2:4]] == final[:2] and rest[4:6] == [('field', 0x108, 10, 1, 1), ('sleep', 10)]
             and [l[1:] for l in rest[6:10]] == final[2:6], 'Lane finish differs')

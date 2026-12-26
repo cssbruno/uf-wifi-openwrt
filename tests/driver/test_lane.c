@@ -341,7 +341,7 @@ static void check_settings(void)
 			if (faults[i] != 2)
 				assert(err < 0);
 			refused += err < 0;
-			assert(!lab.mac.open || lab.mac.fault);
+			assert(!lab.mac.open);
 			assert(err || *cell(UF_STATE) == 0xff02);
 		}
 	/* A lane that gets ready late, and one that never does. The second one

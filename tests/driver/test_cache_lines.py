@@ -2,12 +2,11 @@
 """Compare the kernel's cache instructions with and without openwrt/gpon/cache-lines.patch."""
 import os, re, subprocess, tempfile, unittest
 from pathlib import Path
+from driver_tools import CROSS, QEMU
 
 ROOT = Path(__file__).resolve().parents[2]
 WORK = ROOT/'work'
 SOURCE = WORK/'uf-wifi-build/linux-6.18.68.tar.xz'
-CROSS = WORK/'openwrt/out/toolchain/bin/mips-openwrt-linux-musl-gcc'
-QEMU = Path(os.environ.get('UF_QEMU_MIPS', WORK/'emulation/usr/bin/qemu-mips-static'))
 FILES = ['arch/mips/include/asm/r4kcache.h', 'arch/mips/mm/c-r4k.c', 'arch/mips/mm/sc-mips.c']
 
 
@@ -47,7 +46,7 @@ class CacheLines(unittest.TestCase):
             flags = ['-std=gnu11', '-O2', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-I', stage, Path(__file__).with_suffix('.c')]
             subprocess.run(['cc', *flags, '-fsanitize=undefined', '-fsanitize-undefined-trap-on-error', '-o', stage/'host'], check=True)
             print(subprocess.run([stage/'host'], check=True, capture_output=True, text=True, timeout=300).stdout.strip())
-            if not (CROSS.exists() and QEMU.exists()):
+            if not (CROSS.is_file() and QEMU.is_file()):
                 self.skipTest('No MIPS compiler or QEMU here')
             subprocess.run([CROSS, *flags, '-static', '-o', stage/'mips'], check=True,
                            env={**os.environ, 'STAGING_DIR': str(CROSS.parents[1])})

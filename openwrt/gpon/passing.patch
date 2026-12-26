@@ -33,7 +33,7 @@ on. Every other frame is written back in full, as before.
 +	unsigned int end = NET_SKB_PAD + NET_IP_ALIGN + SKB_RING_HEADERS;
 +
 +	if (!skb->ring_passed || !skb->head_frag || skb->data_len ||
-+	    skb->len < end || skb_headroom(skb) >= end)
++	    skb_headroom(skb) >= end || skb->len <= end - skb_headroom(skb))
 +		return skb->len;
 +	return end - skb_headroom(skb);
 +}
@@ -52,4 +52,4 @@ on. Every other frame is written back in full, as before.
 +	skb->ring_passed = skb->ring_frame && !skb_is_nonlinear(skb);
  	dev_hard_header(skb, dev, ntohs(skb->protocol),
  			xmit->dest, source, skb->len);
- 	dev_queue_xmit(skb);
+ 	len = skb->len;

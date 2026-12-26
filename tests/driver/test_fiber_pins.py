@@ -79,7 +79,8 @@ static int uf_gpio_result(int err) { return err; }
 static int i2c_smbus_xfer(struct i2c_adapter *bus, unsigned int dev, int flags, char rw, unsigned int reg,
 			  int size, union i2c_smbus_data *data)
 {
-	assert(bus && dev == UF_LDD_STAT && !flags && reg && size == I2C_SMBUS_BYTE_DATA);
+	assert(bus && dev == UF_LDD_STAT && !flags && size == I2C_SMBUS_BYTE_DATA);
+	assert((rw == I2C_SMBUS_READ && reg == 0x83) || (rw == I2C_SMBUS_WRITE && reg == UF_FIBER_RESET));
 	calls++;
 	now += 300;
 	if (now - 300 < quiet)

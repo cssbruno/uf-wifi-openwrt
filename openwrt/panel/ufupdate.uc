@@ -39,7 +39,7 @@ function percent() {
 function running() {
     fs.mkdir('/tmp/uf-update', 0700);
     let known = fs.readfile(work + 'running');
-    if (known == null) {
+    if (!match(known ?? '', /^[0-9a-f]{8}$/)) {
         known = match(tool('running') ?? '', /^image=v1 flash=([0-9a-f]{8})\n$/)?.[1] ?? '';
         if (known) fs.writefile(work + 'running', known);
     }
@@ -97,7 +97,11 @@ function check() {
 function write() {
     let crc = http.formvalue('crc') ?? '', again = state() === 'broken';
     if (!match(crc, /^[0-9a-f]{8}$/)) return { feedback: [false, _('Invalid option.')] };
-    if (http.formvalue('sure') !== 'yes') return { ...checked(), feedback: [false, _('Tick the confirmation to update.')] };
+    if (http.formvalue('sure') !== 'yes') {
+        let result = checked();
+        result.feedback ??= [false, _('Tick the confirmation to update.')];
+        return result;
+    }
     // An abandoned file could have another one's name by now. The program
     // compares the checksum with the one that the page showed.
     if (!fs.stat(file)) return { feedback: [false, _('The file is not the one from before. Choose it again.')] };

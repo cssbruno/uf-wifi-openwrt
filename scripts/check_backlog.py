@@ -28,9 +28,10 @@ def read_rows(src):
     header = reader.fieldnames or []
     require(len(header) == len(FIELDS) and set(header) == set(FIELDS),
             'CSV', 'Incomplete, unknown or repeated header')
-    rows = list(reader)
-    for n, row in enumerate(rows, 2):
+    rows = []
+    for n, row in enumerate(reader, 2):
         require(None not in row and None not in row.values(), f'CSV {n}', 'Incomplete or extra line')
+        rows.append(row)
     return rows
 
 
@@ -50,7 +51,7 @@ def write_attempts(rows, dst):
         writer.writerow({key: row[key] for key in ATTEMPT_KEYS})
 
 
-def check_attempts(rows, src, *, groups=None):
+def check_attempts(rows, src, *, groups=None, problems=None):
     """Validate the log without opening evidence references or returning free text."""
     reader = csv.DictReader(src, strict=True)
     fields = reader.fieldnames or []
@@ -86,6 +87,8 @@ def check_attempts(rows, src, *, groups=None):
             require('conditional' in task['Status'], label, 'A required item cannot be waived')
         if outcome in ('failed', 'inconclusive'):
             require(row['Next action'].strip(), label, 'Say how to proceed')
+        if problems is not None and outcome in problems:
+            problems[outcome].add(task['ID'])
         recorded.add(task['ID'])
         totals[env][outcome] += 1
         if groups is not None:
@@ -116,7 +119,8 @@ def write_matrix(rows, groups, dst):
 def report_attempts(rows, path, *, matrix=False):
     # Validate the entire file before producing any output. The input may
     # contain private notes, references and equipment identifiers.
-    groups = {}
+    groups = {} if matrix else None
+    problems = {'failed': set(), 'inconclusive': set()}
     try:
         if not path.is_file():
             raise ValueError('Invalid attempts file')
@@ -124,7 +128,7 @@ def report_attempts(rows, path, *, matrix=False):
             data = src.read(4 * 1024 * 1024 + 1)
         if len(data) > 4 * 1024 * 1024:
             raise ValueError('Attempts file larger than 4 MiB')
-        totals, missing = check_attempts(rows, StringIO(data.decode('utf-8-sig'), newline=''), groups=groups)
+        totals, missing = check_attempts(rows, StringIO(data.decode('utf-8-sig'), newline=''), groups=groups, problems=problems)
     except (OSError, UnicodeError, csv.Error):
         raise ValueError('Unreadable attempts file or invalid CSV') from None
     if matrix:
@@ -136,7 +140,7 @@ def report_attempts(rows, path, *, matrix=False):
             print(env, '·', ' · '.join(f'{key} {count}' for key, count in counts.items()))
     for outcome, label in (('failed', 'With a recorded failure'), ('inconclusive', 'With an inconclusive attempt')):
         affected = [task['ID'] for task in rows
-                    if any(result[outcome] for result in groups.get(task['ID'], {}).values())]
+                    if task['ID'] in problems[outcome]]
         if affected:
             print(label, '·', ', '.join(affected))
     if missing:
@@ -244,6 +248,7 @@ def check_links(backlog, roadmap):
 def validate(rows, roadmap, backlog):
     check_links(backlog, roadmap)
     phases = list(sections(roadmap))
+    anchored = set(re.findall(r'<a id="(gpon-\d{2})"></a>\n\n### (GPON-\d{2}) · ', backlog))
     blocks = re.findall(r'^### (GPON-\d{2}) · (.*?)(?=\n\n(?:<a id=|## )|\Z)', backlog, re.S | re.M)
     lines = backlog.splitlines()
     groups = [group for line, group in zip(lines, sections(lines)) if line.startswith('### GPON-')]
@@ -267,7 +272,7 @@ def validate(rows, roadmap, backlog):
                 key, 'The status differs from the roadmap')
         body = block.splitlines()
         require(body and body[0] == row['Title'] and
-                f'<a id="{key.lower()}"></a>\n\n### {key} · ' in backlog, key, 'The title or the anchor differs')
+                (key.lower(), key) in anchored, key, 'The title or the anchor differs')
         for col, label in (('Current evidence', ''), ('Preparation without serial', 'Without serial'),
                            ('Work remaining', 'Still to do'), ('Acceptance criterion', 'Acceptance'),
                            ('Evidence to keep', 'Evidence')):

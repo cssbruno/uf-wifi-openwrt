@@ -113,8 +113,10 @@ static ssize_t port_write(struct file *file, const char __user *from, size_t n, 
 	for (i = 0; i < r.count; i++) {
 		struct sk_buff *skb = port_frame(p, &r, n, i);
 
-		if (!skb)
+		if (!skb) {
+			__skb_queue_purge(&p->queue);
 			return -ENOMEM;
+		}
 		__skb_queue_tail(&p->queue, skb);
 	}
 	for (i = 0; i < ARRAY_SIZE(ports); i++) {

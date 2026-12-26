@@ -142,11 +142,9 @@ def archive(folder, template=INIT, packaged=(), extra=None):
         paths.add(name)
     files['init'] = stat.S_IFREG | 0o755, script.encode(), None
     paths.add('init')
-    dirs = ('dev', 'sys', 'proc', 'tmp', 'lib', 'etc', 'bin', 'sbin', 'var',
-            'etc/sysctl.d', 'usr', 'usr/bin', 'usr/lib', 'usr/libexec', 'usr/sbin', *sorted(
-                {str(d) for p in packaged for d in reversed(Path(p).parents)} -
-                {'.', 'etc', 'bin', 'sbin', 'usr', 'usr/bin', 'usr/lib', 'usr/libexec', 'usr/sbin'}))
-    entries = [f'dir /{name} 0755 0 0' for name in dirs]
+    dirs = {'dev', 'sys', 'proc', 'tmp', 'var'}
+    dirs.update(str(d) for p in paths for d in Path(p).parents if d != Path('.'))
+    entries = [f'dir /{name} 0755 0 0' for name in sorted(dirs)]
     entries.append('nod /dev/console 0600 0 0 c 5 1')
     for i, path in enumerate(sorted(paths)):
         mode, data, _ = files[path]

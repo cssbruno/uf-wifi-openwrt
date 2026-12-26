@@ -24,6 +24,10 @@ int main(int argc, char **argv)
 	strcpy(args.device1, argv[1]);
 	args.vlan_qos = argv[2][0] - '0';
 	s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	if (s < 0) {
+		perror("socket");
+		return 1;
+	}
 	/* Each priority that Linux can give a frame has its own entry. */
 	for (args.u.skb_priority = 0; args.u.skb_priority < 16; args.u.skb_priority++) {
 		if (ioctl(s, SIOCSIFVLAN, &args)) {

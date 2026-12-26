@@ -3,6 +3,7 @@
 -#}
 {%
 const lan = require('luci.controller.uflan');
+const protocols = lan.protocols();
 const list = lan.forwards(), lent = lan.lent(), known = lan.devices().list, wan = lan.outside();
 const url = dispatcher.build_url('admin/network/forwards/apply');
 const page = dispatcher.build_url('admin/network/forwards');
@@ -43,7 +44,7 @@ include('header');
 {% for (let r in list): const d = named(r.host); %}
 <tr class="tr">
 <td class="td" data-title="{{ _('Name') }}"><strong>{{ entityencode(r.name || _('No name')) }}</strong></td>
-<td class="td" data-title="{{ _('Outside port') }}">{{ lan.span(r.from, r.to) }} · {{ lan.protocols()[r.protocol] }}</td>
+<td class="td" data-title="{{ _('Outside port') }}">{{ lan.span(r.from, r.to) }} · {{ protocols[r.protocol] }}</td>
 <td class="td" data-title="{{ _('Goes to') }}">{{ lan.home + r.host }}{{ r.from === r.to ? sprintf(_(', port %s'), r.inside) : '' }}{{ d?.name ? ' (' + entityencode(d.name) + ')' : '' }}{% if (!d?.fixed): %}<small>{{ _('Not a fixed address, so it can change.') }}</small>{% endif %}</td>
 <td class="td cbi-section-actions"><form action="{{ url }}" method="post"><input type="hidden" name="token" value="{{ ctx.authtoken }}"><input type="hidden" name="rule" value="{{ r.key }}">
 <button class="btn cbi-button-edit" name="action" value="edit">{{ _('Edit') }}</button>
@@ -58,7 +59,7 @@ include('header');
 <table class="table">
 <tr class="tr table-titles"><th class="th">{{ _('Outside port') }}</th><th class="th">{{ _('Goes to') }}</th></tr>
 {% for (let r in lent): const d = named(r.host); %}
-<tr class="tr"><td class="td" data-title="{{ _('Outside port') }}">{{ r.port }} · {{ lan.protocols()[r.protocol] }}</td>
+<tr class="tr"><td class="td" data-title="{{ _('Outside port') }}">{{ r.port }} · {{ protocols[r.protocol] }}</td>
 <td class="td" data-title="{{ _('Goes to') }}">{{ lan.home + r.host }}{{ sprintf(_(', port %s'), r.inside) }}{{ d?.name ? ' (' + entityencode(d.name) + ')' : '' }}</td></tr>
 {% endfor %}
 </table>
@@ -73,7 +74,7 @@ include('header');
 <div><label for="name">{{ _('Name') }}</label>
 <input id="name" name="name" maxlength="20" autocomplete="off" placeholder="{{ _('E.g. Game server') }}" value="{{ typed('name', one?.name) }}"></div>
 <div><label for="protocol">{{ _('Protocol') }}</label><select id="protocol" name="protocol">
-{% for (let key, text in lan.protocols()): %}<option value="{{ key }}"{{ chosen === key ? ' selected' : '' }}>{{ text }}</option>{% endfor %}
+{% for (let key, text in protocols): %}<option value="{{ key }}"{{ chosen === key ? ' selected' : '' }}>{{ text }}</option>{% endfor %}
 </select></div>
 </div>
 <div class="uf-pair">

@@ -22,7 +22,7 @@ unset PYTHONOPTIMIZE
 # Kconfig records the host rustc version. Prefer the local pinned copy so a
 # system update cannot change the configuration. An explicit RUSTC wins.
 rust="$here/../work/emulation/rust-pinned/usr"
-if [[ " ${MAKEFLAGS:-}" != *" RUSTC="* && -x $rust/bin/rustc ]]; then
+if [[ -z ${RUSTC:-} && " ${MAKEFLAGS:-}" != *" RUSTC="* && -x $rust/bin/rustc ]]; then
     rust=$(cd "$rust" && pwd)
     mkdir -p "$ROOT/host-tools"
     # Limit the library path to rustc. No other tool should inherit it.
@@ -67,8 +67,9 @@ case "$#:${1:-}" in
         ;;
     *) echo 'Usage: bash openwrt/build.sh [--fiber-bank|--wan|--router] [--download|--recheck]' >&2; exit 2 ;;
 esac
+. "$here/extract.sh"
 sha256sum --check "$here/sources.sha256"
-if [[ ! -d $SRC ]]; then tar -xf openwrt-source.tar.gz; fi
+extract_tree openwrt-source.tar.gz "openwrt-$rev"
 # Reapply the pinned patches from pristine sources when the patch set changes.
 stamp=$(cat "$here/sources.sha256" "$here/gpon/dsa.patch" "$here/gpon/linux.patch" | sha256sum | cut -c1-16)
 tree="$ROOT/uf-wifi-$stamp-source"
@@ -103,14 +104,14 @@ cc -std=c11 -pedantic -O2 -Wall -Wextra -Werror -I "$here/gpon" -I "$tests" -I "
 cc -std=c11 -pedantic -O2 -Wall -Wextra -Werror -I "$here/gpon" -I "$tests" -I "$tests/.." "$tests/test_channel.c" "$here/gpon/onu_activation.c" -o check-channel
 ./check-channel
 cc -O2 -o gen_init_cpio "$tree/usr/gen_init_cpio.c"
+# The driver overlays and the image checker both need a fresh staging area.
+tlsbuild=$(mktemp -d "$ROOT/stage.XXXXXXXX")
+trap 'rm -rf -- "$tlsbuild"' EXIT
 "${CROSS_COMPILE}gcc" -std=c11 -Os -Wall -Wextra -Werror -static -s -o uf-lease "$here/gpon/uf-lease.c"
 # The Malta rootfs has an older px5g that pads IPv4 SANs to 16 bytes.
 # Build the pinned OpenWrt source against the rootfs ABI. The unstripped
 # libraries are for the linker only. Keep the original runtime libraries.
 echo "a7e8bcbec0e6f761b4af24f25677626b35f762f68eef79c08677a363212d11f6  $tls.tar.bz2" | sha256sum -c -
-# The image checker also uses this staging directory on a cache hit.
-tlsbuild=$(mktemp -d "$ROOT/tls.XXXXXXXX")
-trap 'rm -rf -- "$tlsbuild"' EXIT
 # Only px5g enters the image. Reuse exactly the binary rootfs.py expects.
 # A reproducibility check always compiles the library and px5g again.
 px5g=$(PYTHONPATH="$here" python3 -B -c 'from shared import PX5G_SHA256; print(PX5G_SHA256)')
@@ -166,6 +167,11 @@ done
 # which of its functions are in the kernel.
 line='ccflags-y += -fno-inline-functions-called-once'
 if ! grep -Fxq "$line" "$dsa/Makefile"; then echo "$line" >> "$dsa/Makefile"; fi
+# Patch copies, then install only the changed inputs to Kbuild.
+target_dsa=$dsa
+dsa="$tlsbuild/dsa"
+mkdir "$dsa"
+cp "$target_dsa/Makefile" "$dsa/"
 # Compile the optional RX2 owner with the actual GMAC open/stop paths.
 # Only the image with the laser links it.
 owner_driver="${gmac%/*}/test_gmac_owner.c"
@@ -174,8 +180,8 @@ cp "$here"/gpon/rtl9607c_gmac_{irq,rx}.h "$dsa/"
 cp "$gmac" "$owner_driver"
 patch --batch --fuzz=0 "$owner_driver" < "$here/gpon/gmac-owner.patch"
 if [[ $laser ]]; then cp "$owner_driver" "$gmac"; fi
-cp "$SRC/target/linux/realtek/files-6.18/$dsa/rtl960x_vlan.c" "$tree/$dsa/"
-patch --batch --fuzz=0 "$tree/$dsa/rtl960x_vlan.c" < "$here/gpon/vlan.patch"
+cp "$SRC/target/linux/realtek/files-6.18/$target_dsa/rtl960x_vlan.c" "$dsa/"
+patch --batch --fuzz=0 "$dsa/rtl960x_vlan.c" < "$here/gpon/vlan.patch"
 cp "$here"/gpon/{rtl9607c_gpon.c,rtl9607c_gpon.h,rtl9607c_onu.c,rtl9607c_data.h,rtl9607c_ploam.h,rtl9607c_keys.h,rtl9607c_oam.h,rtl9607c_channel.h,onu_identity.h,onu_activation.c,onu_activation.h,reset_flow.h,reset_writer.c,reset_writer.h} "$dsa/"
 # Every build starts from the unpatched monitor and removes the objects that
 # another profile linked.
@@ -194,13 +200,13 @@ if [[ $profile == --wan ]]; then
     cp "$here"/gpon/rtl9607c_receive.{c,h} "$here"/gpon/rtl9607c_{pins,chip,wake}.h "$dsa/"
     patch --batch --fuzz=0 "$dsa/rtl9607c_gpon.c" < "$here/gpon/receive.patch"
     echo 'rtl960x-$(CONFIG_RTL9607C_GPON_MONITOR) += rtl9607c_receive.o' >> "$dsa/Makefile"
-    receive=("$dsa/rtl9607c_receive.o")
+    receive=("$target_dsa/rtl9607c_receive.o")
 fi
 # Only the fiber images link the owner of the laser and its switch. In all
 # the others the checks below prove that neither is there.
 absent=System.map owner=()
 if [[ $laser ]]; then
-    absent=/dev/null owner=("$dsa"/rtl9607c_{fiber,panel,ponip,provision,session,ufwifi,uplink}.o)
+    absent=/dev/null owner=("$target_dsa"/rtl9607c_{fiber,panel,ponip,provision,session,ufwifi,uplink}.o)
     cp "$here"/gpon/rtl9607c_panel.{c,h} "$dsa/"
     patch --batch --fuzz=0 "$dsa/rtl9607c_gpon.c" < "$here/gpon/panel.patch"
     printf 'rtl960x-$(CONFIG_RTL9607C_GPON_MONITOR) += rtl9607c_panel.o %s\n' \
@@ -244,7 +250,9 @@ if [[ $profile == --fiber-bank ]]; then patch --batch --fuzz=0 "$ROOT/eeprom.c" 
 cmp -s "$ROOT/eeprom.c" "$radio" || cp "$ROOT/eeprom.c" "$radio"
 # OpenWrt calls the block layer for flash even without it. No other profile
 # compiles this file.
-sed -i 's/^\tregister_mtd_blktrans_devs();$/\tif (IS_ENABLED(CONFIG_MTD_BLKDEVS)) register_mtd_blktrans_devs();/' drivers/mtd/mtdcore.c
+if grep -Fxq $'\tregister_mtd_blktrans_devs();' drivers/mtd/mtdcore.c; then
+    sed -i 's/^\tregister_mtd_blktrans_devs();$/\tif (IS_ENABLED(CONFIG_MTD_BLKDEVS)) register_mtd_blktrans_devs();/' drivers/mtd/mtdcore.c
+fi
 grep -q 'IS_ENABLED(CONFIG_MTD_BLKDEVS)' drivers/mtd/mtdcore.c
 cp "$here"/gpon/rtl9607c_{service,dma,queues}.h "$dsa/"
 cp "$here"/gpon/rtl9607c_{mib,bridge,links}.h "$dsa/"
@@ -298,6 +306,10 @@ done
 cp "$dsa/rtl9607c_data.h" "${gmac%/*}/"
 cp "$here"/gpon/{rtl9607c_qmap.h,rtl9607c_gem.h,rtl9607c_data_feedback.h} "$tests"/{test_qmap.c,test_qmap_bus.h,test_gem.c} "$dsa/"
 cp "$here"/gpon/rtl9607c_{irq,regs}.c "$dsa/"
+for file in "$dsa"/*.{c,h} "$dsa/Makefile"; do
+    cmp -s "$file" "$target_dsa/${file##*/}" || cp "$file" "$target_dsa/"
+done
+dsa=$target_dsa
 # Keep the isolation lease and service VID range aligned with this DSA target.
 grep -Eq '^#define RTL960X_PORT_ISOLATION_REG\(_port\)[[:space:]]+\(0x27000 \+ \(_port\) \* 4\)$' "$dsa/rtl960x_dsa.c"
 grep -Eq '^#define RTL960X_DEFAULT_CPU_PORT[[:space:]]+9$' "$dsa/rtl960x_dsa.c"
@@ -333,7 +345,6 @@ python3 -B "$here/$checker" --config .config
 # versions of a header they build without a warning, and no data passes.
 for name in data dma queues; do cmp "$dsa/rtl9607c_$name.h" "${gmac%/*}/rtl9607c_$name.h"; done
 nice -n 12 make -j"${JOBS:-6}" vmlinuz.bin
-cp "$here/gpon/rtl9607c_onu.c" "$dsa/"
 # Type-check the writer against this kernel without adding it to Kbuild's
 # driver list. Only the userspace test goes into the image.
 make -j"${JOBS:-6}" "$dsa/reset_writer.o" "$dsa/test_supply_gpio.o" "${gmac%/*}/test_rx_irq.o" \
@@ -404,9 +415,11 @@ fi
 # registering a queue owner or linking the adapter into an image without the laser.
 "${CROSS_COMPILE}nm" -u "$dsa/rtl9607c_rx2.o" > "$ROOT/rx-ring-imports.txt"
 "${CROSS_COMPILE}nm" -u "${owner_driver%.c}.o" | grep -w uf_rx2_before_stop
+"${CROSS_COMPILE}nm" -u "$dsa/test_rx_ring.o" > "$ROOT/rx-test-imports.txt"
+"${CROSS_COMPILE}nm" --defined-only "$dsa/rtl9607c_rx2.o" > "$ROOT/rx-ring-symbols.txt"
 for entry in uf_rx2_acquire uf_rx2_management uf_rx2_attach uf_rx2_attach_queues uf_rx2_halt uf_rx2_before_stop; do
-    "${CROSS_COMPILE}nm" -u "$dsa/test_rx_ring.o" | grep -w "$entry"
-    "${CROSS_COMPILE}nm" --defined-only "$dsa/rtl9607c_rx2.o" | grep -w "$entry"
+    grep -w "$entry" "$ROOT/rx-test-imports.txt"
+    grep -w "$entry" "$ROOT/rx-ring-symbols.txt"
 done
 for entry in regmap_read regmap_update_bits_base regmap_write regmap_get_device regmap_might_sleep platform_get_irq \
              irq_has_action irq_get_irq_data synchronize_irq rtl9607c_gmac_data_port \
@@ -534,9 +547,11 @@ if grep -Eq 'i2c_|regmap_|ioremap|writel|mtd_|spi_' "$ROOT/transceiver-imports.t
     exit 1
 fi
 "${CROSS_COMPILE}nm" -u "$dsa/test_supply_gpio.o" > "$ROOT/supply-gpio-imports.txt"
-for entry in gpiod_get_value gpiod_set_value gpiod_get_direction gpiod_cansleep gpiod_is_active_low; do
-    grep -w "$entry" "$ROOT/supply-gpio-imports.txt"
-    grep -w "$entry" "$ROOT/transceiver-imports.txt"
+for imports in supply-gpio transceiver; do
+    awk 'BEGIN { split("gpiod_get_value gpiod_set_value gpiod_get_direction gpiod_cansleep gpiod_is_active_low", names)
+                 for (i in names) need[names[i]]=1 }
+         $NF in need { print; delete need[$NF] }
+         END { for (name in need) { print "Missing " name " in " FILENAME > "/dev/stderr"; exit 1 } }' "$ROOT/$imports-imports.txt"
 done
 if grep -Eq ' (keep_)?uf_gpio_(bind|power|powered|inhibited|assert_inhibit|calibration_check)($|\.)' "$absent"; then
     echo 'Unexpected optical GPIO backend linked into the monitor' >&2
@@ -595,10 +610,12 @@ grep -w rtl960x_gmac_read_ring System.map
 grep -w uf_gmac_rings_show System.map
 grep -w uf_service_queues System.map
 grep -w uf_confirm_grant System.map
+"${CROSS_COMPILE}nm" -u "$dsa/rtl9607c_controller.o" > "$ROOT/controller-imports.txt"
+"${CROSS_COMPILE}nm" "${gmac%.c}.o" > "$ROOT/gmac-symbols.txt"
 for entry in rtl9607c_gmac_rx_poller rtl9607c_gmac_prepare_rx rtl9607c_gmac_reserve rtl9607c_gmac_submit rtl9607c_gmac_release; do
     grep -w "$entry" System.map
-    "${CROSS_COMPILE}nm" -u "$dsa/rtl9607c_controller.o" | grep -w "$entry"
-    "${CROSS_COMPILE}nm" "${gmac%.c}.o" | grep -w "T $entry"
+    grep -w "$entry" "$ROOT/controller-imports.txt"
+    grep -w "T $entry" "$ROOT/gmac-symbols.txt"
 done
 for entry in check_start_dma uf_omcc_start_irq uf_omcc_mask_irq uf_omcc_drain_irq uf_omcc_irq_locked uf_omcc_rx uf_omcc_poll uf_omcc_napi uf_omcc_enqueue uf_omcc_drain_one uf_omcc_complete uf_omcc_flush uf_omcc_worker; do
     grep -w "$entry" System.map
@@ -612,7 +629,7 @@ grep -w uf_omcc_rx_bound System.map
 for entry in uf_vlan_preflight uf_vlan_preflight_guarded uf_vlan_audit uf_vlan_install uf_vlan_verify uf_vlan_remove uf_vlan_claimed rtl9607c_vlan_bind; do
     grep -w "$entry" System.map
 done
-"${CROSS_COMPILE}nm" -u "$dsa/rtl9607c_controller.o" | grep -w rtl9607c_vlan_bind
+grep -w rtl9607c_vlan_bind "$ROOT/controller-imports.txt"
 "${CROSS_COMPILE}nm" -u "$dsa/rtl960x_vlan.o" | grep -w uf_vlan_claimed
 grep -w uf_onu_check_service System.map
 for entry in uf_switch_check uf_switch_open uf_switch_close uf_optics_shutdown uf_omcc_arm_rx uf_omcc_confirm_rx uf_omcc_retire_rx; do
@@ -644,7 +661,7 @@ grep -w uf_optics_settle System.map
 grep -w onu_profile_store System.map
 grep -w onu_storage_show System.map
 grep -w onu_optics_show System.map
-"${CROSS_COMPILE}nm" -u "$dsa/rtl9607c_controller.o" | grep -w zlib_inflate
+grep -w zlib_inflate "$ROOT/controller-imports.txt"
 # Only a registered client and a fixed read-only SMBus transfer under
 # segment lock. No probing, client creation or additional bus operations.
 controller_i2c=$("${CROSS_COMPILE}nm" -u "$dsa/rtl9607c_controller.o" "$dsa/rtl9607c_rxtx.o" |
@@ -674,7 +691,7 @@ grep -w uf_activation_grant System.map
 grep -w devm_register_netdev "$ROOT/onu-imports.txt"
 for entry in rtl9607c_gmac_data_port rtl9607c_gmac_data_submit rtl9607c_gmac_data_flush; do
     grep -w "$entry" "$ROOT/onu-imports.txt"
-    "${CROSS_COMPILE}nm" "${gmac%.c}.o" | grep -w "T $entry"
+    grep -w "T $entry" "$ROOT/gmac-symbols.txt"
 done
 if grep -w __dev_queue_xmit "$ROOT/onu-imports.txt"; then
     echo 'Unexpected unversioned PON path to the lower qdisc' >&2
@@ -712,8 +729,5 @@ if [[ ${1:-} == --recheck ]]; then
     echo "$artifact matches the rebuild byte for byte."
     exit 0
 fi
-mkdir -p "$ROOT/$out"
-for file in "$artifact" UF-WIFI.dtb SHA256SUMS; do
-    mv -fT "$tlsbuild/$out/$file" "$ROOT/$out/$file"
-done
+python3 -B "$here/publish.py" "$tlsbuild/$out" "$ROOT/$out" "$artifact"
 python3 -B "$here/$checker"

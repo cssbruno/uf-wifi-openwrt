@@ -287,6 +287,7 @@ static int in_missed_mark(void)
 			return -EPROTO;
 		napi_synchronize(&in_ring.napi);
 		if (rx->counts.stale != before.stale + 1 || rx->counts.accepted != before.accepted ||
+		    rx->counts.rejected != before.rejected || rx->counts.inactive != before.inactive ||
 		    in_ring.copper != copper + i || !in_marked(0))
 			return -EPROTO;
 	}

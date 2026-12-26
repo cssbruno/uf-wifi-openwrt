@@ -199,6 +199,7 @@ def check_intervals(plan, crc, scheduler, record, changed=None):
         raise ValueError('The scheduler, the readings and the profile must have the same source')
     previous = None
     end = last_olt = 0
+    selection = None
     for index, row in enumerate(readings, 1):
         fields(row, ('event', 'withdrawal', 'olt', 'onu', 'engine'))
         event, retired, olt, onu = (row[k] for k in ('event', 'withdrawal', 'olt', 'onu'))
@@ -207,8 +208,10 @@ def check_intervals(plan, crc, scheduler, record, changed=None):
             raise ValueError('Service event missing or out of order')
         if event == 'reconfiguration' and changed is not None:
             plan, changed = changed, None
+            selection = None
         service = plan['service']
-        selection = queue_profile.select(scheduler, crc, service, plan['assignments']['alloc_id'] == 'onu_id')
+        if selection is None:
+            selection = queue_profile.select(scheduler, crc, service, plan['assignments']['alloc_id'] == 'onu_id')
         fields(olt, ('start_ns', 'end_ns', 'error_ns', 'service'))
         fields(onu, ('start_ns', 'end_ns', 'before', 'after'))
         if (not integer(0, 2**64 - 1)(olt['error_ns']) or
@@ -388,7 +391,9 @@ def check(plan, crc, *, omci=None, scheduler=None, olt=None, onu=None, queues=No
 
 def from_guest(header, console):
     """Replay in memory. Never mix exports from two boots with similar counters."""
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]/'tests/vm'))
+    vm = str(Path(__file__).resolve().parents[2]/'tests/vm')
+    if vm not in sys.path:
+        sys.path.insert(0, vm)
     import test_vm
 
     try:

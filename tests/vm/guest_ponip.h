@@ -79,6 +79,11 @@ static int pbo_write(void *ctx, unsigned int reg, unsigned int value)
 /* What a running line needs: both engines, the link, and three queues. */
 static bool pbo_ready(void)
 {
+	unsigned int i;
+
+	for (i = 0; i < 4; i++)
+		if (*pbo_cell(UF_PONIP_VALID + 4 * i))
+			return false;
 	return pbo_lab.owner.running && *pbo_cell(UF_PONIP_UP) & 1 && *pbo_cell(UF_PONIP_DOWN) & 1 &&
 	       (*pbo_cell(UF_PONIP_LINK) & 0x1ff) == 0x16 && (*pbo_cell(UF_PONIP_FORCE) & 0xffff) == 0xbfff &&
 	       *pbo_cell(UF_PONIP_TCONT) == (BIT(31) | BIT(25) | BIT(17)) &&

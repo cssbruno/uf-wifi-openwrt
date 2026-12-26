@@ -22,7 +22,10 @@ say "writing $$" || exit 1
 uf-image write "$work/image" "$2" $again > "$work/progress" 2> "$work/error"
 case "$?:$again" in
     0:*)
-        say done
+        say done || {
+            # A full temporary directory can still allow unlinking the old state.
+            rm -f "$work/state" || { logger -t uf-update 'Could not publish completion. Restart deferred.'; exit 1; }
+        }
         logger -t uf-update 'The new image is in flash. Restarting.'
         exec /usr/libexec/uf-restart now ;;
     1:) say refused ;;

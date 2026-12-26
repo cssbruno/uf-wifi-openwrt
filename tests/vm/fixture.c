@@ -1186,7 +1186,7 @@ static int publish(const char *value, const struct kernel_param *kp)
 		ack_bus.full = true;
 		if (deliver(0x400, 0) || head || deq_low || !ctl->io.running || ctl->gtc.fault ||
 		    !ctl->gtc.operational || dequeues != rx + 1 || ack_bus.writes != writes + 1 ||
-		    ack_bus.words || ack_bus.applied || line.stops) {
+		    ack_bus.words || ack_bus.applied || line.stops || line.extras != extras + 1) {
 			rtnl_unlock();
 			return -EPROTO;
 		}
@@ -1649,7 +1649,7 @@ static int map_path(void *ctx, unsigned long long session, unsigned int revision
 	};
 	hw.staged = (struct uf_queue_sample){
 		.epoch = session, .revision = revision,
-		.layout = { .tcont = 0x8001, .ctp = next->ctp,
+		.layout = { .tcont = 0x8001, .ctp = next->ctp, .rx_sid = 53, .tx_sid = 87,
 			.upstream = next->upstream, .downstream = next->downstream,
 			.us_descriptor = next->us_descriptor, .ds_descriptor = next->ds_descriptor,
 			.tcont_slot = 17,
@@ -1866,7 +1866,8 @@ static int resume_line(struct uf_controller *c)
 	 * bits of response time per 128, less 128 below the frame. */
 	if (mac_burst.delay != (c->state.phase == UF_OPERATION ? 0x0001b445 : 0x00009800) ||
 	    (!c->state.extended && (mac_burst.setup != 0x80c || mac_burst.byte[0] != 0xaa ||
-				    mac_burst.byte[9] != 0xb6 || mac_burst.byte[11] != 0x31)))
+				    mac_burst.byte[9] != 0xb6 || mac_burst.byte[10] != 0xab ||
+				    mac_burst.byte[11] != 0x31)))
 		return -EPROTO;
 	line.held = false;
 	if (c->state.phase == UF_OPERATION) {
@@ -2576,7 +2577,8 @@ static int guest_attach_checks(const struct uf_scheduler *ops)
 			break;
 		}
 		rc = uf_rx2_attach(&guest_rx2, status, ctl, &guest_management, i ? &request : NULL);
-		if (rc != expect || ctl->net.conduit || lane.enables != enables || lane.supply ||
+		if (rc != expect || guest_status.owner != (i == 5 ? NULL : copy.owner) ||
+		    ctl->net.conduit || lane.enables != enables || lane.supply ||
 		    ctl->io.watching || status_lab.transfers != tx || ring_lab.writes != writes ||
 		    rx_hw.acks != acks || rx_hw.masked != (i != 11) ||
 		    rx_hw.status != (i == 10 ? (GUEST_MGMT | GUEST_LAN) : 0) ||
@@ -3116,19 +3118,19 @@ static int auto_begin(u64 session)
 	omcc.rx_state = guest_rx_state;
 	{
 		struct uf_gmac_omcc_rx bad = *guest_rx;
+		bool valid;
 
 		guest_port.rx = &bad;
 		bad.buffers = bad.base;
-		if (ctl->attach(ctl, gmac, &hw_ops) != -ERANGE)
-			return -EPROTO;
+		valid = ctl->attach(ctl, gmac, &hw_ops) == -ERANGE;
 		bad.buffers = U32_MAX - 63;
-		if (ctl->attach(ctl, gmac, &hw_ops) != -ERANGE)
-			return -EPROTO;
+		valid = valid && ctl->attach(ctl, gmac, &hw_ops) == -ERANGE;
 		bad = *guest_rx;
 		bad.owner = ctl;
-		if (ctl->attach(ctl, gmac, &hw_ops) != -ESTALE)
-			return -EPROTO;
+		valid = valid && ctl->attach(ctl, gmac, &hw_ops) == -ESTALE;
 		guest_port.rx = guest_rx;
+		if (!valid)
+			return -EPROTO;
 	}
 	line.held = true;
 	optics.calibration = &guest_target;
@@ -3674,10 +3676,10 @@ static int irq_faults(void)
  * TCI must return the cached result. A damaged MIC must not post. */
 static int guest_extended(void)
 {
-	static const u8 expected[] = {
+	u8 expected[] = {
 		0xfe,0xdc,0x29,11,1,1,0,0,0,8,0,0x40,0,0,0,0,0,0xb4,0x32,0x70,0x18,0xe4 };
 	struct uf_gmac_rx meta = mgmt_rx;
-	unsigned int i, before = guest_kicks;
+	unsigned int i, before = guest_kicks, schedulers = ctl->gtc.profile.schedulers;
 	u8 *wire = kzalloc(UF_OMCI_MAX, GFP_KERNEL);
 	int err = -EPROTO;
 
@@ -3692,6 +3694,14 @@ static int guest_extended(void)
 		unsigned int len = i ? UF_OMCI_MAX : 16, crc;
 		const u8 *r = management.reply.bytes;
 
+		/* For the long Get, change the reported scheduler count after
+		 * the first answer. Recomputing the duplicate would now differ. */
+		if (i == 1) {
+			wire[10] = expected[11] = 0x02;
+			expected[17] = schedulers;
+		} else if (i == 2) {
+			ctl->gtc.profile.schedulers = schedulers ^ 1;
+		}
 		wire[1] = i ? 0xdd : 0xdc;
 		uf_put16(wire + 8, len - 14);
 		crc = uf_omci_crc_n(wire, len - 4);
@@ -3717,6 +3727,7 @@ static int guest_extended(void)
 	    !ctl->queues.rx_count && !ctl->queues.tx_count)
 		err = 0;
 out:
+	ctl->gtc.profile.schedulers = schedulers;
 	kfree_sensitive(wire);
 	return err;
 }
@@ -4364,6 +4375,9 @@ static int stream_event(unsigned int event)
 
 	if (!stream.generation)
 		return ctl->net.refresh(ctl->net.pon);
+	/* Stage the simulated route independently of the offered SIDs. */
+	hw.staged.layout.rx_sid = remap ? 57 : 53;
+	hw.staged.layout.tx_sid = remap ? 88 : 87;
 	if (event == 16)
 		return check_restore(stream);
 	err = ctl->offer(ctl, &stream);
@@ -4506,7 +4520,7 @@ static netdev_tx_t reply(struct sk_buff *skb, struct net_device *dev)
 	/* A real GMAC RX descriptor owns a fresh skb. Do not reuse the
 	 * qdisc, protocol or socket state of the outgoing packet. */
 	rx = netdev_alloc_skb_ip_align(dev, skb->len);
-	if (!rx)
+	if (WARN_ON_ONCE(!rx))
 		goto out;
 	p = skb_put(rx, skb->len);
 	memcpy(p, skb->data, skb->len);
@@ -4536,7 +4550,7 @@ static netdev_tx_t reply(struct sk_buff *skb, struct net_device *dev)
 		rx->protocol = eth_type_trans(rx, dev);
 		netif_rx(rx);
 	} else {
-		in_enqueue(rx);
+		WARN_ON_ONCE(!in_enqueue(rx));
 	}
 out:
 	kfree_skb(skb);

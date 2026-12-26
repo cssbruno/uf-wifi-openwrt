@@ -196,6 +196,7 @@ static void test_reset_sequence(void)
 	const unsigned int simulated[] = { 0x100, 0x101, 0x001, 0, 0, 0x100 };
 
 	memcpy(trace, stock, sizeof(trace));
+	trace[5].value = 1234;
 	for (i = 0; i < LEN(simulated); i++) {
 		int ready = simulated[i] == 0x100;
 
@@ -203,7 +204,7 @@ static void test_reset_sequence(void)
 		assert(!replay(trace, ready ? LEN(trace) : 3, 0, &s));
 		assert(s.valid == (unsigned int)ready);
 		if (ready) {
-			assert(s.state == 1 && s.optical == 7);
+			assert(s.state == 1 && s.optical == 7 && s.superframe == 1234);
 		} else {
 			/* Do not return stale fields after losing readiness. */
 			assert(!s.state && !s.optical && !s.superframe);
@@ -874,7 +875,7 @@ static void test_received_omci(void)
 	uf_omci_finish(wire);
 	good = uf_omci_crc(wire);
 	/* A known value keeps the polynomial and the byte order fixed. */
-	assert(good == 0xd7f404edU && wire[44] == 0xd7 && wire[47] == 0xed);
+	assert(good == 0xd7f404edU && !memcmp(wire + 44, "\xd7\xf4\x04\xed", 4));
 	for (i = 0; i <= 60; i++) {
 		size_t len = uf_omci_received(wire, i);
 

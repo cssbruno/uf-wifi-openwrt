@@ -74,7 +74,8 @@ static int guest_plan_offered(const struct uf_stream *expected)
 		usleep_range(1000, 2000);
 		rtnl_lock();
 	}
-	if (p->armed || p->last || p->tries != 1 || p->refused || p->allocs.id[1] != ctl->gtc.path.alloc ||
+	if (p->armed || !p->seen_revision || p->seen_revision != expected->revision ||
+	    p->last || p->tries != 1 || p->refused || p->allocs.id[1] != ctl->gtc.path.alloc ||
 	    s->generation != expected->generation || s->epoch != expected->epoch ||
 	    s->revision != expected->revision || s->encryption != expected->encryption ||
 	    ctl->route_count != 1 ||

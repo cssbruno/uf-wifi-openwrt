@@ -91,13 +91,18 @@ def feedback_values(raw):
 
 
 def check_feedback(output):
-    rows = output.splitlines()
+    return _check_feedback(output.splitlines())
+
+
+def _check_feedback(rows):
     if rows.count(FEEDBACK_BEGIN) != 1 or rows.count(FEEDBACK_END) != 1:
         raise RuntimeError('Missing or repeated RX2 feedback checkpoints')
     pos = rows.index(FEEDBACK_BEGIN)
     if rows.index(FEEDBACK_END) != pos + 2 or not rows[pos+1].startswith(b'rxfeedback='):
         raise RuntimeError('Misplaced RX2 feedback summary')
-    feedback_values(output)
+    if sum(line.startswith(b'rxfeedback=') for line in rows) != 1:
+        raise RuntimeError('Missing or ambiguous rxfeedback observations')
+    feedback_values(rows[pos+1])
     return rows[pos+1]
 
 
@@ -341,7 +346,16 @@ def _summary_rows(output):
     if rows.count(end) != 1 or b'UF_ONU_VM_FAILED' in output:
         raise ValueError('Missing a single guest completion')
     stop = rows.index(end)
-    final = [row for row in rows if row.startswith(b'irqstop=')]
+    final, selected, integration, tx_rows = [], [], [], []
+    for row in rows:
+        if row.startswith((b'rxowner=', b'rxgate=', b'rxirq=', b'rxfence=', b'rxring=')):
+            selected.append(row)
+        elif row.startswith((b'rxops=', b'statusbus=', b'rxstorage=')):
+            integration.append(row)
+        elif row.startswith(b'irqstop='):
+            final.append(row)
+        elif row.startswith(b'omcctx='):
+            tx_rows.append(row)
     kept = has_stream(output)
     integrated, storage, ops = ((KEPT_INTEGRATION, KEPT_STORAGE, KEPT_RX_OPS) if kept else
                                 (INTEGRATION, STORAGE, RX_OPS))
@@ -351,8 +365,6 @@ def _summary_rows(output):
         if not (kept or has_tx_feedback(output)) or final != [IRQ_STOP] or not stop or rows[stop-1] != IRQ_STOP:
             raise ValueError('Invalid GMAC stop checkpoint')
         stop -= 1
-    selected = [r for r in rows if r.startswith((b'rxowner=', b'rxgate=', b'rxirq=', b'rxfence=', b'rxring='))]
-    integration = [r for r in rows if r.startswith((b'rxops=', b'statusbus=', b'rxstorage='))]
     if (tuple(integration) != integrated or stop < 10
             or rows[stop-9:stop-7] != [STATUS_BUS, storage]):
         raise ValueError('Missing or misplaced RX2 integration checks')
@@ -369,7 +381,7 @@ def _summary_rows(output):
             stream, frames = check_stream(output)
         except RuntimeError as exc:
             raise ValueError('Invalid stream or ring 2 checks') from exc
-        if ([r for r in rows if r.startswith(b'omcctx=')] != [tx] or
+        if (tx_rows != [tx] or
                 rows[ops_index-2:ops_index] != [IRQ_END, tx]):
             raise ValueError('Misplaced OMCC TX gate history')
         if IRQ_BEGIN not in rows or rows.index(FEEDBACK_END) >= rows.index(IRQ_BEGIN):
@@ -380,12 +392,12 @@ def _summary_rows(output):
             prefix.extend([check_tx_feedback(output), TX_RESULT])
         except RuntimeError as exc:
             raise ValueError('Invalid OMCC TX feedback checks') from exc
-        if ([r for r in rows if r.startswith(b'omcctx=')] != [TX_RESULT] or
+        if (tx_rows != [TX_RESULT] or
                 rows[ops_index-2:ops_index] != [IRQ_END, TX_RESULT]):
             raise ValueError('Misplaced OMCC TX gate history')
     if has_feedback(output):
         try:
-            prefix.append(check_feedback(output))
+            prefix.append(_check_feedback(rows))
         except RuntimeError as exc:
             raise ValueError('Invalid RX2 feedback checks') from exc
         if not has_irq_owner(output) or IRQ_BEGIN not in rows or rows.index(FEEDBACK_END) >= rows.index(IRQ_BEGIN):

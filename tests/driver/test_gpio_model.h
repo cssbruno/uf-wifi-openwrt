@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /* PC and MIPS userspace. No kernel device, clock access or actual sleep. */
+#undef NDEBUG
 #include <assert.h>
 #include <stdbool.h>
 #include <errno.h>

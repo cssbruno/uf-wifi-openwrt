@@ -6,6 +6,7 @@ No networking, kernel module loading, hardware I/O or downloads.
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -22,6 +23,10 @@ WORK = HERE.parents[1] / 'work/uf-wifi-build'
 
 def ours(name):
     return (TESTS/'driver' if name.startswith('test_') else HERE)/name
+
+
+def without_comments(source):
+    return re.sub(r'/\*.*?\*/|//[^\n]*', ' ', source, flags=re.S)
 
 
 def section(source, start, end):
@@ -251,7 +256,8 @@ def verify_guest_profile(command):
     import queue_profile as profile
     doc = profile.load(profile.GUEST)
     # The driver parks on downstream queue 0, since the chip has no queue 3.
-    assert doc['format'] == 'v2' and all(route['idle_ds'] == 0 for route in doc['routes'])
+    if not (doc['format'] == 'v2' and all(route['idle_ds'] == 0 for route in doc['routes'])):
+        raise AssertionError("Unexpected guest scheduler format or idle queue")
     parked = dict(doc, routes=[dict(route, idle_ds=3) for route in doc['routes']])
     try:
         profile.validate_table(parked, doc['crc32'], doc['routes'][0]['tcont'])
@@ -313,15 +319,19 @@ def verify_queue_states(command):
         sys.path.pop(0)
     record = json.loads((EXAMPLES/'queues.json').read_bytes(), object_pairs_hook=unique)
     binding = parse_binding((EXAMPLES/'onu.status').read_bytes())
-    assert record['format'] == 'v3' and len(record['readings']) == 6
-    assert check_queues(record, record['crc32'], *binding)[1] == []
+    if record['format'] != 'v3' or len(record['readings']) != 6:
+        raise AssertionError("Unexpected queue trace format or length")
+    if check_queues(record, record['crc32'], *binding)[1]:
+        raise AssertionError("Unexpected issues in known-good queue trace")
     cases = subprocess.check_output([*command, '--states'], text=True, timeout=15).splitlines()
-    assert len(cases) == 256
+    if len(cases) != 256:
+        raise AssertionError('Unexpected number of queue states')
     accepted = 0
     names = ('rx_active', 'tx_active', 'rx_idle', 'tx_idle')
     for index, line in enumerate(cases):
         mask, gated, live, stopped = map(int, line.split())
-        assert mask == index
+        if mask != index:
+            raise AssertionError(f'Unexpected response at line {line!r}')
         # Each two-bit digit selects 0, 1, invalid or omitted in test_release.c.
         values = {name: (False, True, 2, None)[(mask >> (2*j)) & 3] for j, name in enumerate(names)}
         for i, rc in enumerate((gated, gated, gated, live, live, stopped)):
@@ -332,11 +342,14 @@ def verify_queue_states(command):
                 ok = result['drain_checked'] and not issues
             except ValueError:
                 # The JSON reader rejects a non-boolean at the format boundary.
-                assert 2 in values.values()
+                if 2 not in values.values():
+                    raise
                 ok = False
-            assert ok == (rc == 0), (i, mask, rc)
+            if ok == (rc != 0):
+                raise AssertionError((i, mask, rc))
             accepted += ok
-    assert accepted == 12
+    if accepted != 12:
+        raise AssertionError('Unexpected number of accepted queue decisions')
     print('Queue trace: 1536 driver decisions match --queues across six phases, 12 accepted')
 
 

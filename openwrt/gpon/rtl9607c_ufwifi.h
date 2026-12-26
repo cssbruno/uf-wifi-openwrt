@@ -126,7 +126,7 @@ static inline int uf_ufwifi_hold(struct uf_ufwifi *b)
  * is always allowed. The pin is released, as in the test on the board. */
 static inline int uf_ufwifi_chip(struct uf_ufwifi *b, bool on)
 {
-	int err, next;
+	int err = 0, next;
 
 	if (!b || !b->chip)
 		return -ENODEV;
@@ -144,19 +144,17 @@ static inline int uf_ufwifi_chip(struct uf_ufwifi *b, bool on)
 		}
 		if (!err)
 			return 0;
-		next = uf_gpio_result(gpiod_direction_input(b->chip));
-		b->awake = !!next;
-		return err;
 	}
-	err = uf_gpio_result(gpiod_direction_input(b->chip));
-	if (err)
-		return err;
+	/* A failed start needs the same confirmation as a normal stop. */
+	next = uf_gpio_result(gpiod_direction_input(b->chip));
+	if (next)
+		return err ?: next;
 	msleep(UF_WIFI_CHIP_DOWN_MS);
 	next = gpiod_get_raw_value(b->chip);
 	if (next)
-		return next < 0 ? next : -EIO;
+		return err ?: (next < 0 ? next : -EIO);
 	b->awake = false;
-	return 0;
+	return err;
 }
 
 /* The wiring for uf_gpio_bind(). Without the measurements there is none. */

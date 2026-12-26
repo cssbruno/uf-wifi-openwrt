@@ -57,7 +57,7 @@ int uf_ctl_profile(struct uf_europa *);
 static struct {
 	void *panel, *file;
 	void (*remove)(void *);
-	bool allowed, mutex, rtnl, freed;
+	bool allowed, mutex, rtnl, freed, no_file;
 	bool starting;	/* a start of the line holds RTNL, for seconds */
 	bool ordering;	/* somebody else gives an order */
 } sim;
@@ -97,16 +97,21 @@ static inline int single_open(struct file *f, int (*show)(struct seq_file *, voi
 static inline void seq_printf(struct seq_file *s, const char *format, ...)
 {
 	va_list args;
+	size_t used = strlen(s->text), room = sizeof(s->text) - used;
+	int n;
 
 	va_start(args, format);
-	vsnprintf(s->text, sizeof(s->text), format, args);
+	n = vsnprintf(s->text + used, room, format, args);
 	va_end(args);
+	assert(n >= 0 && (size_t)n < room);
 }
 static inline struct dentry *debugfs_create_file(const char *name, int mode, void *parent, void *p,
 						 const struct file_operations *ops)
 {
 	assert(!strcmp(name, "uf_fiber") && mode == 0600 && !parent && ops->write);
 	sim.panel = p;
+	if (sim.no_file)
+		return (void *)(intptr_t)-ENOMEM;
 	return sim.file = p;
 }
 static inline void debugfs_remove(struct dentry *entry) { assert(entry == sim.file); sim.file = NULL; }

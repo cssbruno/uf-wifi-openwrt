@@ -46,7 +46,7 @@ offer() {
         if (gw<=base || gw>=last || gw==host) exit 1
         n=split(ENVIRON["dns"],d," ")
         if (!n) exit 1
-        for (i=1; i<=n; i++) {
+        for (i=1; i<=n && i<=2; i++) {
             server=addr(d[i],0)
             if (server==host || server==base || server==last) exit 1
         }
@@ -177,7 +177,8 @@ lease_current() {
 
 # Transient progress for the authenticated panel. No addresses or identifiers.
 progress() {
-    printf 'ipoe=v1 generation=%s vid=%s index=%s mode=%s phase=%s\n' "$gen" "$vid" "$idx" "$mode" "$1" > "$lock/state"
+    printf 'ipoe=v1 generation=%s vid=%s index=%s mode=%s phase=%s\n' "$gen" "$vid" "$idx" "$mode" "$1" > "$lock/state.new" &&
+        mv -f "$lock/state.new" "$lock/state" || return 1
 }
 
 withdraw() {
@@ -191,6 +192,8 @@ withdraw() {
     fi
     if [ -n "$address" ]; then
         ip -4 addr del "$address" dev "$dev" 2>/dev/null || :
+        remaining=$(ip -4 addr show dev "$dev") &&
+            printf '%s\n' "$remaining" | awk -v ip="$address" '$1=="inet" && $2==ip {exit 1}' || return 1
         address=
     fi
     lease_data=
@@ -230,7 +233,7 @@ finish() {
             same_link && ip link del dev "$dev" || result=1
     fi
     if [ -n "$hold" ]; then rm -f "$hold" || result=1; fi
-    rm -f "$lock/state" || result=1
+    rm -f "$lock/state.new" "$lock/state" || result=1
     rmdir "$lock" || result=1
     exit "$result"
 }
@@ -332,7 +335,8 @@ first_grant() {
         [ "$binding" = binding=unavailable ] &&
         [ "$states" = handoffs=unavailable ] && [ "$observed" = "$binding" ] ||
         fail 'Expected an idle GPON service before waiting.'
-    printf 'ipoe=pending request=%s\n' "$request" > "$lock/state"
+    printf 'ipoe=pending request=%s\n' "$request" > "$lock/state.new" &&
+        mv -f "$lock/state.new" "$lock/state" || return 1
     echo 'uf-ipoe: Waiting for the first GPON grant.'
     previous=
     while [ "$stop" = 0 ]; do

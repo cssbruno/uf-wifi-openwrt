@@ -78,6 +78,25 @@ class Wifi(Panel):
         self.assertEqual(self.config(), before)
         self.assertTrue(self.post(PAGE, action='home', name='é'*16, password='x'*63)[0])
 
+    def test_no_change_or_failed_launch(self):
+        marker = GUEST/'tmp/uf-wifi.applied'
+        marker.unlink(missing_ok=True)
+        answer = self.post(PAGE, action='home', name='My; "home"', kind='wpa2', password='')
+        self.assertEqual(answer[:2], (True, 'Nothing was changed.'))
+        self.assertFalse(marker.exists())
+        helper = 'usr/libexec/uf-wifi'
+        self.addCleanup(write, helper, (GUEST/helper).read_bytes(), 0o755)
+        write(helper, '#!/bin/sh\nexit 1\n', 0o755)
+        self.assertEqual(self.post(PAGE, action='wake')[:2], (False, 'The Wi-Fi did not start. Try again.'))
+        self.assertFalse(marker.exists())
+        (GUEST/helper).unlink()
+        waiting = GUEST/'tmp/uf-restart.needed'
+        self.addCleanup(waiting.unlink, True)
+        self.assertEqual(self.post(PAGE, action='home', name='New', password='')[:2],
+                         (False, 'Saved. Restart the router to apply the Wi-Fi settings.'))
+        self.assertTrue(waiting.exists())
+        self.assertFalse(marker.exists())
+
     def test_nothing_changes_without_the_flash(self):
         before = self.config()
         (self.flash/'refuse').touch()
@@ -194,6 +213,9 @@ class Wifi(Panel):
         self.assertEqual(self.option('ufiber', 'key'), WORD)
 
     def test_on_and_off(self):
+        # Start from a fresh application, independent of any previous test's timing.
+        write('tmp/uf-wifi.applied', '')
+        self.addCleanup((GUEST/'tmp/uf-wifi.applied').unlink, True)
         self.assertIn('class="uf-pill busy">Starting', self.page(PAGE).replace(' data-live', ''))
         write('sys/class/net/phy0-ap0/operstate', 'up\n')
         self.addCleanup(shutil.rmtree, GUEST/'sys/class/net/phy0-ap0')
@@ -252,8 +274,10 @@ class Wifi(Panel):
         self.assertIn('label success">On for another 4 h 0 min<', body)
         self.assertIn('<option value="4" selected>', body)
         write('proc/uptime', f'{100+4*3600}.50 1.00\n')
-        self.assertIn('label">Off<', self.page(PAGE))
-        write('proc/uptime', '100.00 100.00\n')
+        try:
+            self.assertIn('label">Off<', self.page(PAGE))
+        finally:
+            write('proc/uptime', '100.00 100.00\n')
         (GUEST/'tmp/uf-wifi/until').unlink()
         self.assertIn('label">Off<', self.page(PAGE))
         self.assertTrue(self.post(PAGE, **{**guest, 'password': '', 'hours': ''})[0])
@@ -394,8 +418,10 @@ class Wifi(Panel):
         look('guest', **guest)
         self.assertEqual(badges(look()[2])[0], (' success', 'Ligado, termina em 4 h 0 min'))
         write('proc/uptime', f'{100+4*3600-30}.00 1.00\n')
-        self.assertEqual(badges(look()[2])[0], (' success', 'Ligado, termina em menos de um minuto'))
-        write('proc/uptime', '100.00 100.00\n')
+        try:
+            self.assertEqual(badges(look()[2])[0], (' success', 'Ligado, termina em menos de um minuto'))
+        finally:
+            write('proc/uptime', '100.00 100.00\n')
         write('tmp/uf-wifi/problem', 'clash\n')
         self.assertIn('Desligado, porque a sua operadora usa os mesmos endereços', look()[1])
         self.assertNotIn('guest pass 1', look()[2])

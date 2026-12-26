@@ -25,7 +25,46 @@ tests/driver/test_fuzz.py.
  	return c->io.hold_required ? check_hold(c) : check_deadlines(c);
  }
  
-@@ -741,6 +742,27 @@
+@@ -682,6 +683,17 @@
+ 	c->io.hold_required = false;
+ }
+ 
++/* A failed readback leaves the route unconfirmed. Retry at the next halt. */
++static void uf_rxtx_unroute(struct uf_controller *c)
++{
++	if (!c->io.routed)
++		return;
++	if (uf_irq_route(c, false))
++		netdev_err(c->net.pon, "Switch GPON interrupt shutdown unconfirmed\n");
++	else
++		c->io.routed = false;
++}
++
+ /* Stop production before any sleeping cleanup. The owner is responsible
+  * for a hardware interlock independent of Linux interrupt latency.
+  */
+@@ -693,6 +705,7 @@
+ 	if (!c->io.running) {
+ 		/* A staged device can be detached before its first start. */
+ 		uf_optics_shutdown(c, started_ns);
++		uf_rxtx_unroute(c);
+ 		return;
+ 	}
+ 	if (!uf_supervision_current(c))
+@@ -721,11 +734,7 @@
+ 	uf_omcc_flush(c);
+ 	if (c->io.requested)
+ 		disable_irq_nosync(c->io.line.irq);
+-	if (c->io.routed) {
+-		if (uf_irq_route(c, false))
+-			netdev_err(c->net.pon, "Switch GPON interrupt shutdown unconfirmed\n");
+-		c->io.routed = false;
+-	}
++	uf_rxtx_unroute(c);
+ 	if (c->io.owns_masks) {
+ 		int err = set_mask(c, TOP_MASK, TOP_GTC, false);
+ 
+@@ -741,6 +750,27 @@
  	uf_ctl_clear_session(c);
  }
  
@@ -53,7 +92,7 @@ tests/driver/test_fuzz.py.
  /* Compare only periodic samples. Two reads on the IRQ path may quite
   * legitimately land in the same frame. Account for 30-bit rollover. */
  static int check_progress(struct uf_controller *c)
-@@ -753,11 +775,15 @@
+@@ -753,11 +783,15 @@
  
  	if (err)
  		return err;
@@ -74,7 +113,7 @@ tests/driver/test_fuzz.py.
  	c->io.last_frame = c->io.sample_frame;
  	err = dispatch_gtc(c, true);
  	if (!err)
-@@ -993,7 +1019,8 @@
+@@ -993,7 +1027,8 @@
  	if (err)
  		goto fail;
  	c->io.light_ns = ktime_get_boottime_ns();

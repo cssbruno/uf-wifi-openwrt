@@ -81,7 +81,13 @@ static int guest_data_stage(void *ctx, struct uf_queue_stage *out)
 		case 13: out->generation++; break;
 		case 14: out->layout.upstream ^= 1; break;
 		case 15: out->layout.tcont_slot ^= 1; break;
-		case 16: out->layout.rx_sid ^= 1; break;
+		case 16:
+			/* Exercise both selectors across repeated queue and GEM trials. */
+			if (data_status.queue_faults >= 16 && data_status.queue_faults < 32)
+				out->layout.tx_sid ^= 1;
+			else
+				out->layout.rx_sid ^= 1;
+			break;
 		}
 	} else if (!data_status.fault) {
 		bool rx = guest_data_open(), tx = guest_pon_valid(hw.queues.layout.tx_sid);

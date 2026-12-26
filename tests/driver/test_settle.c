@@ -328,8 +328,14 @@ int main(void)
 			sim.last = i & 2 ? ~0U : first;
 			sim.lands = i & 1;
 			end();
-			if (!busy())
+			if (!busy()) {
+				sim.first = 0;
+				/* Isolation is retried separately if the switch lost its close. */
+				if (c.fabric.owned)
+					assert(!uf_switch_close(&chip, &c.fabric));
+				clean();
 				continue;
+			}
 			kept++;
 			for (at = 1; busy(); at += at < 60 ? 1 : 97) {
 				int err;

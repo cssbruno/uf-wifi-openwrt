@@ -191,7 +191,8 @@ static int test_failures(unsigned int *cases)
 		for (n = 1; n <= total; n++, (*cases)++) {
 			m = bench();
 			m.drift_at = n; m.drift_reg = regs[k]; m.drift_mask = bits[k];
-			uf_wake_run(&m, &ops, &r);
+			int rc = uf_wake_run(&m, &ops, &r);
+			CHECK(rc == (r.error ? r.error : r.restore_error));
 			CHECK(m.drifted == (r.error || r.restore_error) && !m.violation);
 			CHECK(m.lane == UF_MODE_OFF && !(m.reset & UF_SOFT_RST));
 		}

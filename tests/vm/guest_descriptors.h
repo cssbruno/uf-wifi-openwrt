@@ -84,7 +84,7 @@ static int guest_desc_finish(struct guest_word_pair *p)
 	    memcmp(first->reply.before + 1, p->reply.before + 1, 3 * sizeof(u32)) ||
 	    memcmp(first->reply.after + 1, p->reply.after + 1, 3 * sizeof(u32)) ||
 	    guest_rx->head != (p->rx + 1) % guest_desc.positions ||
-	    guest_tx.tail != (p->tx + 1) % guest_desc.tx_positions)
+	    guest_tx.head != guest_tx.tail || guest_tx.tail != (p->tx + 1) % guest_desc.tx_positions)
 		return -EPROTO;
 	guest_desc.count++;
 	return 0;

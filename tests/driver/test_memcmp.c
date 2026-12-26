@@ -32,13 +32,16 @@ int main(void)
 		for (unsigned int y = 0; y < 8; y++)
 			for (unsigned int count = 0; count <= 72; count++)
 				for (unsigned int at = 0; at <= count + 1; at++)
-					for (unsigned int kind = 0; kind < 4; kind++) {
+					for (unsigned int kind = 0; kind < 5; kind++) {
 						for (unsigned int i = 0; i < sizeof(a); i++)
 							a[i] = b[i] = 0x5a;
 						for (unsigned int i = 0; i < count + 2; i++)
 							a[x + i] = b[y + i] = (unsigned char)(i * 37 + 11);
 						/* The bytes after the first difference disagree the other way. */
-						if (kind) {
+						if (kind == 4) {
+							a[x + at] = 0x80;
+							b[y + at] = 0;
+						} else if (kind) {
 							a[x + at] = kind & 1 ? 0xff : 0x01;
 							b[y + at] = kind & 1 ? 0x01 : 0xff;
 							if (kind == 3 && at + 1 < count) {

@@ -52,6 +52,7 @@ class Board:
             self.flash[at:at+len(data)] = data
         if bank1:
             self.env.update(sw_active='1', sw_commit='1')
+        self.persistent = self.env.copy()
         self.ram = bytearray(b'\x5a' * 0x900000)
 
     def view(self, at, size):
@@ -76,6 +77,8 @@ class Board:
             assert args[0] in ('sw_active', 'sw_commit') and args[1] in ('0', '1')
             self.env[args[0]] = args[1]
         elif name == 'saveenv':
+            if self.fault != 'save':
+                self.persistent = self.env.copy()
             self.saved.append(self.env['sw_active'] + self.env['sw_commit'])
             out = b'Save failed' if self.fault == 'save' else b'Saving Environment to SPI Flash...\r\n'
         elif name == 'crc32':
@@ -112,11 +115,12 @@ class Board:
                 assert args[0] == 'update'
                 assert bank.K1 <= at and at + size <= bank.K1 + bank.SIZE or at in bank.SLOTS and size == bank.SLOT
                 self.writes += 1
-                self.booting.add(self.env['sw_active'])
+                self.booting.add(self.persistent['sw_active'])
                 data = bytes(self.view(ram, size))
                 if self.fault == ('cut', self.writes):
                     self.flash[at:at+size] = data[:size//3] + b'\xff' * (size//3) + self.flash[at+size//3*2:at+size]
                     assert len(self.flash) == FLASH
+                    self.env = self.persistent.copy()
                     raise PowerCut
                 self.flash[at:at+size] = data
                 if self.fault == ('bit', self.writes):
@@ -169,6 +173,13 @@ class Installer(unittest.TestCase):
             self.assertEqual((bytes(board.flash[:bank.K1]), bytes(board.flash[0x1a30000:])),
                              (before[0], before[1][0x1a30000-bank.K1-bank.SIZE:]))
             self.assertEqual((board.saved[-1], board.booting), ('00', {'0'}))
+
+    def test_aligned_image_needs_no_padding(self):
+        board = Board()
+        blob = uimage(bank.NAME, bytes(bank.BLOCK - image.HEADER.size))
+        self.install(board, blob)
+        self.installed(board, blob)
+        self.assertEqual(board.ram[bank.BLOCK:2*bank.BLOCK], b'\x5a' * bank.BLOCK)
 
     def test_power_cut_at_every_write(self):
         for start, blob in ((b'', BLOB), (FIELD, BLOB), (OLDER, FIBER)):

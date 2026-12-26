@@ -1086,8 +1086,9 @@ int uf_rx2_attach_queues(struct uf_rx2 *b, struct uf_status_claim *status, struc
 	};
 	d->queues.routes = kmemdup(scheduler->routes, array_size(p->count, sizeof(*scheduler->routes)),
 				   GFP_KERNEL);
-	d->queues.pairs = kmemdup(p->pairs, array_size(p->count, sizeof(*p->pairs)), GFP_KERNEL);
-	if (!d->queues.routes || !d->queues.pairs) {
+	if (d->queues.routes)
+		d->queues.pairs = kmemdup(p->pairs, array_size(p->count, sizeof(*p->pairs)), GFP_KERNEL);
+	if (!d->queues.pairs) {
 		uf_rx2_data_free(d);
 		return -ENOMEM;
 	}

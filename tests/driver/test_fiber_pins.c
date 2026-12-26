@@ -99,9 +99,11 @@ int main(void)
 	/* Seen on the board: a mux that was never set, and no word of it. */
 	sim.silent = true;
 	assert(run(true) == -EIO);
-	sim.silent = true;
-	sim.map = (struct regmap){ .mode = 1U << 13, .route = 2 };
-	assert(run(true) == -EIO);
+	for (unsigned int route = 1; route <= 2; route++) {
+		sim.silent = true;
+		sim.map = (struct regmap){ .mode = 1U << 13, .route = route };
+		assert(run(true) == -EIO);
+	}
 	sim.map.fail = 0x23014;
 	assert(run(true) == -EIO);
 	sim.map.fail = 0x38;

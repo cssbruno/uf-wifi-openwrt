@@ -138,7 +138,7 @@ def router_driver(folder, before=None, owner=True):
 
 # Everything that this part of build.sh does to other files of the kernel tree is left out.
 STAGE = r'''set -euo pipefail
-profile=--fiber-bank laser=1 flash=1
+profile=--fiber-bank laser=1 flash=1 tlsbuild="$ROOT"
 tests="$here/../tests/driver" dsa=drivers/net/dsa/rtl960x
 ours() {
     local name
@@ -151,7 +151,7 @@ cp() { if ours "$@"; then command cp "$@"; fi; }
 sed() { if ours "${@: -1}"; then command sed "$@"; fi; }
 patch() { if ours "$@"; then command patch --silent "$@"; else cat > /dev/null; fi; }
 grep() { if ours "${@: -1}"; then command grep "$@"; elif [[ $1 == -Fc ]]; then echo 1; fi; }
-cmp() { if [[ $1 != -s ]]; then command cmp "$@"; fi; }
+cmp() { if [[ $1 != -s ]] || ours "$@"; then command cmp "$@"; fi; }
 install() { :; }
 cd "$tree"
 mkdir -p "$dsa" "$ROOT" drivers/spi drivers/net/ethernet

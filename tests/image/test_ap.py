@@ -27,7 +27,7 @@ class Passphrase(unittest.TestCase):
                 wan.read_wifi_key(path)
 
 
-@unittest.skipUnless(shutil.which('hexdump'), 'needs hexdump')
+@unittest.skipUnless(shutil.which('hexdump', path=os.defpath), 'needs hexdump')
 class RadioCheck(unittest.TestCase):
     def controller(self):
         return (HERE / 'uf-ap').read_text()

@@ -9,7 +9,7 @@ note() {
     # The clock may still be wrong, the uptime never is. A line begins and ends
     # by itself, so one that was cut short does not spoil the next.
     [ -d /tmp/uf-events ] || mkdir -m 0700 /tmp/uf-events 2>/dev/null || :
-    { read -r noted _ < /proc/uptime && printf '\n%s %s .' "$noted" "$*" >> /tmp/uf-events/new; } 2>/dev/null || :
+    { read -r noted _ < /proc/uptime && printf '\n%s %s .' "$noted" "$*" >> /tmp/uf-events/new; } 2>/dev/null || return 0
     notes=$((notes + 1))
     [ "$notes" -lt 16 ] || tidy
     return 0

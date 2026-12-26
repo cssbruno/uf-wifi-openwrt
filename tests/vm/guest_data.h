@@ -391,13 +391,21 @@ static int guest_data_cutover(struct uf_stream offer)
 	 * runs. A late completion must also fail on the reclaim path. */
 	for (i = 0; i < 2; i++) {
 		u32 gen = offer.generation, n;
+		u64 posted;
 
 		if (!i && (data_post(gen, 87, 600) || guest_post(NULL, guest_lan)))
 			return -EPROTO;
 		n = r->head;
+		posted = ktime_get_boottime_ns();
 		if (data_post(gen, 87, 600) || (!i && data_return(gen, true, false)) ||
 		    r->data_pending != 1 || r->oldest_data != n ||
-		    r->slot[n].deadline_ns <= ktime_get_boottime_ns() || uf_onu_check_service(ctl->net.pon))
+		    r->slot[n].deadline_ns <= posted)
+			return -EPROTO;
+		/* Keep the control sample live even if this guest is paused. */
+		spin_lock_bh(&guest_tx_lock);
+		r->slot[n].deadline_ns = U64_MAX;
+		spin_unlock_bh(&guest_tx_lock);
+		if (uf_onu_check_service(ctl->net.pon))
 			return -EPROTO;
 		spin_lock_bh(&guest_tx_lock);
 		r->slot[n].deadline_ns = ktime_get_boottime_ns();

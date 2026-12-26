@@ -2,6 +2,7 @@
 """Compare the ring with and without openwrt/gpon/pon-tx.patch, on this computer and as MIPS programs."""
 import hashlib, os, subprocess, sys, tempfile, unittest
 from pathlib import Path
+from driver_tools import CROSS, QEMU
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from common import router_driver
@@ -9,8 +10,6 @@ from common import router_driver
 ROOT = Path(__file__).resolve().parents[2]
 GPON = ROOT/'openwrt/gpon'
 WORK = ROOT/'work'
-CROSS = WORK/'openwrt/out/toolchain/bin/mips-openwrt-linux-musl-gcc'
-QEMU = Path(os.environ.get('UF_QEMU_MIPS', WORK/'emulation/usr/bin/qemu-mips-static'))
 RULES = r'''
 /* Every stream, tag word and type against the undivided rule. */
 #define main ring_main
@@ -119,7 +118,7 @@ class PonTransmit(unittest.TestCase):
         self.compare('cc', [], '-fsanitize=undefined', '-fsanitize-undefined-trap-on-error')
 
     def test_mips(self):
-        if not (CROSS.exists() and QEMU.exists()):
+        if not (CROSS.is_file() and QEMU.is_file()):
             self.skipTest('No MIPS compiler or QEMU here')
         self.compare(CROSS, [QEMU], '-static')
 

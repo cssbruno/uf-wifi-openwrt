@@ -17,7 +17,8 @@ export KBUILD_BUILD_USER=openwrt KBUILD_BUILD_HOST=uf-wifi KBUILD_BUILD_VERSION=
 export KBUILD_BUILD_TIMESTAMP='2026-12-18 18:50:15 +0000'
 mkdir -p wan-vm
 cd wan-vm
-if [[ ! -d linux-6.18.68 ]]; then tar xf ../linux-6.18.68.tar.xz; fi
+. "$root/openwrt/extract.sh"
+extract_tree ../linux-6.18.68.tar.xz linux-6.18.68
 sed -n "/^cat > ..\/malta.config/,/^EOF/p" "$here/build-router.sh" | sed '1d;$d' > malta.config
 cat >> malta.config <<'EOF'
 CONFIG_PCI=y

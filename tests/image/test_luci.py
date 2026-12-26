@@ -71,8 +71,18 @@ class LuCI(unittest.TestCase):
             proc = sp.Popen([*self.runner, '/'+prog],preexec_fn=enter)
             self.addCleanup(proc.wait, 3)
             self.addCleanup(proc.terminate)
-            time.sleep(.35)
-            self.assertIsNone(proc.poll(), prog)
+            deadline = time.monotonic() + 12
+            # ubusd answers a list request. rpcd also registers the session object.
+            args = ['session'] if prog.endswith('rpcd') else []
+            while True:
+                self.assertIsNone(proc.poll(), prog)
+                if time.monotonic() >= deadline:
+                    self.fail(f'{prog} did not become ready')
+                probe = sp.run([*self.runner, '/bin/ubus', '-t', '1', 'list', *args],
+                               preexec_fn=enter, capture_output=True, timeout=3)
+                if probe.returncode == 0 and (not args or b'session' in probe.stdout.splitlines()):
+                    break
+                time.sleep(.05)
         self.cookie = ''
 
     def request(self, path='/admin/network/gpon', data=None, **kwargs):
