@@ -265,6 +265,9 @@ function secrets() {
     for (let item in split(get('vlans'), ',')) put(hexdec(split(item, ':')[2] ?? ''));
     for (let item in split(get('devices'), ',')) put(hexdec(split(item, ':')[2] ?? ''));
     for (let item in split(get('forwards'), ',')) put(hexdec(split(item, ':')[5] ?? ''));
+    let more = require('luci.ufextra').load();
+    for (let word in [ more?.ddns?.host, more?.ddns?.user, more?.tunnel?.host, more?.tunnel?.peer ]) put(word);
+    for (let peer in more?.home?.peers ?? []) put(peer.name);
     for (let word in split(read(pon + 'onu_identity'), ' ')) put(word);
     for (let word in split(fs.readfile('/tmp/uf-pppoe/login', 256) ?? '', '\n')) put(word);
     put(fs.readfile('/etc/uf-field/passphrase', 256));

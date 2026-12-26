@@ -157,7 +157,7 @@ function whole() {
 }
 
 function hand_over() {
-    let text = whole(), lock = open('/tmp/uf-luci/' + (order[2] == 'status' ? 'look' : 'order'), 'w', 0600);
+    let text = whole(), lock = open('/tmp/uf-luci/' + (order[1] == 'status/connection' ? 'look' : 'order'), 'w', 0600);
     for (let i = 0; !lock || !lock.lock('xn'); i++) {
         if (!lock || i == 100) {
             let late = request({ ...getenv(), REQUEST_METHOD: 'GET', CONTENT_LENGTH: '0', PATH_INFO: '/admin/busy', UF_FROM: order[1] },

@@ -200,6 +200,13 @@ function extras() {
     };
 }
 
+// The VLAN that belongs to a television on the Networks page, as text.
+function television() {
+    let o = require('luci.ufextra').load();
+    for (let name, role in o?.ports) if (role == 'tv') return '' + o.tv;
+    return null;
+}
+
 // The one service of the provider, when the saved VLAN is another one. A VLAN
 // that the owner put on the list of the other ones is not for the internet.
 function offer(net, data) {
@@ -207,7 +214,7 @@ function offer(net, data) {
     if (!data?.vlan || data.vlan == 'untagged' || length(only) != 1 || !problem(net, data)) return null;
     let key = only[0].key;
     if (key != 'untagged' && (!match(key, /^[1-9][0-9]{0,3}$/) || +key > 4083)) return null;
-    return length(filter(extras().list, item => item.vid === key)) ? null : key;
+    return length(filter(extras().list, item => item.vid === key)) || key === television() ? null : key;
 }
 
 function save_extras() {
@@ -373,6 +380,8 @@ function save() {
     // That list would go on giving its priority to the internet.
     if (length(filter(extras().list, item => item.vid === vlan)))
         return [false, sprintf(_('VLAN %s is in the list of extra VLANs. Remove it on the GPON page first.'), vlan)];
+    if (vlan === television())
+        return [false, sprintf(_('VLAN %s carries the television. Change that on the Networks page first.'), vlan)];
     let fields = { vlan, user: '', secret: '' };
     // Fields that a form does not have keep their value.
     let requested = http.formvalue('priority');

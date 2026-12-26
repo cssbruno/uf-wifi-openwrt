@@ -9,7 +9,10 @@ const saved = require('luci.ufsaved');
 const sockets = [ 'lan1', 'lan2', 'lan3', 'lan4' ];
 const roles = [ 'home', 'guest', 'smart', 'tv', 'spare' ];
 const longest = 3000;			// Of the JSON, so that its base64 fits a field
-const most = { peers: 8, limits: 16, tunnel: 16, domains: 40 };
+const most = { peers: 8, limits: 16, tunnel: 16, domains: 40, looks: 6 };
+// What a light on the front can show: nothing, always on or blinking, the internet,
+// no internet, the Wi-Fi, the guest network, a VPN in use, the backup in use.
+const shows = '012inwgvb', lamps = 6;
 
 // DNS over TLS: address, second address for plain use, and the name to prove.
 const secure = {
@@ -29,6 +32,7 @@ const one_of = (x, list, other) => type(x) == 'string' && index(list, x) >= 0 ? 
 const is_key = (x) => !!match(text(x), /^[A-Za-z0-9+\/]{42}[AEIMQUYcgkosw048]=$/);
 const is_mac = (x) => !!match(text(x), /^[0-9a-f][02468ace][0-9a-f]{10}$/);
 const is_time = (x) => !!match(text(x), /^([01][0-9]|2[0-3])[0-5][0-9]$/);
+const is_look = (x) => !!match(text(x), /^[012inwgvb]{6}$/);
 const is_label = (x) => length(text(x)) > 0 && length(x) <= 40 && !match(x, /[[:cntrl:]]/);
 
 // Letters, digits, "-" and dots between them. It goes into files of programs.
@@ -68,9 +72,22 @@ function clean(from) {
             port: number(tunnel.port, 1, 65535, 51820), dns: is_address(tunnel.dns) ? tunnel.dns : '',
             devices: slice(filter(array(tunnel.devices), is_mac), 0, most.tunnel) },
         totp: from.totp === true, signer: match(text(from.signer), /^RW[A-Za-z0-9+\/]{54}$/) ? from.signer : '',
-        lights: { mode: one_of(lights.mode, [ '', 'on', 'off', 'night' ], ''), from: is_time(lights.from) ? lights.from : '2200', to: is_time(lights.to) ? lights.to : '0700' },
+        lights: { mode: '', night: '', from: is_time(lights.from) ? lights.from : '2200', to: is_time(lights.to) ? lights.to : '0700', looks: {}, names: [] },
         portal: from.portal === true
     };
+    // "mode" is for the day and "night" for the hours from "from" to "to", or empty.
+    for (let id, look in object(lights.looks)) {
+        look = object(look);
+        if (length(out.lights.looks) < most.looks && match(id, /^p[1-9]$/) && is_label(look.name) && is_look(look.show))
+            out.lights.looks[id] = { name: look.name, show: look.show };
+    }
+    let known = (x) => x === 'on' || x === 'off' || !!out.lights.looks[text(x)];
+    let mode = text(lights.mode);
+    if (mode) out.lights.mode = known(mode) ? mode : 'on';
+    if (mode && known(lights.night)) out.lights.night = lights.night;
+    if (mode === 'night') out.lights.night = 'off';
+    if (length(filter(array(lights.names), is_label)))
+        for (let i = 0; i < lamps; i++) out.lights.names[i] = is_label(lights.names[i]) ? lights.names[i] : '';
     let taken = {};
     for (let p in array(home.peers)) {
         p = object(p);
@@ -138,6 +155,8 @@ function pack(options, secrets) {
     return fields;
 }
 
+const fits = (options) => pack(options) != null;
+
 function store(options, secrets) {
     let fields = pack(options, secrets);
     return !!fields && saved.save(fields);
@@ -151,5 +170,5 @@ function spare(o) {
 // Whether the devices at home ask this router for names.
 const resolves = (o) => !!(o.dns.secure || o.dns.ads || o.dns.names || spare(o) || length(o.dns.block));
 
-return { load, keys: keys_of, store, pack, clean, clean_keys, resolves, spare, secure, providers, sockets, roles, most,
+return { load, keys: keys_of, store, pack, fits, clean, clean_keys, resolves, spare, secure, providers, sockets, roles, most, shows, lamps, is_look,
     is_key, is_mac, is_host, is_address, is_label, is_ours, is_time };

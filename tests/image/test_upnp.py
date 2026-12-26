@@ -281,6 +281,21 @@ def openings(lab, service, desk, tv, provider):
     lab.refresh()
     assert closed(4000) and provider.say(name='game', text='gone', limit=1) is None and provider.say(name='voice', text='stays')
 
+    # The port of the router's own VPN is taken, whoever came first.
+    own = (lab.lab/'lan').read_text()
+    aimed = lambda: sp.check_output(['nft', '-s', 'list', 'chain', 'ip', 'uf_ipoe', 'aim'], text=True).count('dport 4200')
+    assert aimed() == 1
+    (lab.lab/'lan').write_text('vpn\ndoor 4200\n')
+    lab.refresh()
+    assert aimed() == 0 and desk.ask(outside=4201, protocol='UDP') == 0 and desk.ask(outside=4200, protocol='TCP') == 0
+    assert desk.drop(outside=4200, protocol='UDP') == 0 and desk.ask(outside=4200, protocol='UDP') == 718
+    (lab.lab/'lan').write_text(own)
+    assert desk.drop(outside=4201, protocol='UDP') == desk.drop(outside=4200) == desk.ask(outside=4200, protocol='UDP') == 0
+    lab.refresh()
+    assert aimed() == 1
+    provider.connect(name='voice', address=WAN, port=4200, proto='udp')
+    assert provider.say(name='voice', text='hello') == f'desk 4200 {GATE} hello'
+
     # Half a list, and one that the program would never write, open nothing.
     good = (lab.lab/'upnp').read_text()
     aim = lambda: sp.check_output(['nft', '-s', 'list', 'chain', 'ip', 'uf_ipoe', 'aim'], text=True).count('dnat to')
@@ -317,6 +332,37 @@ class Changing(Asking):
         self.pings(LAN)
 
 
+def full_memory(desk, build):
+    """A list that did not fit in /tmp is written as soon as there is room."""
+    with TemporaryDirectory() as folder:
+        sp.run(['mount', '-t', 'tmpfs', '-o', 'size=64k', 'none', folder], check=True)
+        try:
+            with TemporaryDirectory() as elsewhere:
+                program = Path(elsewhere)/'uf-upnp'
+                sp.run([*build, '-std=gnu11', '-o', program, OPENWRT/'fiber/uf-upnp.c'], check=True)
+                table = Path(folder)/'upnp'
+                table.write_text('')
+                with open(Path(folder)/'filler', 'wb', buffering=0) as filler:
+                    try:
+                        while filler.write(b'x'*4096):
+                            pass
+                    except OSError:
+                        pass
+                process = sp.Popen([program, 'br-lan', LAN, folder], stderr=sp.PIPE, text=True)
+                try:
+                    until(lambda: desk.search(kind=IP), 'answer with a full memory')
+                    assert desk.ask(outside=4000) == 0 and table.read_text() == ''
+                    (Path(folder)/'filler').unlink()
+                    until(lambda: 'tcp 4000 50 4000' in table.read_text(), 'list after the memory was full', 30)
+                finally:
+                    process.terminate()
+                    said = process.communicate(timeout=10)[1]
+                assert said.count('was not written') == 1, said
+        finally:
+            sp.run(['umount', folder], check=True)
+    print('A list that did not fit is written when there is room again.')
+
+
 def main():
     desk, tv, provider = home(__file__)
     builds = [('cc', '-O2', '-Wall', '-Wextra', '-Werror', '-fsanitize=undefined', '-fsanitize-undefined-trap-on-error')]
@@ -340,6 +386,7 @@ def main():
         service = Service(lab.lab, builds[0])
         openings(lab, service, desk, tv, provider)
         service.end()
+    full_memory(desk, builds[0])
 
 
 if __name__ == '__main__':

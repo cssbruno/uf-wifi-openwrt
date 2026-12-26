@@ -214,18 +214,21 @@ def offers(env):
     for key, value in (('ip', '127.0.0.1'), ('ip', '198.51.100.0'), ('ip', '198.51.100.255'),
                        ('ip', '192.168.58.2'), ('ip', '198.51.100.999'), ('lease', '0'),
                        ('subnet', '255.0.255.0'), ('subnet', '0.0.0.0'), ('router', '198.51.100.20'),
-                       ('router', '203.0.113.2'), ('dns', ''), ('dns', '192.168.58.1'),
-                       ('dns', '203.0.113.53 bad')):
+                       ('router', '203.0.113.2')):
         event.write_bytes(saved)
         sp.run([LAB/'callback', 'bound'], env=dict(args, **{key:value}), check=True, timeout=5)
         assert event.read_text() == 'invalid\n', key
+    for dns, wanted in (('', '1.1.1.1 9.9.9.9'), ('192.168.58.1', '1.1.1.1 9.9.9.9'), ('203.0.113.53 bad', '203.0.113.53'),
+                        ('0.0.0.0 203.0.113.54', '203.0.113.54')):
+        sp.run([LAB/'callback', 'bound'], env=dict(args, dns=dns), check=True, timeout=5)
+        assert event.read_text().split()[3:] == wanted.split(), dns
     sp.run([LAB/'callback', 'deconfig'], env=args, check=True, timeout=5)
     assert event.read_text() == 'clear\n'
     event.unlink()
     (folder/'device').unlink()
     folder.rmdir()
     folder.parent.rmdir()
-    print('Validated bound, renew, deconfig, four wrong-interface callbacks and 13 invalid lease options.')
+    print('Validated bound, renew, deconfig, four wrong-interface callbacks 10 invalid lease options and four bad lists of name servers.')
 
 
 def probe(env):

@@ -34,7 +34,7 @@ The laser is on from power-on. It sends no light until the provider answers. If 
 | Reach the home from outside, or send a device through a VPN | **Network → VPN** |
 | Who uses how much, and the monthly limit | **Status → Usage** |
 | Measure the speed, or keep calls smooth | **Network → Speed** |
-| Turn the front lights off | **System → Lights** |
+| Turn the front lights off, or choose what each one shows | **System → Lights** |
 | Turn on IPv6 | **Network → Internet** |
 | Install a program | **System → Software** |
 | Save, restore or undo the settings | **System → Backup** |

@@ -7,7 +7,8 @@
 #ifndef UF_RTL9607C_LIGHTS_H
 #define UF_RTL9607C_LIGHTS_H
 
-#define UF_LIGHTS_LINE	16U
+#define UF_LIGHTS	6U
+#define UF_LIGHTS_LINE	(UF_LIGHTS + 2)
 /* Two bits per light: 0 is off, 1 on and 2 blinking. */
 #define UF_LIGHTS_LOW	0x1e054U
 #define UF_LIGHTS_HIGH	0x1e058U
@@ -31,40 +32,46 @@ static const struct uf_light_write uf_lights_setup[] = {
 	{ 0x00038, 0x00301600, 0 }, { 0x0003c, 0x00000008, 0 },
 };
 
-static const struct uf_light_state {
-	const char *name;
-	unsigned int low, high;
-} uf_lights_states[] = {
-	{ "off", 0, 0 }, { "waiting", 0x20000200, 0 }, { "online", 0x10000100, 0 },
+/* Where the two bits of each light are, in the order of the controller. */
+static const struct {
+	unsigned int reg, shift;
+} uf_lights_place[UF_LIGHTS] = {
+	{ UF_LIGHTS_LOW, 6 }, { UF_LIGHTS_LOW, 8 }, { UF_LIGHTS_LOW, 10 },
+	{ UF_LIGHTS_LOW, 26 }, { UF_LIGHTS_LOW, 28 }, { UF_LIGHTS_HIGH, 2 },
 };
 
-/* One word and nothing else. */
+/* One digit per light and nothing else. */
 static inline int uf_lights_parse(const char *line)
 {
 	unsigned int i;
 
-	for (i = 0; i < ARRAY_SIZE(uf_lights_states); i++) {
-		size_t len = strlen(uf_lights_states[i].name);
-
-		if (!strncmp(line, uf_lights_states[i].name, len) && !strcmp(line + len, "\n"))
-			return i;
-	}
-	return -EINVAL;
+	for (i = 0; i < UF_LIGHTS; i++)
+		if (line[i] < '0' || line[i] > '2')
+			return -EINVAL;
+	return strcmp(line + i, "\n") ? -EINVAL : 0;
 }
 
 /* 'update' changes the bits of the mask, like regmap_update_bits(). */
 static inline int uf_lights_set(void *ctx, int (*update)(void *ctx, unsigned int reg, unsigned int mask, unsigned int value),
-				bool ready, unsigned int state)
+				bool ready, const char *state)
 {
-	unsigned int i;
+	unsigned int i, low = 0, high = 0;
 	int err = 0;
 
 	for (i = 0; !ready && !err && i < ARRAY_SIZE(uf_lights_setup); i++)
 		err = update(ctx, uf_lights_setup[i].reg, uf_lights_setup[i].mask, uf_lights_setup[i].value);
+	for (i = 0; i < UF_LIGHTS; i++) {
+		unsigned int bits = (unsigned int)(state[i] - '0') << uf_lights_place[i].shift;
+
+		if (uf_lights_place[i].reg == UF_LIGHTS_LOW)
+			low |= bits;
+		else
+			high |= bits;
+	}
 	if (!err)
-		err = update(ctx, UF_LIGHTS_LOW, UF_LIGHTS_LOW_MASK, uf_lights_states[state].low);
+		err = update(ctx, UF_LIGHTS_LOW, UF_LIGHTS_LOW_MASK, low);
 	if (!err)
-		err = update(ctx, UF_LIGHTS_HIGH, UF_LIGHTS_HIGH_MASK, uf_lights_states[state].high);
+		err = update(ctx, UF_LIGHTS_HIGH, UF_LIGHTS_HIGH_MASK, high);
 	return err;
 }
 #endif

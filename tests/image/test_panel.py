@@ -980,6 +980,9 @@ for (let step in json(fs.readfile('/tmp/orders.json'))) {
             self.assertEqual(action and action[1], '/cgi-bin/luci/admin/'+path)
             self.assertIn('<button form="uf-login" type="submit"', body)
             self.assertIn('<form method="post" class="cbi-map" id="uf-login">', self.page('/admin/'+path))
+        for path, parent in (('status/connection/diagnostics', 'status/connection'), ('status/guide', 'status')):
+            self.assertIn(f'id="uf-login" action="/cgi-bin/luci/admin/{parent}">', self.page('/admin/'+path, {'token': 'x'}))
+        self.assertIn('id="uf-login">', self.page('/admin/network/diagnostics'))
         reply = self.page('/admin/system/admin', {'luci_username': 'admin', 'luci_password': 'lab-only'})
         self.assertRegex(reply, 'Status: 302')
         self.assertRegex(reply, r'(?i)Location: \S*/admin/system/admin\s')

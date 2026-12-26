@@ -8,7 +8,7 @@
 
 <section id="uf-signin">
 	{# A form sent after the session ended comes here. Its own address takes no reading, so go back to its page. #}
-	<form method="post" class="cbi-map" id="uf-login"{% if (ctx.request_path[-1] == 'apply'): %} action="{{ dispatcher.build_url(...slice(ctx.request_path, 0, -1)) }}"{% endif %}>
+	<form method="post" class="cbi-map" id="uf-login"{% if (ctx.request_path[-1] == 'apply' || index([ 'admin/status/connection/diagnostics', 'admin/status/guide' ], join('/', ctx.request_path)) >= 0): %} action="{{ dispatcher.build_url(...slice(ctx.request_path, 0, -1)) }}"{% endif %}>
 		<div class="cbi-section">
 			<div class="cbi-section-node">
 				<div class="cbi-value">

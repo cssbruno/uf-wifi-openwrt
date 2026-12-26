@@ -50,7 +50,8 @@ include('header');
 <div><label for="password">{{ _('New password') }}</label>
 <input id="password" name="password" type="{{ suggested && sent == 'suggest' ? 'text' : 'password' }}" maxlength="63" autocomplete="new-password" autocapitalize="none" spellcheck="false" placeholder="{{ wifi.name && wifi.security != 'open' ? _('Leave empty to keep the current one') : _('From 8 to 63 characters') }}" value="{{ sent == 'suggest' ? quoted(suggested) : '' }}"></div>
 <div><label for="kind">{{ _('Protection') }}</label>
-<select id="kind" name="kind">{% if (!wifi.protection): %}<option value="">{{ _('As set on the Wireless page') }}</option>{% endif %}
+<select id="kind" name="kind">{% if (wifi.protection == 'open' && wifi.name): %}<option value="open"{{ homeKind == 'open' ? ' selected' : '' }}>{{ _('None. Anyone can join.') }}</option>{% endif %}
+{% if (!wifi.protection): %}<option value="">{{ _('As set on the Wireless page') }}</option>{% endif %}
 {% for (let value, text in kinds): %}<option value="{{ value }}"{{ homeKind == value ? ' selected' : '' }}>{{ text }}</option>{% endfor %}
 </select></div>
 </div>

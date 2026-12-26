@@ -4,6 +4,8 @@
  *
  * uf-dot ADDRESS NAME          the server, and the name that it must prove
  *
+ * Questions come by UDP, and by TCP when an answer was too long for that.
+ *
  * There is no way back to plain DNS: without the server there is no answer, so
  * nobody on the way can force the questions into the open. Until the clock is
  * set, the dates of the certificate do not count, because the clock itself
@@ -34,6 +36,7 @@
 #define PATIENCE 8			/* Seconds for one answer, and for the greeting */
 #define QUIET 25			/* Seconds after which an idle connection ends */
 #define LONGEST 4096
+#define GUESTS 16			/* TCP connections from dnsmasq at a time */
 #ifndef ROOTS
 #define ROOTS "/etc/ssl/certs/uf-wifi.crt"
 #endif
@@ -46,15 +49,23 @@
 
 static struct {
 	struct sockaddr_in from;
+	int guest;			/* Its TCP connection, or -1 for UDP */
 	uint16_t id;			/* The number that dnsmasq gave it */
 	time_t since;			/* 0 for an empty place */
 } asked[WAITING];
+
+static struct {
+	int fd;				/* -1 for an empty place */
+	time_t since;			/* The last sign of life */
+	unsigned int filled;
+	unsigned char text[2 + LONGEST];
+} guests[GUESTS];
 
 static mbedtls_ssl_config config;
 static mbedtls_ssl_context tls;
 static mbedtls_ssl_session ticket;
 static int have_ticket, line = -1, waiting;
-static time_t used, failed;
+static time_t used, heard, failed;
 static unsigned int faults;
 static unsigned char answer[2 + 65535];
 static unsigned int filled;
@@ -118,8 +129,14 @@ static int call(const char *address, const char *name)
 	struct sockaddr_in to = { .sin_family = AF_INET, .sin_port = htons(SERVER_PORT) };
 	time_t until = seconds() + PATIENCE;
 	socklen_t size = sizeof(int);
+	static int dated;
 	int err = 0, on = 1;
 
+	/* What was agreed before the clock was set proved no dates. */
+	if (!dated && !access(CLOCK, F_OK)) {
+		dated = 1;
+		have_ticket = 0;
+	}
 	line = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
 	if (line < 0 || inet_pton(AF_INET, address, &to.sin_addr) != 1)
 		return -1;
@@ -143,7 +160,7 @@ static int call(const char *address, const char *name)
 			syslog(LOG_WARNING, "%s did not prove its name (%x). No question was sent.", name, (unsigned int)wrong);
 		return -1;
 	}
-	used = seconds();
+	used = heard = seconds();
 	return 0;
 }
 
@@ -186,26 +203,25 @@ static int push(const unsigned char *data, unsigned int n)
 	return 0;
 }
 
-/* One question from dnsmasq. Its number changes to the place in our list. */
-static void question(int local, const char *address, const char *name)
+/* One question from dnsmasq, after two free bytes. Its number changes to the
+ * place in our list. -1 if nobody will answer it.
+ */
+static int question(unsigned char *text, unsigned int n, const struct sockaddr_in *from, int guest,
+		    const char *address, const char *name)
 {
-	static unsigned char text[2 + LONGEST];
 	static unsigned int next;
-	struct sockaddr_in from;
-	socklen_t size = sizeof(from);
-	ssize_t n = recvfrom(local, text + 2, LONGEST, 0, (void *)&from, &size);
 	time_t now = seconds();
 	unsigned int place;
 	uint16_t id;
 
-	if (n < 12 || from.sin_family != AF_INET)
-		return;
+	if (n < 12)
+		return -1;
 	for (place = 0; place < WAITING; place++, next++)
 		if (!asked[next % WAITING].since)
 			break;
 	/* After a failure only one try in a few seconds. dnsmasq asks again. */
 	if (place == WAITING || (line < 0 && faults && now - failed < (faults > 3 ? 5 : 1)))
-		return;
+		return -1;
 	place = next++ % WAITING;
 	memcpy(&id, text + 2, 2);
 	text[0] = n >> 8, text[1] = n;
@@ -217,17 +233,79 @@ static void question(int local, const char *address, const char *name)
 			failed = seconds();
 			if (++faults == 4)
 				syslog(LOG_WARNING, "%s does not answer. Names do not work until it does.", name);
-			return;
+			return -1;
 		}
 		if (!push(text, n + 2)) {
-			asked[place].from = from;
+			if (from)
+				asked[place].from = *from;
+			asked[place].guest = guest;
 			asked[place].id = id;
 			asked[place].since = used = now;
 			waiting++;
-			return;
+			return 0;
 		}
 		hang_up();
 	}
+	return -1;
+}
+
+static void datagram(int local, const char *address, const char *name)
+{
+	static unsigned char text[2 + LONGEST];
+	struct sockaddr_in from;
+	socklen_t size = sizeof(from);
+	ssize_t n = recvfrom(local, text + 2, LONGEST, 0, (void *)&from, &size);
+
+	if (n > 0 && from.sin_family == AF_INET)
+		question(text, n, &from, -1, address, name);
+}
+
+static void leave(int guest)
+{
+	close(guests[guest].fd);
+	guests[guest].fd = -1;
+	for (int i = 0; i < WAITING; i++)
+		if (asked[i].since && asked[i].guest == guest) {
+			asked[i].since = 0;
+			waiting--;
+		}
+}
+
+static void welcome(int door)
+{
+	int fd = accept4(door, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
+
+	for (int i = 0; fd >= 0 && i < GUESTS; i++)
+		if (guests[i].fd < 0) {
+			guests[i].fd = fd;
+			guests[i].since = seconds();
+			guests[i].filled = 0;
+			return;
+		}
+	if (fd >= 0)
+		close(fd);
+}
+
+/* By TCP each question comes after its length. */
+static void listen_to(int guest, const char *address, const char *name)
+{
+	unsigned char *text = guests[guest].text;
+	unsigned int filled = guests[guest].filled, whole = filled < 2 ? 2 : 2 + (text[0] << 8 | text[1]);
+	ssize_t did = recv(guests[guest].fd, text + filled, whole - filled, 0);
+
+	if (did < 0 && (errno == EAGAIN || errno == EINTR))
+		return;
+	guests[guest].since = seconds();
+	guests[guest].filled = filled += did > 0 ? did : 0;
+	if (did <= 0 || (filled == 2 && (text[0] << 8 | text[1]) > LONGEST)) {
+		leave(guest);
+		return;
+	}
+	if (filled <= 2 || filled < whole)
+		return;
+	guests[guest].filled = 0;
+	if (question(text, filled - 2, NULL, guest, address, name))
+		leave(guest);
 }
 
 static void deliver(int local, unsigned int n)
@@ -237,9 +315,15 @@ static void deliver(int local, unsigned int n)
 	if (n < 12 || place >= WAITING || !asked[place].since)
 		return;
 	memcpy(answer + 2, &asked[place].id, 2);
-	sendto(local, answer + 2, n, 0, (void *)&asked[place].from, sizeof(asked[place].from));
 	asked[place].since = 0;
 	waiting--;
+	if (asked[place].guest < 0)
+		sendto(local, answer + 2, n, 0, (void *)&asked[place].from, sizeof(asked[place].from));
+	/* Its buffer takes a whole answer, unless nobody reads there. */
+	else if (send(guests[asked[place].guest].fd, answer, n + 2, MSG_NOSIGNAL) != (ssize_t)(n + 2))
+		leave(asked[place].guest);
+	else
+		guests[asked[place].guest].since = seconds();
 	if (faults > 3)
 		syslog(LOG_NOTICE, "The encrypted name server answers again.");
 	faults = 0;
@@ -261,7 +345,7 @@ static void answers(int local)
 			return;
 		}
 		filled += did;
-		used = seconds();
+		used = heard = seconds();
 		if (filled < 2 || filled < (unsigned int)(2 + (answer[0] << 8 | answer[1])))
 			continue;
 		deliver(local, filled - 2);
@@ -302,7 +386,7 @@ static int setup(const char *name)
 int main(int argc, char **argv)
 {
 	struct sockaddr_in here = { .sin_family = AF_INET, .sin_port = htons(PORT) };
-	int local, on = 1;
+	int local, door, on = 1;
 
 	if (argc != 3) {
 		fputs("Usage: uf-dot ADDRESS NAME\n", stderr);
@@ -313,29 +397,54 @@ int main(int argc, char **argv)
 	here.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 	local = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
 	if (local < 0 || setsockopt(local, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on)) ||
-	    bind(local, (void *)&here, sizeof(here)) || setup(argv[2])) {
+	    bind(local, (void *)&here, sizeof(here)) ||
+	    (door = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0)) < 0 ||
+	    setsockopt(door, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on)) ||
+	    bind(door, (void *)&here, sizeof(here)) || listen(door, GUESTS) || setup(argv[2])) {
 		syslog(LOG_ERR, "The encrypted name server did not start.");
 		return 1;
 	}
+	for (int i = 0; i < GUESTS; i++)
+		guests[i].fd = -1;
 	for (;;) {
-		struct pollfd p[2] = { { .fd = local, .events = POLLIN }, { .fd = line, .events = POLLIN } };
+		struct pollfd p[3 + GUESTS] = { { .fd = local, .events = POLLIN }, { .fd = line, .events = POLLIN }, { .fd = door, .events = POLLIN } };
+		int busy = line >= 0 || waiting;
 		time_t now;
 
+		for (int i = 0; i < GUESTS; i++) {
+			p[3 + i] = (struct pollfd){ .fd = guests[i].fd, .events = POLLIN };
+			busy |= guests[i].fd >= 0;
+		}
 		/* Nothing to watch over while no connection is open. */
-		if (poll(p, 2, line < 0 && !waiting ? -1 : 1000) < 0 && errno != EINTR)
-			return 1;
+		if (poll(p, 3 + GUESTS, busy ? 1000 : -1) < 0) {
+			if (errno != EINTR)
+				return 1;
+			continue;
+		}
 		if (line >= 0 && p[1].revents)
 			answers(local);
 		if (p[0].revents & POLLIN)
-			question(local, argv[1], argv[2]);
+			datagram(local, argv[1], argv[2]);
+		for (int i = 0; i < GUESTS; i++)
+			if (guests[i].fd >= 0 && guests[i].fd == p[3 + i].fd && p[3 + i].revents)
+				listen_to(i, argv[1], argv[2]);
+		if (p[2].revents & POLLIN)
+			welcome(door);
 		now = seconds();
+		for (int i = 0; i < GUESTS; i++)
+			if (guests[i].fd >= 0 && now - guests[i].since > QUIET)
+				leave(i);
 		for (int i = 0; waiting && i < WAITING; i++)
 			if (asked[i].since && now - asked[i].since > PATIENCE) {
+				/* A connection that said nothing since then is dead, however
+				 * many new questions it swallows.
+				 */
+				if (line >= 0 && heard <= asked[i].since)
+					hang_up();
 				asked[i].since = 0;
 				waiting--;
-				/* A connection that swallows questions is dead. */
-				if (line >= 0 && now - used >= PATIENCE)
-					hang_up();
+				if (asked[i].guest >= 0)
+					leave(asked[i].guest);
 			}
 		if (line >= 0 && !waiting && now - used > QUIET)
 			hang_up();

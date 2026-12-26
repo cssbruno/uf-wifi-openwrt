@@ -85,6 +85,7 @@ add rule ip uf_ipoe aim $router_kind dport $router_a dnat to 192.168.58.$router_
 }
 
 router_taken() {
+    [ "$1 $2" != "udp $router_door" ] || return 0
     while read -r router_rest router_b router_to; do
         [ "$router_rest" = "$1" ] && [ "$2" -ge "$router_b" ] && [ "$2" -le "$router_to" ] && return 0
     done <<EOF

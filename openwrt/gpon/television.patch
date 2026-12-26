@@ -1,0 +1,34 @@
+The bridge of the television, for the router images only. The driver refused
+every bridge above the PON, so the socket of the television never got its VLAN.
+Now one named br-tv may take a VLAN that has no address. The PON itself and all
+other bridges stay refused, and so does a VLAN outside the grant of the
+provider. Applied after ready-retry.patch. Checked by
+tests/driver/test_television.py.
+---
+--- a/rtl9607c_onu.c
++++ b/rtl9607c_onu.c
+@@ -1462,6 +1462,15 @@
+ 	return dev_open(ndev, NULL);
+ }
+ 
++/* The bridge of the television takes a VLAN without an address, and never the
++ * PON itself. Opening the VLAN still needs a live service that grants it. */
++static bool uf_television(struct net_device *lower, struct net_device *upper,
++			  struct net_device *pon)
++{
++	return lower != pon && netif_is_bridge_master(upper) && !strcmp(upper->name, "br-tv") &&
++	       !uf_has_ipv4(lower);
++}
++
+ /* Close a binding even if the Ethernet driver reports loss before the
+  * controller does. A subsequent carrier-up alone cannot renew service.
+  */
+@@ -1486,7 +1495,7 @@
+ 
+ 		if (!link->linking)
+ 			return NOTIFY_DONE;
+-		if (netif_is_any_bridge_master(upper))
++		if (netif_is_any_bridge_master(upper) && !uf_television(lower, upper, pon))
+ 			return notifier_from_errno(-EACCES);
+ 		if (is_vlan_dev(upper) && (lower != pon ||
+ 		    vlan_dev_vlan_proto(upper) != htons(ETH_P_8021Q) ||

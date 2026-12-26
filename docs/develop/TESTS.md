@@ -6,7 +6,7 @@ No test needs a router. Run them as an ordinary user.
 | --- | --- | --- |
 | `bash tests/run.sh` | Source tests | GCC, `hexdump` |
 | `bash tests/run.sh --full` | Everything on the PC | The image, nft, iproute2, unshare, dnsmasq |
-| `bash tests/run.sh --panel` | Pages of the panel | `UF_QEMU_MIPS`, `stack/build.sh` |
+| `bash tests/run.sh --panel` | Pages of the panel, and encrypted DNS if the image was built | `UF_QEMU_MIPS`, `stack/build.sh` |
 | `bash tests/run.sh --mips`, `--bridge` | [Programs on emulated MIPS](EMULATION.md#optional-mips-emulation) | `UF_QEMU_MIPS`, the `--router` image |
 | `bash tests/run.sh --ipoe`, `--router` | [Internet client and sharing](EMULATION.md) | `UF_QEMU_MIPS`, the `--router` image |
 | `bash tests/run.sh --pppoe` | PPPoE on the virtual board, after `build-router.sh` | `UF_QEMU_SYSTEM_MIPS` |
@@ -38,7 +38,7 @@ No test needs a router. Run them as an ordinary user.
 
 | Name | Scenes |
 | --- | --- |
-| `tunnels` | Both VPNs, counting and limits, names and ads, dynamic name, speed test, smart queue |
+| `tunnels` | Both VPNs, counting and limits, names and ads, dynamic name, speed test, smart queue, lights |
 | `sockets` | Smart home, second connection, codes for guests, television, erase |
 
 [test_packages_vm.py](../../tests/vm/test_packages_vm.py) installs programs from its own small server. [test_files_vm.py](../../tests/vm/test_files_vm.py) checks the file system in flash with power cuts, bad starts, an update and a full flash.

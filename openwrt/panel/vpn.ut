@@ -81,7 +81,7 @@ include('header');
 <label style="display:inline-block;margin-right:1rem"><input type="checkbox" name="device{{ i }}" value="{{ d.mac }}"{{ (sent === 'tunnel' ? http.formvalue('device' + i) === d.mac : d.on) ? ' checked' : '' }}> {{ entityencode(d.name) }}</label>
 {% endif; endfor %}
 <div class="uf-buttons"><button class="btn cbi-button-apply important" name="action" value="tunnel">{{ _('Save') }}</button>
-<small>{{ _('The router knows a device by its MAC address. Turn the random (“private”) MAC off for this Wi-Fi on a phone.') }}</small></div>
+<small>{{ _('The router knows a device by its MAC address. Turn the random (“private”) MAC off for this Wi-Fi on a phone.') }} {{ _('On the guest and smart home networks a chosen device has no internet.') }}</small></div>
 </form>
 </section>
 <section class="cbi-section" id="uf-name" data-part>

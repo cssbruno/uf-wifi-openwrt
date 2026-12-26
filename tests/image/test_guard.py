@@ -364,7 +364,10 @@ def main():
             tv.false(kind=kind)
         tv.claim(address=LAN, to=DESK)
         assert desk.news() == [] and desk.neighbor(address=LAN).split()[4] == right
-        assert counted()['bridge', 'posing'] == 5
+        # The same for the networks of the guests and the smart home.
+        for other in '192.168.56.1', '192.168.59.1':
+            tv.claim(address=other, to=DESK)
+        assert desk.news() == [] and counted()['bridge', 'posing'] == 7
         tv.claim(address=TV, to=DESK)
         assert desk.news() == ['0806']
         kept = counted()

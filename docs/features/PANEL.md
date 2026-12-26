@@ -29,7 +29,13 @@ The driver cannot measure the optical power and has no BIP or FEC count. The pan
 
 ## Front lights
 
-**System → Lights** turns the six lights on the front off, always or at night. The hours need the time from the internet. Until you choose something, the image leaves the lights as the boot loader set them. The lights of the sockets do not change. Which light is which was never checked on the board.
+**System → Lights** decides what the six lights on the front show. Until you choose something, they stay as the boot loader set them.
+
+- **What they show** — One choice by day and another at night, such as all off. The hours need the time from the internet.
+- **Profiles** — Up to six of your own. Each light can be off, on or blinking, or follow the internet, the Wi-Fi, the guest network, a VPN or the second connection. **Try it** shows a profile for some seconds.
+- **Which is which** — Nobody has checked on the board which light is which. **Show** lets one blink alone, and then you give it a name.
+
+The hardware has one brightness, one color per light and one blinking speed. The lights of the sockets do not change.
 
 ## Languages
 

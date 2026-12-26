@@ -34,21 +34,25 @@ ppp_options() {
 # data only. The callback cannot change routes, DNS or the firewall.
 ppp_offer() {
     DNS1=${DNS1-} DNS2=${DNS2-} awk -v ip="$1" -v peer="$2" '
-    function addr(s,   a,i,v) {
-        if (split(s,a,"[.]") != 4) exit 1
+    function value(s,   a,i,v) {
+        if (split(s,a,"[.]") != 4) return -1
         for (i=1; i<=4; i++) {
-            if (a[i] !~ /^(0|[1-9][0-9]?[0-9]?)$/ || a[i]>255) exit 1
+            if (a[i] !~ /^(0|[1-9][0-9]?[0-9]?)$/ || a[i]>255) return -1
             v = v*256 + a[i]
         }
         if (!a[1] || a[1]==127 || a[1]>=224 || (a[1]==169 && a[2]==254) ||
-            (a[1]==192 && a[2]==168 && a[3]==58)) exit 1
+            (a[1]==192 && a[2]==168 && a[3]==58)) return -1
         return v
     }
+    function works(s,   v) { v=value(s); return v>=0 && v!=host }
     BEGIN {
         first=ENVIRON["DNS1"]; second=ENVIRON["DNS2"]
-        if (addr(ip)==addr(peer) || addr(first)==addr(ip)) exit 1
-        if (second==first) second=""
-        if (second!="" && addr(second)==addr(ip)) exit 1
+        host=value(ip)
+        if (host<0 || value(peer)<0 || value(peer)==host) exit 1
+        # As with DHCP: leave out what cannot work, and never be without one.
+        if (!works(second) || second==first) second=""
+        if (!works(first)) { first=second; second="" }
+        if (first=="") { first="1.1.1.1"; second="9.9.9.9" }
         # The session has no lease time. Its end stops the client.
         print 4294967295, ip, peer, first, second
     }'

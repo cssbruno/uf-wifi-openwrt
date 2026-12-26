@@ -76,7 +76,7 @@ function finish_steps() {
     if (!gate.fits(secret, http.formvalue('code'))) return { offer: secret, feedback: [false, _('This code does not match. Wait for the next one on the phone.')] };
     keys.totp = secret;
     o.totp = true;
-    if (!extra.store(o, keys)) return { offer: secret, feedback: [false, _('Could not save. The previous settings were kept.')] };
+    if (!extra.store(o, keys)) return { offer: secret, feedback: [false, require('luci.controller.ufmore').unsaved(o)] };
     fs.unlink(offered);
     return { feedback: [true, _('On. From the next sign-in on, this panel also asks for a code.')] };
 }
@@ -87,7 +87,7 @@ function stop_steps() {
     if (o == null || keys == null) return [false, _('Router memory not responding. Nothing was changed.')];
     delete keys.totp;
     o.totp = false;
-    return extra.store(o, keys) ? [true, _('Off. The password is enough to sign in.')] : [false, _('Could not save. The previous settings were kept.')];
+    return extra.store(o, keys) ? [true, _('Off. The password is enough to sign in.')] : [false, require('luci.controller.ufmore').unsaved(o)];
 }
 
 function update() {

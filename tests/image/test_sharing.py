@@ -496,7 +496,7 @@ class Lives(Lab):
             self.assertEqual(lab.read(f'kept.{n}').count('add element ip uf_ipoe guests { 12 }'), 1, n)
         self.assertEqual(len(re.findall('installed on', lab.read('log'))), 1)
         # The session's own check of the name servers stays with the provider's.
-        self.assertNotIn('9.9.9.9', lab.read('trace'))
+        self.assertNotIn('149.112.112.112', lab.read('trace'))		# The callback itself names 9.9.9.9
         # A permission every three seconds, whatever the lists needed.
         ends = [int(line.split()[-1]) for line in lab.read('permits').splitlines()]
         self.assertLessEqual(max(b-a for a, b in zip(ends, ends[1:])), 4)
@@ -546,7 +546,19 @@ class Lives(Lab):
             for line in lab.read('permits').splitlines():
                 self.assertLess(int(line.split()[-1]), granted, lab.read('permits'))
             self.safe(lab)
+            # A silent server is an outage of the provider, not a fault here.
+            self.assertEqual((lab.code, lab.leftovers()), (0, []), lab.describe())
+            self.assertNotIn('changed', lab.read('log'))
         self.each(one, (4, 6, 9, 15))
+
+    def test_new_lease_after_one_that_ended(self):
+        """The same client goes on asking, and its next answer opens the sharing again."""
+        lab = board(self, 'dhcp')
+        look = 'echo "$(command cat "$W/tmp/uf-ipoe/state") $([ -e "$W/nft/uf_ipoe" ] && echo open)" > "$W/seen.{}"'
+        self.assertEqual(lab.start({2: LEASE.replace(' 120 ', ' 6 '), 14: look.format(1), 15: LEASE, 19: look.format(2), 22: 'stop'}), 0, lab.describe())
+        self.assertRegex(lab.read('seen.1'), r'phase=discover\s+$')
+        self.assertRegex(lab.read('seen.2'), r'phase=active open$')
+        self.assertEqual((len(lab.read('clients').splitlines()), lab.read('broken'), lab.leftovers()), (1, '', []), lab.describe())
 
     def test_stop_while_waiting(self):
         """No client and no sharing before the first grant, and a clean end."""
@@ -942,6 +954,14 @@ def usable(text):
     return None if any(value in ipaddress.ip_network(net) for net in bad) else value
 
 
+PUBLIC = ['1.1.1.1', '9.9.9.9']
+
+
+def name_servers(texts, refused):
+    """The first two different ones that can work, or public ones."""
+    return list(dict.fromkeys(s for s in texts if usable(s) and usable(s) not in refused))[:2] or PUBLIC
+
+
 def lease(ip, subnet, router, dns, seconds):
     """What the callback may pass on, decided independently of its awk code."""
     if not re.fullmatch('[1-9][0-9]{0,9}', seconds, re.A) or int(seconds) > 0xffffffff or not usable(ip):
@@ -955,15 +975,13 @@ def lease(ip, subnet, router, dns, seconds):
         return None
     net = ipaddress.ip_network(f'{ip}/{prefix}', strict=False)
     ends = {net.network_address, net.broadcast_address}
-    host, routers, servers = usable(ip), router.split(), dns.split()
-    if ipaddress.IPv4Address('192.168.58.1') in net or host in ends or not routers or not servers:
+    host, routers = usable(ip), router.split()
+    if ipaddress.IPv4Address('192.168.58.1') in net or host in ends or not routers:
         return None
     gateway = usable(routers[0])
     if not gateway or gateway not in net or gateway in ends or gateway == host:
         return None
-    if any(not usable(s) or usable(s) in {host, *ends} for s in servers):
-        return None
-    return ' '.join([str(int(seconds)+1000), f'{ip}/{prefix}', routers[0], *servers[:2]])
+    return ' '.join([str(int(seconds)+1000), f'{ip}/{prefix}', routers[0], *name_servers(dns.split(), {host, *ends})])
 
 
 HOSTILE = ['', ' ', '\n', '0', '-1', '256.1.1.1', '1.1.1', '1.1.1.1.1', '01.1.1.1', '1e1.1.1.1', '0x1.1.1.1', '+1.1.1.1', '0.0.0.0',
@@ -1021,10 +1039,9 @@ class Offers(Lab):
         accepted = 0
         for case in cases:
             ip, peer, first, second = (case[key] or '' for key in good)
-            values = [usable(text) for text in (ip, peer, first, second)]
             wanted = None
-            if all(values[:3]) and values[0] not in values[1:3] and (not second or second == first or values[3] and values[3] != values[0]):
-                wanted = ['4294967295', ip, peer, first] + ([second] if second and second != first else [])
+            if usable(ip) and usable(peer) and usable(ip) != usable(peer):
+                wanted = ['4294967295', ip, peer, *name_servers((first, second), {usable(ip)})]
             env = {key: case[key] for key in ('DNS1', 'DNS2') if case[key] is not None}
             got = self.event(lab, 'ppp-wan', '/dev/pts/0', '0', ip, peer, str(self.session), **env)
             self.assertEqual(got.split() if wanted else got, wanted or 'invalid\n', case)
@@ -1043,7 +1060,7 @@ class Offers(Lab):
     def test_bad_offer_in_service(self):
         """A bad renewal takes the whole service down, never half of it."""
         for kind, first, second in (('dhcp', LEASE, RENEWED.replace('198.51.100.1 ', '192.168.58.1 ')), ('dhcp', LEASE, 'dhcp nak x x x x'),
-                                    ('pppoe', CALL.replace('100.64.0.1', '192.168.58.9'), ':'), ('wan', CALL.replace('203.0.113.53', '0.0.0.0'), ':')):
+                                    ('pppoe', CALL.replace('100.64.0.1', '192.168.58.9'), ':'), ('wan', CALL.replace('100.64.7.20', '0.0.0.0'), ':')):
             lab = board(self, kind)
             lab.start({2: first, 5: second, 8: 'stop'})
             self.assertEqual((lab.read('broken'), lab.leftovers()), ('', []), lab.describe())

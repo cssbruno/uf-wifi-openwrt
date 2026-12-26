@@ -516,3 +516,12 @@ h3:has(+ #status_leases6),#status_leases6 { display:none!important }
 @media (prefers-reduced-motion:reduce) { *,::before,::after { transition:none!important; animation:none!important } }
 /* The table of the last tests above its button. */
 #uf-result .table { margin-bottom:16px }
+/* The six lights of the front, in a row like on the router. */
+.uf-lamps { display:inline-flex; gap:10px; vertical-align:middle }
+.uf-lamps i { width:10px; height:10px; border-radius:50%; background:var(--field) }
+.uf-lamps .on,.uf-lamps .blink { background:var(--dot-good) }
+.uf-lamps .blink { animation:uf-lamp 1.2s steps(1) infinite }
+.uf-lamps .own { background:none; box-shadow:inset 0 0 0 3px var(--dot-good) }
+@keyframes uf-lamp { 50% { background:var(--field) } }
+.uf-beside { display:flex; gap:8px }
+.uf-beside input { flex:1; min-width:0 }

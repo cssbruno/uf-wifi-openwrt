@@ -28,7 +28,7 @@
 		'network/diagnostics': 'diagnostics ping traceroute dns lookup test',
 		'system/system': 'time clock timezone hostname name language log',
 		'system/admin': 'password login user erase factory reset two step code totp authenticator',
-		'system/lights': 'lights leds led front night dark off',
+		'system/lights': 'lights leds led front night dark off profile blink',
 		'system/backup': 'backup save restore copy file export import undo back',
 		'system/startup': 'startup services boot',
 		'system/crontab': 'scheduled tasks cron crontab command script schedule',

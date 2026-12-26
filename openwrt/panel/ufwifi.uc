@@ -36,11 +36,12 @@ function security(section) {
 // The kinds of protection that this page offers. WPA3 keeps someone who recorded
 // a device joining from trying passwords at home.
 const kinds = { 'wpa2': 'psk2+ccmp', 'both': 'sae-mixed', 'wpa3': 'sae' };
+const taken = (now, word) => length(word) && (word === now.guest?.key || word === now.smart?.key);
 
 // Which one a network has. "" is one that only the standard page can set.
 function protection(section) {
     let kind = split(section?.encryption ?? 'psk2', '+')[0];
-    return { psk2: 'wpa2', none: 'wpa2', 'sae-mixed': 'both', 'psk3-mixed': 'both', sae: 'wpa3', psk3: 'wpa3' }[kind] ?? '';
+    return { psk2: 'wpa2', none: 'open', 'sae-mixed': 'both', 'psk3-mixed': 'both', sae: 'wpa3', psk3: 'wpa3' }[kind] ?? '';
 }
 
 // The owner's networks as they are saved, with their passwords. Only for this file.
@@ -195,7 +196,7 @@ function set_network(c, section, name, word, wanted) {
 
 // null, or why the choice does not work.
 function wrong_kind(kind) {
-    return kind === '' || kinds[kind] ? null : _('Invalid option.');
+    return index([ '', 'open' ], kind) >= 0 || kinds[kind] ? null : _('Invalid option.');
 }
 
 function save_home() {
@@ -214,7 +215,9 @@ function save_home() {
                 c.set('wireless', 'ufiber', option, value);
             home = { '.name': 'ufiber' };
         }
-        if (kind && kind !== 'wpa2' && security(home) !== 'password' && !length(word)) return _('Choose a password for the new network.');
+        if (taken(now, word)) return _('Another network of this router has this password. Your own network needs one that nobody else knows.');
+        if (kind === 'open' && security(home) !== 'open') return _('Invalid option.');
+        if (kind && kind !== 'open' && security(home) !== 'password' && !length(word)) return _('Choose a password for the new network.');
         unchanged = name === trim(home.ssid ?? '') && !length(word) && (!kind || kind === protection(home));
         set_network(c, home, name, word, kind);
     });
@@ -243,7 +246,7 @@ function open_guests() {
     problem ??= save(c => {
         let now = saved_networks(c), radio = now.radio, guest = now.guest;
         if (!radio || radio.disabled === '1' || !now.home || now.home.disabled === '1') return _('Turn the Wi-Fi on first.');
-        if (name === now.home.ssid) return _('Give the guest network a name of its own.');
+        if (name === now.home.ssid || name === now.smart?.ssid) return _('Give the guest network a name of its own.');
         if (!length(word) && !(guest?.key && security(guest) === 'password')) return _('Choose a password for the guest network.');
         if (length(word) ? word === now.home.key : guest.key === now.home.key) return _('Guests need another password than your own network.');
         if (!guest) c.set('wireless', 'guest', 'wifi-iface');

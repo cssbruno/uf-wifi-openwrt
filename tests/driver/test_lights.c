@@ -37,16 +37,16 @@ static void fresh(unsigned int fill)
 
 int main(void)
 {
-	static const char * const wrong[] = { "", "\n", "off", "off\n\n", "offline\n", "ON\n", " off\n", "online \n", "blink\n" };
-	unsigned int i, n = ARRAY_SIZE(uf_lights_setup);
+	static const char * const wrong[] = { "", "\n", "off\n", "010020", "010020\n\n", "01002\n", "0100200\n", "010030\n", "01002/\n", " 10020\n" };
+	unsigned int i, n = ARRAY_SIZE(uf_lights_setup), seen[2] = { 0, 0 };
 
-	assert(uf_lights_parse("off\n") == 0 && uf_lights_parse("waiting\n") == 1 && uf_lights_parse("online\n") == 2);
+	assert(!uf_lights_parse("000000\n") && !uf_lights_parse("012012\n"));
 	for (i = 0; i < ARRAY_SIZE(wrong); i++)
 		assert(uf_lights_parse(wrong[i]) == -EINVAL);
 
 	for (unsigned int fill = 0; ; fill = ~0U) {
 		fresh(fill);
-		assert(!uf_lights_set(words, update, false, 2) && calls == n + 2);
+		assert(!uf_lights_set(words, update, false, "010010\n") && calls == n + 2);
 		assert((words[UF_LIGHTS_LOW / 4] & UF_LIGHTS_LOW_MASK) == 0x10000100);
 		/* Everything outside the masks is as it was. */
 		for (i = 0; i < WORDS; i++)
@@ -55,8 +55,23 @@ int main(void)
 		assert(touched[0x38 / 4] == 0x00301600 && touched[0x3c / 4] == 0x8 && !touched[0x1e04c / 4]);
 		assert(!(touched[0x38 / 4] & (1U << 2 | 1U << 4 | 1U << 30 | 3U << 0)));
 		calls = 0;
-		assert(!uf_lights_set(words, update, true, 0) && calls == 2);
+		assert(!uf_lights_set(words, update, true, "000000\n") && calls == 2);
 		assert(!(words[UF_LIGHTS_LOW / 4] & UF_LIGHTS_LOW_MASK));
+		/* Each light has two bits of its own, and all of them fill the masks. */
+		for (i = 0; i < UF_LIGHTS; i++) {
+			char line[] = "000000\n";
+
+			line[i] = '1';
+			assert(!uf_lights_set(words, update, true, line));
+			seen[0] += words[UF_LIGHTS_LOW / 4] & UF_LIGHTS_LOW_MASK;
+			seen[1] += words[UF_LIGHTS_HIGH / 4] & UF_LIGHTS_HIGH_MASK;
+			line[i] = '2';
+			assert(!uf_lights_set(words, update, true, line));
+			seen[0] += words[UF_LIGHTS_LOW / 4] & UF_LIGHTS_LOW_MASK;
+			seen[1] += words[UF_LIGHTS_HIGH / 4] & UF_LIGHTS_HIGH_MASK;
+		}
+		assert(seen[0] == UF_LIGHTS_LOW_MASK && seen[1] == UF_LIGHTS_HIGH_MASK);
+		seen[0] = seen[1] = 0;
 		if (fill)
 			break;
 	}
@@ -64,7 +79,7 @@ int main(void)
 	for (i = 1; i <= n + 2; i++) {
 		fresh(0);
 		fail_at = i;
-		assert(uf_lights_set(words, update, false, 1) == -EIO && calls == i);
+		assert(uf_lights_set(words, update, false, "020020\n") == -EIO && calls == i);
 	}
 	puts("PASS lights");
 	return 0;

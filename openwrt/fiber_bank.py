@@ -34,9 +34,9 @@ DATA = 0x1a30000, 0x560000
 # The programs that only this image has, as openwrt/build.sh makes them.
 TOOLS = {'usr/bin/uf-settings': '9ba2e39631d6cb51640444fa53e24bbc0959532b2e2e5b0f0b78ecc0501f4fd3',
          'usr/bin/uf-image': 'efeb0cc24dd52867211640e0cabe166db8e0f775018a7d347ce5e8b5bf3c2e8f',
-         'usr/libexec/uf-upnp': '61cbf7b517645f3ad6b6930d6d0b6a72065e9418a21ecc093bc75434731cc47c',
+         'usr/libexec/uf-upnp': '647437cff783a0ca20143d3fbe066bfc066a324855d83ce34e274ae7c5511157',
          'usr/libexec/uf-priority': 'a4527b2150c144d10cf216de2eb29a78af7f1927f93a88b5d88333c9a358fda8',
-         'usr/bin/uf-link': 'a6053dba077f5be12860e21a87705b65aaaf180e0bab442065c1a5a8830bdfca', 'usr/libexec/uf-dot': '89aa66912eff4ed8f6fac378f32f6d1eac4927044d94e56749528732d8d38082'}
+         'usr/bin/uf-link': 'a6053dba077f5be12860e21a87705b65aaaf180e0bab442065c1a5a8830bdfca', 'usr/libexec/uf-dot': '81a5b43e68d7799055013268810cd020e85ad8b10b48eadfa3be5321a74c85db'}
 LUCI = 'usr/share/ucode/luci/'
 # The panel has one menu. The bench page's controller stays as a library.
 REMOVED = ('usr/share/luci/menu.d/uf-gpon.json', 'usr/share/luci/menu.d/uf-ipoe.json', LUCI+'template/ipoe.ut')

@@ -25,7 +25,7 @@
  offer() {
      awk '
      function number(s) { return s ~ /^(0|[1-9][0-9]*)$/ }
-@@ -66,31 +82,30 @@
+@@ -70,31 +86,30 @@
      1:bound|1:renew|1:deconfig|1:nak|1:leasefail)
          case "$UF_IPOE_RUN" in "$lock"/session.????????) ;; *) exit 1 ;; esac
          read -r expected < "$UF_IPOE_RUN/device" && [ "$interface" = "$expected" ] || exit 1
@@ -71,7 +71,7 @@
  same_link() {
      [ ! -e "$pon/master" ] && is "$pon/ifindex" "$parent" || return 1
      if [ "$vid" = 0 ]; then [ "$idx" = "$parent" ]; return; fi
-@@ -107,10 +122,13 @@
+@@ -111,10 +126,13 @@
  read_status() {
      # The driver holds these records while it changes a link, for up to half
      # a second when the laser starts. A busy moment is not a lost service.
@@ -89,7 +89,7 @@
      done
      # Exactly three lines.
      case "$records" in
-@@ -161,9 +179,23 @@
+@@ -165,9 +183,23 @@
           END {exit !ok || found}' /proc/net/route
  }
  
@@ -113,7 +113,7 @@
      set -- "$dev" "$idx" "$address" "$gateway" "$dns1"
      if [ -n "$dns2" ]; then set -- "$@" "$dns2"; fi
      uf-lease "$@" && read -r now _ < /proc/uptime && [ "${now%%.*}" -lt "$expires" ] &&
-@@ -182,65 +214,106 @@
+@@ -186,65 +218,112 @@
  }
  
  withdraw() {
@@ -220,6 +220,12 @@
 +    [ "$mode" = watch ] && read_status && [ "$observed" != "$binding" ] || fail "$1"
 +}
 +
++# A server that stayed silent for the whole lease is an outage. udhcpc notices
++# the end a moment later, and is already asking again.
++lease_over() {
++    [ "$access" = dhcp ] && read -r now _ < /proc/uptime && [ "$((${now%%.*} + 1))" -ge "$expires" ] && install_offer clear
++}
++
 +name_servers() {
 +    printf 'nameserver %s\n' "$dns1" > "$session/dns.new" &&
 +    { [ -z "$dns2" ] || printf 'nameserver %s\n' "$dns2" >> "$session/dns.new"; } &&
@@ -233,7 +239,7 @@
          clear|retry)
              withdraw || fail 'VLAN changed.'
              if [ "$1" = retry ]; then progress retry; else progress discover; fi
-@@ -249,33 +322,64 @@
+@@ -253,33 +332,64 @@
      read -r expires data <<EOF
  $1
  EOF
@@ -310,7 +316,7 @@
  }
  
  # Never guess which of several services carries internet and never probe
-@@ -321,12 +425,73 @@
+@@ -325,12 +435,73 @@
      [ -f "$original" ] && [ ! -s "$original" ]
  }
  
@@ -385,7 +391,7 @@
      printf '%s\n' "$guard" | grep -Eq '^guard=(idle|prepared|running) last=[a-z0-9_]+ phase=[0-7] trips=[0-9]+$'
  }
  
-@@ -340,7 +505,7 @@
+@@ -344,7 +515,7 @@
      echo 'uf-ipoe: Waiting for the first GPON grant.'
      previous=
      while [ "$stop" = 0 ]; do
@@ -394,7 +400,7 @@
          [ "$stop" = 0 ] || break
          wait_ready || fail 'GPON guard, interface, routing or resolver changed.'
          binding=$observed
-@@ -382,23 +547,35 @@
+@@ -386,23 +557,35 @@
                  return 0
              fi
          fi
@@ -433,7 +439,7 @@
      # Do not ask for broadcast answers. An OLT can send those on a GEM port
      # of their own, which the driver does not receive.
      UF_IPOE_RUN="$session" udhcpc -f "$@" -t 4 -T 3 -i "$dev" -s /usr/bin/uf-ipoe >/dev/null 2>&1 &
-@@ -406,12 +583,24 @@
+@@ -410,12 +593,24 @@
  }
  
  [ ! -e /proc/mtd ] && grep -q ' / tmpfs ' /proc/mounts || fail 'Expected the RAM image.'
@@ -460,7 +466,7 @@
  # Defer shutdown until the current change is recorded for cleanup.
  trap 'stop=1' HUP INT TERM
  if [ "$mode" = await ]; then
-@@ -432,6 +621,7 @@
+@@ -436,6 +631,7 @@
      ip link add link pon0 name "$dev" type vlan id "$vid" loose_binding on
      idx=$(cat "$net/$dev/ifindex")
      created=1
@@ -468,7 +474,7 @@
  else
      idx=$(cat "$net/$dev/ifindex")
      if [ "$native" = 0 ] && [ "$vid" != 600 ]; then
-@@ -444,10 +634,26 @@
+@@ -448,10 +644,26 @@
  start_session
  while [ "$stop" = 0 ]; do
      count=0 problem=
@@ -497,19 +503,19 @@
          problem='DHCP client stopped.'
      elif [ -z "$address" ] && ! unused; then
          problem='Routing or resolver changed while awaiting DHCP.'
-@@ -456,8 +662,9 @@
+@@ -460,8 +672,9 @@
          read -r event < "$session/pending"
          rm -f "$session/pending"
          install_offer "$event"
 -    elif [ -n "$address" ]; then
 -        lease_current || problem='Lease expired or address, route or resolver changed.'
 +    elif [ -n "$address" ] && router_is_due; then
-+        lease_current && router_refresh || session_lost || ppp_bounced ||
++        lease_current && router_refresh || session_lost || ppp_bounced || lease_over ||
 +            problem='Lease, route, resolver or LAN sharing changed.'
      fi
      if [ -n "$problem" ]; then
          # A local conflict or failed DHCP client alone never permits a retry.
-@@ -468,6 +675,6 @@
+@@ -472,6 +685,6 @@
          start_session
          continue
      fi

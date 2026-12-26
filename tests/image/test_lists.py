@@ -367,7 +367,10 @@ def forwarding(lab, desk, tv, provider):
     lab.apply(forwards=GAME)
     assert not closed(5000)
     (lab.lab/'broken').touch()
+    sp.run(['nft', 'destroy', 'table', 'ip', 'uf_guard'], check=True)
     assert sp.run(['sh', lab.lab/'uf-lan']).returncode == 1
+    # The usual protections do not depend on the flash.
+    assert 'chain' in sp.check_output(['nft', 'list', 'table', 'ip', 'uf_guard'], text=True)
     (lab.lab/'broken').unlink()
     lab.refresh()
     assert not closed(5000)

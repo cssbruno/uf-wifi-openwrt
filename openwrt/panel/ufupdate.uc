@@ -152,7 +152,7 @@ function signer() {
     let problem = require('luci.controller.ufaccess').refused(http.formvalue('password'), _('The password does not match.'));
     if (problem) return [false, problem];
     o.signer = key ?? '';
-    if (!extra.store(o)) return [false, _('Could not save. The previous settings were kept.')];
+    if (!extra.store(o)) return [false, require('luci.controller.ufmore').unsaved(o)];
     return [true, key ? _('On. This page now takes only images that you signed.') : _('Off. This page takes every image of this router.')];
 }
 

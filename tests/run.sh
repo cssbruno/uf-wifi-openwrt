@@ -58,9 +58,10 @@ case ${1:-} in
             --panel)
                 # The programs that openwrt/stack/build.sh made, and LuCI's own texts. No image and no private file.
                 options=(--ro-bind-try "$PWD/work/openwrt/out" /src/work/openwrt/out
+                         --ro-bind-try "$PWD/work/uf-wifi-build/uf-dot" /src/work/uf-wifi-build/uf-dot
                          --ro-bind-try "$PWD/work/openwrt/feeds/luci/modules/luci-base/po" /src/work/openwrt/feeds/luci/modules/luci-base/po
                          --cap-add CAP_NET_ADMIN --cap-add CAP_NET_BIND_SERVICE --cap-add CAP_SYS_ADMIN)
-                command='python3 -B tests/image/test_panel.py && python3 -B tests/image/test_wifi_page.py && python3 -B tests/image/test_connection.py && python3 -B tests/image/test_more_pages.py' ;;
+                command='python3 -B tests/image/test_panel.py && python3 -B tests/image/test_wifi_page.py && python3 -B tests/image/test_connection.py && python3 -B tests/image/test_more_pages.py && python3 -B tests/image/test_dot.py' ;;
         esac
         exec bwrap --unshare-all --uid 0 --gid 0 --die-with-parent \
             --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib64 /lib64 \
@@ -92,7 +93,7 @@ case ${1:-} in
         python3 -B -m unittest test_wifi.WifiModes test_ap
         python3 -B -m unittest \
             test_europa test_onu_id test_monitor.TestImage.{test_core,test_wake,test_pins,test_chip,test_held_startup,test_activation,test_channel,test_keys,test_oam,test_storage,test_no_write_methods,test_cli,test_guard_history,test_gtc_history,test_dma_history,test_data_history,test_ingress_history,test_recovery_export,test_dhcp_history,test_guest_status_contention,test_gmac_irq,test_gmac_owner,test_gmac_ring2,test_omcc_gate,test_queue_map,test_gem_status,test_supply_gpio,test_calibration,test_laser_chip,test_laser_switch,test_stop_causes,test_board,test_session_owner,test_provisioning,test_ufwifi_pins,test_burst_timing,test_line_owner,test_packet_buffer,test_lane_guard,test_receiver,test_wan_read_contention,test_lease_timer_history,test_queue_trace,test_cutover_history,test_endpoint_snapshot,test_management,test_tcp_stats,test_ipv4_route,test_virtual_paths} \
-            test_startup test_fuzz.TestFuzz.test_provider_input test_fiber_isolation test_settle test_outage test_ready test_joined
+            test_startup test_fuzz.TestFuzz.test_provider_input test_fiber_isolation test_settle test_outage test_ready test_joined test_television
         ;;
     *) echo 'Usage: bash tests/run.sh [--full|--mips|--bridge|--ipoe|--router|--pppoe|--panel|--perf [FOLDER]]' >&2; exit 2 ;;
 esac

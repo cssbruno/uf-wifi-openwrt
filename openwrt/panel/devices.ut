@@ -58,7 +58,7 @@ include('header');
 <small>{{ _('Leave both times empty for none. If the end comes before the start, it is on the next day. The hours only count after the router got the time from the internet. Up to 8 devices.') }}</small>
 <div class="uf-buttons">
 <button class="btn cbi-button-apply important" name="action" value="device">{{ _('Save') }}</button>
-{% if (one.own || one.allowed): %}<button class="btn cbi-button-remove" name="action" value="forget" formnovalidate>{{ _('Forget') }}</button>{% endif %}
+{% if (one.own || one.allowed || one.limited): %}<button class="btn cbi-button-remove" name="action" value="forget" formnovalidate>{{ _('Forget') }}</button>{% endif %}
 <a class="btn" href="{{ page }}">{{ _('Cancel') }}</a></div>
 </form>
 </section>

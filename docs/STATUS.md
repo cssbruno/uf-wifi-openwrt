@@ -15,7 +15,7 @@ What the [router image](develop/IMAGES.md) does, and how each part was tested.
 | Wi-Fi | The access point was visible, see below | Simulated radio and stations |
 | Update from the panel | No | Virtual board with small images, and a simulated flash with power cuts |
 | VPN, names, extra networks, second connection, usage, smart queue | No | Virtual board with other machines on its sockets. The services on the internet are stand-ins on the PC |
-| Front lights | No | Every order, against a register model |
+| Front lights and their profiles | No | Every order, against a register model |
 | Packages and files in flash | No | Virtual board with a flash of 1.8 MB for them |
 
 **The next open step is on the board:** start the corrected version and see whether the laser chip accepts the order. After that comes the registration with the provider. The [backlog](planning/BACKLOG.md) lists 29 items with what each must show.
@@ -38,7 +38,7 @@ The tests check these on every change. A change that weakens one is not accepted
 
 - **Light is blocked until the provider authorizes the ONU.** The controller checks the supply, the transmit block and the calibration before and after the reset of the lane. A shutdown that the chip does not confirm blocks the next start.
 - **Old data never crosses into a new session.** PON frames carry the generation of their service. [Transmit and receive](driver/DATA-PATH.md#native-rx-and-tx) check it under the lock of the ring, and descriptors of an old service return before a new one opens.
-- **Only granted VLANs pass.** The [VLAN table](../openwrt/gpon/vlan.patch) is checked before a service opens, during it and after it. The fiber never joins the bridge of the LAN. Only a [television VLAN](features/NETWORKS.md#television) that the owner chose shares a bridge of its own with one socket.
+- **Only granted VLANs pass.** The [VLAN table](../openwrt/gpon/vlan.patch) is checked before a service opens, during it and after it. The fiber never joins the bridge of the LAN. Only a [television VLAN](features/NETWORKS.md#television) that the owner chose shares a bridge of its own with one socket, and [the driver](../openwrt/gpon/television.patch) accepts no other bridge.
 - **A late check stops the service.** If a supervision pass is overdue, the driver refuses data and management at once, even while the cleanup waits.
 
 [Supervising optical startup](driver/LASER.md#supervising-optical-startup) and [management GEM and OMCI](driver/OMCI.md#management-gem-and-omci) explain how.

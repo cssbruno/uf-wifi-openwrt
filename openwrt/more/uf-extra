@@ -178,10 +178,14 @@ function tunnel_rules(o) {
     out += ' chain forward {\n  type filter hook forward priority filter - 11; policy accept;\n';
     out += '  oifname "wg-out" tcp flags & (syn | rst) == syn tcp option maxseg size set rt mtu\n';
     out += '  iifname "wg-out" tcp flags & (syn | rst) == syn tcp option maxseg size > 1380 tcp option maxseg size set 1380\n';
-    out += '  iifname "br-lan" ether saddr @chosen oifname != { "wg-out", "br-lan", "br-smart", "wg-home" } drop\n }\n';
+    out += '  iifname "br-lan" ether saddr @chosen oifname != { "wg-out", "br-lan", "br-smart", "wg-home" } drop\n';
+    // On the other networks of the home it has no tunnel, so it has no internet there.
+    out += '  iifname { "br-guest", "br-smart" } ether saddr @chosen oifname != { "br-lan", "br-smart", "wg-home" } drop\n }\n';
+    out += ' chain input {\n  type filter hook input priority filter - 11; policy accept;\n';
+    out += '  iifname "br-smart" ether saddr @chosen meta l4proto { tcp, udp } th dport 53 drop\n }\n';
     out += ' chain translate {\n  type nat hook postrouting priority srcnat; policy accept;\n  oifname "wg-out" masquerade\n }\n}\n';
     // The tunnel has only an IPv4 address, and nothing may go around it.
-    return out + `table ip6 uf_tunnel {\n${set} chain forward {\n  type filter hook forward priority filter - 11; policy accept;\n  iifname "br-lan" ether saddr @chosen drop\n }\n}\n`;
+    return out + `table ip6 uf_tunnel {\n${set} chain forward {\n  type filter hook forward priority filter - 11; policy accept;\n  iifname { "br-lan", "br-guest", "br-smart" } ether saddr @chosen drop\n }\n}\n`;
 }
 
 // Set in the address of a frame for many, so that only devices are counted.
@@ -297,9 +301,13 @@ function attach(o) {
     let name = 'pon0.' + o.tv, index = read(net + 'br-tv/ifindex');
     // The internet comes first if both have the same one.
     if (match(read('/tmp/uf-ipoe/state'), /(^| )vid=([0-9]+)( |\n|$)/)?.[2] === '' + o.tv) return;
-    if (!index || !link(name) || read(net + name + '/master/ifindex') === index) return;
-    fs.writefile(`/proc/sys/net/ipv6/conf/${name}/disable_ipv6`, '1');
-    run(`ip link set ${name} master br-tv && ip link set ${name} up`);
+    if (!index || !link(name)) return;
+    if (read(net + name + '/master/ifindex') !== index) {
+        fs.writefile(`/proc/sys/net/ipv6/conf/${name}/disable_ipv6`, '1');
+        run(`ip link set ${name} master br-tv`);
+    }
+    // The driver closes it with the line, and opens it only with a grant.
+    if (read(net + 'pon0/carrier') === '1' && !(+read(net + name + '/flags') & 1)) output(`ip link set ${name} up 2>/dev/null`);
 }
 
 // The television's own bridge: one socket, and the VLAN of the provider. The
@@ -323,7 +331,8 @@ const listed = dir + 'list';
 // The name server of the home. The addresses come from another dnsmasq, which
 // stays as it is, so a fault here never costs a device its address.
 function names_file(o) {
-    let out = [ 'port=53', 'bind-dynamic', 'except-interface=lo', 'interface=br-lan', 'interface=wg-home', 'interface=br-smart', 'user=nobody',
+    // The router itself asks here too while the fiber gives it no name server.
+    let out = [ 'port=53', 'bind-dynamic', 'interface=lo', 'interface=br-lan', 'interface=wg-home', 'interface=br-smart', 'user=nobody',
         'no-hosts', `addn-hosts=${dir}hosts`, 'expand-hosts', 'domain=lan', 'local=/lan/', 'domain-needed', 'bogus-priv', 'cache-size=4000', 'local-ttl=60',
         `pid-file=${dir}names.pid`, 'no-negcache', 'dns-forward-max=400' ];
     if (o.dns.secure) push(out, 'no-resolv', 'server=127.0.0.1#5453');
@@ -553,7 +562,7 @@ function hold(o, way, off) {
     }
     else run(`ip rule del pref 40000; ip route flush table ${spare_table}`);
     for (let name in [ 'options', 'options-guest' ]) {
-        let now = fs.readfile(opts + name), text = offer(o, name, way) ?? told[name];
+        let now = fs.readfile(opts + name) ?? (way && name === 'options-guest' ? '3\n6\n58,15\n' : null), text = offer(o, name, way) ?? told[name];
         // The session's owner may write once more on its way out.
         if (now != null && now !== offer(o, name, true) && now !== offer(o, name, false)) told[name] = now;
         if (now == null || text == null || now === text) continue;
@@ -593,7 +602,9 @@ function look_after(o) {
     let way = spare && now - quiet >= patience ? other() : null;
     let off = way ? paused() : [];
     let next = wanted ? sprintf('%J', [ o.smart, o.home.on, o.tunnel.on, way, off ]) : '';
-    let fine = mine && next === holding && read(conf + 'br-lan/forwarding') === '1' && fs.readfile(opts + 'options') === offer(o, 'options', way);
+    let fine = mine && next === holding && read(conf + 'br-lan/forwarding') === '1' && fs.readfile(opts + 'options') === offer(o, 'options', way) &&
+        // The guest network can begin later than this.
+        (!way || !fs.stat(conf + 'br-guest') || read(conf + 'br-guest/forwarding') === '1' && fs.readfile(opts + 'options-guest') === offer(o, 'options-guest', way));
     if (!fine) {
         let done = alone(() => {
             // The session may have come back while this waited.
@@ -678,7 +689,11 @@ function keep_counters() {
 function count(o, last) {
     start_over();
     let now = uptime(), rx = +read(net + 'pon0/statistics/rx_bytes'), tx = +read(net + 'pon0/statistics/tx_bytes');
-    let down = grown('rx', rx), up = grown('tx', tx), today = clock() ? date() : null;
+    // The television on its own VLAN is no use of the internet.
+    let tv = `${net}pon0.${o.tv}/`;
+    let shown = o.tv && fs.stat(net + 'br-tv') && read(tv + 'master/ifindex') === read(net + 'br-tv/ifindex');
+    let down = max(grown('rx', rx) - (shown ? grown('tv-rx', +read(tv + 'statistics/rx_bytes')) : 0), 0);
+    let up = max(grown('tx', tx) - (shown ? grown('tv-tx', +read(tv + 'statistics/tx_bytes')) : 0), 0), today = clock() ? date() : null;
     // Without the date it waits, and counts for the day that the clock names first.
     usage.loose[0] += down;
     usage.loose[1] += up;
@@ -779,7 +794,8 @@ function note_minute(now) {
 function host_name(text) {
     text = replace(lc(text ?? ''), /[^a-z0-9]+/g, '-');
     text = replace(substr(text, 0, 40), /^-+|-+$/g, '');
-    return length(text) && text !== 'router' && text !== 'uf-wifi' && text !== 'localhost' ? text : null;
+    // Computers ask for "wpad" and "isatap" by themselves, and trust whoever answers.
+    return length(text) && index([ 'router', 'uf-wifi', 'localhost', 'wpad', 'isatap' ], text) < 0 ? text : null;
 }
 
 let own_tag = null, own_names = {};
@@ -839,8 +855,11 @@ const one_at_a_time = (job) => {
 // The free list "oisd small" by Stephan van Ruth, made to break nothing:
 // https://oisd.nl. One domain per line in the end, and nothing else gets through.
 function list() {
-    let lock = one_at_a_time('list'), o = options(), part = dir + 'list.raw';
-    let good = system(`wget -q -T 30 --ca-certificate=${roots} -O - https://small.oisd.nl/dnsmasq2 2>/dev/null | head -c 8000000 > ${part}`) === 0;
+    let lock = one_at_a_time('list'), o = options(), part = dir + 'list.raw', whole = dir + 'list.whole';
+    fs.unlink(whole);
+    let good = system(`{ wget -q -T 30 --ca-certificate=${roots} -O - https://small.oisd.nl/dnsmasq2 2>/dev/null && : > ${whole}; } | head -c 8000000 > ${part}`) === 0;
+    // "head" ends well after half a download, too.
+    good = !!fs.unlink(whole) && good;
     let skip = {}, from = fs.open(part, 'r'), to = fs.open(dir + 'list.new', 'w', 0644), many = 0;
     for (let name in o.dns.allow) skip[name] = true;
     for (let line = from?.read('line'); length(line); line = from.read('line')) {
@@ -884,21 +903,22 @@ const plain_text = (text) => replace(text, /[^A-Za-z0-9._~-]/g, c => sprintf('%%
 function ddns() {
     let lock = one_at_a_time('ddns'), o = options().ddns, secret = load(dir + 'keys')?.ddns ?? '', address = outside();
     if (!o.kind || !address || !secret) exit(0);
-    let loop = require('uloop'), web = require('uclient'), body = '', result = 'silent', conn, url, auth = null;
+    let loop = require('uloop'), web = require('uclient'), body = '', result = 'silent', conn, url, headers = { 'User-Agent': agent };
     if (o.kind == 'duckdns') url = `https://www.duckdns.org/update?domains=${replace(o.host, /\.duckdns\.org$/, '')}&token=${plain_text(secret)}&ip=${address}`;
     else {
         url = (o.kind == 'noip' ? 'https://dynupdate.no-ip.com/nic/update' : 'https://api.dynu.com/nic/update') + `?hostname=${o.host}&myip=${address}`;
-        auth = plain_text(o.user) + ':' + plain_text(secret);
+        // The library waits for an answer 401, and these services do not give one.
+        headers.Authorization = 'Basic ' + b64enc(o.user + ':' + secret);
     }
     loop.init();
-    conn = web.new(url, auth, {
+    conn = web.new(url, null, {
         data_read: () => { let part; while (length(part = conn.read()) && length(body) < 2000) body += part; },
         data_eof: () => { result = 'answer'; loop.end(); },
         error: () => loop.end()
     });
     if (conn?.ssl_init({ ca_files: [ roots ], verify: true })) {
         conn.set_timeout(20000);
-        if (conn.connect() && conn.request('GET', { headers: { 'User-Agent': agent } })) {
+        if (conn.connect() && conn.request('GET', { headers })) {
             loop.timer(40000, () => loop.end());
             loop.run();
         }
@@ -991,18 +1011,42 @@ function speed() {
 
 const lights = '/sys/kernel/debug/uf_lights';
 
-function dark(l) {
-    if (l.mode != 'night') return l.mode == 'off';
-    if (!clock()) return false;
-    let x = localtime(), now = x.hour * 100 + x.min, from = +l.from, to = +l.to;
-    return from < to ? now >= from && now < to : now >= from || now < to;
+// What the owner chose for this hour.
+function look_of(l) {
+    let now = l.mode, x = localtime(), at = x.hour * 100 + x.min, from = +l.from, to = +l.to;
+    if (l.night && clock() && (from < to ? at >= from && at < to : at >= from || at < to)) now = l.night;
+    return now === 'off' ? '000000' : l.looks[now]?.show ?? '0i00i0';
 }
 
-// Without a choice of the owner the lights stay as the boot loader left them.
+const awake = (name) => (+read(net + name + '/flags') & 1) == 1;
+// Someone on the other end answered in the last minutes.
+const in_use = (name) => link(name) && length(filter(split(output('uf-link show ' + name) ?? '', '\n'), line => {
+    let ago = match(line, /^[^ ]+ (-?[0-9]+) /)?.[1];
+    return ago != null && +ago >= 0 && +ago <= 200;
+})) > 0;
+
+// Without a choice of the owner the lights stay as the boot loader left them,
+// unless the page was asked to show one.
 function light_up(l, way) {
-    if (!l.mode || !fs.stat(lights)) return;
-    let want = dark(l) ? 'off' : way === 'fiber' || session() ? 'online' : 'waiting';
-    if (read(lights) !== want) fs.writefile(lights, want + '\n');
+    let now = read(lights), tried = load(dir + 'light');
+    if (!now) return;
+    if (tried && !(uptime() < tried.until && extra.is_look(tried.show))) {
+        fs.unlink(dir + 'light');
+        tried = null;
+    }
+    if (!tried && !l.mode && now === 'untouched') return;
+    let fiber = null, internet = () => fiber ??= way === 'fiber' || session();
+    let say_it = {
+        '0': () => 0, '1': () => 1, '2': () => 2,
+        i: () => internet() ? 1 : 2,
+        n: () => internet() || way === 'spare' ? 0 : 2,
+        w: () => read(net + 'phy0-ap0/operstate') === 'up' ? 1 : 0,
+        g: () => awake('br-guest') ? 1 : 0,
+        v: () => in_use('wg-home') || in_use('wg-out') ? 1 : 0,
+        b: () => way === 'spare' ? 1 : 0
+    };
+    let known = {}, want = join('', map(split(tried ? tried.show : look_of(l), ''), c => known[c] ??= say_it[c]()));
+    if (now !== want) fs.writefile(lights, want + '\n');
 }
 
 function guests_left() {
@@ -1073,7 +1117,7 @@ function watch() {
     for (let name in [ 'SIGTERM', 'SIGINT' ]) signal(name, () => { stop = true; });
     recall();
     minute_at = uptime();
-    let ping_at = 0, slow_at = 0, count_at = 0, list_at = 0, tunnel_at = 0;
+    let ping_at = 0, slow_at = 0, count_at = 0, list_at = 0, tunnel_at = 0, light_at = 0;
     while (!stop) {
         let made = fs.stat(dir + 'options')?.mtime + '/' + fs.stat(dir + 'options')?.inode, now = uptime();
         if (made !== seen) {
@@ -1081,8 +1125,13 @@ function watch() {
             seen = made;
             holding = '';
             macs = null;
+            light_at = 0;
         }
         let way = look_after(o);
+        if (now - light_at >= 9 || fs.stat(dir + 'light')) {
+            light_at = now;
+            light_up(o.lights, way);
+        }
         if (o.quality && now - ping_at >= 10 && (way === 'spare' || match(fs.readfile('/proc/net/route') ?? '', /\n[^\t]+\t00000000\t[0-9A-F]+\t[0-9A-F]+\t[0-9]+\t[0-9]+\t[0-9]+\t00000000\t/))) {
             ping_at = now;
             ping();
@@ -1091,7 +1140,6 @@ function watch() {
             minute_at = now;
             note_minute(now);
             count(o, false);
-            light_up(o.lights, way);
             renew_address(o.ddns);
         }
         if (now - slow_at >= 9) {

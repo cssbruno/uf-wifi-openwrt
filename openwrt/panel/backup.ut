@@ -15,7 +15,7 @@ include('header');
 <h3>{{ _('Save a copy') }}</h3>
 <p>{{ _('One text file with all the settings of this router: provider details, Wi-Fi, devices, ports, system settings and the panel password.') }}</p>
 <div class="alert-message warning">{{ _('Keep the file private. It holds the provider login and the Wi-Fi password in plain text. Do not send it to anyone.') }}</div>
-<form action="{{ url }}" method="post">
+<form action="{{ url }}" method="post" data-file>
 <input type="hidden" name="token" value="{{ ctx.authtoken }}">
 <input type="hidden" name="username" autocomplete="username" value="{{ entityencode(ctx.authuser, true) }}">
 <div class="uf-pair"><div><label for="password">{{ _('Panel password') }}</label>

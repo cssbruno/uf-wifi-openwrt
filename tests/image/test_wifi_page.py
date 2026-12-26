@@ -193,10 +193,16 @@ class Wifi(Panel):
         self.assertEqual(self.option('ufiber', 'ieee80211w'), '0')
         self.assertTrue(self.post(PAGE, action='home', name='y', password='', kind='wpa3')[0])
         self.assertIsNone(self.option('ufiber', 'ieee80211w'))
-        # An open network has no password to protect it with.
+        # An open network looks like one, and nothing protects it without a password.
         self.config(CONFIG.replace('psk2+ccmp', 'none'))
-        self.assertFalse(self.post(PAGE, action='home', name='y', password='', kind='wpa3')[0])
+        self.assertEqual(chosen('kind')[1], 'open')
+        for kind in ('wpa2', 'both', 'wpa3'):
+            self.assertIn('Choose a password', self.post(PAGE, action='home', name='y', password='', kind=kind)[1])
+        self.assertTrue(self.post(PAGE, action='home', name='Still open', password='', kind='open')[0])
+        self.assertEqual((self.option('ufiber', 'encryption'), self.option('ufiber', 'ssid')), ('none', 'Still open'))
         self.assertTrue(self.post(PAGE, action='home', name='y', password='12345678', kind='wpa3')[0])
+        self.assertNotIn('value="open"', self.page(PAGE))
+        self.assertFalse(self.post(PAGE, action='home', name='y', password='', kind='open')[0])
         self.assertEqual(self.option('ufiber', 'encryption'), 'sae')
         self.assertTrue(self.post(PAGE, action='guest', name='Visitors', password='guest pass 1', hours='', kind='both')[0])
         self.assertEqual((self.option('guest', 'encryption'), chosen('guest-kind')[1]), ('sae-mixed', 'both'))
@@ -290,6 +296,16 @@ class Wifi(Panel):
         self.assertEqual(self.option('guest', 'disabled'), '1')
         self.assertIn('label">Off<', self.page(PAGE))
         self.assertFalse(self.post(PAGE, action='home', name='Visitors', password='')[0])
+        # Whoever has the password of the guests must not get into the home.
+        done, answer, body = self.post(PAGE, action='home', name='x', password='guest pass 1')
+        self.assertEqual((done, 'Another network' in answer, 'guest pass 1' in body), (False, True, False))
+        self.assertEqual(self.option('ufiber', 'key'), WORD)
+        smart = "\nconfig wifi-iface 'smart'\n\toption device 'radio0'\n\toption mode 'ap'\n\toption network 'smart'\n\toption ssid 'Things'\n\toption key 'smart pass 1'\n"
+        before = self.config()
+        self.config(before + smart)
+        self.assertIn('name of its own', self.post(PAGE, **{**guest, 'name': 'Things', 'password': ''})[1])
+        self.assertIn('Another network', self.post(PAGE, action='home', name='x', password='smart pass 1')[1])
+        self.config(before)
         # Whatever the standard page did to it, turning it on here sets it right.
         for before, after in (("option isolate '1'", "option isolate '0'"), ("option network 'guest'", "option network 'lan'"),
                               ("option network 'guest'", "option network 'guest lan'")):

@@ -13,7 +13,7 @@ A phone or computer with [WireGuard](https://www.wireguard.com/) reaches the hom
 
 ## Chosen devices through a VPN
 
-Paste the WireGuard file of a VPN service, and choose up to 16 devices. Their internet and their questions for names go through it. If the tunnel stops, they have no internet, so nothing goes around it. They have no IPv6.
+Paste the WireGuard file of a VPN service, and choose up to 16 devices. Their internet and their questions for names go through it. If the tunnel stops, they have no internet, so nothing goes around it. They have no IPv6. On the guest and smart home networks they have no internet at all.
 
 A device is known by its MAC address. Turn the random MAC off for this Wi-Fi on a phone.
 

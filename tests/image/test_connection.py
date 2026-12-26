@@ -602,6 +602,20 @@ timers[1][0](); press({ file: '' }); press({ file: '' }); console.log(JSON.strin
                                   '.map(x => new RegExp("^(?:" + x[0] + ")$", "v").test(x[1]))))'], text=True)
         self.assertEqual(json.loads(answer), [good for *_, good in cases])
 
+    def test_internet_vlan_of_the_television(self):
+        """The bridge of the television would keep the internet out."""
+        tv = {'tv': 100, 'ports': {'lan1': 'home', 'lan2': 'tv'}}
+        write('tmp/flash/extras', base64.b64encode(json.dumps(tv).encode()).decode()+'\n')
+        fields = dict(action='save', access='dhcp', slid='')
+        self.assertIn('VLAN 100 carries the television.', self.press('/admin/network/wan/apply', vid='100', **fields))
+        self.other_vlan()
+        self.assertNotIn('value="use-vlan"', self.shown('/admin/network/wan'))
+        self.assertIn('something else', self.press('/admin/network/wan/apply', action='use-vlan', vid='100'))
+        self.assertEqual((self.calls('saved'), self.calls()), ('', ''))
+        # Without a socket for it the number is free.
+        write('tmp/flash/extras', base64.b64encode(json.dumps({'tv': 100}).encode()).decode()+'\n')
+        self.assertIn('Data saved.', self.press('/admin/network/wan/apply', vid='100', **fields))
+
     def test_internet_vlan_of_the_list(self):
         """A VLAN cannot be the internet and one of the others, whichever came first."""
         write('tmp/flash/vlans', 'manual,700:5:\n')

@@ -69,6 +69,7 @@ static const char *link_name, *own, *folder;
 static struct in_addr own_address;
 static char uuid[37];
 static int list, web, news;
+static int unwritten;		/* The list did not fit in /tmp, so try again */
 static volatile sig_atomic_t ended;
 
 static void end(int signal)
@@ -144,8 +145,13 @@ static void publish(void)
 		if (openings[i].until)
 			say(&t, "%s %u %u %u\n", openings[i].tcp ? "tcp" : "udp", openings[i].outside, openings[i].host, openings[i].inside);
 	say(&t, "end %u\n", tag);
-	if (ftruncate(list, 0) || pwrite(list, t.s, t.n, 0) != (ssize_t)t.n)
+	if (!ftruncate(list, 0) && pwrite(list, t.s, t.n, 0) == (ssize_t)t.n) {
+		unwritten = 0;
+		return;
+	}
+	if (!unwritten)
 		fprintf(stderr, "uf-upnp: the list was not written: %s\n", strerror(errno));
+	unwritten = 1;
 }
 
 static void tidy(void)
@@ -165,7 +171,7 @@ static void tidy(void)
 			strcpy(o->mac, mac);
 		}
 	}
-	if (changed)
+	if (changed || unwritten)
 		publish();
 }
 
@@ -230,7 +236,7 @@ static int private_port(unsigned int port)
 	return port < 1024;
 }
 
-/* The owner's own rules come first. */
+/* The owner's own rules come first, and so does the router's own VPN. */
 static int owners(int tcp, unsigned int port)
 {
 	char path[128], line[128], kind[8];
@@ -240,9 +246,13 @@ static int owners(int tcp, unsigned int port)
 
 	snprintf(path, sizeof(path), "%s/lan", folder);
 	f = fopen(path, "re");
-	while (f && fgets(line, sizeof(line), f))
-		if (sscanf(line, "%7s %u %u", kind, &a, &b) == 3 && !strcmp(kind, tcp ? "tcp" : "udp") && port >= a && port <= b)
+	while (f && fgets(line, sizeof(line), f)) {
+		int n = sscanf(line, "%7s %u %u", kind, &a, &b);
+
+		if ((n == 3 && !strcmp(kind, tcp ? "tcp" : "udp") && port >= a && port <= b) ||
+		    (n == 2 && !tcp && !strcmp(kind, "door") && port == a))
 			found = 1;
+	}
 	if (f)
 		fclose(f);
 	return found;

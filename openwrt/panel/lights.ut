@@ -3,10 +3,21 @@
 -#}
 {%
 const now = require('luci.controller.ufmore').lights();
-const again = feedback && !feedback[0];
-const mode = again ? http.formvalue('mode') : now.mode;
-const typed = (name, value) => entityencode('' + (again ? http.formvalue(name) ?? '' : substr(value ?? '', 0, 2) + ':' + substr(value ?? '', 2)), true);
-const modes = { '': _('As the hardware does it'), on: _('Show the state of the internet'), night: _('Show it, but off at night'), off: _('Always off') };
+const url = dispatcher.build_url('admin/system/lights/apply');
+const sent = feedback && !feedback[0] ? http.formvalue('action') : null;
+const typed = (action, name, value) => sent === action ? http.formvalue(name) ?? '' : value ?? '';
+const hour = (name, value) => entityencode('' + typed('lights', name, substr(value ?? '', 0, 2) + ':' + substr(value ?? '', 2)), true);
+const own = {};
+for (let look in now.list) own[look.id] = look.name;
+const by_day = { '': _('As the hardware does it'), on: _('The state of the internet'), ...own, off: _('Nothing, all off') };
+const by_night = { '': _('The same as by day'), off: _('Nothing, all off'), on: _('The state of the internet'), ...own };
+// A profile that is being changed, or one that was sent and refused.
+const form = edit ?? (sent === 'look' ? { id: http.formvalue('look') ?? '', name: http.formvalue('name') ?? '', show: join('', map([ 0, 1, 2, 3, 4, 5 ], i => substr((http.formvalue('lamp' + i) ?? '0') + '0', 0, 1))) } : { id: '', name: '', show: '0i00i0' });
+const row = (show) => {
+    let says = join(', ', map(now.lamps, (name, i) => `${name}: ${now.meanings[substr(show, i, 1)]}`));
+    return `<span class="uf-lamps" role="img" aria-label="${entityencode(says, true)}" title="${entityencode(says, true)}">` +
+        join('', map(split(show, ''), c => `<i class="${({ '0': 'off', '1': 'on', '2': 'blink' })[c] ?? 'own'}"></i>`)) + '</span>';
+};
 include('header');
 %}
 <div class="uf" data-page-url="{{ dispatcher.build_url('admin/system/lights') }}">
@@ -17,18 +28,71 @@ include('header');
 {% if (now.broken): %}
 <p>{{ _('Router memory not responding.') }}</p>
 {% else %}
-<section class="cbi-section">
-<h3>{{ _('Lights on the front') }}</h3>
 {% if (!now.there): %}<div class="alert-message warning">{{ _('The driver of the lights does not answer. Your choice is kept, but has no effect now.') }}</div>{% endif %}
-<form action="{{ dispatcher.build_url('admin/system/lights/apply') }}" method="post">
+<section class="cbi-section" id="uf-show" data-part>
+<h3>{{ _('What they show') }}</h3>
+<p id="uf-now" data-live>{% if (now.now): %}{{ _('Now') }}: {{ row(now.now) }}{% else %}{{ _('The six lights on the front are as the hardware set them.') }}{% endif %}</p>
+<form action="{{ url }}" method="post">
 <input type="hidden" name="token" value="{{ ctx.authtoken }}">
-<div class="uf-pair"><div><label for="access">{{ _('Lights') }}</label><select id="access" name="mode">
-{% for (let key, text in modes): %}<option value="{{ key }}"{{ mode === key ? ' selected' : '' }}>{{ text }}</option>{% endfor %}
-</select></div></div>
-<div class="uf-pair" data-only="night"><div><label for="from">{{ _('Off from') }}</label><input id="from" name="from" type="time" value="{{ typed('from', now.from) }}"></div>
-<div><label for="to">{{ _('Until') }}</label><input id="to" name="to" type="time" value="{{ typed('to', now.to) }}"></div></div>
+<div class="uf-pair"><div><label for="mode">{{ _('By day') }}</label><select id="mode" name="mode">
+{% for (let key, text in by_day): %}<option value="{{ key }}"{{ typed('lights', 'mode', now.mode) === key ? ' selected' : '' }}>{{ entityencode(text) }}</option>{% endfor %}
+</select></div>
+<div><label for="night">{{ _('At night') }}</label><select id="night" name="night">
+{% for (let key, text in by_night): %}<option value="{{ key }}"{{ typed('lights', 'night', now.night) === key ? ' selected' : '' }}>{{ entityencode(text) }}</option>{% endfor %}
+</select></div>
+<div><label for="from">{{ _('The night begins') }}</label><input id="from" name="from" type="time" value="{{ hour('from', now.from) }}"></div>
+<div><label for="to">{{ _('And ends') }}</label><input id="to" name="to" type="time" value="{{ hour('to', now.to) }}"></div></div>
 <div class="uf-buttons"><button class="btn cbi-button-apply important" name="action" value="lights">{{ _('Save') }}</button>
-<small>{{ _('The lights of the LAN sockets are part of the sockets and do not change.') }}{{ now.clock ? '' : ' ' + _('The router does not have the time from the internet yet, and without it nothing happens.') }}</small></div>
+<small>{{ _('The lights of the LAN sockets are part of the sockets and do not change.') }}{{ now.clock ? '' : ' ' + _('The router does not have the time from the internet yet. Until then it is day.') }}</small></div>
+</form>
+</section>
+<section class="cbi-section" id="uf-looks" data-part{{ edit || sent === 'look' ? ' data-open' : '' }}>
+<h3>{{ _('Profiles') }}</h3>
+{% if (length(now.list)): %}
+<table class="table">
+<tr class="tr table-titles"><th class="th">{{ _('Profile') }}</th><th class="th">{{ _('Lights') }}</th><th class="th"></th></tr>
+{% for (let look in now.list): %}
+<tr class="tr"><td class="td" data-title="{{ _('Profile') }}"><strong>{{ entityencode(look.name) }}</strong>{% if (look.used): %} <span class="label success">{{ look.used }}</span>{% endif %}</td>
+<td class="td" data-title="{{ _('Lights') }}">{{ row(look.show) }}</td>
+<td class="td cbi-section-actions"><form action="{{ url }}" method="post"><input type="hidden" name="token" value="{{ ctx.authtoken }}"><input type="hidden" name="look" value="{{ look.id }}">
+{% if (now.there): %}<button class="btn" name="action" value="try">{{ _('Try it') }}</button> {% endif %}<button class="btn cbi-button-edit" name="action" value="edit">{{ _('Edit') }}</button>{% if (!look.used): %} <button class="btn cbi-button-remove" name="action" value="remove">{{ _('Remove') }}</button>{% endif %}</form></td></tr>
+{% endfor %}
+</table>
+<p><small>{{ _('A ring is a light that follows the state of the router.') }}</small></p>
+{% else %}
+<p>{{ _('In a profile you decide what each light shows. Use one by day and another at night.') }}</p>
+{% endif %}
+{% if (form.id || !now.full): %}
+<h4>{{ form.id ? _('Change the profile') : _('New profile') }}</h4>
+<form action="{{ url }}" method="post">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}"><input type="hidden" name="look" value="{{ entityencode(form.id, true) }}">
+<div class="uf-pair"><div><label for="name">{{ _('Name') }}</label><input id="name" name="name" maxlength="40" autocomplete="off" value="{{ entityencode(form.name, true) }}"></div></div>
+<div class="uf-pair">
+{% for (let i, name in now.lamps): %}
+<div><label for="lamp{{ i }}">{{ entityencode(name) }}</label><select id="lamp{{ i }}" name="lamp{{ i }}">
+{% for (let key, text in now.meanings): %}<option value="{{ key }}"{{ substr(form.show, i, 1) === key ? ' selected' : '' }}>{{ text }}</option>{% endfor %}
+</select></div>
+{% endfor %}
+</div>
+<div class="uf-buttons"><button class="btn cbi-button-apply important" name="action" value="look">{{ _('Save') }}</button>
+{% if (form.id): %}<a class="btn" href="{{ dispatcher.build_url('admin/system/lights') }}#uf-looks">{{ _('Cancel') }}</a>{% endif %}
+<small>{{ _('The hardware has one brightness, one color per light and one blinking speed.') }}</small></div>
+</form>
+{% endif %}
+</section>
+<section class="cbi-section" id="uf-lamps" data-part>
+<h3>{{ _('Which is which') }}</h3>
+<p>{{ _('Press “Show” and look at the router. One light blinks alone. Then give it a name that tells you where it is.') }}</p>
+<form action="{{ url }}" method="post" id="uf-find"><input type="hidden" name="token" value="{{ ctx.authtoken }}"><input type="hidden" name="action" value="show"></form>
+<form action="{{ url }}" method="post">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<div class="uf-pair">
+{% for (let i, name in now.lamps): %}
+<div><label for="name{{ i }}">{{ sprintf(_('Light %d'), i + 1) }}</label><div class="uf-beside"><input id="name{{ i }}" name="name{{ i }}" maxlength="40" autocomplete="off" value="{{ entityencode('' + typed('names', 'name' + i, now.names?.[i]), true) }}">{% if (now.there): %}<button class="btn" form="uf-find" name="lamp" value="{{ i }}" aria-label="{{ sprintf(_('Show light %d'), i + 1) }}">{{ _('Show') }}</button>{% endif %}</div></div>
+{% endfor %}
+</div>
+<div class="uf-buttons"><button class="btn cbi-button-apply important" name="action" value="names">{{ _('Save the names') }}</button>
+{% if (!now.mode): %}<small>{{ _('After “Show” the lights tell the state of the internet until the next restart.') }}</small>{% endif %}</div>
 </form>
 </section>
 {% endif %}

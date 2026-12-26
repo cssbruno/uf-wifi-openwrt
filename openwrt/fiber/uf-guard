@@ -190,7 +190,7 @@ flush table bridge uf_guard
 add rule bridge uf_guard entry meta ibrname br-tv accept
 EOF
         ! wanted l || cat <<'EOF'
-add rule bridge uf_guard entry arp saddr ip { 192.168.58.1, 192.168.59.1 } counter name posing drop
+add rule bridge uf_guard entry arp saddr ip { 192.168.56.1, 192.168.58.1, 192.168.59.1 } counter name posing drop
 add rule bridge uf_guard entry ip protocol udp udp sport 67 udp dport 68 counter name posing drop
 add rule bridge uf_guard entry icmpv6 type { nd-router-advert, nd-redirect } counter name posing drop
 add rule bridge uf_guard entry ip6 nexthdr udp udp sport 547 udp dport 546 counter name posing drop
@@ -198,7 +198,7 @@ EOF
         # Who asks for most addresses of the home looks for its devices. A
         # program for that does it too, so the page only tells the owner.
         ! wanted i || cat <<'EOF'
-add rule bridge uf_guard entry arp operation request arp daddr ip 192.168.58.0/23 ether saddr . arp daddr ip != @asked add @asked { ether saddr . arp daddr ip } update @looks { ether saddr limit rate over 20/minute burst 60 packets } update @snoops { ether saddr }
+add rule bridge uf_guard entry arp operation request arp daddr ip { 192.168.56.0/24, 192.168.58.0/23 } ether saddr . arp daddr ip != @asked add @asked { ether saddr . arp daddr ip } update @looks { ether saddr limit rate over 20/minute burst 60 packets } update @snoops { ether saddr }
 EOF
     else
         echo 'delete table bridge uf_guard'

@@ -21,16 +21,17 @@ fail() {
 offer() {
     awk '
     function number(s) { return s ~ /^(0|[1-9][0-9]*)$/ }
-    function addr(s, mask,   a,i,v) {
-        if (split(s,a,"[.]") != 4) exit 1
+    function value(s, mask,   a,i,v) {
+        if (split(s,a,"[.]") != 4) return -1
         for (i=1; i<=4; i++) {
-            if (!number(a[i]) || a[i]>255) exit 1
+            if (!number(a[i]) || a[i]>255) return -1
             v = v*256 + a[i]
         }
         if (!mask && (!a[1] || a[1]==127 || a[1]>=224 ||
-            (a[1]==169 && a[2]==254) || (a[1]==192 && a[2]==168 && a[3]==58))) exit 1
+            (a[1]==169 && a[2]==254) || (a[1]==192 && a[2]==168 && a[3]==58))) return -1
         return v
     }
+    function addr(s, mask,   v) { v=value(s,mask); if (v<0) exit 1; return v }
     BEGIN {
         ip=ENVIRON["ip"]; host=addr(ip,0); mask=addr(ENVIRON["subnet"],1)
         ttl=ENVIRON["lease"]
@@ -44,14 +45,17 @@ offer() {
         if (!split(ENVIRON["router"],r," ")) exit 1
         gw=addr(r[1],0)
         if (gw<=base || gw>=last || gw==host) exit 1
+        # A name server that cannot work is left out. Without any, public ones
+        # are better than no internet.
         n=split(ENVIRON["dns"],d," ")
-        if (!n) exit 1
-        for (i=1; i<=n && i<=2; i++) {
-            server=addr(d[i],0)
-            if (server==host || server==base || server==last) exit 1
+        for (i=1; i<=n && !second; i++) {
+            server=value(d[i],0)
+            if (server<0 || server==host || server==base || server==last || d[i]==first) continue
+            if (first) second=d[i]; else first=d[i]
         }
+        if (!first) { first="1.1.1.1"; second="9.9.9.9" }
         if ((getline < "/proc/uptime") != 1) exit 1
-        printf "%.0f %s/%d %s %s %s\n", int($1)+ttl, ip, p, r[1], d[1], d[2]
+        printf "%.0f %s/%d %s %s %s\n", int($1)+ttl, ip, p, r[1], first, second
     }'
 }
 

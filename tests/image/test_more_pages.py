@@ -117,7 +117,7 @@ class More(Panel):
         full = {'home': {'on': True, 'port': 51820, 'peers': [{'name': 'my <b>phone</b>', 'key': KEYS[1], 'at': 2}]},
                 'ddns': {'kind': 'noip', 'host': 'home.example.com', 'user': 'me'}, 'dns': {'secure': 'quad9', 'ads': True, 'names': True, 'block': ['ads.example.com']},
                 'queue': {'on': True, 'down': 90, 'up': 40}, 'meter': True, 'limits': {MAC: [10, 5]}, 'month': {'day': 1, 'limit': 1}, 'smart': True, 'tv': 700,
-                'ports': {'lan1': 'home', 'lan2': 'smart', 'lan3': 'tv', 'lan4': 'spare'}, 'portal': True, 'lights': {'mode': 'night'},
+                'ports': {'lan1': 'home', 'lan2': 'smart', 'lan3': 'tv', 'lan4': 'spare'}, 'portal': True, 'lights': {'mode': 'p1', 'night': 'p2', 'names': ['Power'], 'looks': {'p1': {'name': 'My look', 'show': '1inwgb'}, 'p2': {'name': 'Quiet', 'show': '0n0000'}}},
                 'tunnel': {'on': True, 'address': '10.2.0.2', 'peer': KEYS[3], 'host': 'vpn.example.com', 'port': 51820, 'devices': [MAC]}}
         (self.flash/'extras').write_text(base64.b64encode(json.dumps(full).encode()).decode())
         (self.flash/'keys').write_text(base64.b64encode(json.dumps({'home': KEYS[0], 'tunnel': KEYS[2], 'ddns': 'ddns-token'}).encode()).decode())
@@ -185,6 +185,58 @@ class More(Panel):
         self.assertEqual([p['name'] for p in self.options()['home']['peers']], ['PC'])
         (self.flash/'refuse').write_text('')
         self.bad(VPN, action='home', port='41000')
+
+    def test_the_port_of_the_vpn(self):
+        """A forwarded port reaches its device before the router's own VPN, so the two never share one."""
+        write('tmp/addresses', '5: pon0.600@pon0: <UP>\n    inet 203.0.113.7/24 brd 203.0.113.255 scope global pon0.600\n')
+        ports = '/admin/network/forwards'
+        rule = lambda outside, protocol: self.post(ports, action='forward', old='', protocol=protocol, name='', address='50', outside=outside, inside='')
+        self.assertTrue(rule('51000-52000', 'b')[0])
+        self.assertIn('51820', self.bad(VPN, action='add', name='Phone', all='0'))
+        self.bad(VPN, action='home', on='1', port='51820')
+        self.good(VPN, action='home', on='1', port='40000')
+        self.good(VPN, action='add', name='Phone', all='0')
+        for protocol, done in (('u', False), ('b', False), ('t', True)):
+            found = rule('39990-40010', protocol)
+            self.assertIs(found[0], done, found[1])
+        self.good(VPN, action='home', port='40000')
+        self.good(VPN, action='remove', key=self.options()['home']['peers'][0]['key'])
+
+    def test_full_memory(self):
+        """What does not fit says so, and a phone that was not saved gets no code."""
+        write('tmp/addresses', '5: pon0.600@pon0: <UP>\n    inet 203.0.113.7/24 brd 203.0.113.255 scope global pon0.600\n')
+        block = '\n'.join(f'{i:02}.a-rather-long-name-for-this.example.com' for i in range(40))
+        self.good(NAMES, action='names', block=block)
+        text = self.bad(NAMES, action='names', block=block, allow=block)
+        self.assertIn('No room for more options', text)
+        self.good(NAMES, action='names', block=block, allow='\n'.join(block.split('\n')[:4]))
+        for i in range(8):
+            done, text, body = self.post(VPN, action='add', name=f'{i} '+'n'*38, all='0')
+            self.assertEqual('data-code=' in body, done, text)
+            if not done:
+                break
+        self.assertIn('No room for more options', text)
+        (self.flash/'extras').unlink()
+        (self.flash/'refuse').write_text('')
+        done, text, body = self.post(VPN, action='add', name='Phone', all='0')
+        self.assertEqual((done, 'data-code=' in body), (False, False))
+        self.assertIn('Could not save', text)
+        (self.flash/'refuse').unlink()
+        # Saved, but not in use yet: this one needs its code.
+        write('tmp/uf-extra/wrong', '["home"]')
+        done, text, body = self.post(VPN, action='add', name='Phone', all='0')
+        self.assertEqual((done, 'data-code=' in body), (False, True))
+
+    def test_many_devices_and_the_vpn(self):
+        """The chosen devices are in the form however long the list is."""
+        text = f'[Interface]\nPrivateKey = {KEYS[2]}\nAddress = 10.2.0.2/32\n[Peer]\nPublicKey = {KEYS[3]}\nAllowedIPs = 0.0.0.0/0\nEndpoint = vpn.example.com:51821\n'
+        write('tmp/dhcp.leases', ''.join(f'9999999999 02:00:00:00:01:{i:02x} 192.168.58.{i+100} * *\n' for i in range(100)) +
+              '9999999999 02:00:00:00:00:0a 192.168.58.60 television *\n')
+        self.addCleanup(write, 'tmp/dhcp.leases', '')
+        self.good(VPN, action='tunnel', on='1', file=text, device0=MAC)
+        body = self.page(VPN)
+        self.assertRegex(body, f'name="device0" value="{MAC}" checked')
+        self.assertEqual(body.count('name="device'), 80)
 
     def test_tunnel_for_devices(self):
         text = f'[Interface]\r\nPrivateKey = {KEYS[2]}\r\nAddress = fd00::2/128, 10.2.0.2/32\r\nDNS = 10.2.0.1\r\n\r\n# Server\r\n[Peer]\r\n' \
@@ -307,12 +359,115 @@ class More(Panel):
         self.assertEqual(self.options()['queue'], {'on': False, 'down': 180, 'up': 90})
 
     def test_lights(self):
-        self.good(LIGHTS, action='lights', mode='night', **{'from': '23:30', 'to': '06:15'})
-        self.assertEqual(self.options()['lights'], {'mode': 'night', 'from': '2330', 'to': '0615'})
-        self.bad(LIGHTS, action='lights', mode='night', **{'from': '23:30', 'to': '23:30'})
-        self.bad(LIGHTS, action='lights', mode='disco')
-        self.good(LIGHTS, action='lights', mode='off')
-        self.assertEqual(self.options()['lights'], {'mode': 'off', 'from': '2330', 'to': '0615'})
+        night = {'from': '23:30', 'to': '06:15'}
+        self.good(LIGHTS, action='lights', mode='on', night='off', **night)
+        state = self.options()['lights']
+        self.assertEqual(state, {'mode': 'on', 'night': 'off', 'from': '2330', 'to': '0615', 'looks': {}, 'names': []})
+        self.bad(LIGHTS, action='lights', mode='on', night='off', **{'from': '23:30', 'to': '23:30'})
+        self.bad(LIGHTS, action='lights', mode='disco', night='', **night)
+        self.bad(LIGHTS, action='lights', mode='on', night='p1', **night)
+        self.bad(LIGHTS, action='lights', mode='', night='off', **night)
+        self.assertEqual(self.options()['lights'], state)
+
+        look = lambda show: {f'lamp{i}': c for i, c in enumerate(show)}
+        self.good(LIGHTS, action='look', look='', name='Living <room>', **look('1i0wgb'))
+        self.good(LIGHTS, action='look', look='', name='Quiet', **look('0n0000'))
+        self.assertEqual(self.options()['lights']['looks'], {'p1': {'name': 'Living <room>', 'show': '1i0wgb'}, 'p2': {'name': 'Quiet', 'show': '0n0000'}})
+        for name, show, old in (('Quiet', '000000', ''), ('', '000000', ''), ('x'*41, '000000', ''), ('New', '00000', ''), ('New', '00000x', ''), ('New', '000000', 'p5'), ('Quiet', '000000', 'p1')):
+            self.bad(LIGHTS, action='look', look=old, name=name, **look(show))
+        self.good(LIGHTS, action='lights', mode='p1', night='p2', **night)
+        body = self.page(LIGHTS)
+        self.assertIn('Living &#60;room&#62;' if '&#60;' in body else 'Living &lt;room&gt;', body)
+        self.assertNotIn('<room>', body)
+        self.bad(LIGHTS, action='remove', look='p1')
+        self.bad(LIGHTS, action='remove', look='p2')
+        body = self.post(LIGHTS, action='edit', look='p2')[2]
+        self.assertIn('name="look" value="p2"', body)
+        self.assertRegex(body, r'(?s)id="lamp1".*?value="n" selected.*?id="lamp2"')
+        self.good(LIGHTS, action='look', look='p2', name='Quiet', **look('0n000v'))
+        self.good(LIGHTS, action='lights', mode='p1', night='', **night)
+        self.good(LIGHTS, action='remove', look='p2')
+        for i in range(5):
+            self.good(LIGHTS, action='look', look='', name=f'Number {i}', **look('012012'))
+        self.assertIn('room for 6', self.post(LIGHTS, action='look', look='', name='Too many', **look('012012'))[1])
+
+        self.good(LIGHTS, action='names', name1='Fiber', name4='Internet')
+        self.assertEqual(self.options()['lights']['names'], ['', 'Fiber', '', '', 'Internet', ''])
+        self.assertIn('Fiber', self.page(LIGHTS))
+        self.bad(LIGHTS, action='names', name1='x'*41)
+
+        # Without the driver there is nothing to show.
+        self.bad(LIGHTS, action='show', lamp='1')
+        lamps = 'sys/kernel/debug/uf_lights'
+        write(lamps, '010010\n')
+        self.addCleanup((GUEST/lamps).unlink)
+        self.assertIn('Fiber', self.good(LIGHTS, action='show', lamp='1'))
+        self.assertEqual(json.loads((GUEST/'tmp/uf-extra/light').read_text())['show'], '020000')
+        self.good(LIGHTS, action='try', look='p1')
+        self.assertEqual(json.loads((GUEST/'tmp/uf-extra/light').read_text())['show'], '1i0wgb')
+        for fields in (dict(action='show', lamp='6'), dict(action='show', lamp=''), dict(action='try', look='p9'), dict(action='nothing')):
+            self.bad(LIGHTS, **fields)
+
+    def test_lights_of_the_service(self):
+        """What each light shows, by the hour and by the state of the router."""
+        source = (Path(__file__).resolve().parents[2]/'openwrt/more/uf-extra').read_text()
+        # The functions alone, without the job that the last lines start.
+        write('tmp/lights-lab', source[:source.index('const jobs = ')] + '''
+let o = options(), say_way = ARGV[0] == 'none' ? null : ARGV[0];
+light_up(o.lights, say_way);
+''')
+        self.addCleanup((GUEST/'tmp/lights-lab').unlink)
+        lamps, clock = GUEST/'sys/kernel/debug/uf_lights', GUEST/'tmp/uf-clock'
+        write('sys/kernel/debug/uf_lights', 'untouched\n')
+        self.addCleanup(lamps.unlink)
+
+        def shows(way='none', **lights):
+            write('tmp/uf-extra/options', json.dumps({'lights': lights}))
+            self.run_guest('/usr/bin/ucode', '/tmp/lights-lab', way)
+            return lamps.read_text().strip()
+
+        looks = {'p1': {'name': 'All', 'show': 'inwgvb'}, 'p2': {'name': 'Fixed', 'show': '012210'}}
+        self.assertEqual(shows(), 'untouched')
+        self.assertEqual(shows('fiber', mode='on'), '010010')
+        self.assertEqual(shows('wait', mode='on'), '020020')
+        self.assertEqual(shows('fiber', mode='off'), '000000')
+        self.assertEqual(shows('fiber', mode='p2', looks=looks), '012210')
+        # A profile that is gone or damaged counts as the state of the internet.
+        self.assertEqual(shows('fiber', mode='p3', looks=looks), '010010')
+        self.assertEqual(shows('fiber', mode='p1', looks={'p1': {'name': 'x', 'show': '0123'}}), '010010')
+        write('sys/class/net/phy0-ap0/operstate', 'down\n')
+        write('sys/class/net/br-guest/flags', '0x1002\n')
+        self.addCleanup((GUEST/'sys/class/net/br-guest/flags').unlink)
+        self.addCleanup((GUEST/'sys/class/net/phy0-ap0/operstate').unlink)
+        self.assertEqual(shows('fiber', mode='p1', looks=looks), '100000')
+        self.assertEqual(shows('wait', mode='p1', looks=looks), '220000')
+        write('sys/class/net/phy0-ap0/operstate', 'up\n')
+        write('sys/class/net/br-guest/flags', '0x1003\n')
+        write('sys/class/net/wg-home/operstate', 'unknown\n')
+        self.addCleanup(shutil.rmtree, GUEST/'sys/class/net/wg-home')
+        (self.flash/'show.wg-home').write_text('KEY 900 1 1\nKEY -1 0 0\n')
+        self.assertEqual(shows('spare', mode='p1', looks=looks), '201101')
+        (self.flash/'show.wg-home').write_text('KEY 900 1 1\nKEY 20 1 1\n')
+        self.assertEqual(shows('fiber', mode='p1', looks=looks), '101110')
+
+        # The night counts only with the time from the internet.
+        now = time.gmtime()
+        hour = lambda n: f'{(now.tm_hour + n) % 24:02d}{now.tm_min:02d}'
+        clock.unlink(missing_ok=True)
+        self.assertEqual(shows('fiber', mode='on', night='p2', looks=looks, **{'from': hour(-2), 'to': hour(2)}), '010010')
+        clock.write_text('')
+        self.assertEqual(shows('fiber', mode='on', night='p2', looks=looks, **{'from': hour(-2), 'to': hour(2)}), '012210')
+        self.assertEqual(shows('fiber', mode='on', night='off', **{'from': hour(2), 'to': hour(-2)}), '010010')
+        # An older choice: the state of the internet, and off at night.
+        self.assertEqual(shows('fiber', mode='night', **{'from': hour(-2), 'to': hour(2)}), '000000')
+
+        # A try goes first, and ends by itself.
+        write('tmp/uf-extra/light', json.dumps({'show': '000200', 'until': 110}))
+        self.assertEqual(shows('fiber', mode='on'), '000200')
+        for wrong in ({'show': '000200', 'until': 90}, {'show': 'zzzzzz', 'until': 110}):
+            write('tmp/uf-extra/light', json.dumps(wrong))
+            self.assertEqual(shows('fiber', mode='on'), '010010')
+            self.assertFalse((GUEST/'tmp/uf-extra/light').exists())
 
     def test_file_of_the_sockets(self):
         """The image's own file follows the choices. In a file of the owner's only the sockets move."""
@@ -369,6 +524,26 @@ class More(Panel):
             self.assertIs(self.post(page, action='device', mac=MAC, name='TV', address='', type='', limits='1', down=wrong, up='')[0], False)
         self.good(page, action='device', mac=MAC, name='TV', address='', type='', limits='1', down='', up='')
         self.assertEqual(self.options()['limits'], {})
+        # A refused form changes nothing, not even the limit, and a device that only has a limit stays in the list.
+        self.good(page, action='forget', mac=MAC)
+        for i in range(16):
+            self.good(page, action='device', mac=f'02:00:00:00:01:{i:02x}', name=f'Device {i}', address='', type='', limits='1', down='', up='')
+        self.assertIn('takes 16', self.post(page, action='device', mac=MAC, name='TV', address='', type='', limits='1', down='10', up='10')[1])
+        self.assertEqual(self.options()['limits'], {})
+        self.good(page, action='device', mac=MAC, name='', address='', type='', limits='1', down='10', up='10')
+        self.assertEqual(self.options()['limits'], {MAC: [10, 10]})
+        self.assertIn(f'value="{MAC}"', self.page(page))
+        self.assertIn('value="forget"', self.post(page, action='edit', mac=MAC)[2])
+        # The rest of the form is saved, even while another option does not work.
+        write('tmp/uf-extra/wrong', '["queue"]')
+        self.assertTrue(self.post(page, action='forget', mac='02:00:00:00:01:00')[0])
+        self.assertIn('a part of it does not work', self.post(page, action='device', mac=MAC, name='TV', address='', type='', limits='1', down='20', up='10')[1])
+        self.assertEqual(self.options()['limits'], {MAC: [20, 10]})
+        self.assertIn(MAC, (self.flash/'devices').read_text())
+        write('tmp/uf-extra/wrong', '[]')
+        self.good(page, action='forget', mac=MAC)
+        self.assertEqual(self.options()['limits'], {})
+        self.assertNotIn(MAC, (self.flash/'devices').read_text())
         self.good(page, action='wake', mac=OTHER)
         self.assertEqual((self.flash/'woken').read_text(), 'wake br-lan 02:00:00:00:00:0b\n')
 

@@ -5,6 +5,7 @@
 "sockets": the smart home and the other internet connection, then guests with codes and the television.
 Every key is made in the guest, and every name and address is invented.
 """
+import base64
 import json
 from pathlib import Path
 import html
@@ -29,7 +30,7 @@ bound|renew)
 esac
 '''
 DDNS = '''#!/bin/sh
-echo "$QUERY_STRING" >> /tmp/asked
+echo "$QUERY_STRING${HTTP_AUTHORIZATION:+ $HTTP_AUTHORIZATION}" >> /tmp/asked
 printf 'Status: 200 OK\\r\\nContent-Type: text/plain\\r\\n\\r\\nOK\\n'
 '''
 SINK = '''#!/bin/sh
@@ -51,6 +52,7 @@ def contents():
     # The services are far away. The server of the first scene answers for them, on the cable of the home.
     server = b'http://192.168.58.50'
     edit('usr/libexec/uf-extra', (b'https://small.oisd.nl/dnsmasq2', server + b'/list'), (b'https://www.duckdns.org/update', server + b'/cgi/update'),
+         (b'https://dynupdate.no-ip.com/nic/update', server + b'/cgi/update'),
          (b'http://speed.cloudflare.com/__up', server + b'/cgi/sink'), (b'http://speed.cloudflare.com/__down', server + b'/blob'),
          # Its line is the home's own cable.
          (b"net + 'pon0/statistics/' + count_of[way]", b"net + 'br-lan/statistics/' + count_of[way]"))
@@ -106,6 +108,7 @@ class Home(Guest):
 
 
 VPN, NAMES, NETWORKS, USAGE, SPEED = ('/admin/network/vpn', '/admin/network/names', '/admin/network/networks', '/admin/status/usage', '/admin/network/speed')
+LIGHTS = '/admin/system/lights'
 DNS = ONLINE.replace('203.0.113.53,203.0.113.54', '192.168.58.1')
 
 
@@ -228,6 +231,10 @@ def tunnels(folder):
         # The router may already be at it by itself.
         guest.until('/usr/libexec/uf-extra list; [ -s /tmp/uf-extra/list ]', 60)
         assert guest.ok("grep -c '^local=/ad' /tmp/uf-extra/list; grep -vc '^local=/' /tmp/uf-extra/list || :; grep -c fine /tmp/uf-extra/list || :") == '12000\n0\n0\n'
+        # A download that breaks off leaves the last list alone, however long it got.
+        guest.ok('mkdir /tmp/cut; printf \'#!/bin/sh\\n/usr/bin/wget "$@"\\nexit 1\\n\' > /tmp/cut/wget; chmod 755 /tmp/cut/wget')
+        guest.until("PATH=/tmp/cut:$PATH /usr/libexec/uf-extra list; grep -q '\"good\": *false' /tmp/uf-extra/list.state", 60)
+        assert guest.ok("grep -c '^local=/ad' /tmp/uf-extra/list; ls /tmp/uf-extra | grep -c 'list[.][nrw]' || :") == '12000\n0\n'
         guest.until('pidof dnsmasq > /dev/null; ps w | grep -q "[/]tmp/uf-extra/dns.conf"', 10)
         for _ in range(10):
             if 'NXDOMAIN' in look('ad77.example.net'):
@@ -245,6 +252,11 @@ def tunnels(folder):
         guest.ok('/usr/libexec/uf-extra ddns', 60)
         assert guest.ok('cat /tmp/asked') == 'domains=myhome&token=made-up-token&ip=100.64.7.20\n'
         assert '"good"' in guest.ok('cat /tmp/uf-extra/ddns')
+        # The name and the password arrive as the owner typed them.
+        guest.set(VPN, 'ddns', servers='noip', host='home.example.com', user='me@example.com', word='p%ss:w/rd')
+        guest.ok('rm /tmp/asked; /usr/libexec/uf-extra ddns', 60)
+        given = base64.b64encode(b'me@example.com:p%ss:w/rd').decode()
+        assert f'hostname=home.example.com&myip=100.64.7.20 Basic {given}\n' in guest.ok('cat /tmp/asked')
         guest.ok('/usr/libexec/uf-extra speed', 90)
         state = json.loads(guest.ok('cat /tmp/uf-extra/speed'))
         assert state['state'] == 'done' and float(state['down']) > 1 and float(state['up']) > 1, state
@@ -285,6 +297,18 @@ def tunnels(folder):
         text = guest.ok('cat /tmp/uf-extra/usage')
         assert phone not in text and sum(sum(pair) for pair in json.loads(text)['days'].values()) < 1000000, text
         say('second power-on: both tunnels and the names are back, and the counters were kept')
+
+        # The driver of the lights is not here. A file takes its place.
+        lamps, look = '/sys/kernel/debug/uf_lights', dict(zip(('lamp0', 'lamp1', 'lamp2', 'lamp3', 'lamp4', 'lamp5'), '1i0gv2'))
+        guest.ok(f'mount -t tmpfs lamps /sys/kernel/debug && echo untouched > {lamps}')
+        guest.set(LIGHTS, 'look', look='', name='Evening', **look)
+        guest.set(LIGHTS, 'show', lamp='3')
+        guest.until(f'grep -qx 000200 {lamps}', 12)
+        guest.set(LIGHTS, 'lights', mode='p1', night='')
+        guest.until(f'grep -qx 110[01][01]2 {lamps}', 40)
+        guest.set(LIGHTS, 'lights', mode='off', night='')
+        guest.until(f'grep -qx 000000 {lamps}', 12)
+        say('a light blinks alone for a moment, and then all of them follow the profile')
     finally:
         guest.close()
 
@@ -333,6 +357,11 @@ def sockets(folder):
             assert not guest.can('other', f'wget -q -T 2 --no-check-certificate -O /dev/null http{"s" if port == 443 else ""}://{router}:{port}/'), port
         assert 'LAN4' in guest.ok('cat /tmp/uf-events/new 2>/dev/null; echo LAN4')
         assert guest.ok('cat /proc/sys/net/ipv6/conf/lan4/disable_ipv6') == '1\n'
+        # The router finds names too, and guests who come later are not forgotten.
+        assert '192.168.58.1' in guest.ok('nslookup -type=a router.lan').split('Name:')[1]
+        guest.ok('rm -f /tmp/uf-router/options-guest; ip link add br-guest type bridge; ip link set br-guest up')
+        guest.until('grep -q 1 /proc/sys/net/ipv4/conf/br-guest/forwarding && grep -q 3,192.168.59.1 /tmp/uf-router/options-guest', 20)
+        guest.ok('ip link del br-guest')
         # A paused device stays paused, and only that one.
         mac = re.search('link/ether ([0-9a-f:]+)', guest.at('pc', 'ip link show client0'))[1]
         guest.ok(f"echo 'quiet {mac}' >> /tmp/uf-router/lan")
@@ -400,10 +429,18 @@ def sockets(folder):
         answer = type_in(code)
         assert 'Connected.' in answer, answer
         assert passes()
+        # A device that only has internet through the VPN has none here.
+        mac = re.search('link/ether ([0-9a-f:]+)', guest.at('visitor', 'ip link show home3'))[1]
+        keys = guest.ok('uf-link key; uf-link key').split()
+        config = f'[Interface]\nPrivateKey = {keys[0]}\nAddress = 10.2.0.2/32\n[Peer]\nPublicKey = {keys[3]}\nAllowedIPs = 0.0.0.0/0\nEndpoint = 203.0.113.7:51821\n'
+        guest.sign_in()
+        guest.set(VPN, 'tunnel', on='1', file=config, device0=mac.replace(':', ''))
+        assert not passes()
+        guest.set(VPN, 'tunnel')
+        assert passes()
         for port in 443, 22, 53:
             assert not guest.can('visitor', f'wget -q -T 2 --no-check-certificate -O /dev/null http{"s" if port == 443 else ""}://192.168.59.1:{port}/'), port
         assert not guest.can('visitor', 'ping -c 1 -W 1 192.168.58.1')
-        guest.sign_in()
         guest.set(NETWORKS, 'code-off', code=code)
         assert not passes()
         for i in range(31):
@@ -419,6 +456,23 @@ def sockets(folder):
         guest.at('studio', 'ip addr add 172.16.7.1/24 dev isp0.700')
         guest.at('tv', 'ip addr add 172.16.7.2/24 dev home4')
         guest.until('apart $(cat /tmp/tv.pid) ping -c 1 -W 2 172.16.7.1 > /dev/null', 20)
+        assert 'VLAN 700 is open' in guest.request(NETWORKS)[1]
+        # The driver closes the VLAN with the line. It has to open again.
+        guest.ok('ip link set pon0.700 down')
+        assert 'does not carry VLAN 700' in guest.request(NETWORKS)[1]
+        guest.until('apart $(cat /tmp/tv.pid) ping -c 1 -W 2 172.16.7.1 > /dev/null', 40)
+        # Its picture is no use of the internet.
+        def total():
+            usage = json.loads(guest.ok('cat /tmp/uf-extra/usage'))
+            return sum(map(sum, [usage['loose'], *usage['days'].values()]))
+        stamp = "grep -o '\"at\": *[0-9]*' /tmp/uf-extra/rates"
+        def later():
+            now = guest.ok(stamp).strip()
+            guest.until(f"[ \"$({stamp})\" != '{now}' ]", 90)
+            return total()
+        before = later()
+        guest.at('studio', 'ping -q -A -s 1400 -c 1000 172.16.7.2')
+        assert later()-before < 200000, (before, total())
         guest.at('tv', 'ip addr add 192.168.58.77/24 dev home4')
         assert not guest.can('tv', 'ping -c 2 -W 1 192.168.58.1')
         ask(guest, 'forward', 'peer: forward ok')

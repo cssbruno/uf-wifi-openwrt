@@ -48,6 +48,12 @@ function kept(name) {
 function store_all(fields, done) {
     if (!saved.save(fields)) return [false, _('Could not save. The previous settings were kept.')];
     snapshot = null;
+    // Also the options of uf-extra, if they are among the fields.
+    let more = fields.extras ? require('luci.controller.ufmore').apply(done) : null;
+    if (more && (!more[0] || more[1] !== done)) {
+        system([worker]);
+        return more;
+    }
     return [true, system([worker]) ? require('luci.controller.ufrestart').later(done + ' ' + _('It applies after a restart.')) : done];
 }
 
@@ -140,6 +146,8 @@ function devices() {
     }
     // Also the ones that are away, so that the owner can take the permission back.
     for (let mac in may) all[mac] ??= {};
+    let limits = require('luci.ufextra').load()?.limits ?? {};
+    for (let mac in keys(limits)) all[mac] ??= {};
     if (connected) {
         for (let mac, text in signals()) if (all[mac]?.port) all[mac].signal = text;
     }
@@ -149,8 +157,9 @@ function devices() {
         d.guess = seen.guess(d.name, d.says);
         d.kind = type_of(d.type || d.guess);
         d.allowed = index(may ?? [], d.mac) >= 0;
+        d.limited = !!limits[d.mac];
         d.waits = list != null && may != null && !d.own && !d.allowed && !(d.guest && !d.now);
-        d.fresh = list != null && !d.own && !look.known[d.mac];
+        d.fresh = list != null && !d.own && !d.limited && !look.known[d.mac];
         if (d.fresh) fresh++;
         if (d.times) scheduled = true;
         d.place = (d.port ? 0 : 1000) + +(d.now || (d.guest ? 400 + +split(d.guest, '.')[3] : d.host) || 999);
@@ -219,12 +228,12 @@ function save_device(list, entry) {
     let kind = field('type');
     if (kind !== '' && !seen.types[kind]) return [false, _('Choose the type of the device.')];
     let moved = host !== '' && host !== entry.host;
-    let wrong = field('limits') === '1' ? require('luci.controller.ufmore').save_limit(entry.mac, field('down'), field('up')) : null;
-    if (wrong) return [false, wrong];
     list = replaced(list, { ...entry, name: hexdec(name) ?? '', host, times, type: kind });
     if (length(list) > 16) return [false, full()];
     if (length(filter(list, d => d.times)) > 8) return [false, _('Up to 8 devices can have daily hours.')];
-    let fields = { devices: packed(list) };
+    let limit = field('limits') === '1' ? require('luci.controller.ufmore').limit_fields(entry.mac, field('down'), field('up')) : {};
+    if (limit.wrong) return [false, limit.wrong];
+    let fields = { devices: packed(list), ...(limit.fields ?? {}) };
     // A device with a name is allowed, and stays so without it.
     let known = asks() ? allowing(allowed() ?? [], entry.mac) : null;
     if (known != null) fields.known = known;
@@ -303,7 +312,9 @@ function update_devices() {
     if (action === 'forget') {
         let fields = { devices: packed(filter(list, d => d.mac !== mac)) }, may = asks() ? allowed() : null;
         if (may) fields.known = join(',', filter(may, m => m !== mac));
-        require('luci.controller.ufmore').save_limit(mac, '', '');
+        let limit = require('luci.controller.ufmore').limit_fields(mac, '', '');
+        if (limit.wrong) return { feedback: [false, limit.wrong] };
+        fields = { ...fields, ...(limit.fields ?? {}) };
         return { feedback: store_all(fields, _('Everything saved for this device is forgotten.') +
             (may ? ' ' + _('It has no internet until you allow it again.') : '')) };
     }
@@ -327,11 +338,13 @@ function forwards() {
 // and by the rules of uf-lists. A list that is just being written is none.
 function lent() {
     let lines = split(fs.readfile('/tmp/uf-router/upnp', 4096) ?? '', '\n'), own = forwards() ?? [], list = [];
+    let door = require('luci.ufextra').load()?.home;
     if (!match(kept('guard') ?? '', /u/) || length(lines) < 3 || lines[length(lines) - 2] !== 'end ' + lines[0]) return [];
     for (let line in slice(lines, 1, length(lines) - 2)) {
         let x = match(line, /^(tcp|udp) ([1-9][0-9]{3,4}) ([1-9][0-9]{0,2}) ([1-9][0-9]{3,4})$/);
         if (!x) return [];
         let kind = substr(x[1], 0, 1), port = +x[2];
+        if (kind === 'u' && door?.on && port == door.port) continue;
         if (!filter(own, r => (r.protocol === kind || r.protocol === 'b') && port >= +r.from && port <= +r.to)[0])
             push(list, { protocol: kind, port: x[2], host: x[3], inside: x[4] });
     }
@@ -357,6 +370,9 @@ function save_forward(list) {
     if (!inside || (inside[0] !== inside[1] && inside[0] !== outside[0])) return [false, _('Use an inside port from 1 to 65535.')];
     if (outside[0] !== outside[1] && inside[0] !== outside[0])
         return [false, _('A range keeps its port numbers. Leave the inside port empty.')];
+    let own = protocol !== 't' ? require('luci.ufextra').load()?.home : null;
+    if (own?.on && +outside[0] <= own.port && +outside[1] >= own.port)
+        return [false, sprintf(_('The router’s own VPN uses the UDP port %d.'), own.port)];
     if (protocol !== 't' && +outside[0] <= 68 && +outside[1] >= 67)
         return [false, _('UDP ports 67 and 68 belong to the internet connection itself.')];
     let next = [], put = false;

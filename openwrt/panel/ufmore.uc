@@ -36,16 +36,24 @@ function output(command, input) {
     return from?.close() === 0 ? trim(text) : null;
 }
 
-// Save, then let the service take the changes over. "restart" is for what only
-// the start-up can do, such as a socket that moves to another network.
-function commit(options, secrets, text, restart) {
-    if (!extra.store(options, secrets)) return [ false, _('Could not save. The previous settings were kept.') ];
+const unsaved = (options) => extra.fits(options) ? _('Could not save. The previous settings were kept.') :
+    _('No room for more options. Remove names, blocked addresses, speed limits or light profiles that you do not need, and try again. The previous settings were kept.');
+
+// Let the service take saved options over. "restart" is for what only the
+// start-up can do, such as a socket that moves to another network. The third
+// value says that flash has them, whatever became of them afterwards.
+function apply(text, restart) {
     if (restart) return [ true, require('luci.controller.ufrestart').later(text + ' ' + _('It applies after a restart.')) ];
     if (system('/etc/init.d/uf-extra reload > /dev/null 2>&1 9>&-') !== 0)
         return [ true, require('luci.controller.ufrestart').later(text + ' ' + _('It applies after a restart.')) ];
     let wrong = read(dir + 'wrong');
-    return length(wrong) ? [ false, _('Saved, but a part of it does not work now. Restart the router. If this message comes back, turn the option off.') ] : [ true, text ];
+    return length(wrong) ? [ false, _('Saved, but a part of it does not work now. Restart the router. If this message comes back, turn the option off.'), true ] : [ true, text ];
 }
+
+const commit = (options, secrets, text, restart) => extra.store(options, secrets) ? apply(text, restart) : [ false, unsaved(options) ];
+
+// A forwarded port goes to its device before the router's own VPN sees it.
+const forwarded = (port) => length(filter(lan.forwards() ?? [], r => r.protocol !== 't' && port >= +r.from && port <= +r.to)) > 0;
 
 const day_of = (when) => { let x = localtime(when); return sprintf('%04d-%02d-%02d', x.year, x.mon, x.mday); };
 const moment = (when) => { let x = localtime(when); return sprintf('%04d-%02d-%02d %02d:%02d', x.year, x.mon, x.mday, x.hour, x.min); };
@@ -102,7 +110,7 @@ function vpn() {
         peers: map(o.home.peers, p => ({ ...p, text: o.home.on ? seen_text(home[p.key]) : _('Off'), live: lively(home[p.key]) })),
         tunnel: { ...o.tunnel, has: !!own.tunnel, live: lively(tunnel), text: !o.tunnel.on ? _('Off') : seen_text(tunnel) },
         ddns: { ...o.ddns, has: !!own.ddns, level: word?.[0] ?? 'busy', text: !o.ddns.kind ? _('Off') : word?.[1] ?? _('Waiting for the internet') },
-        devices: sort(map(keys(names), mac => ({ mac, name: names[mac] || lan.colons(mac), on: index(o.tunnel.devices, mac) >= 0 })), (a, b) => a.name < b.name ? -1 : 1)
+        devices: sort(map(keys(names), mac => ({ mac, name: names[mac] || lan.colons(mac), on: index(o.tunnel.devices, mac) >= 0 })), (a, b) => b.on - a.on || (a.name < b.name ? -1 : 1))
     };
 }
 
@@ -127,6 +135,7 @@ function add_phone(o, keys) {
     if (length(o.home.peers) >= extra.most.peers) return { feedback: [ false, sprintf(_('The list is full. It takes %d devices.'), extra.most.peers) ] };
     if (!o.ddns.kind && !lan.outside().address)
         return { feedback: [ false, _('The router needs its address on the internet first. Connect the fiber, or set up a name under “Name on the internet”.') ] };
+    if (forwarded(o.home.port)) return { feedback: [ false, sprintf(_('The VPN uses the UDP port %d, and that one belongs to a device under Port forwarding. Choose another port below first.'), o.home.port) ] };
     while (filter(o.home.peers, p => p.at == at)[0]) at++;
     let pair = new_pair();
     if (!pair) return { feedback: [ false, _('Could not make a key. Try again.') ] };
@@ -142,7 +151,7 @@ function add_phone(o, keys) {
     let text = file_for(o, keys.home, peer, pair[0], everything);
     if (!text) return { feedback: [ false, _('Could not make a key. Try again.') ] };
     let feedback = commit(o, keys, sprintf(_('%s can now connect from outside.'), name));
-    return { feedback, shown: { name, text } };
+    return { feedback, shown: feedback[0] || feedback[2] ? { name, text } : null };
 }
 
 // The file that a VPN service or another router gives out.
@@ -228,8 +237,7 @@ function update_vpn() {
     if (action === 'home') {
         let port = +field('port');
         if (!(port >= 1024 && port <= 65535)) return { feedback: [ false, _('Use a port from 1024 to 65535.') ] };
-        for (let r in lan.forwards() ?? []) if (r.protocol !== 't' && port >= +r.from && port <= +r.to)
-            return { feedback: [ false, _('This port already belongs to a device under Port forwarding.') ] };
+        if (ticked('on') && forwarded(port)) return { feedback: [ false, _('This port already belongs to a device under Port forwarding.') ] };
         let moved = port != o.home.port && length(o.home.peers);
         o.home.port = port;
         o.home.on = ticked('on');
@@ -299,8 +307,13 @@ function networks() {
         push(list, { code: c.code, hours: c.hours, used: !!c.mac, device: c.mac ? names[c.mac] || lan.colons(c.mac) : '', over: left != null && left <= 0,
             left: left > 0 ? require('luci.controller.ufconn').lasting(left) : '' });
     }
+    // The driver opens the VLAN only if the provider's connection has it.
+    let has = (name) => trim(fs.readfile('/sys/class/net/' + name) ?? '');
+    let screen = !length(filter(values(o.ports), role => role == 'tv')) ? null :
+        +has(`pon0.${o.tv}/flags`) & 1 && has('br-tv/ifindex') && has(`pon0.${o.tv}/master/ifindex`) === has('br-tv/ifindex') ? [ 'good', sprintf(_('VLAN %d is open'), o.tv) ] :
+            has('pon0/carrier') === '1' ? [ 'bad', sprintf(_('The provider does not carry VLAN %d on this connection'), o.tv) ] : [ 'busy', _('Waiting for the fiber') ];
     return {
-        ...o, sockets: map(extra.sockets, name => ({ name, role: o.ports[name], live: trim(fs.readfile(`/sys/class/net/${name}/carrier`) ?? '') === '1' })),
+        ...o, screen, sockets: map(extra.sockets, name => ({ name, role: o.ports[name], live: trim(fs.readfile(`/sys/class/net/${name}/carrier`) ?? '') === '1' })),
         roles: role_names(), wifi, codes: list, door: 'http://192.168.59.1',
         backup: !spare ? null : state?.port ? [ 'busy', sprintf(_('In use on %s'), uc(spare)) ] :
             lease ? [ 'good', sprintf(_('Ready on %s'), uc(spare)) ] : [ 'bad', sprintf(_('Nothing answers on %s'), uc(spare)) ]
@@ -512,19 +525,79 @@ function update_speed() {
 
 // ------------------------------------------------------------------ lights
 
+// What one light can show, in the order of the list.
+const meanings = () => ({
+    '0': _('Off'), '1': _('Always on'), '2': _('Always blinking'),
+    i: _('Internet: on, or blinking while it connects'), n: _('No internet: blinking'), w: _('Wi-Fi is on'),
+    g: _('Guest network is open'), v: _('A VPN is in use'), b: _('Second internet connection is in use')
+});
+
 function lights() {
     let o = extra.load(), now = trim(fs.readfile('/sys/kernel/debug/uf_lights') ?? '');
-    return { broken: o == null, ...(o?.lights ?? {}), there: !!now, dark: now === 'off', clock: clock() };
+    let l = o?.lights ?? {}, lamps = [];
+    for (let i = 0; i < extra.lamps; i++) push(lamps, l.names?.[i] || sprintf(_('Light %d'), i + 1));
+    let list = [];
+    for (let id in sort(keys(l.looks ?? {})))
+        push(list, { id, ...l.looks[id], used: l.mode === id && l.night === id ? _('Day and night') : l.mode === id ? (l.night ? _('By day') : _('In use')) : l.night === id ? _('At night') : '' });
+    return { broken: o == null, ...l, there: !!now, now: extra.is_look(now) ? now : null, clock: clock(), lamps, list, meanings: meanings(), full: length(list) >= extra.most.looks };
+}
+
+// The service shows it for a moment and then goes back to the owner's choice.
+function try_lights(show, text) {
+    if (!fs.stat('/sys/kernel/debug/uf_lights')) return [ false, _('The driver of the lights does not answer. Your choice is kept, but has no effect now.') ];
+    let path = dir + 'light';
+    return fs.writefile(path + '.new', sprintf('%J', { show, until: uptime() + 20 })) && fs.rename(path + '.new', path) ?
+        [ true, text ] : [ false, _('Could not save. The previous settings were kept.') ];
 }
 
 function update_lights() {
-    let o = extra.load(), mode = field('mode'), at = (name) => replace(field(name), ':', '');
-    if (o == null) return [ false, silent() ];
-    if (index([ '', 'on', 'off', 'night' ], mode) < 0) return [ false, _('Invalid option.') ];
-    if (mode === 'night' && (!extra.is_time(at('from')) || !extra.is_time(at('to')) || at('from') === at('to'))) return [ false, _('Fill in two different times.') ];
-    let was = o.lights.mode;
-    o.lights = { mode, from: extra.is_time(at('from')) ? at('from') : o.lights.from, to: extra.is_time(at('to')) ? at('to') : o.lights.to };
-    return commit(o, null, mode === '' && was ? _('Saved. The router leaves the lights alone after a restart.') : _('Saved. The lights follow within a minute.'), mode === '' && !!was);
+    let o = extra.load(), action = field('action'), id = field('look');
+    if (o == null) return { feedback: [ false, silent() ] };
+    let l = o.lights, wrong = (text) => ({ feedback: [ false, text ] });
+    if (action === 'lights') {
+        let mode = field('mode'), night = field('night'), at = (name) => replace(field(name), ':', '');
+        for (let x in [ mode, night ]) if (x !== '' && x !== 'on' && x !== 'off' && !l.looks[x]) return wrong(_('Invalid option.'));
+        if (night && !mode) return wrong(_('First choose what the lights show by day.'));
+        if (night && (!extra.is_time(at('from')) || !extra.is_time(at('to')) || at('from') === at('to'))) return wrong(_('Fill in two different times.'));
+        let was = l.mode;
+        o.lights = { ...l, mode, night, from: extra.is_time(at('from')) ? at('from') : l.from, to: extra.is_time(at('to')) ? at('to') : l.to };
+        return { feedback: commit(o, null, mode === '' && was ? _('Saved. The router leaves the lights alone after a restart.') : _('Saved. The lights follow in a few seconds.'), mode === '' && !!was) };
+    }
+    if (action === 'names') {
+        let names = [];
+        for (let i = 0; i < extra.lamps; i++) {
+            push(names, field('name' + i));
+            if (names[i] !== '' && !extra.is_label(names[i])) return wrong(_('Use a name of up to 40 characters.'));
+        }
+        l.names = names;
+        return { feedback: commit(o, null, _('Saved.')) };
+    }
+    if (action === 'show') {
+        let n = field('lamp');
+        if (!match(n, /^[0-5]$/)) return wrong(_('Invalid option.'));
+        return { feedback: try_lights(join('', map([ 0, 1, 2, 3, 4, 5 ], i => i == n ? '2' : '0')), sprintf(_('Look at the router: “%s” blinks alone for some seconds.'), l.names[+n] || sprintf(_('Light %d'), +n + 1))) };
+    }
+    if (action === 'look') {
+        let name = field('name'), show = join('', map([ 0, 1, 2, 3, 4, 5 ], i => field('lamp' + i)));
+        if (id !== '' && !l.looks[id]) return wrong(_('This profile no longer exists.'));
+        if (!extra.is_label(name)) return wrong(_('Give the profile a name of up to 40 characters.'));
+        if (!extra.is_look(show)) return wrong(_('Invalid option.'));
+        for (let other, look in l.looks) if (other !== id && look.name === name) return wrong(_('Another profile has this name.'));
+        for (let i = 1; id === '' && i <= extra.most.looks; i++) if (!l.looks['p' + i]) id = 'p' + i;
+        if (id === '') return wrong(sprintf(_('There is room for %d profiles. Remove one first.'), extra.most.looks));
+        l.looks[id] = { name, show };
+        return { feedback: commit(o, null, l.mode === id || l.night === id ? _('Saved. The lights follow in a few seconds.') : _('Saved. Choose it under “What they show”.')) };
+    }
+    let look = l.looks[id];
+    if (!look) return wrong(_('This profile no longer exists.'));
+    if (action === 'edit') return { edit: { id, ...look } };
+    if (action === 'try') return { feedback: try_lights(look.show, sprintf(_('Look at the router: it shows “%s” for some seconds.'), look.name)) };
+    if (action === 'remove') {
+        if (l.mode === id || l.night === id) return wrong(_('This profile is in use. Choose another one first.'));
+        delete l.looks[id];
+        return { feedback: commit(o, null, _('Removed.')) };
+    }
+    return wrong(_('Invalid option.'));
 }
 
 // ------------------------------------------------------------------ for other pages
@@ -535,21 +608,23 @@ function limits() {
     return o?.limits ?? {};
 }
 
-function save_limit(mac, down, up) {
+// What to save for a limit: nothing if it is the same, or what is wrong with it.
+function limit_fields(mac, down, up) {
     let o = extra.load();
-    if (o == null) return silent();
+    if (o == null) return { wrong: silent() };
     let pair = [];
     for (let text in [ down, up ]) {
-        if (text !== '' && (!match(text, /^[1-9][0-9]{0,3}$/) || +text > 1000)) return _('Use a speed from 1 to 1000 Mbit/s, or leave it empty.');
+        if (text !== '' && (!match(text, /^[1-9][0-9]{0,3}$/) || +text > 1000))
+            return { wrong: _('Use a speed from 1 to 1000 Mbit/s, or leave it empty.') };
         push(pair, +text);
     }
     let old = o.limits[mac] ?? [ 0, 0 ];
-    if (old[0] == pair[0] && old[1] == pair[1]) return null;
+    if (old[0] == pair[0] && old[1] == pair[1]) return {};
     if (pair[0] || pair[1]) o.limits[mac] = pair;
     else delete o.limits[mac];
-    if (length(o.limits) > extra.most.limits) return sprintf(_('Up to %d devices can have a speed limit.'), extra.most.limits);
-    let done = commit(o, null, '');
-    return done[0] ? null : done[1];
+    if (length(o.limits) > extra.most.limits) return { wrong: sprintf(_('Up to %d devices can have a speed limit.'), extra.most.limits) };
+    let fields = extra.pack(o);
+    return fields ? { fields } : { wrong: unsaved(o) };
 }
 
 const wake = (mac) => system([ 'uf-link', 'wake', 'br-lan', lan.colons(mac) ]) === 0 ?
@@ -577,11 +652,11 @@ function week() {
 }
 
 return {
-    vpn, names, networks, usage, speed, lights, limits, save_limit, wake, week, bytes, rate, secure: extra.secure, providers: extra.providers, read_tunnel, domains, month_total,
+    vpn, names, networks, usage, speed, lights, limits, limit_fields, apply, unsaved, wake, week, bytes, rate, secure: extra.secure, providers: extra.providers, read_tunnel, domains, month_total,
     apply_vpn: () => include('vpn', update_vpn()),
     apply_names: () => include('names', { feedback: update_names() }),
     apply_networks: () => include('networks', update_networks()),
     apply_usage: () => include('usage', { feedback: update_usage() }),
     apply_speed: () => include('speed', { feedback: update_speed() }),
-    apply_lights: () => include('lights', { feedback: update_lights() })
+    apply_lights: () => include('lights', update_lights())
 };

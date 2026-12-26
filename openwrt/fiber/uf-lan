@@ -40,7 +40,11 @@ extra=
     }
     NR==3 && NF { print "dns", $1, $2 }
     NR==4 && $0=="done" { done=1 }
-    END { if (NR!=4 || !done) exit 1 }' > "$dir/lan.new" || exit 1
+    END { if (NR!=4 || !done) exit 1 }' > "$dir/lan.new" || {
+    # Without the choices the usual protections still count.
+    /usr/libexec/uf-guard
+    exit 1
+}
 [ -z "$extra" ] || printf '%s\n' "$extra" >> "$dir/lan.new" || exit 1
 chmod 644 "$dir/hosts.new" "$dir/lan.new" || exit 1
 changed=0

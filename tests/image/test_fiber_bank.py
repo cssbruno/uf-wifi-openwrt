@@ -119,7 +119,7 @@ result=$1
 reload_service
 """, 'check', str(status)], capture_output=True, text=True)
                 self.assertEqual(result.returncode, status, name)
-                self.assertEqual('restarted' in result.stdout, name == 'init-cron' and status == 0)
+                self.assertEqual('restarted' in result.stdout, name == 'init-cron', 'Tasks count at once, saved or not')
                 self.assertIn('refused', result.stdout)
 
     def test_certificate_must_be_complete(self):

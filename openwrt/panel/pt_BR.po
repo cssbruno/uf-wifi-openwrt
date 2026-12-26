@@ -438,6 +438,12 @@ msgstr "A VLAN precisa ser um número de 1 a 4083 ou ficar vazia."
 msgid "VLAN %s is in the list of extra VLANs. Remove it on the GPON page first."
 msgstr "A VLAN %s está na lista de VLANs extras. Remova-a antes na página GPON."
 
+msgid "VLAN %s carries the television. Change that on the Networks page first."
+msgstr "A VLAN %s leva a televisão. Mude isso antes na página Redes."
+
+msgid "Another network of this router has this password. Your own network needs one that nobody else knows."
+msgstr "Outra rede deste roteador tem esta senha. A sua rede precisa de uma que mais ninguém conheça."
+
 msgid "Check the username and password. Use up to 63 letters, numbers or symbols, without spaces or accents."
 msgstr "Confira o usuário e a senha. Use até 63 letras, números ou símbolos, sem espaços nem acentos."
 
@@ -1282,7 +1288,7 @@ msgid "Could not save. The previous settings were kept."
 msgstr "Não foi possível salvar. A configuração anterior foi mantida."
 
 msgid "Could not save. The router could not restore the previous Wi-Fi settings. Check the Wireless page."
-msgstr "Não foi possível salvar. O roteador não conseguiu restaurar a configuração anterior do Wi-Fi. Confira a página Rede sem fio."
+msgstr "Não foi possível salvar. O roteador não conseguiu restaurar a configuração anterior do Wi-Fi. Confira a página Wi-Fi avançado."
 
 msgid "It applies after a restart."
 msgstr "Vale depois de reiniciar."
@@ -2212,8 +2218,8 @@ msgstr "vpn wireguard túnel remoto fora de casa celular dns dinâmico ddns duck
 msgid "speed test speedtest measure queue qos sqm bufferbloat latency games video calls"
 msgstr "velocidade teste medir fila qos sqm latência jogos chamadas de vídeo"
 
-msgid "lights leds led front night dark off"
-msgstr "luzes led leds frente noite escuro apagar"
+msgid "lights leds led front night dark off profile blink"
+msgstr "luzes led leds frente noite escuro apagar perfil piscar"
 
 msgid "startup services boot"
 msgstr "serviços iniciar boot"
@@ -2878,7 +2884,7 @@ msgid "No whole image"
 msgstr "Nenhuma imagem completa"
 
 msgid "The settings, your programs and your files stay. An older image may not understand settings from a newer one, so save a copy on the Backup page first."
-msgstr "As configurações, os seus programas e os seus arquivos ficam. Uma imagem mais antiga pode não entender as configurações de uma mais nova, então salve antes uma cópia na página Backup."
+msgstr "As configurações, os seus programas e os seus arquivos ficam. Uma imagem mais antiga pode não entender as configurações de uma mais nova, então salve antes uma cópia na página Cópia de segurança."
 
 msgid "The update takes a few minutes, and then the router restarts. If the power fails meanwhile, only the serial cable brings the router back."
 msgstr "A atualização leva alguns minutos, e depois o roteador reinicia. Se faltar energia no meio, só o cabo serial recupera o roteador."
@@ -3371,6 +3377,18 @@ msgstr "Removido. Ele não consegue mais se conectar."
 msgid "Use a port from 1024 to 65535."
 msgstr "Use uma porta de 1024 a 65535."
 
+msgid "No room for more options. Remove names, blocked addresses, speed limits or light profiles that you do not need, and try again. The previous settings were kept."
+msgstr "Não há espaço para mais opções. Remova nomes, endereços bloqueados, limites de velocidade ou perfis de luzes que não usa e tente de novo. A configuração anterior foi mantida."
+
+msgid "The VPN uses the UDP port %d, and that one belongs to a device under Port forwarding. Choose another port below first."
+msgstr "A VPN usa a porta UDP %d, que já é de um aparelho em Encaminhamento de portas. Escolha outra porta abaixo primeiro."
+
+msgid "The router’s own VPN uses the UDP port %d."
+msgstr "A VPN do próprio roteador usa a porta UDP %d."
+
+msgid "On the guest and smart home networks a chosen device has no internet."
+msgstr "Nas redes de visitantes e da casa inteligente, um aparelho escolhido fica sem internet."
+
 msgid "This port already belongs to a device under Port forwarding."
 msgstr "Esta porta já é de um aparelho em Encaminhamento de portas."
 
@@ -3490,9 +3508,6 @@ msgstr "Preencha dois horários diferentes."
 
 msgid "Saved. The router leaves the lights alone after a restart."
 msgstr "Salvo. O roteador deixa de mexer nas luzes depois de reiniciar."
-
-msgid "Saved. The lights follow within a minute."
-msgstr "Salvo. As luzes mudam em até um minuto."
 
 msgid "Use a speed from 1 to 1000 Mbit/s, or leave it empty."
 msgstr "Use uma velocidade de 1 a 1000 Mbit/s ou deixe em branco."
@@ -3725,8 +3740,8 @@ msgstr "VLAN da televisão"
 msgid "Only for a socket with television"
 msgstr "Só para uma porta com televisão"
 
-msgid "The set-top box of the provider gets a direct way to the fiber on this VLAN. It works if the provider sends the television like the internet. Channels by multicast do not pass."
-msgstr "O decodificador do provedor ganha um caminho direto para a fibra nesta VLAN. Funciona se o provedor envia a televisão como a internet. Canais por multicast não passam."
+msgid "The set-top box of the provider gets a direct way to the fiber on this VLAN. It works if the provider sends the television in the same connection as the internet. Channels by multicast do not pass."
+msgstr "O decodificador do provedor ganha um caminho direto para a fibra nesta VLAN. Funciona se o provedor envia a televisão na mesma conexão da internet. Canais por multicast não passam."
 
 msgid "Second internet connection"
 msgstr "Segunda conexão com a internet"
@@ -3932,20 +3947,143 @@ msgstr "Use uns 90% do que você realmente recebe. O processador faz esse trabal
 msgid "As the hardware does it"
 msgstr "Como o aparelho faz sozinho"
 
-msgid "Show the state of the internet"
-msgstr "Mostrar o estado da internet"
-
-msgid "Show it, but off at night"
-msgstr "Mostrar, mas apagadas à noite"
-
-msgid "Always off"
-msgstr "Sempre apagadas"
-
 msgid "Lights"
 msgstr "Luzes"
 
-msgid "Lights on the front"
-msgstr "Luzes da frente"
+msgid "A VPN is in use"
+msgstr "Uma VPN está em uso"
+
+msgid "After “Show” the lights tell the state of the internet until the next restart."
+msgstr "Depois de “Mostrar”, as luzes indicam o estado da internet até o próximo reinício."
+
+msgid "Always blinking"
+msgstr "Sempre piscando"
+
+msgid "Always on"
+msgstr "Sempre acesa"
+
+msgid "And ends"
+msgstr "E termina"
+
+msgid "Another profile has this name."
+msgstr "Outro perfil já tem esse nome."
+
+msgid "At night"
+msgstr "À noite"
+
+msgid "By day"
+msgstr "De dia"
+
+msgid "Change the profile"
+msgstr "Alterar o perfil"
+
+msgid "Day and night"
+msgstr "Dia e noite"
+
+msgid "First choose what the lights show by day."
+msgstr "Escolha primeiro o que as luzes mostram de dia."
+
+msgid "Give the profile a name of up to 40 characters."
+msgstr "Dê ao perfil um nome de até 40 caracteres."
+
+msgid "Guest network is open"
+msgstr "A rede de visitantes está aberta"
+
+msgid "In a profile you decide what each light shows. Use one by day and another at night."
+msgstr "Em um perfil, você decide o que cada luz mostra. Use um de dia e outro à noite."
+
+msgid "Internet: on, or blinking while it connects"
+msgstr "Internet: acesa, ou piscando enquanto conecta"
+
+msgid "Light %d"
+msgstr "Luz %d"
+
+msgid "Look at the router: it shows “%s” for some seconds."
+msgstr "Olhe para o roteador: ele mostra “%s” por alguns segundos."
+
+msgid "Look at the router: “%s” blinks alone for some seconds."
+msgstr "Olhe para o roteador: “%s” pisca sozinha por alguns segundos."
+
+msgid "New profile"
+msgstr "Novo perfil"
+
+msgid "No internet: blinking"
+msgstr "Sem internet: piscando"
+
+msgid "Nothing, all off"
+msgstr "Nada, todas apagadas"
+
+msgid "Press “Show” and look at the router. One light blinks alone. Then give it a name that tells you where it is."
+msgstr "Aperte “Mostrar” e olhe para o roteador. Uma luz pisca sozinha. Depois dê a ela um nome que diga onde ela fica."
+
+msgid "Profile"
+msgstr "Perfil"
+
+msgid "Profiles"
+msgstr "Perfis"
+
+msgid "Removed."
+msgstr "Removido."
+
+msgid "Save the names"
+msgstr "Salvar os nomes"
+
+msgid "Saved. Choose it under “What they show”."
+msgstr "Salvo. Escolha-o em “O que elas mostram”."
+
+msgid "Saved. The lights follow in a few seconds."
+msgstr "Salvo. As luzes mudam em alguns segundos."
+
+msgid "Second internet connection is in use"
+msgstr "A segunda conexão com a internet está em uso"
+
+msgid "Show light %d"
+msgstr "Mostrar a luz %d"
+
+msgid "The hardware has one brightness, one color per light and one blinking speed."
+msgstr "O hardware tem um só brilho, uma cor por luz e uma só velocidade de piscar."
+
+msgid "The night begins"
+msgstr "A noite começa"
+
+msgid "The router does not have the time from the internet yet. Until then it is day."
+msgstr "O roteador ainda não tem a hora da internet. Até lá, vale o modo de dia."
+
+msgid "The same as by day"
+msgstr "O mesmo que de dia"
+
+msgid "The six lights on the front are as the hardware set them."
+msgstr "As seis luzes da frente estão como o hardware as deixou."
+
+msgid "The state of the internet"
+msgstr "O estado da internet"
+
+msgid "There is room for %d profiles. Remove one first."
+msgstr "Há espaço para %d perfis. Remova um primeiro."
+
+msgid "This profile is in use. Choose another one first."
+msgstr "Este perfil está em uso. Escolha outro primeiro."
+
+msgid "This profile no longer exists."
+msgstr "Este perfil não existe mais."
+
+msgid "Try it"
+msgstr "Testar"
+
+msgid "Use a name of up to 40 characters."
+msgstr "Use um nome de até 40 caracteres."
+
+msgid "What they show"
+msgstr "O que elas mostram"
+
+msgid "A ring is a light that follows the state of the router."
+msgstr "Um anel é uma luz que segue o estado do roteador."
+
+msgid "Which is which"
+msgstr "Qual é qual"
+
+msgid "Wi-Fi is on"
+msgstr "O Wi-Fi está ligado"
 
 msgid "The driver of the lights does not answer. Your choice is kept, but has no effect now."
 msgstr "O driver das luzes não responde. Sua escolha fica guardada, mas não tem efeito agora."
@@ -4011,3 +4149,15 @@ msgid "Only %d day is known so far."
 msgid_plural "Only %d days are known so far."
 msgstr[0] "Até agora só %d dia é conhecido."
 msgstr[1] "Até agora só %d dias são conhecidos."
+
+msgid "VLAN %d is open"
+msgstr "VLAN %d aberta"
+
+msgid "The provider does not carry VLAN %d on this connection"
+msgstr "O provedor não envia a VLAN %d nesta conexão"
+
+msgid "Waiting for the fiber"
+msgstr "Esperando a fibra"
+
+msgid "Television"
+msgstr "Televisão"

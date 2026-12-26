@@ -22,7 +22,7 @@ It takes over after 20 seconds without the fiber and goes back when the fiber re
 
 ## Television
 
-You need the VLAN from the provider, and it must be another one than the internet's. **Channels by multicast do not pass**, because the driver has no multicast service yet. A set-top box that works like an ordinary internet device does.
+You need the VLAN from the provider, and it must be another one than the internet's. **Channels by multicast do not pass**, because the driver has no multicast service yet. A set-top box that works like an ordinary internet device does, if the provider sends its VLAN in the same connection (GEM port) as the internet and names it there. The page says under the sockets whether the VLAN is open.
 
 ## Codes for guests
 
