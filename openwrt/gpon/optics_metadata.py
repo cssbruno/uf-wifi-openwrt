@@ -9,7 +9,7 @@ import stat
 import struct
 import zlib
 
-from check_map import require
+from verify import check as require
 
 BLOCK = 4096
 PARTITIONS = ((0x44000,0x3c000), (0x1fe0000,0x10000))
@@ -47,8 +47,10 @@ def _index(f, start, size):
             header = read_at(f,pos,12)
             if header == b'\xff'*12:
                 # Refuse layouts with a non-erased gap after free space.
-                for off in range(pos+12,end,4):
-                    require(read_at(f,off,4) == b'\xff'*4, 'Discontinuous JFFS2 block')
+                remaining = end - pos - 12
+                if remaining:
+                    require(read_at(f, pos+12, remaining) == b'\xff' * remaining,
+                            'Discontinuous JFFS2 block')
                 break
             magic,kind,total,checksum = struct.unpack('>HHII',header)
             # JFFS2 clears NODE_ACCURATE in obsolete records after CRC generation.

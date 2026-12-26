@@ -1,0 +1,84 @@
+Ask again when one of the readiness bytes of the laser chip does not arrive, as
+the driver does for every other byte of this chip. Without it one disturbed
+byte ends a start and costs a rest of at least 5 s. For the router images
+only. Applied after port-tcont.patch. Checked by tests/driver/test_ready.py.
+---
+--- a/rtl8290_profile.h
++++ b/rtl8290_profile.h
+@@ -7,6 +7,7 @@
+  * No raw bytes are exported. Only accept the two known JFFS2 partitions.
+  */
+ #ifdef __KERNEL__
++#include <linux/delay.h>
+ #include <linux/crc32.h>
+ #include <linux/i2c.h>
+ #ifdef CONFIG_MIPS
+@@ -146,14 +147,29 @@ static inline int uf_eu_pin(struct uf_eu_target *t)
+ }
+ #endif
+ 
++/* One disturbed byte must not cost a restart after a rest. Four more tries,
++ * with the same growing pauses as the other bytes of this chip. */
++#define UF_EU_TRIES 5U
++
++static inline int uf_eu_again(int err, unsigned int tries)
++{
++	if (!err || tries == UF_EU_TRIES)
++		return 0;
++#ifdef __KERNEL__
++	usleep_range(100U << tries, 150U << tries);
++#endif
++	return 1;
++}
++
+ /* Read two readiness bytes and confirm in reverse order under the same
+  * segment lock. Inhibit and supply feedback must be independent of I2C.
+- * The owner bounds each transfer, including adapter arbitration retries. */
++ * The owner bounds each transfer, including adapter arbitration retries.
++ * The inhibit and the deadline are checked before each try. */
+ static inline int uf_eu_power_on(const struct uf_eu_target *t)
+ {
+ 	static const unsigned char regs[] = { 0x83, 0x01, 0x01, 0x83 };
+ 	unsigned char first[2];
+-	unsigned int i;
++	unsigned int i, tries;
+ 	int value, rc;
+ #ifdef __KERNEL__
+ 	struct i2c_adapter *bus = t->status_bus;
+@@ -172,23 +188,25 @@ static inline int uf_eu_power_on(const struct uf_eu_target *t)
+ 		union i2c_smbus_data data = {};
+ #endif
+ 
+-		rc = uf_eu_guard(t);
+-		if (rc)
+-			goto out;
++		tries = 0;
++		do {
++			rc = uf_eu_guard(t);
++			if (rc)
++				goto out;
+ #ifdef __KERNEL__
+-		rc = __i2c_smbus_xfer(bus, 0x55, 0, I2C_SMBUS_READ, regs[i],
+-				      I2C_SMBUS_BYTE_DATA, &data);
++			rc = __i2c_smbus_xfer(bus, 0x55, 0, I2C_SMBUS_READ, regs[i],
++					      I2C_SMBUS_BYTE_DATA, &data);
++			value = data.byte;
++#else
++			value = t->read_status(t->ctx, regs[i]);
++			rc = value < 0 ? value : value > 255;
++#endif
++		} while (uf_eu_again(rc, ++tries));
+ 		if (rc) {
+ 			if (rc > 0)
+ 				rc = -EIO;
+ 			goto out;
+ 		}
+-		value = data.byte;
+-#else
+-		value = t->read_status(t->ctx, regs[i]);
+-		if (value < 0 || value > 255)
+-			return value < 0 ? value : -EIO;
+-#endif
+ 		if (i < 2)
+ 			first[i] = value;
+ 		else if (value != first[3-i]) {

@@ -13,11 +13,8 @@ GPIO = '/soc/gpio-controller@3300'
 LAN_SPEEDS = (10, 100, 1000)
 # Pin the bench tree including the switch's interrupt resource.
 TREE_SHA256 = '165a7f1f481afd0eafda51b4c2d3cef7c5157bd3b8fd56f674b59fbac6335b9c'
-# First line and count of each reserved range. The second set adds the RTL8290
-# enable, GPIO 30, and is used only by the --reserved build.
+# First line and count of each reserved range.
 RESERVED = (0, 5, 8, 2)
-RESERVED_30 = (*RESERVED, 30, 1)
-TREE_30_SHA256 = '34d78bbac27610241ecdd2f582e7d3ee979c3b19bbb1d4d54a6081ad856b255b'
 MIB = 1 << 20
 INITRD = ('linux,initrd-start', 'linux,initrd-end')
 
@@ -78,10 +75,10 @@ def tree_differences(expected, live):
     issues = []
     extra = 0
     if live.keys() - expected.keys():
-        issues.append('Nós adicionais na árvore')
+        issues.append('Extra nodes in the tree')
     for path, properties in expected.items():
         if path not in live:
-            issues.append(f'Nó ausente · {path}')
+            issues.append(f'Node missing · {path}')
             continue
         actual = live[path]
         added = actual.keys() - properties.keys()
@@ -91,26 +88,26 @@ def tree_differences(expected, live):
                     and actual[INITRD[0]] <= actual[INITRD[1]]):
                 extra = 2
             else:
-                issues.append(f'Propriedades adicionais ou intervalo de initrd inválido · {path}')
+                issues.append(f'Extra properties or invalid initrd range · {path}')
         for key, value in properties.items():
             if actual.get(key) != value:
-                issues.append(f'Propriedade ausente ou divergente · {path} · {key}')
+                issues.append(f'Property missing or different · {path} · {key}')
     return extra, issues
 
 
 def compare_fdt(reference, blob):
     """Compare a local flattened tree to the pinned monitor, without a serial dependency."""
     check(56 <= len(blob) <= 16384, 'Unexpected FDT size')
-    verify_reference(reference)
+    verify_tree(reference)
     live = read_tree(blob)
     extra, issues = tree_differences(read_tree(reference), live)
     # This monitor has one empty reservation terminator. Size and offsets
     # of the strings block can change when the loader adds initrd bounds.
     if (blob[8:12] != reference[8:12] or blob[16:32] != reference[16:32] or
             blob[40:56] != reference[40:56]):
-        issues.append('Cabeçalho ou reservas de memória divergentes')
-    return dict(nos=len(live), propriedades=sum(map(len, live.values())),
-                propriedades_initrd=extra, bytes_identicos=blob == reference), issues
+        issues.append('Header or memory reservations differ')
+    return dict(nodes=len(live), properties=sum(map(len, live.values())),
+                initrd_properties=extra, identical_bytes=blob == reference), issues
 
 
 def reserved_mask(dt):
@@ -121,17 +118,9 @@ def reserved_mask(dt):
                for line in range(start, start+count))
 
 
-def verify_tree(dtb, reserved=RESERVED, digest=TREE_SHA256):
-    check_tree(read_tree(dtb), reserved)
-    check(hashlib.sha256(dtb).hexdigest() == digest, "Board tree differs from the bench reference")
-
-
-def verify_reference(dtb):
-    """Accept either pinned tree, each only with its own reserved lines."""
-    if hashlib.sha256(dtb).hexdigest() == TREE_30_SHA256:
-        verify_tree(dtb, RESERVED_30, TREE_30_SHA256)
-    else:
-        verify_tree(dtb)
+def verify_tree(dtb):
+    check_tree(read_tree(dtb))
+    check(hashlib.sha256(dtb).hexdigest() == TREE_SHA256, "Board tree differs from the bench reference")
 
 
 def check_soc(dt):
@@ -186,6 +175,7 @@ def check_gmac(dt):
     check(mac.get('clocks') == handle('/clock-controller') + struct.pack('>I', 2),
           'GMAC0 LXB clock')
     check(dt.get(cpu, {}).get('ethernet') == handle(path)
+          and dt[cpu].get('status', b'okay\0') == b'okay\0'
           and dt[cpu].get('phy-mode') == b'internal\0' and
           dt.get(cpu + '/fixed-link') == {'speed': struct.pack('>I', 1000), 'full-duplex': b''},
           'GMAC0 CPU port')
@@ -194,12 +184,12 @@ def check_gmac(dt):
               'Unexpected secondary GMAC')
 
 
-def check_tree(dt, reserved=RESERVED):
+def check_tree(dt):
     check_soc(dt)
     check_gmac(dt)
     check(dt['/'].get('model') == MODEL + bytes(1), 'Model')
     check(dt[GPIO].get('gpio-reserved-ranges') ==
-          struct.pack(f'>{len(reserved)}I', *reserved), 'Reserved GPIOs')
+          struct.pack(f'>{len(RESERVED)}I', *RESERVED), 'Reserved GPIOs')
     check(dt[GPIO].get('ubnt,uf-wifi-check-gpio-mask') == b'', 'GPIO mask check missing')
     check(dt['/']['compatible'] == b'ubnt,uf-wifi\0realtek,rtl9607c-soc\0', "board")
     check(dt['/memory@0']['reg'] == struct.pack('>II', 0, 256*MIB), "RAM limit")
@@ -240,6 +230,7 @@ def check_tree(dt, reserved=RESERVED):
 
 
 def get_initramfs(kernel):
+    view = memoryview(kernel)
     offset = 0
     while True:
         offset = kernel.find(b'\xfd7zXZ\0', offset)
@@ -247,7 +238,7 @@ def get_initramfs(kernel):
             raise ValueError('no embedded XZ initramfs')
         dec = lzma.LZMADecompressor(lzma.FORMAT_XZ, memlimit=32*MIB)
         try:
-            buf = dec.decompress(kernel[offset:], max_length=16*MIB)
+            buf = dec.decompress(view[offset:], max_length=16*MIB)
             if dec.eof and buf.startswith(b'070701') and dec.check == lzma.CHECK_CRC32:
                 return buf
         except lzma.LZMAError:

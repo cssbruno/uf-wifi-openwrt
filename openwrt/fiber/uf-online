@@ -1,0 +1,29 @@
+#!/bin/sh
+# Keep the internet client of the fiber running. It waits for the operator's
+# authorization by itself. The laser only starts on the page.
+set -u
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+binding=/sys/class/net/pon0/onu_binding
+. /usr/libexec/uf-note
+[ "$#" = 2 ] && [ "$1" = await ] || { echo 'Usage: uf-online await {auto|untagged|VID}' >&2; exit 2; }
+client= stop=0
+trap 'stop=1; [ -z "$client" ] || kill "$client" 2>/dev/null' HUP INT TERM
+
+while [ "$stop" = 0 ]; do
+    # A client that keeps failing writes lines of its own each time.
+    tidy
+    # A client that failed in service must join the grant that is there.
+    if [ "$(cat "$binding" 2>/dev/null)" = binding=unavailable ]; then mode=await; else mode=watch; fi
+    uf-ipoe "$mode" "$2" &
+    client=$!
+    [ "$stop" = 0 ] || kill "$client" 2>/dev/null
+    # A signal ends the first wait early. The client still cleans up.
+    while kill -0 "$client" 2>/dev/null; do wait "$client"; done
+    client=
+    [ "$stop" = 0 ] || break
+    sleep 10 &
+    client=$!
+    wait "$client"
+    client=
+done
+exit 0

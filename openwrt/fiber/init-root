@@ -1,0 +1,19 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-only
+# Three starts in a row that did not get this far leave the owner's programs
+# and files out once, see uf-root.
+START=99
+STOP=10
+USE_PROCD=1
+
+start_service() {
+	[ -e /overlay/tries ] || return 0
+	procd_open_instance
+	procd_set_param command /bin/sh -c 'until sleep 60; /usr/libexec/uf-root good; do :; done'
+	procd_close_instance
+}
+
+# A restart in good order says nothing against the last start.
+shutdown() {
+	/usr/libexec/uf-root good
+}

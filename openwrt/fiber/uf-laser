@@ -1,0 +1,87 @@
+#!/bin/sh
+# Keep the laser on from power-on. The driver repeats its own attempts. This is
+# for a line that ended or never started: close it, then give the order again.
+# It also ends what a page left half done. The page has the only code that
+# writes an order.
+set -u
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+. /usr/libexec/uf-note
+line=/sys/kernel/debug/uf_fiber
+guard=/sys/class/net/pon0/onu_guard
+answer=/tmp/uf-laser.log
+# Whoever gives an order holds this, see ufnet.uc.
+exec 9> /tmp/uf-laser.lock
+child= last=
+# An order must not follow after this service was stopped.
+trap '[ -z "$child" ] || { kill "$child" 2>/dev/null; wait "$child" 2>/dev/null; }; exit 0' HUP INT TERM
+
+pause() {
+    sleep "$1" &
+    child=$!
+    wait "$child"
+    child=
+}
+
+# Write down what changed since the last look, for the history on the page.
+seen= causes='last=none phase=0 trips=0'
+changed() {
+    cause=
+    { read -r cause < "$guard"; } 2>/dev/null
+    case "$cause" in
+        ''|*" $causes") ;;
+        *) causes=${cause#* } seen=; note stop $causes ;;
+    esac
+    case "$state" in
+        *' registration=5'|*' registration=5 '*) is=up ;;
+        *' state='[wr]*) is=down ;;
+        *' state=ended '*) is=ended ;;
+        *' state=stuck '*) is=stuck ;;
+        *) is=off ;;
+    esac
+    [ "$is" != "$seen" ] || return 0
+    seen=$is
+    case "$is" in
+        up|down) note laser on; note line "$is" ;;
+        ended|stuck) note laser "$is" ;;
+    esac
+}
+
+# The pause between orders grows until a line has worked for some time.
+wait=10 good=0
+while :; do
+    state=
+    { read -r state < "$line"; } 2>/dev/null
+    [ -z "$state" ] || changed
+    case "$state" in
+        '') ;;      # Busy with an order. Ask again later.
+        *' state=running '*)
+            good=$((good + 1))
+            [ "$good" -lt 3 ] || wait=10 ;;
+        *' state='[wr]*) good=0 ;;
+        *)
+            good=0
+            # The page is at it. If it does not get to the end, this does.
+            flock -n 9 || { pause 10; continue; }
+            # LuCI hands its pages a connection to ubus. Here nobody does.
+            ucode -L '/usr/share/ucode/*.uc' -e '
+                global.ubus = require("ubus").connect();
+                exit(require("luci.controller.ufnet").power_on() ? 0 : 1);' > "$answer" 2>&1 &
+            child=$!
+            wait "$child"
+            result=$?
+            child=
+            flock -u 9
+            # The same answer every minute would push everything else out of the log.
+            said=$(cat "$answer")
+            [ "$said" = "$last" ] || echo "$said"
+            last=$said
+            [ "$result" = 0 ] || note laser refused
+            # An accepted order after a line that ended can end the same way.
+            case "$result$state" in
+                0*' state=off '*) ;;
+                *) pause "$wait"
+                   wait=$((wait < 30 ? wait * 2 : 60)) ;;
+            esac ;;
+    esac
+    pause 10
+done

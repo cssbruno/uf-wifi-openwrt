@@ -1,0 +1,881 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/* An OLT that provisions one GEM connection per service, plus multicast.
+ * The order of the commands is common to several real OLTs. All values
+ * are invented. */
+
+#define MANY_TCONTS 6U
+#define MANY 5U
+#define MANY_VID(n) (110U + 10U * (n))
+#define MANY_GEM(n) (0x400U + 0x80U * (n))
+#define MANY_CTP(n) (0x20U + (n))
+#define MANY_ALLOC(n) (0x300U + 0x10U * (n))
+
+static struct uf_queue_profile many_queue[8 * MANY_TCONTS + 2];
+static struct uf_mib_profile many_profile;
+
+/* The router images add olt-answers.patch and those that follow it in
+ * openwrt/build.sh. test_fuzz.py runs these tests with them, and
+ * test_monitor.py runs them without. */
+static int many_answers(void)
+{
+	return !!uf_me_class(280);
+}
+
+static int map_many(void *ctx, unsigned long long epoch, unsigned int revision,
+		    const struct uf_path *path)
+{
+	struct bench *b = ctx;
+
+	assert(epoch == 11 && revision == b->ch.revision && !b->ch.operational);
+	assert(!path->created || (!path->passive && path->tcont >= 0x8001));
+	b->maps++;
+	return 0;
+}
+
+static int many_drop(struct lab *l, unsigned int entity, unsigned int id)
+{
+	return lab_send(l, DELETE, entity, id, lab_empty, 0);
+}
+
+static void many_alloc(struct lab *l, unsigned int id, unsigned int type)
+{
+	const unsigned int message[] = { 0x2a0a, id << 4, type << 8, 0, 0, 0 };
+
+	l->b.message = message;
+	assert(!attempt(&l->b, 0));
+	l->b.message = NULL;
+}
+
+static void many_open(struct lab *l, unsigned int vid, unsigned int allocs)
+{
+	unsigned int i;
+
+	many_profile = lab_profile;
+	for (i = 0; i < 8 * MANY_TCONTS; i++)
+		many_queue[i] = (struct uf_queue_profile){ 0x8000 + i, 0x8001 + i / 8, i % 8, 64 };
+	many_queue[i++] = (struct uf_queue_profile){ 1, LAB_UNI, 0, 32 };
+	many_queue[i++] = (struct uf_queue_profile){ 2, LAB_VEIP, 0, 32 };
+	many_profile.queue = many_queue;
+	many_profile.queues = i;
+	many_profile.tconts = MANY_TCONTS;
+	many_profile.service_vid = vid;
+	assert(uf_inventory_valid(&many_profile) && uf_subscriber_tcont(&many_profile, 0x8001));
+	lab_open(l, &many_profile);
+	l->b.ch.map_path = map_many;
+	/* The bench has assigned 0x100 already. */
+	many_alloc(l, 0x100, 0xff);
+	for (i = 0; i < allocs; i++)
+		many_alloc(l, MANY_ALLOC(i), 1);
+	assert(l->b.ch.assignments.count == allocs);
+}
+
+/* Both subscriber ports drop every frame by default, as many OLTs do. */
+static void many_base(struct lab *l)
+{
+	static const struct lab_rule drop_untagged = { 15, 4096, 15, 4096, 0, 0, 3, 15, 15, 0, 0 };
+	unsigned int i;
+
+	assert(!LAB(l, SET, 256, 0, 4, 0, 1));
+	assert(!LAB(l, CREATE, 45, 1, 1, 1, 0, W(0x8000), W(0x1400), W(0x200), W(0xf00), 0, 0, 0, 0, 0));
+	assert(!lab_port(l, 1, 1, 1, 1, LAB_UNI) && !lab_port(l, 2, 1, 2, 11, LAB_VEIP));
+	for (i = 1; i <= 2; i++) {
+		assert(!LAB(l, CREATE, 171, i, i == 1 ? 2 : 10, W(i == 1 ? LAB_UNI : LAB_VEIP)));
+		assert(!lab_rule(l, i, &drop_untagged) && !lab_rule(l, i, &drop_single));
+	}
+	/* Multicast. Downstream only, with the reserved port ID. */
+	assert(!LAB(l, CREATE, 268, 1, W(0xfff), W(0), 2, W(0), W(0), W(0), W(0), 0));
+	assert(!LAB(l, CREATE, 272, 1, W(1600)));
+	assert(!LAB(l, CREATE, 281, 1, W(1), 0, W(0), W(0), W(1), 0));
+	assert(!LAB(l, SET, 281, 1, 0, 0x80, W(0xfff), W(0), 0xe0, 0, 0, 0, 0xef, 0xff, 0xff, 0xff));
+	assert(lab_port(l, 0xffff, 1, 0xff, 3, 1) == 3 && !lab_port(l, 0xffff, 1, 0xff, 6, 1));
+	assert(lab_port(l, 0xffff, 1, 0xff, 6, 1) == 7 && !lab_port(l, 0, 1, 0xfe, 6, 1));
+	assert(!many_drop(l, 47, 0));
+	assert(!LAB(l, CREATE, 272, 5, W(1600)));
+}
+
+/* One command of connection n. Seven steps, in the OLT's order. */
+static int many_step(struct lab *l, unsigned int n, unsigned int step)
+{
+	const unsigned int vid[] = { MANY_VID(n) }, iw = 0x30 + n, map = 0x40 + n, port = 3 + n;
+
+	switch (step) {
+	case 0: return LAB(l, CREATE, 268, MANY_CTP(n), W(MANY_GEM(n)), W(0x8001 + n), 3,
+			   W(0x8000 + 8 * n + 6), W(0), W(0), W(0), 0);
+	case 1: return LAB(l, CREATE, 130, map, W(0xffff), W(0xffff), W(0xffff), W(0xffff), W(0xffff),
+			   W(0xffff), W(0xffff), W(0xffff), W(0xffff), 0, 0, 0);
+	case 2: return lab_port(l, port, 1, port, 3, map);
+	case 3: return lab_filter(l, port, 0x10, 1, vid);
+	case 4: return LAB(l, CREATE, 266, iw, W(MANY_CTP(n)), 5, W(map), W(0), W(5));
+	case 5: return LAB(l, SET, 130, map, 0x7f, 0x80, W(iw), W(iw), W(iw), W(iw), W(iw), W(iw),
+			   W(iw), W(iw));
+	}
+	assert(0);
+	return -1;
+}
+#define MANY_STEPS 6U
+
+static void many_all(struct lab *l)
+{
+	unsigned int n, step;
+
+	many_base(l);
+	for (n = 0; n < MANY; n++)
+		for (step = 0; step < MANY_STEPS; step++)
+			assert(!many_step(l, n, step));
+}
+
+static void many_expect(struct lab *l, unsigned int n)
+{
+	const struct uf_path *p = &l->b.ch.path;
+	const unsigned int vid[] = { MANY_VID(n) };
+
+	assert(p->created && p->ctp == MANY_CTP(n) && p->gem == MANY_GEM(n) &&
+	       p->alloc == MANY_ALLOC(n) && uf_channel_tcont(&l->b.ch) == 0x8001 + n && p->battery);
+	lab_expect(l, UF_HANDOFF_EXACT, 0, 1, vid);
+}
+
+static void many_closed(struct lab *l)
+{
+	const struct uf_path *p = &l->b.ch.path;
+
+	assert(!p->created && !p->gem && !p->grant.count && !p->handoff);
+	assert(!uf_path_ready(&l->b.ch.assignments, 42, p));
+}
+
+/* Every VLAN finds its own connection, and only that one reaches the
+ * driver. Without any Set of the T-CONTs, as recorded from a real OLT. */
+static void test_many_services(struct lab *l)
+{
+	unsigned int n, i, maps, step;
+
+	for (n = 0; n < MANY; n++) {
+		many_open(l, MANY_VID(n), MANY);
+		maps = l->b.maps;
+		many_all(l);
+		many_expect(l, n);
+		/* Battery request, then the service. Nothing for the others. The
+		 * router images need no map for the battery. */
+		assert(l->b.maps == maps + 2 - many_answers());
+		assert(lab_audit(l) > 60);
+		maps = l->b.maps;
+		for (i = 0; i < MANY; i++) {
+			if (i == n)
+				continue;
+			assert(many_drop(l, 268, MANY_CTP(i)) == 6);
+			assert(!many_drop(l, 266, 0x30 + i) && !many_drop(l, 268, MANY_CTP(i)));
+			assert(!many_drop(l, 47, 3 + i) && !many_drop(l, 84, 3 + i));
+			many_expect(l, n);
+		}
+		assert(l->b.maps == maps);
+		assert(!many_drop(l, 130, 0x40 + n));
+		many_closed(l);
+		assert(l->b.maps == maps + 1);
+	}
+	many_open(l, 4000, MANY); /* No connection for this one. */
+	many_all(l);
+	many_closed(l);
+	many_open(l, 0, MANY); /* Untagged, which every table drops. */
+	many_all(l);
+	many_closed(l);
+	/* A MIB Reset takes them all. The Alloc-IDs stay with the T-CONTs. */
+	many_open(l, MANY_VID(3), MANY);
+	many_all(l);
+	assert(!lab_send(l, 0x4f, 2, 0, lab_empty, 0));
+	many_closed(l);
+	assert(!l->b.ch.path.battery && l->b.ch.links.tcont[3].alloc == MANY_ALLOC(3));
+	for (step = 0; step < UF_LINK_MES; step++)
+		assert(!l->b.ch.links.me[step].present);
+	many_all(l);
+	many_expect(l, 3);
+}
+
+/* The commands of a connection in any order. Each refused one is sent
+ * again later, as its dependencies appear. */
+static unsigned int test_many_orders(struct lab *l, unsigned int runs)
+{
+	unsigned int state = 77 + l->ext, run, i, left, order[MANY * MANY_STEPS];
+
+	for (run = 0; run < runs; run++) {
+		many_open(l, MANY_VID(run % MANY), MANY);
+		many_base(l);
+		for (i = 0; i < MANY * MANY_STEPS; i++) {
+			unsigned int j = lab_random(&state) % (i + 1);
+
+			order[i] = order[j];
+			order[j] = i;
+		}
+		for (left = MANY * MANY_STEPS; left; ) {
+			unsigned int kept = 0;
+
+			for (i = 0; i < left; i++)
+				if (many_step(l, order[i] / MANY_STEPS, order[i] % MANY_STEPS))
+					order[kept++] = order[i];
+			assert(kept < left);
+			left = kept;
+		}
+		many_expect(l, run % MANY);
+	}
+	return run;
+}
+
+static void test_many_binding(struct lab *l)
+{
+	unsigned int revision;
+
+	/* Assignments that arrive after the MIB, one by one. */
+	many_open(l, MANY_VID(2), 0);
+	many_all(l);
+	assert(l->b.ch.path.created && !l->b.ch.path.assigned);
+	many_alloc(l, MANY_ALLOC(0), 1);
+	many_alloc(l, MANY_ALLOC(1), 1);
+	assert(!uf_path_ready(&l->b.ch.assignments, 42, &l->b.ch.path));
+	many_alloc(l, MANY_ALLOC(2), 1);
+	many_expect(l, 2);
+	/* Another T-CONT's Set does not touch the service. */
+	revision = l->b.ch.revision;
+	assert(!LAB(l, SET, 262, 0x8001, 0x80, 0, W(MANY_ALLOC(1))));
+	assert(l->b.ch.revision == revision);
+	assert(LAB(l, SET, 262, 0x8003, 0x80, 0, W(0x7ff)) == 3);
+	assert(!LAB(l, SET, 262, 0x8003, 0x80, 0, W(MANY_ALLOC(0))));
+	assert(l->b.ch.revision == revision + 1 && l->b.ch.path.alloc == MANY_ALLOC(0));
+	/* Set stays in force, however the assignments change. */
+	many_alloc(l, 0x700, 1);
+	assert(l->b.ch.path.alloc == MANY_ALLOC(0));
+	/* None, and an instance that does not exist. */
+	assert(!LAB(l, SET, 262, 0x8003, 0x80, 0, 0xff, 0xff) && !l->b.ch.path.assigned);
+	assert(LAB(l, SET, 262, 0x8007, 0x80, 0, W(MANY_ALLOC(0))) == 5);
+	assert(LAB(l, SET, 262, 0x8000, 0x80, 0, W(MANY_ALLOC(0))) == 5);
+	/* The Alloc-ID of another service goes away, then the own one. */
+	many_open(l, MANY_VID(1), MANY);
+	many_all(l);
+	assert(!LAB(l, SET, 262, 0x8002, 0x80, 0, W(MANY_ALLOC(1))));
+	assert(!LAB(l, SET, 262, 0x8005, 0x80, 0, W(MANY_ALLOC(4))));
+	many_alloc(l, MANY_ALLOC(4), 0xff);
+	many_expect(l, 1);
+	assert(l->b.ch.links.tcont[4].chosen && !l->b.ch.links.tcont[4].assigned);
+	many_alloc(l, MANY_ALLOC(1), 0xff);
+	if (!many_answers()) {
+		many_closed(l);
+		return;
+	}
+	/* Closed, with the whole MIB. The next assignment opens it again. */
+	assert(l->b.ch.path.created && !l->b.ch.path.assigned);
+	assert(!uf_path_ready(&l->b.ch.assignments, 42, &l->b.ch.path));
+	assert(!LAB(l, GET, 262, 0x8002, 0x80, 0) && uf_be16(l->r + (l->ext ? 7 : 3)) == 0xffff);
+	assert(lab_audit(l) > 60);
+	revision = l->b.ch.revision;
+	many_alloc(l, MANY_ALLOC(1), 1);
+	assert(l->b.ch.revision == revision + 1);
+	many_expect(l, 1);
+}
+
+/* The Alloc-IDs of the services come and go one by one. */
+static void test_many_assignments(struct lab *l)
+{
+	unsigned int i, n, revision, maps;
+
+	/* No Set of any T-CONT. The first Alloc-ID leaves, and nobody moves up. */
+	for (n = 1; n < MANY; n++) {
+		many_open(l, MANY_VID(n), MANY);
+		many_all(l);
+		many_alloc(l, MANY_ALLOC(0), 0xff);
+		many_expect(l, n);
+		many_alloc(l, 0x700, 1);
+		assert(!l->b.ch.links.tcont[0].chosen && l->b.ch.links.tcont[0].alloc == 0x700);
+		many_expect(l, n);
+	}
+	/* That of the service leaves, and returns with another number. */
+	many_open(l, MANY_VID(2), MANY);
+	many_all(l);
+	many_alloc(l, MANY_ALLOC(2), 0xff);
+	assert(l->b.ch.path.created && !l->b.ch.path.assigned);
+	assert(!uf_path_ready(&l->b.ch.assignments, 42, &l->b.ch.path));
+	many_alloc(l, 0x701, 1);
+	assert(l->b.ch.path.alloc == 0x701 && uf_path_ready(&l->b.ch.assignments, 42, &l->b.ch.path));
+	/* One more Alloc-ID, or a value without a use here, does not stop it. */
+	revision = l->b.ch.revision;
+	maps = l->b.maps;
+	for (i = 0; i < 10; i++) {
+		many_alloc(l, 0x710 + i, 1);
+		assert(l->b.ch.operational);
+		/* The spare slot still gets its grant without a service revision. */
+		assert(l->b.ch.links.tcont[MANY].assigned && l->b.ch.links.tcont[MANY].alloc == 0x710);
+	}
+	assert(!LAB(l, SET, 256, 0, 4, 0, 0) && !l->b.ch.path.battery);
+	assert(!LAB(l, SET, 262, 0x8003, 0x80, 0, W(0x701)) && l->b.ch.path.chosen);
+	assert(l->b.ch.revision == revision && l->b.maps == maps && l->b.ch.path.alloc == 0x701);
+	/* But the last Alloc-ID that the service was waiting for starts it. */
+	many_open(l, MANY_VID(4), 4);
+	many_all(l);
+	revision = l->b.ch.revision;
+	assert(l->b.ch.path.created && !l->b.ch.path.assigned);
+	many_alloc(l, MANY_ALLOC(4), 1);
+	assert(l->b.ch.revision == revision + 1);
+	many_expect(l, 4);
+	/* A withdrawal always makes a revision. The table changes with it. */
+	many_alloc(l, MANY_ALLOC(1), 0xff);
+	assert(l->b.ch.revision == revision + 2);
+	many_expect(l, 4);
+}
+
+/* Rows for one priority or Ethertype have no equivalent here. The OLT may
+ * write them and go on. They grant nothing, and close what they name. */
+static void test_many_rows(struct lab *l)
+{
+	const struct lab_rule pppoe = { 15, 4096, 15, 4096, 0, 1, 0, 15, 0, MANY_VID(2), 4 };
+	const struct lab_rule third = { 15, 4096, 3, 4096, 0, 0, 1, 15, 3, 900, 4 };
+	const struct lab_rule zero = { 15, 4096, 0, 700, 0, 0, 1, 15, 0, 900, 4 };
+	const struct lab_rule typed = { 15, 4096, 8, 701, 0, 2, 1, 15, 8, 900, 4 };
+	const struct lab_rule all = { 15, 4096, 0, 4096, 0, 0, 1, 15, 0, 900, 4 };
+	const struct lab_rule pass = { 15, 4096, 8, MANY_VID(1), 0, 0, 1, 15, 8, MANY_VID(1), 0 };
+	const struct lab_rule *row[] = { &pppoe, &third, &zero, &typed, &all };
+	const unsigned int closed[] = { 700, 701 };
+	unsigned int i;
+
+	many_open(l, MANY_VID(1), MANY);
+	many_all(l);
+	for (i = 0; i < sizeof(row) / sizeof(row[0]); i++) {
+		assert(!lab_rule(l, 1, row[i]) && !lab_rule(l, 2, row[i]));
+		many_expect(l, 1);
+	}
+	assert(!lab_rule(l, 2, &pass));
+	many_expect(l, 1);
+	assert(lab_audit(l) > 60);
+	/* A fresh table forwards every tag, but not those two. */
+	many_open(l, MANY_VID(1), MANY);
+	many_all(l);
+	assert(!many_drop(l, 171, 2) && !LAB(l, CREATE, 171, 2, 10, W(LAB_VEIP)));
+	assert(!LAB(l, SET, 84, 4, 0x40, 0, 0x02));
+	assert(l->b.ch.path.ctp == MANY_CTP(1) && l->b.ch.path.handoff == UF_HANDOFF_OPEN);
+	assert(!lab_rule(l, 2, &zero) && !lab_rule(l, 2, &typed) && !lab_rule(l, 2, &third));
+	assert(l->b.ch.path.handoff == UF_HANDOFF_OPEN && l->b.ch.path.grant.count == 2 &&
+	       !memcmp(l->b.ch.path.grant.vid, (unsigned short[]){ closed[0], closed[1] },
+		       2 * sizeof(l->b.ch.path.grant.vid[0])));
+	assert(!lab_rule(l, 2, &all));
+	assert(l->b.ch.path.handoff != UF_HANDOFF_OPEN);
+}
+
+static void test_many_choice(struct lab *l)
+{
+	const struct lab_rule pass = { 15, 4096, 8, MANY_VID(1), 0, 0, 1, 15, 8, MANY_VID(1), 0 };
+	const struct lab_rule stacked = { 8, 4096, 8, 4096, 0, 0, 0, 15, 15, 0, 0 };
+	const unsigned int same[] = { MANY_VID(1) }, own[] = { MANY_VID(2) }, later[] = { MANY_VID(4), 0 };
+	unsigned int i;
+
+	/* Two connections with one VLAN. Neither can be preferred. */
+	many_open(l, MANY_VID(1), MANY);
+	many_all(l);
+	assert(!many_drop(l, 84, 5) && !lab_filter(l, 5, 0x10, 1, same));
+	many_closed(l);
+	assert(!many_drop(l, 84, 5));
+	many_expect(l, 1);
+	/* The table of the virtual port may also grant it by itself. Then a
+	 * connection without a filter carries it too. */
+	assert(!lab_rule(l, 2, &pass) && !lab_rule(l, 2, &stacked));
+	many_closed(l);
+	assert(!lab_filter(l, 5, 0x10, 1, own));
+	many_expect(l, 1);
+	/* An operation that lists no VLAN needs that grant. */
+	assert(!LAB(l, SET, 84, 4, 0x40, 0, 0x02));
+	many_expect(l, 1);
+	assert(!many_drop(l, 171, 2));
+	assert(l->b.ch.path.ctp == MANY_CTP(1) && l->b.ch.path.handoff == UF_HANDOFF_OPEN);
+	assert(!many_drop(l, 84, 5));
+	many_closed(l); /* Any VLAN now, on this and on the unfiltered one. */
+	/* A priority without a connection would lose frames. The router images
+	 * need only the one for the priority that they send. */
+	many_open(l, MANY_VID(0), MANY);
+	many_all(l);
+	assert(!LAB(l, SET, 130, 0x40, 2, 0, W(0xffff)));
+	if (many_answers())
+		many_expect(l, 0);
+	else
+		many_closed(l);
+	assert(!LAB(l, SET, 130, 0x40, 2, 0, W(0x30)));
+	many_expect(l, 0);
+	/* A lock of the virtual port leaves the Ethernet port, and back. */
+	assert(!LAB(l, SET, 329, LAB_VEIP, 0x80, 0, 1));
+	many_expect(l, 0);
+	assert(!LAB(l, SET, 11, LAB_UNI, 8, 0, 1));
+	many_closed(l);
+	assert(!LAB(l, SET, 329, LAB_VEIP, 0x80, 0, 0));
+	many_expect(l, 0);
+	/* The second VID of a filter can come later. */
+	many_open(l, MANY_VID(4), MANY);
+	many_all(l);
+	assert(!many_drop(l, 84, 7) && !lab_filter(l, 7, 0x10, 2, later));
+	many_expect(l, 4);
+	/* A downstream-only connection never becomes the service. */
+	assert(!many_drop(l, 84, 7));
+	many_closed(l);
+	assert(!LAB(l, CREATE, 268, 0x7e, W(0x7fe), W(0), 2, W(0), W(0), W(0), W(0), 0));
+	assert(LAB(l, CREATE, 266, 0x7e, W(0x7e), 5, W(0), W(0), W(5)) == 3);
+	assert(!LAB(l, CREATE, 266, 0x7e, W(0x7e), 6, W(0), W(0), W(0)));
+	assert(!lab_port(l, 0x7e, 1, 0x7e, 5, 0x7e) && !lab_filter(l, 0x7e, 0x10, 2, later));
+	many_closed(l);
+	for (i = 0; i < 2; i++)
+		assert(lab_audit(l) > 60);
+}
+
+/* Full stores answer with a processing error and keep what they have. */
+static void test_many_limits(struct lab *l)
+{
+	unsigned int i, n;
+
+	many_open(l, MANY_VID(0), MANY);
+	many_all(l);
+	for (n = 1 + MANY; n < UF_LINKS; n++)
+		assert(!LAB(l, CREATE, 268, 0x100 + n, W(0x100 + n), W(0x8001), 3, W(0x8000), W(0), W(0),
+			    W(0), 0));
+	assert(LAB(l, CREATE, 268, 0x100 + n, W(0x100 + n), W(0x8001), 3, W(0x8000), W(0), W(0),
+		   W(0), 0) == 1);
+	assert(LAB(l, CREATE, 268, MANY_CTP(0), W(0x100), W(0x8001), 3, W(0x8000), W(0), W(0),
+		   W(0), 0) == 7);
+	for (i = 2; i < UF_LINK_GALS; i++)
+		assert(!LAB(l, CREATE, 272, 0x50 + i, W(48)));
+	assert(LAB(l, CREATE, 272, 0x60, W(48)) == 1 && LAB(l, CREATE, 272, 5, W(48)) == 7);
+	assert(many_drop(l, 272, 5) == 6 && !many_drop(l, 272, 0x52));
+	assert(LAB(l, CREATE, 171, 3, 2, W(LAB_UNI)) == 1 && LAB(l, CREATE, 171, 2, 2, W(LAB_UNI)) == 7);
+	/* Bridge, three ports, two tables, one multicast TP and three each. */
+	for (i = 7 + 3 * MANY; i < UF_LINK_MES; i++)
+		assert(!lab_mapper(l, 0x200 + i, 0xffff));
+	assert(lab_mapper(l, 0x300, 0xffff) == 1);
+	assert(!many_drop(l, 130, 0x200 + i - 1) && !lab_mapper(l, 0x300, 0xffff));
+	many_expect(l, 0);
+	assert(lab_audit(l) > 80);
+	/* References that must exist, and the queue of another T-CONT. */
+	assert(!many_drop(l, 268, 0x100 + UF_LINKS - 1));
+	assert(LAB(l, CREATE, 268, 9, W(0x99), W(0x8007), 3, W(0x8000), W(0), W(0), W(0), 0) == 3 &&
+	       l->r[1] == 0x40);
+	if (!many_answers())
+		assert(LAB(l, CREATE, 268, 9, W(0x99), W(0x8002), 3, W(0x8000), W(0), W(0), W(0), 0) == 3 &&
+		       l->r[1] == 0x10);
+	assert(LAB(l, CREATE, 268, 9, W(0x123), W(0), 2, W(0), W(0), W(0), W(0), 0) == 3);
+	assert(LAB(l, CREATE, 268, 9, W(0x99), W(0x8002), 1, W(0x8008), W(0), W(0), W(0), 0) == 3);
+	assert(LAB(l, CREATE, 266, 9, W(0x99), 5, W(0x40), W(0), W(5)) == 3 && l->r[1] == 0x80);
+	assert(LAB(l, CREATE, 266, 0x30, W(0x106), 5, W(0x40), W(0), W(5)) == 7);
+	assert(LAB(l, CREATE, 266, 9, W(0x106), 5, W(0x40), W(0), W(9)) == 3 && l->r[1] == 2);
+	assert(LAB(l, GET, 268, 9, 0x80, 0) == 5 && LAB(l, GET, 262, 0x8007, 0x80, 0) == 5);
+	assert(LAB(l, GET, 281, 2, 0x80, 0) == 5 && LAB(l, GET, 281, 1, 0, 0x80) == 9);
+	many_expect(l, 0);
+}
+
+/* A mapper pointer of each priority. */
+static int many_map(struct lab *l, unsigned int map, const unsigned int tp[8])
+{
+	return LAB(l, SET, 130, map, 0x7f, 0x80, W(tp[0]), W(tp[1]), W(tp[2]), W(tp[3]), W(tp[4]),
+		   W(tp[5]), W(tp[6]), W(tp[7]));
+}
+
+/* What other OLTs send, from recorded sessions. Each command was refused,
+ * or accepted without ever giving a service. */
+static void test_many_answers(struct lab *l)
+{
+	static const unsigned int none = 0xffff;
+	const unsigned int split[] = { 0x91, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30 };
+	const unsigned int voice[] = { none, none, none, none, none, 0x30, none, none };
+	const unsigned int two[] = { none, none, none, 0x91, none, 0x30, none, none };
+	unsigned int i, value = l->ext ? 7 : 3;
+
+	many_open(l, MANY_VID(0), MANY);
+	many_all(l);
+	many_expect(l, 0);
+	/* Stored traffic descriptors, and a GEM that names them. */
+	assert(!LAB(l, CREATE, 280, 0x1102, W(0), W(1000), W(1), W(0), W(0), W(0), W(0), W(0), 0, 0, 0, 0));
+	assert(LAB(l, CREATE, 280, 0x1102, W(0), W(1000), W(1), W(0), W(0), W(0), W(0), W(0), 0, 0, 0, 0) == 7);
+	assert(!LAB(l, CREATE, 268, 0x90, W(0x90), W(0x8001), 3, W(0x8001), W(0x1102), W(0), W(0x1102), 0));
+	/* A queue of another T-CONT, and a downstream queue that is not here. */
+	assert(!LAB(l, CREATE, 268, 0x91, W(0x91), W(0x8002), 3, W(0x8000), W(0), W(8), W(0), 0));
+	assert(!LAB(l, CREATE, 266, 0x91, W(0x91), 5, W(0x40), W(0), W(5)));
+	many_expect(l, 0);
+	/* Several GEMs behind one mapper. Priority 0 has the service. */
+	assert(!many_map(l, 0x40, split));
+	assert(l->b.ch.path.created && l->b.ch.path.gem == 0x91 &&
+	       uf_channel_tcont(&l->b.ch) == 0x8002);
+	lab_expect(l, UF_HANDOFF_EXACT, 0, 1, (const unsigned int[]){ MANY_VID(0) });
+	/* One priority only. It is the only way out. With two, there is none. */
+	assert(!many_map(l, 0x40, voice));
+	many_expect(l, 0);
+	assert(!many_map(l, 0x40, two));
+	many_closed(l);
+	assert(!many_map(l, 0x40, voice));
+	many_expect(l, 0);
+	/* The VLAN filter decides as before. */
+	assert(!many_drop(l, 84, 3) && !lab_filter(l, 3, 0x10, 1, (const unsigned int[]){ 900 }));
+	many_closed(l);
+	assert(!many_drop(l, 84, 3) && !lab_filter(l, 3, 0x10, 1, (const unsigned int[]){ MANY_VID(0) }));
+	many_expect(l, 0);
+	/* A jumbo frame size arrives with the unlock of the port. */
+	assert(!LAB(l, SET, 11, LAB_UNI, 9, 0, 0, W(2000)));
+	assert(LAB(l, SET, 11, LAB_UNI, 9, 0, 0, W(1000)) == 3);
+	/* The scheduler of a queue, with a weight. Nothing else may change. */
+	assert(!LAB(l, SET, 277, 0x8000, 0x03, 0, W(0x8007), 10));
+	assert(!LAB(l, GET, 277, 0x8000, 0x03, 0) && uf_be16(l->r + value) == 0x8007 &&
+	       l->r[value + 2] == 10);
+	assert(LAB(l, SET, 277, 0x8000, 0x04, 0, W(0x8002), W(0)) == 3);
+	/* Cardholders and circuit packs: Ethernet, virtual port and PON. */
+	for (i = 0; i < 3; i++) {
+		unsigned int id = 0x100 | (!i ? LAB_UNI >> 8 : i == 1 ? LAB_VEIP >> 8 : 0x80);
+
+		assert(!LAB(l, GET, 5, id, 0x80, 0) && !LAB(l, GET, 6, id, 0x80, 0));
+		assert(!LAB(l, SET, 5, id, 0x40, 0, l->r[value]));
+		assert(LAB(l, SET, 6, id, 0x04, 0, 1) == 3 && !LAB(l, SET, 6, id, 0x04, 0, 0));
+	}
+	assert(LAB(l, GET, 5, 0x100, 0x80, 0) == 5 && LAB(l, SET, 5, 0x177, 0x40, 0, 47) == 5);
+	assert(!LAB(l, GET, 263, 0x8001, 0x80, 0) && LAB(l, GET, 263, 0x8002, 0x80, 0) == 5);
+	/* Multicast profiles are kept. No multicast is forwarded. */
+	assert(!LAB(l, CREATE, 310, 5, 0, W(0x309), W(0), W(0), W(0), 0) && !LAB(l, CREATE, 311, 5, 0));
+	/* A Set without attributes changes nothing. */
+	assert(l->ext || !LAB(l, SET, 131, 0, 0, 0));
+	many_expect(l, 0);
+	assert(lab_audit(l) > 80);
+}
+
+static void test_many_inventory(void)
+{
+	struct uf_mib_profile p = many_profile;
+
+	assert(uf_inventory_valid(&p) && uf_subscriber_tcont(&p, 0x8001) &&
+	       !uf_subscriber_tcont(&p, 0x8000) && !uf_subscriber_tcont(&p, 0x8002));
+	p.tconts = UF_TCONT_LIMIT + 1;
+	assert(!uf_inventory_valid(&p));
+	p = many_profile;
+	p.tconts--;
+	assert(!uf_subscriber_tcont(&p, 0x8001));
+	p = many_profile;
+	p.service_vid = UF_DSA_FIRST_VID;
+	assert(!uf_inventory_valid(&p));
+	p = lab_profile;
+	p.service_vid = 10;
+	assert(!uf_inventory_valid(&p));
+	/* A single connection keeps its strict inventory. */
+	assert(uf_inventory_valid(&lab_profile));
+}
+
+/* Random commands, valid or not. The selected path must always be what
+ * the stored connections give, and the two passes must agree. */
+static unsigned int test_many_random(struct lab *l, unsigned int rounds)
+{
+	static const unsigned int entity[] = { 45, 47, 84, 130, 171, 262, 266, 268, 272, 281, 329, 11, 277, 256 };
+	static struct uf_bridge_mib view;
+	unsigned int state = 5 + l->ext, applied = 0, i, j;
+
+	many_open(l, MANY_VID(2), MANY);
+	many_all(l);
+	for (i = 0; i < rounds; i++) {
+		static const unsigned int op[] = { CREATE, DELETE, SET, SET, GET };
+		unsigned int target = entity[lab_random(&state) % 14], sync = l->b.ch.mib.sync;
+		unsigned int command = op[lab_random(&state) % 5], id, revision = l->b.ch.revision;
+		unsigned char body[32];
+		struct uf_path path, before = l->b.ch.path;
+
+		for (j = 0; j < sizeof(body); j++)
+			body[j] = lab_random(&state) % 4 ? 0 : lab_random(&state) % 8;
+		id = lab_random(&state) % 2 ? lab_random(&state) % 8 : 0x20 + lab_random(&state) % 0x28;
+		j = lab_random(&state) % (4 * MANY * MANY_STEPS);
+		if (j < MANY * MANY_STEPS)
+			many_step(l, j / MANY_STEPS, j % MANY_STEPS);
+		else
+			lab_send(l, command, target, target == 262 ? 0x8001 + id % 8 : id, body, sizeof(body));
+		if (many_answers() && !(lab_random(&state) % 8)) {
+			id = MANY_ALLOC(lab_random(&state) % (MANY + 3));
+			many_alloc(l, id, uf_allocated(&l->b.ch.assignments, 42, id) ? 0xff : 1);
+		}
+		applied += l->b.ch.mib.sync != sync;
+		view = l->b.ch.bridge;
+		uf_links_resolve(&many_profile, &l->b.ch.links, 0x8001, &l->b.ch.path, &view, &path);
+		assert(uf_path_equal(&path, &l->b.ch.path));
+		/* No change of the service without a new revision. */
+		lab_stored(&before, &path);
+		assert(l->b.ch.revision != revision || uf_path_equal(&path, &before));
+		assert(!memcmp(&view, &l->b.ch.bridge, sizeof(view)));
+	}
+	assert(applied > rounds / 50);
+	return applied;
+}
+
+/* An OLT moves the port of a service to another T-CONT, alone or together
+ * with another port ID, and then withdraws the old Alloc-ID. */
+static void test_many_moves(struct lab *l)
+{
+	unsigned int n, revision, maps;
+
+	for (n = 0; n < MANY; n++) {
+		const unsigned int to = (n + 1) % MANY, vid[] = { MANY_VID(n) };
+		const struct uf_path *p = &l->b.ch.path;
+
+		many_open(l, MANY_VID(n), MANY);
+		many_all(l);
+		revision = l->b.ch.revision;
+		maps = l->b.maps;
+		assert(!LAB(l, SET, 268, MANY_CTP(n), 0x40, 0, W(0x8001 + to)));
+		assert(l->b.ch.revision == revision + 1 && l->b.maps == maps + 1);
+		assert(p->gem == MANY_GEM(n) && p->alloc == MANY_ALLOC(to) && uf_path_ready(&l->b.ch.assignments, 42, p));
+		assert(uf_channel_tcont(&l->b.ch) == 0x8001 + to);
+		lab_expect(l, UF_HANDOFF_EXACT, 0, 1, vid);
+		assert(!LAB(l, GET, 268, MANY_CTP(n), 0x40, 0) &&
+		       uf_be16(l->r + (l->ext ? 7 : 3)) == 0x8001 + to);
+		/* The old one is of no use now. */
+		many_alloc(l, MANY_ALLOC(n), 0xff);
+		assert(p->alloc == MANY_ALLOC(to) && uf_path_ready(&l->b.ch.assignments, 42, p));
+		/* The same value changes nothing. */
+		revision = l->b.ch.revision;
+		assert(!LAB(l, SET, 268, MANY_CTP(n), 0x40, 0, W(0x8001 + to)) && l->b.ch.revision == revision);
+		/* The other service on that T-CONT leaves this one alone. */
+		assert(many_drop(l, 268, MANY_CTP(to)) == 6 && !many_drop(l, 266, 0x30 + to));
+		assert(l->b.ch.revision == revision && p->alloc == MANY_ALLOC(to));
+		/* A new port ID at the same time, and back. */
+		many_alloc(l, MANY_ALLOC(n), 1);
+		assert(!LAB(l, SET, 268, MANY_CTP(n), 0xc0, 0, W(0x5a0), W(0x8001 + n)));
+		assert(p->gem == 0x5a0 && uf_channel_tcont(&l->b.ch) == 0x8001 + n);
+		/* Every instance that the ONU has not declared is refused. */
+		revision = l->b.ch.revision;
+		assert(LAB(l, SET, 268, MANY_CTP(n), 0x40, 0, W(0x8001 + many_profile.tconts)) == 3);
+		assert(LAB(l, SET, 268, MANY_CTP(n), 0xc0, 0, W(MANY_GEM(n)), W(0x8000)) == 3);
+		assert(LAB(l, SET, 268, MANY_CTP(n), 0x40, 0, W(0)) == 3 && l->b.ch.revision == revision);
+		assert(uf_channel_tcont(&l->b.ch) == 0x8001 + n && p->gem == 0x5a0);
+		/* Multicast has no T-CONT. */
+		assert(LAB(l, SET, 268, 1, 0x40, 0, W(0x8002)) == 3);
+		assert(lab_audit(l) > 60);
+	}
+}
+
+/* The first services of the OLT, with the VLAN of the owner or none. */
+static void many_some(struct lab *l, unsigned int vid, unsigned int services)
+{
+	unsigned int n, step;
+
+	many_open(l, vid, MANY);
+	many_base(l);
+	for (n = 0; n < services; n++)
+		for (step = 0; step < MANY_STEPS; step++)
+			assert(!many_step(l, n, step));
+}
+
+/* An owner that states no VLAN gets the only one that the OLT names. */
+static void test_many_automatic(struct lab *l)
+{
+	const struct lab_rule add = { 15, 4096, 15, 4096, 0, 0, 0, 15, 0, MANY_VID(0), 4 };
+	const struct lab_rule bare = { 15, 4096, 15, 4096, 0, 0, 0, 15, 15, 0, 0 };
+	const struct lab_rule other = { 15, 4096, 8, 900, 0, 0, 0, 15, 15, 0, 0 };
+	const unsigned int two[] = { MANY_VID(0), 777 }, one[] = { MANY_VID(0) };
+	unsigned int services;
+
+	/* The tables drop every frame and the filter lists the VLAN. */
+	many_some(l, 0, 1);
+	many_expect(l, 0);
+	/* The tables add the VLAN, with the filter and without. */
+	assert(!lab_rule(l, 1, &add) && !lab_rule(l, 2, &add));
+	many_expect(l, 0);
+	assert(!many_drop(l, 84, 3));
+	many_expect(l, 0);
+	/* Any VLAN at all is not one VLAN. */
+	assert(!many_drop(l, 171, 1) && !many_drop(l, 171, 2));
+	assert(l->b.ch.path.handoff == UF_HANDOFF_OPEN && l->b.ch.path.grant.native);
+	assert(!LAB(l, CREATE, 84, 3, W(0), W(0), W(0), W(0), W(0), W(0), W(0), W(0), W(0), W(0), W(0), W(0), 2, 0));
+	many_closed(l);
+	/* Two VLANs, on one connection or on two or more. */
+	many_some(l, 0, 1);
+	assert(!many_drop(l, 84, 3) && !lab_filter(l, 3, 0x10, 2, two));
+	many_closed(l);
+	assert(!many_drop(l, 84, 3) && !lab_filter(l, 3, 0x10, 1, one));
+	many_expect(l, 0);
+	for (services = 2; services <= MANY; services++) {
+		many_some(l, 0, services);
+		many_closed(l);
+	}
+	/* The filter lets untagged frames through and the tables drop them. */
+	many_some(l, 0, 1);
+	assert(!many_drop(l, 84, 3) && !lab_filter(l, 3, 0x03, 1, one));
+	many_closed(l);
+	/* Untagged frames come before a VLAN. */
+	many_some(l, 0, 2);
+	assert(!lab_rule(l, 2, &bare) && !many_drop(l, 84, 3) && !lab_filter(l, 3, 0x03, 0, NULL));
+	assert(l->b.ch.path.ctp == MANY_CTP(0));
+	lab_expect(l, UF_HANDOFF_EXACT, 1, 0, NULL);
+	/* The tables let another VLAN through than the filter. */
+	many_some(l, 0, 1);
+	assert(!lab_rule(l, 1, &other) && !lab_rule(l, 2, &other));
+	many_closed(l);
+	/* What the owner states still counts. */
+	many_some(l, 999, 1);
+	many_closed(l);
+}
+
+/* Rules in places where other OLTs put them. None may be stored and ignored. */
+static void test_many_places(struct lab *l)
+{
+	static const struct lab_rule pass = { 15, 4096, 14, 4096, 0, 0, 0, 15, 15, 0, 0 };
+	static const struct lab_rule drop_untagged = { 15, 4096, 15, 4096, 0, 0, 3, 15, 15, 0, 0 };
+	const unsigned int high[] = { 4084, 4090, 4094, 4095 }, mine[] = { 777 }, other[] = { 900 };
+	const unsigned int both[] = { 777, 4090 }, several[] = { 30, 777, 800 };
+	unsigned int i, port;
+
+	/* A filter on the subscriber port. The tables pass every tag and the
+	 * GEM side has no filter, so without it any VLAN would open. */
+	for (i = 0; i < 8; i++) {
+		many_some(l, 777, 1);
+		assert(!many_drop(l, 84, 3) && !lab_rule(l, 1, &pass) && !lab_rule(l, 2, &pass));
+		assert(l->b.ch.path.handoff == UF_HANDOFF_OPEN);
+		for (port = 1; port <= 2; port++)
+			switch (i) {
+			case 0: assert(!lab_filter(l, port, 0x10, 1, other)); break;
+			case 1: assert(!lab_filter(l, port, 0x10, 1, mine)); break;
+			case 2: assert(!lab_filter(l, port, 0x03, 3, several)); break;
+			case 3: assert(!lab_filter(l, port, 0x01, 0, NULL)); break;
+			case 4: assert(!lab_filter(l, port, 0x00, 0, NULL)); break;
+			case 5: assert(!lab_filter(l, port, 0x02, 0, NULL)); break;
+			case 6: assert(!lab_filter(l, port, 0x10, 1, high)); break;
+			case 7: assert(!lab_filter(l, port, 0x10, 2, both)); break;
+			}
+		if (i == 0 || i == 3 || i == 6)
+			many_closed(l);
+		else if (i == 4 || i == 5)
+			assert(l->b.ch.path.handoff == UF_HANDOFF_OPEN);
+		else
+			lab_expect(l, UF_HANDOFF_EXACT, 0, 1, mine);
+		/* It goes away again. */
+		assert(!many_drop(l, 84, 1) && !many_drop(l, 84, 2));
+		assert(l->b.ch.path.handoff == UF_HANDOFF_OPEN);
+	}
+	/* Both sides have one. Only the common VLAN is left. */
+	many_some(l, 777, 1);
+	assert(!lab_rule(l, 1, &pass) && !lab_rule(l, 2, &pass) && !many_drop(l, 84, 3));
+	assert(!lab_filter(l, 3, 0x10, 3, several));
+	lab_expect(l, UF_HANDOFF_EXACT, 0, 3, several);
+	assert(!lab_filter(l, 1, 0x10, 1, mine) && !lab_filter(l, 2, 0x10, 2, both));
+	lab_expect(l, UF_HANDOFF_EXACT, 0, 1, mine);
+	assert(!many_drop(l, 84, 1) && !lab_filter(l, 1, 0x10, 1, other));
+	lab_expect(l, UF_HANDOFF_EXACT, 0, 1, mine); /* The virtual port still has it. */
+	assert(!many_drop(l, 84, 2) && !lab_filter(l, 2, 0x10, 1, other));
+	many_closed(l);
+	/* A table on the port of the GEM side. */
+	many_some(l, 777, 1);
+	assert(!many_drop(l, 84, 3) && !many_drop(l, 171, 1) && !many_drop(l, 171, 2));
+	assert(l->b.ch.path.handoff == UF_HANDOFF_OPEN);
+	/* A new one passes everything as it is, and so does nothing. */
+	assert(!LAB(l, CREATE, 171, 9, 0, W(3)));
+	assert(l->b.ch.path.handoff == UF_HANDOFF_OPEN);
+	assert(!lab_rule(l, 9, &drop_untagged) && !lab_rule(l, 9, &drop_single));
+	many_closed(l);
+	assert(!many_drop(l, 171, 9));
+	assert(l->b.ch.path.handoff == UF_HANDOFF_OPEN);
+	/* VIDs that this switch needs itself, on another service. */
+	for (i = 0; i < 4; i++) {
+		many_open(l, MANY_VID(0), MANY);
+		many_all(l);
+		assert(!lab_rule(l, 1, &pass) && !lab_rule(l, 2, &pass));
+		assert(!many_drop(l, 84, 4) && !lab_filter(l, 4, 0x10, 1, high + i));
+		many_expect(l, 0);
+		assert(!LAB(l, GET, 84, 4, 0x80, 0) && uf_be16(l->r + (l->ext ? 7 : 3)) == high[i]);
+		/* On the own one, beside the VLAN of the owner and alone. */
+		assert(!many_drop(l, 84, 3) &&
+		       !lab_filter(l, 3, 0x10, 2, (const unsigned int[]){ MANY_VID(0), high[i] }));
+		many_expect(l, 0);
+		assert(!many_drop(l, 84, 3) && !lab_filter(l, 3, 0x10, 1, high + i));
+		many_closed(l);
+	}
+	assert(lab_audit(l) > 60);
+}
+
+static void offered(struct lab *l, unsigned int connections, unsigned int open, unsigned int count,
+		    const unsigned int *vid)
+{
+	struct uf_offers want = { .connections = connections, .open = open }, got;
+	unsigned int i;
+
+	for (i = 0; i < count; i++)
+		want.vid[vid[i] / 32] |= 1U << vid[i] % 32;
+	memset(&got, 0xff, sizeof(got));
+	uf_links_offers(&l->b.ch.links, &l->b.ch.path, &got);
+	assert(got.connections == connections && got.open == open && !memcmp(got.vid, want.vid, sizeof(got.vid)));
+}
+
+static unsigned int lost_ports(struct lab *l, unsigned int *gem)
+{
+	struct uf_offers got;
+
+	uf_links_offers(&l->b.ch.links, &l->b.ch.path, &got);
+	*gem = got.gem[0];
+	return got.lost;
+}
+
+/* What the owner is told. It never depends on the VLAN of the owner. */
+static void test_many_offers(struct lab *l)
+{
+	const struct lab_rule add = { 15, 4096, 15, 4096, 0, 0, 0, 15, 0, 35, 4 };
+	const struct lab_rule keep = { 15, 4096, 8, 20, 0, 0, 0, 15, 15, 0, 0 };
+	const struct lab_rule move = { 15, 4096, 8, 21, 0, 0, 1, 15, 8, 22, 4 };
+	const struct lab_rule drop = { 15, 4096, 8, 23, 0, 0, 3, 15, 15, 0, 0 };
+	const unsigned int all[] = { 110, 120, 130, 140, 150 }, rows[] = { 20, 22, 35 }, mine[] = { 777 };
+	const unsigned int owner[] = { 0, MANY_VID(2), 999 };
+	const unsigned int split[] = { 0x30, 0x30, 0x30, 0x30, 0x30, 0x91, 0x91, 0xffff };
+	unsigned int i, n, gem;
+
+	for (i = 0; i < 3; i++) {
+		many_open(l, owner[i], MANY);
+		offered(l, 0, 0, 0, NULL);
+		many_base(l); /* Multicast alone is no offer. */
+		offered(l, 0, 0, 0, NULL);
+		for (n = 0; n < MANY; n++) {
+			offered(l, n, 0, n, all);
+			many_step(l, n, 0), many_step(l, n, 1), many_step(l, n, 2);
+			many_step(l, n, 3), many_step(l, n, 4), many_step(l, n, 5);
+		}
+		offered(l, MANY, 0, MANY, all);
+		assert(!lost_ports(l, &gem));
+		/* Without lists, the numbers of the tables. */
+		for (n = 0; n < MANY; n++)
+			assert(!many_drop(l, 84, 3 + n));
+		offered(l, MANY, MANY, 0, NULL);
+		assert(!lab_rule(l, 1, &add) && !lab_rule(l, 2, &keep) && !lab_rule(l, 2, &move) &&
+		       !lab_rule(l, 2, &drop));
+		offered(l, MANY, 0, 3, rows);
+		assert(!many_drop(l, 171, 1) && !many_drop(l, 171, 2) && !lab_filter(l, 1, 0x10, 1, mine));
+		offered(l, MANY, 0, 1, mine);
+		assert(!lab_send(l, 0x4f, 2, 0, lab_empty, 0));
+		offered(l, 0, 0, 0, NULL);
+	}
+	/* A second GEM port for the priorities 5 and 6 of the service. */
+	many_open(l, MANY_VID(0), MANY);
+	many_all(l);
+	assert(!LAB(l, CREATE, 268, 0x91, W(0x91), W(0x8001), 3, W(0x8000), W(0), W(0), W(0), 0));
+	assert(!LAB(l, CREATE, 266, 0x91, W(0x91), 5, W(0x40), W(0), W(5)));
+	assert(!many_map(l, 0x40, split));
+	offered(l, MANY + 1, 0, MANY, all);
+	if (many_answers()) {
+		many_expect(l, 0);
+		assert(lost_ports(l, &gem) == 1 && gem == 0x91);
+	} else {
+		assert(!l->b.ch.path.created && !lost_ports(l, &gem));
+	}
+}
+
+static void test_many_model(void)
+{
+	static struct lab l;
+	unsigned int orders = 0, applied = 0, sent = 0, refused = 0;
+
+	for (l.ext = 0; l.ext < 2; l.ext++) {
+#define RUN(call) do { call; sent += l.sent; refused += l.refused; } while (0)
+		RUN(test_many_services(&l));
+		RUN(orders += test_many_orders(&l, 60));
+		RUN(test_many_binding(&l));
+		RUN(test_many_rows(&l));
+		RUN(test_many_choice(&l));
+		RUN(test_many_limits(&l));
+		RUN(test_many_offers(&l));
+		if (many_answers()) {
+			RUN(test_many_answers(&l));
+			RUN(test_many_assignments(&l));
+			RUN(test_many_automatic(&l));
+			RUN(test_many_places(&l));
+			RUN(test_many_moves(&l));
+		}
+		RUN(applied += test_many_random(&l, 6000));
+#undef RUN
+	}
+	test_many_inventory();
+	printf("OMCI connections: %u of %u selected in %u orders, %u random changes, %u requests, %u refused\n",
+	       1U, MANY, orders, applied, sent, refused);
+}

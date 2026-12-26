@@ -11,14 +11,14 @@ This experimental port targets the **UFiber WiFi rev. 1.0 with a Realtek RTL9607
 On Linux, run the source tests from the repository root with Bash, Python 3.10+, GCC and `hexdump`. These tests use synthetic data and pseudoterminals. They require no downloads, credentials or hardware.
 
 ```sh
-bash scripts/test.sh
+bash tests/run.sh
 ```
 
 To build the image, check the [host dependencies and radio database](openwrt/README.md) first. Run these commands from the repository root.
 
 ```sh
 bash openwrt/build.sh --download
-bash scripts/test.sh --full
+bash tests/run.sh --full
 ```
 
 The build produces `openwrt/UF-WIFI-RAM.uImage` and its device tree. The repository contains [reference hashes](openwrt/SHA256SUMS). Generated binaries stay local.
@@ -28,9 +28,9 @@ The build produces `openwrt/UF-WIFI-RAM.uImage` and its device tree. The reposit
 | Image | Evidence |
 | --- | --- |
 | Installed `9c457380` | Bank 0 on the bench unit. See [hardware observations](docs/bench/RESULTS.md#hardware-observations). |
-| Recorded RAM build `21d1b9a1` | [Reproducible local build](docs/bench/RESULTS.md#current-build) with [virtual GPON tests](docs/reports/REPORT-21d1b9a1.md). |
+| Recorded RAM build `ad9a5e23` | [Reproducible local build](docs/bench/RESULTS.md#current-build) with virtual GPON tests. |
 | RAM candidate `ef7f7114` | [Wait for O5, start DHCP and check DNS routes](docs/bench/RESULTS.md#ram-candidate). Tested locally under MIPS emulation. |
-| RAM router `bf5ef86f` | [LAN and AP client tests](docs/bench/RESULTS.md#ram-router). This 4,548,423-byte image exceeds the 4 MiB bank size. Keep it in the emulator. |
+| RAM router `75c3986e` | [LAN, AP client and PPPoE tests](docs/bench/RESULTS.md#ram-router). This 4,667,639-byte image exceeds the 4 MiB bank size. Keep it in the emulator. |
 
 On hardware, the board boots from RAM, Ethernet links at 1 Gb/s and a PC detects the 2.4 GHz access point. The GPON lane is still off. Optical activation, OLT registration and traffic over fiber are unverified. See the [detailed status](docs/STATUS.md).
 
@@ -44,19 +44,20 @@ On hardware, the board boots from RAM, Ethernet links at 1 Gb/s and a PC detects
 | Test without a board | [MIPS emulation](openwrt/README.md#optional-mips-emulation) and [virtual kernel](openwrt/README.md#optional-virtual-kernel-test) |
 | Try the DHCP and Wi-Fi recovery candidate | [RAM candidate](openwrt/README.md#ram-candidate) |
 | Share IPv4 from the ONU to LAN and AP clients | [RAM router](openwrt/README.md#ram-router) |
-| Check the recorded build `21d1b9a1` | [Validation report](docs/reports/REPORT-21d1b9a1.md) |
+| Check the recorded build `ad9a5e23` | [Test results](docs/bench/RESULTS.md#current-build) |
 | Find open work | [Backlog of 29 GPON items](docs/planning/BACKLOG.md) |
 
 ## Project layout
 
 | Path | Contents |
 | --- | --- |
-| [docs/](docs/README.md) | Status, bench guides, planning and reports |
-| [openwrt/](openwrt/README.md) | Image build, device tree, tests and recorded test data |
+| [docs/](docs/README.md) | Status, bench guides, results and planning |
+| [openwrt/](openwrt/README.md) | Image build, device tree, PC tools and example records |
 | [openwrt/gpon/](openwrt/gpon/README.md) | GPON drivers, diagnostics and the virtual ONU |
 | [openwrt/luci/](openwrt/luci) | Web interface |
 | [openwrt/wifi/](openwrt/wifi) | Access point, WDS and radio checks |
-| [scripts/](scripts) | Test runner, serial console, recovery kit and backlog checks |
+| [scripts/](scripts) | Serial console, bench kit and backlog checks |
+| [tests/](tests) | Test runner, tests and recorded test data |
 
 <details>
 <summary>Main source files</summary>
@@ -69,6 +70,7 @@ On hardware, the board boots from RAM, Ethernet links at 1 Gb/s and a PC detects
 | [uf-ap](openwrt/wifi/uf-ap) | Radio checks, access point and WDS controls |
 | [recover.sh](openwrt/wifi/recover.sh) | Recover an existing AP or WDS session in the candidate image |
 | [uf-ipoe](openwrt/gpon/uf-ipoe) | Wait for the first GPON grant, manage DHCPv4, routing and DNS on the ONU and reconnect after a newer grant |
+| [uf-ppp](openwrt/gpon/uf-ppp) | Connect by PPPoE with a user name and password in the RAM router and isolate the panel from that link |
 | [rtl9607c_gpon.c](openwrt/gpon/rtl9607c_gpon.c) | Add read-only GPON and switch diagnostics to the Linux DSA driver |
 | [rtl9607c_controller.c](openwrt/gpon/rtl9607c_controller.c) | Bind the switch register map, consume downstream messages, queue O5 replies and track provisioning changes |
 | [rtl9607c_onu.c](openwrt/gpon/rtl9607c_onu.c) | Manage the GPON serial and Linux `pon0` MAC and handle Ethernet RX/TX for a provisioned service |

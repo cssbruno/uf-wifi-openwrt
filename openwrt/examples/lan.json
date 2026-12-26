@@ -1,0 +1,113 @@
+{
+  "format": "v1",
+  "source": "simulation",
+  "crc32": "ad9a5e23",
+  "payload_bytes": 1000,
+  "limits": {"min_mbps": 50, "loss_max_ppm": 100, "return_max_ms": 5000},
+  "ports": [
+    {
+      "connector": 1,
+      "port": "lan2",
+      "phy": 1,
+      "outage_confirmed": true,
+      "return_ms": 2560,
+      "frames_outside_port": 0,
+      "before": {
+        "speed_mbps": 1000,
+        "duplex": "full",
+        "gmac": "matched",
+        "errors": 0,
+        "discards": 0,
+        "pc_to_onu": {"sent": 10000, "received": 10000, "duration_us": 1000000},
+        "onu_to_pc": {"sent": 10000, "received": 10000, "duration_us": 1010000}
+      },
+      "after": {
+        "speed_mbps": 1000,
+        "duplex": "full",
+        "gmac": "matched",
+        "errors": 0,
+        "discards": 0,
+        "pc_to_onu": {"sent": 10000, "received": 10000, "duration_us": 1010000},
+        "onu_to_pc": {"sent": 10000, "received": 10000, "duration_us": 1020000}
+      }
+    },
+    {
+      "connector": 2,
+      "port": "lan1",
+      "phy": 0,
+      "outage_confirmed": true,
+      "return_ms": 2660,
+      "frames_outside_port": 0,
+      "before": {
+        "speed_mbps": 1000,
+        "duplex": "full",
+        "gmac": "matched",
+        "errors": 0,
+        "discards": 0,
+        "pc_to_onu": {"sent": 10000, "received": 10000, "duration_us": 1001000},
+        "onu_to_pc": {"sent": 10000, "received": 10000, "duration_us": 1012000}
+      },
+      "after": {
+        "speed_mbps": 1000,
+        "duplex": "full",
+        "gmac": "matched",
+        "errors": 0,
+        "discards": 0,
+        "pc_to_onu": {"sent": 10000, "received": 10000, "duration_us": 1011000},
+        "onu_to_pc": {"sent": 10000, "received": 10000, "duration_us": 1022000}
+      }
+    },
+    {
+      "connector": 3,
+      "port": "lan4",
+      "phy": 3,
+      "outage_confirmed": true,
+      "return_ms": 2760,
+      "frames_outside_port": 0,
+      "before": {
+        "speed_mbps": 1000,
+        "duplex": "full",
+        "gmac": "matched",
+        "errors": 0,
+        "discards": 0,
+        "pc_to_onu": {"sent": 10000, "received": 10000, "duration_us": 1002000},
+        "onu_to_pc": {"sent": 10000, "received": 10000, "duration_us": 1014000}
+      },
+      "after": {
+        "speed_mbps": 1000,
+        "duplex": "full",
+        "gmac": "matched",
+        "errors": 0,
+        "discards": 0,
+        "pc_to_onu": {"sent": 10000, "received": 10000, "duration_us": 1012000},
+        "onu_to_pc": {"sent": 10000, "received": 10000, "duration_us": 1024000}
+      }
+    },
+    {
+      "connector": 4,
+      "port": "lan3",
+      "phy": 2,
+      "outage_confirmed": true,
+      "return_ms": 2860,
+      "frames_outside_port": 0,
+      "before": {
+        "speed_mbps": 1000,
+        "duplex": "full",
+        "gmac": "matched",
+        "errors": 0,
+        "discards": 0,
+        "pc_to_onu": {"sent": 10000, "received": 10000, "duration_us": 1003000},
+        "onu_to_pc": {"sent": 10000, "received": 10000, "duration_us": 1016000}
+      },
+      "after": {
+        "speed_mbps": 1000,
+        "duplex": "full",
+        "gmac": "matched",
+        "errors": 0,
+        "discards": 0,
+        "pc_to_onu": {"sent": 10000, "received": 10000, "duration_us": 1013000},
+        "onu_to_pc": {"sent": 10000, "received": 10000, "duration_us": 1026000}
+      }
+    }
+  ]
+}

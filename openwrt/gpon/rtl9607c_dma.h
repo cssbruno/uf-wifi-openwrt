@@ -3,6 +3,7 @@
 #define UF_RTL9607C_DMA_H
 
 #include <linux/bitmap.h>
+#include <linux/delay.h>
 #include <linux/dma-mapping.h>
 #include <linux/etherdevice.h>
 #include <linux/if_vlan.h>
@@ -10,6 +11,7 @@
 #include <linux/netdevice.h>
 #include <linux/rtnetlink.h>
 #include <linux/unaligned.h>
+#include <linux/workqueue.h>
 #include "rtl9607c_data.h"
 
 /* The GMAC overlay checks both layouts against the pinned driver's ABI. */
@@ -34,8 +36,8 @@ static inline void uf_gmac_rx_arm(struct uf_gmac_rx_desc *d, dma_addr_t dma,
  * needs to unmap or sync the payload before touching it. max_len excludes
  * any RX shift. FCS and minimum length depend on the selected path.
  */
-static inline int uf_gmac_rx_done(struct uf_gmac_rx *out, const struct uf_gmac_rx_desc *d,
-				  dma_addr_t expected, u32 max_len)
+static inline int uf_gmac_rx_check(struct uf_gmac_rx *out, const struct uf_gmac_rx_desc *d,
+				   dma_addr_t expected, u32 max_len)
 {
 	u32 flags = READ_ONCE(d->opts1);
 	u32 len = flags & 0xfff;
@@ -51,8 +53,20 @@ static inline int uf_gmac_rx_done(struct uf_gmac_rx *out, const struct uf_gmac_r
 	if (!len || len > max_len)
 		return -EMSGSIZE;
 	out->opts1 = flags;
-	out->opts2 = READ_ONCE(d->opts2);
-	out->opts3 = READ_ONCE(d->opts3);
+	return len;
+}
+
+/* Ring 2 also routes by the two tag words. The in-band ring never uses
+ * them, and each one is an uncached read. */
+static inline int uf_gmac_rx_done(struct uf_gmac_rx *out, const struct uf_gmac_rx_desc *d,
+				  dma_addr_t expected, u32 max_len)
+{
+	int len = uf_gmac_rx_check(out, d, expected, max_len);
+
+	if (len > 0) {
+		out->opts2 = READ_ONCE(d->opts2);
+		out->opts3 = READ_ONCE(d->opts3);
+	}
 	return len;
 }
 
@@ -60,6 +74,12 @@ static inline int uf_gmac_rx_done(struct uf_gmac_rx *out, const struct uf_gmac_r
  * buffer stride and hardware shift. Neither allocation is shared with
  * the in-band Ethernet path. Only the two coherent arrays are visible
  * to DMA. Derive each address from the saved base, never from a tag.
+ *
+ * No register reports that this ring is idle, and stock never closes one
+ * ring alone. Once enabled the ring runs until the full GMAC stop. The
+ * memory stays with the GMAC, and the descriptors stay armed. While no
+ * controller owns the ring, a worker drops its frames, so that a full
+ * ring 2 cannot hold up the LAN behind it.
  */
 struct uf_gmac_omcc_rx {
 	struct uf_gmac_rx_desc *desc;
@@ -69,7 +89,18 @@ struct uf_gmac_omcc_rx {
 	struct uf_controller *owner;
 	u64 epoch;
 	u32 gem;
+	/* The enable bit may be set. Cleared only after a full stop. */
+	bool running;
+	u32 dropped;
+	struct device *dev;
+	struct delayed_work sweep;
 };
+
+static inline void uf_gmac_count(u32 *n)
+{
+	if (*n != U32_MAX)
+		(*n)++;
+}
 
 static inline bool uf_gmac_rx_dimensions(u32 count, u32 stride, u32 shift)
 {
@@ -116,11 +147,92 @@ static inline int uf_gmac_omcc_rx_pristine(const struct uf_gmac_omcc_rx *r)
 	return 0;
 }
 
+/* A running engine may be writing any descriptor it owns, so do not look
+ * at the tag words of those. The rest of the layout must still be ours. */
+static inline int uf_gmac_omcc_rx_intact(const struct uf_gmac_omcc_rx *r)
+{
+	u32 i;
+
+	if (!uf_gmac_omcc_rx_valid(r) || r->head >= r->count || r->held_revision)
+		return -ESTALE;
+	for (i = 0; i < r->count; i++) {
+		const struct uf_gmac_rx_desc *d = &r->desc[i];
+		u32 flags = READ_ONCE(d->opts1), end = i + 1 == r->count ? BIT(30) : 0;
+
+		if (flags & BIT(31) ? flags != (BIT(31) | end | r->stride) : (flags & BIT(30)) != end)
+			return -ESTALE;
+		if (READ_ONCE(d->addr) != r->buffers + i * r->stride)
+			return -EIO;
+	}
+	return 0;
+}
+
+/* A ring that never ran is untouched. One that runs only keeps its layout. */
+static inline int uf_gmac_omcc_rx_ready(const struct uf_gmac_omcc_rx *r)
+{
+	return r->running ? uf_gmac_omcc_rx_intact(r) : uf_gmac_omcc_rx_pristine(r);
+}
+
+/* Hand back completed frames without reading them. Return how many. */
+static inline int uf_gmac_omcc_rx_drop(struct uf_gmac_omcc_rx *r, u32 budget)
+{
+	u32 n;
+
+	if (!uf_gmac_omcc_rx_valid(r) || r->head >= r->count)
+		return -EIO;
+	for (n = 0; n < budget; n++) {
+		struct uf_gmac_rx_desc *d = &r->desc[r->head];
+		u32 offset = r->head * r->stride, flags = READ_ONCE(d->opts1);
+		bool last = r->head == r->count - 1;
+
+		if (flags & BIT(31))
+			break;
+		dma_rmb();
+		/* After a damaged descriptor nothing more may be armed. */
+		if (READ_ONCE(d->addr) != r->buffers + offset || !!(flags & BIT(30)) != last)
+			return -EIO;
+		memzero_explicit(r->data + offset, r->stride);
+		uf_gmac_rx_arm(d, r->buffers + offset, r->stride, last);
+		r->head = last ? 0 : r->head + 1;
+		uf_gmac_count(&r->dropped);
+	}
+	return n;
+}
+
+#define UF_GMAC_SWEEP_BUDGET 64U
+#define UF_GMAC_SWEEP_MS     10U
+
+/* Runs only between two owners, over coherent memory. It takes no lock and
+ * touches no register. Damage ends it, and the next owner is refused. */
+static inline void uf_gmac_omcc_rx_sweep(struct work_struct *work)
+{
+	struct uf_gmac_omcc_rx *r = container_of(to_delayed_work(work), struct uf_gmac_omcc_rx, sweep);
+	int done = uf_gmac_omcc_rx_drop(r, UF_GMAC_SWEEP_BUDGET);
+
+	if (done >= 0)
+		schedule_delayed_work(&r->sweep, done == UF_GMAC_SWEEP_BUDGET ? 0 :
+				      msecs_to_jiffies(UF_GMAC_SWEEP_MS));
+}
+
+static inline void uf_gmac_omcc_rx_free(void *data)
+{
+	struct uf_gmac_omcc_rx *r = data;
+
+	cancel_delayed_work_sync(&r->sweep);
+	/* Without a confirmed stop the device may still write here, and an
+	 * owner may still read. Losing the memory is the lesser harm. */
+	if (WARN_ON_ONCE(r->running || r->owner))
+		return;
+	dma_free_coherent(r->dev, r->count * r->stride, r->data, r->buffers);
+	dma_free_coherent(r->dev, r->count * sizeof(*r->desc), r->desc, r->base);
+}
+
 static inline struct uf_gmac_omcc_rx *
 uf_gmac_omcc_rx_alloc(struct device *dev, u32 count, u32 stride, u32 shift)
 {
 	struct uf_gmac_omcc_rx *r;
 	size_t descriptors, bytes;
+	int err = -ERANGE;
 
 	if (!uf_gmac_rx_dimensions(count, stride, shift))
 		return ERR_PTR(-EINVAL);
@@ -129,41 +241,90 @@ uf_gmac_omcc_rx_alloc(struct device *dev, u32 count, u32 stride, u32 shift)
 	r = devm_kzalloc(dev, sizeof(*r), GFP_KERNEL);
 	if (!r)
 		return ERR_PTR(-ENOMEM);
-	r->desc = dmam_alloc_coherent(dev, descriptors, &r->base, GFP_KERNEL);
+	r->desc = dma_alloc_coherent(dev, descriptors, &r->base, GFP_KERNEL);
 	if (!r->desc)
 		goto free_ring;
-	r->data = dmam_alloc_coherent(dev, bytes, &r->buffers, GFP_KERNEL);
+	r->data = dma_alloc_coherent(dev, bytes, &r->buffers, GFP_KERNEL);
 	if (!r->data)
 		goto free_desc;
 	r->count = count;
 	r->stride = stride;
 	r->shift = shift;
-	if (uf_gmac_omcc_rx_valid(r))
-		return r;
-	dmam_free_coherent(dev, bytes, r->data, r->buffers);
-	dmam_free_coherent(dev, descriptors, r->desc, r->base);
+	r->dev = dev;
+	INIT_DELAYED_WORK(&r->sweep, uf_gmac_omcc_rx_sweep);
+	if (uf_gmac_omcc_rx_valid(r)) {
+		err = devm_add_action_or_reset(dev, uf_gmac_omcc_rx_free, r);
+		if (!err)
+			return r;
+	} else {
+		uf_gmac_omcc_rx_free(r);
+	}
 	devm_kfree(dev, r);
-	return ERR_PTR(-ERANGE);
+	return ERR_PTR(err);
 free_desc:
-	dmam_free_coherent(dev, descriptors, r->desc, r->base);
+	dma_free_coherent(dev, descriptors, r->desc, r->base);
 free_ring:
 	devm_kfree(dev, r);
 	return ERR_PTR(-ENOMEM);
 }
 
-/* The owner must first stop the engine and synchronize its poller.
- * Leave the allocation bound and quarantined if either is uncertain.
- */
-static inline int uf_gmac_omcc_rx_discard_fenced(struct uf_gmac_omcc_rx *r,
-						struct uf_controller *c)
+static inline void uf_gmac_omcc_rx_wipe(struct uf_gmac_omcc_rx *r)
 {
-	if (!c || (r->owner && r->owner != c))
-		return -ESTALE;
 	memzero_explicit(r->data, r->count * r->stride);
 	memset(r->desc, 0, r->count * sizeof(*r->desc));
-	r->head = r->held_revision = r->gem = 0;
+	r->head = 0;
+}
+
+/* The owner must first mask the source and synchronize its poller. Leave
+ * the ring bound to it if either is uncertain. A ring that never ran is
+ * wiped. One that runs keeps its place, and the worker takes over. */
+static inline int uf_gmac_omcc_rx_retire(struct uf_gmac_omcc_rx *r, struct uf_controller *c)
+{
+	ASSERT_RTNL();
+	if (!c || (r->owner && r->owner != c))
+		return -ESTALE;
+	r->held_revision = r->gem = 0;
 	r->epoch = 0;
 	r->owner = NULL;
+	if (r->running)
+		schedule_delayed_work(&r->sweep, 0);
+	else
+		uf_gmac_omcc_rx_wipe(r);
+	return 0;
+}
+
+/* Take a running ring back for a new session. The old stream lost its GEM
+ * and SID entries long before. The pause only lets a frame that had already
+ * left the switch reach memory, so that the second pass drops it as well. */
+static inline int uf_gmac_omcc_rx_resume(struct uf_gmac_omcc_rx *r)
+{
+	unsigned int pass;
+	int err = 0;
+
+	ASSERT_RTNL();
+	if (!r->running || r->owner || r->epoch)
+		return -EBUSY;
+	cancel_delayed_work_sync(&r->sweep);
+	for (pass = 0; pass < 2 && err >= 0; pass++) {
+		if (pass)
+			usleep_range(200, 400);
+		err = uf_gmac_omcc_rx_drop(r, r->count);
+	}
+	return err < 0 ? err : uf_gmac_omcc_rx_intact(r);
+}
+
+/* Only after the full stop: both engines off, all sources masked and
+ * cleared, handlers finished, and the four words read back as zero. */
+static inline int uf_gmac_omcc_rx_stopped(struct uf_gmac_omcc_rx *r)
+{
+	ASSERT_RTNL();
+	cancel_delayed_work_sync(&r->sweep);
+	r->running = false;
+	/* A controller that did not let go keeps the ring out of service. It
+	 * can now confirm its closed gate and retire the ring itself. */
+	if (r->owner || r->epoch)
+		return -EBUSY;
+	uf_gmac_omcc_rx_wipe(r);
 	return 0;
 }
 
@@ -212,7 +373,7 @@ struct uf_gmac_tx_slot {
 
 struct uf_gmac_data_binding {
 	struct net_device *pon;
-	bool (*live)(struct net_device *);
+	bool (*live)(struct net_device *, u64 now); /* boot-time sample */
 	bool (*receive)(struct net_device *, u32, struct sk_buff *);
 	struct uf_service_vlans vlans;
 	u64 timeout_ns;
@@ -226,12 +387,6 @@ struct uf_gmac_data_binding {
 struct uf_gmac_data_counts {
 	u32 posted, completed, discarded, busy, faults;
 };
-
-static inline void uf_gmac_count(u32 *n)
-{
-	if (*n != U32_MAX)
-		(*n)++;
-}
 
 struct uf_gmac_omcc_binding {
 	struct uf_controller *owner;
@@ -256,20 +411,32 @@ struct uf_gmac_tx_ring {
 	struct uf_gmac_data_binding data;
 	struct uf_gmac_data_counts counts;
 	u32 data_pending, oldest_data;
+	u32 data_limit; /* PON share of the ring, from the ring owner */
+	/* Frames published since the last doorbell, and whether the first
+	 * of them found the ring empty and still needs the timer. */
+	bool unkicked, was_empty;
 };
 
 /* Deadlines increase in posting order within one generation. Monitor
  * the oldest PON slot even when copper or OMCI is at the ring tail.
  * A timeout closes the service but never transfers buffer ownership. */
-static inline bool uf_gmac_data_failed(struct uf_gmac_tx_ring *r)
+static inline bool uf_gmac_data_failed(struct uf_gmac_tx_ring *r, u64 now)
 {
 	if (r->data.pon && !r->data.failed && r->data_pending &&
-	    ktime_get_ns() >= r->slot[r->oldest_data].deadline_ns) {
+	    now >= r->slot[r->oldest_data].deadline_ns) {
 		uf_gmac_count(&r->counts.faults);
 		WRITE_ONCE(r->data.failed, true);
 	}
 	return r->data.failed;
 }
+
+/* One reclaim pass, zeroed by the caller. The first PON slot samples the
+ * clock and the service for all of them. The answer only separates
+ * completed from discarded in the counters. */
+struct uf_gmac_reap {
+	u64 now;
+	bool sampled, live;
+};
 
 /* The device owner sets the 32-bit DMA mask first. One owner serializes
  * both producers and reclaim with the same TX lock. Only it may ring the
@@ -291,6 +458,8 @@ static inline int uf_gmac_tx_alloc(struct uf_gmac_tx_ring *r, struct device *dev
 		return -ERANGE;
 	r->counts = (struct uf_gmac_data_counts){};
 	r->head = r->tail = r->pending = r->data_pending = 0;
+	r->data_limit = count;
+	r->unkicked = r->was_empty = false;
 	r->data = (struct uf_gmac_data_binding){};
 	r->omcc = (struct uf_gmac_omcc_binding){ 0 };
 	memset(r->desc, 0, count * sizeof(*r->desc));
@@ -301,6 +470,15 @@ static inline int uf_gmac_tx_alloc(struct uf_gmac_tx_ring *r, struct device *dev
 static inline bool uf_gmac_tx_lan_full(const struct uf_gmac_tx_ring *r)
 {
 	return !uf_gmac_lan_space(r->head, r->tail, r->count, r->pending, !!r->omcc.owner);
+}
+
+/* Hint for a PON producer without the lock, to spare a full ring the
+ * cache writeback. Only uf_gmac_tx_place() decides. */
+static inline bool uf_gmac_tx_data_full(const struct uf_gmac_tx_ring *r)
+{
+	return READ_ONCE(r->data_pending) >= r->data_limit ||
+	       !uf_gmac_lan_space(READ_ONCE(r->head), READ_ONCE(r->tail), r->count,
+				  READ_ONCE(r->pending), !!READ_ONCE(r->omcc.owner));
 }
 
 /* Bind and unbind under the same lock as post and reap. The owner must
@@ -333,21 +511,37 @@ static inline int uf_gmac_tx_unbind(struct uf_gmac_tx_ring *r, struct uf_control
 	return r->pending ? -EINPROGRESS : 0;
 }
 
-/* On success the ring owns the entire linear skb until reclaim or a
- * fenced shutdown. On failure the caller retains the unmodified skb.
- * Only the in-kernel management binding may pass a non-NULL tx.
+/* Writes the cache back, so Ethernet producers call it before taking the
+ * lock they share. A mapping alone gives the device nothing. */
+static inline int uf_gmac_tx_map(struct device *dev, struct sk_buff *skb, dma_addr_t *dma)
+{
+	if (!skb || skb_is_nonlinear(skb))
+		return -EINVAL;
+	*dma = dma_map_single(dev, skb->data, skb->len, DMA_TO_DEVICE);
+	if (dma_mapping_error(dev, *dma))
+		return -EIO;
+	if (upper_32_bits(*dma)) {
+		dma_unmap_single(dev, *dma, skb->len, DMA_TO_DEVICE);
+		return -ERANGE;
+	}
+	return 0;
+}
+
+/* On success the ring owns the mapped linear skb until reclaim or a
+ * fenced shutdown. On failure the caller retains skb and mapping.
+ * Only the in-kernel management binding may pass a non-NULL tx. A PON
+ * producer passes its generation and the clock sample of its decision.
  */
-static inline int uf_gmac_tx_map(struct uf_gmac_tx_ring *r, struct sk_buff *skb,
-				 const struct uf_gmac_omcc_tx *tx, u32 generation)
+static inline int uf_gmac_tx_place(struct uf_gmac_tx_ring *r, struct sk_buff *skb, dma_addr_t dma,
+				   const struct uf_gmac_omcc_tx *tx, u32 generation, u64 now)
 {
 	struct uf_gmac_tx_desc *d = &r->desc[r->head];
 	struct uf_gmac_tx_slot *slot = &r->slot[r->head];
 	struct uf_gmac_omcc_binding *b = &r->omcc;
 	struct uf_gmac_tx_plan plan;
-	dma_addr_t dma;
 	int err;
 
-	if (!skb || skb_is_nonlinear(skb) || (generation && tx))
+	if (generation && tx)
 		return -EINVAL;
 	if (tx) {
 		if (!b->owner)
@@ -357,7 +551,7 @@ static inline int uf_gmac_tx_map(struct uf_gmac_tx_ring *r, struct sk_buff *skb,
 			return -ESTALE;
 		if (r->pending >= UF_OMCC_DEPTH)
 			return -EBUSY;
-	} else if (uf_gmac_tx_lan_full(r)) {
+	} else if (uf_gmac_tx_lan_full(r) || (generation && r->data_pending >= r->data_limit)) {
 		return -EBUSY;
 	}
 	if (slot->skb)
@@ -367,22 +561,9 @@ static inline int uf_gmac_tx_map(struct uf_gmac_tx_ring *r, struct sk_buff *skb,
 			      r->count, READ_ONCE(d->opts1), tx && tx->extended);
 	if (err)
 		return err;
-	dma = dma_map_single(r->dev, skb->data, skb->len, DMA_TO_DEVICE);
-	if (dma_mapping_error(r->dev, dma))
-		return -EIO;
-	if (upper_32_bits(dma)) {
-		dma_unmap_single(r->dev, dma, skb->len, DMA_TO_DEVICE);
-		return -ERANGE;
-	}
-	/* An IRQ can revoke online without taking the producer lock. */
-	if (generation && (r->data.generation != generation || !r->data.pon ||
-	    uf_gmac_data_failed(r) || !r->data.live(r->data.pon))) {
-		dma_unmap_single(r->dev, dma, skb->len, DMA_TO_DEVICE);
-		return -ESTALE;
-	}
 	*slot = (struct uf_gmac_tx_slot){ .skb = skb, .dma = dma, .generation = generation };
 	if (generation) {
-		slot->deadline_ns = ktime_get_ns() + r->data.timeout_ns;
+		slot->deadline_ns = now + r->data.timeout_ns;
 		if (!r->data_pending)
 			r->oldest_data = r->head;
 		r->data_pending++;
@@ -407,21 +588,29 @@ static inline int uf_gmac_tx_map(struct uf_gmac_tx_ring *r, struct sk_buff *skb,
 static inline int uf_gmac_tx_post(struct uf_gmac_tx_ring *r, struct sk_buff *skb,
 				  const struct uf_gmac_omcc_tx *tx)
 {
-	return uf_gmac_tx_map(r, skb, tx, 0);
+	dma_addr_t dma;
+	int err = uf_gmac_tx_map(r->dev, skb, &dma);
+
+	if (err)
+		return err;
+	err = uf_gmac_tx_place(r, skb, dma, tx, 0, 0);
+	if (err)
+		dma_unmap_single(r->dev, dma, skb->len, DMA_TO_DEVICE);
+	return err;
 }
 
 /* PON requires a TX mode that preserves the submitted command and route
  * on return. Reconstruct them from CPU state after OWN and dma_rmb().
  * Never infer the stream, length, mapping or ring end from the device.
  * A real owner must still qualify the writeback format on its silicon. */
-static inline bool uf_gmac_pon_tx_returned(const struct uf_gmac_tx_desc *d, u32 len,
+static inline bool uf_gmac_pon_tx_returned(const struct uf_gmac_tx_desc *d, u32 opts1, u32 len,
 					  bool last, bool management, u32 sid)
 {
 	struct uf_gmac_tx_route route = {};
 
 	if (management && uf_gmac_mgmt_tx(&route, sid))
 		return false;
-	return READ_ONCE(d->opts1) == uf_gmac_tx_control(len, management, last) &&
+	return opts1 == uf_gmac_tx_control(len, last) &&
 	       READ_ONCE(d->opts2) == route.opts2 && READ_ONCE(d->opts3) == route.opts3 &&
 	       !READ_ONCE(d->opts4);
 }
@@ -431,18 +620,22 @@ static inline bool uf_gmac_pon_tx_returned(const struct uf_gmac_tx_desc *d, u32 
  * OWN clear alone says nothing about delivery on the optical line.
  */
 static inline struct sk_buff *uf_gmac_tx_reap(struct uf_gmac_tx_ring *r,
-					      u64 *cookie, bool *valid, bool *is_data)
+					      u64 *cookie, bool *valid, bool *is_data,
+					      struct uf_gmac_reap *pass)
 {
 	struct uf_gmac_tx_desc *d = &r->desc[r->tail];
 	struct uf_gmac_tx_slot *slot = &r->slot[r->tail];
 	struct sk_buff *skb = slot->skb;
-	u32 generation = slot->generation;
+	u32 generation = slot->generation, opts1;
 
 	*cookie = 0;
 	*valid = false;
 	if (is_data)
 		*is_data = false;
-	if (r->head == r->tail || (READ_ONCE(d->opts1) & BIT(31)))
+	if (r->head == r->tail)
+		return NULL;
+	opts1 = READ_ONCE(d->opts1);
+	if (opts1 & BIT(31))
 		return NULL;
 	dma_rmb();
 	if (WARN_ON_ONCE(!skb))
@@ -450,10 +643,16 @@ static inline struct sk_buff *uf_gmac_tx_reap(struct uf_gmac_tx_ring *r,
 	*valid = READ_ONCE(d->addr) == slot->dma;
 	*cookie = slot->cookie;
 	if (*valid && (*cookie || generation))
-		*valid = uf_gmac_pon_tx_returned(d, skb->len, r->tail == r->count - 1,
+		*valid = uf_gmac_pon_tx_returned(d, opts1, skb->len, r->tail == r->count - 1,
 					       !!*cookie, r->omcc.sid);
-	if (generation)
-		uf_gmac_data_failed(r);
+	if (generation) {
+		if (!pass->sampled) {
+			pass->sampled = true;
+			pass->now = ktime_get_boottime_ns();
+			pass->live = r->data.pon && r->data.live(r->data.pon, pass->now);
+		}
+		uf_gmac_data_failed(r, pass->now);
+	}
 	dma_unmap_single(r->dev, slot->dma, skb->len, DMA_TO_DEVICE);
 	*slot = (struct uf_gmac_tx_slot){ 0 };
 	r->tail = (r->tail + 1) & (r->count - 1);
@@ -479,7 +678,7 @@ static inline struct sk_buff *uf_gmac_tx_reap(struct uf_gmac_tx_ring *r,
 			*valid = false;
 		} else if (!*valid) {
 			WRITE_ONCE(r->data.failed, true);
-		} else if (r->data.failed || !r->data.live(r->data.pon)) {
+		} else if (r->data.failed || !pass->live) {
 			*valid = false;
 		}
 		uf_gmac_count(*valid ? &r->counts.completed : &r->counts.discarded);
@@ -518,6 +717,7 @@ static inline void uf_gmac_tx_discard_fenced(struct uf_gmac_tx_ring *r)
 	memset(r->desc, 0, r->count * sizeof(*r->desc));
 	r->desc[r->count - 1].opts1 = BIT(30);
 	r->head = r->tail = r->pending = r->data_pending = 0;
+	r->unkicked = r->was_empty = false;
 	r->data = (struct uf_gmac_data_binding){};
 	r->omcc = (struct uf_gmac_omcc_binding){ 0 };
 }
@@ -534,6 +734,9 @@ struct uf_gmac_ingress {
 	dma_addr_t base;
 	u32 count;
 	DECLARE_BITMAP(stale, UF_GMAC_INGRESS_MAX);
+	u32 marked; /* bits set in stale, so that NAPI can test it unlocked */
+	/* Downstream data admission. The chip has no gate for it alone. */
+	bool closed;
 	struct uf_gmac_rx_counts counts;
 };
 
@@ -564,7 +767,7 @@ struct uf_gmac_tx_port {
 	int (*read_ring)(struct uf_gmac_tx_port *, enum uf_gmac_field, u32 *);
 };
 
-/* Allocate on the same DMA device as the LAN. One fixed layout for the
+/* Allocate once on the same DMA device as the LAN. One fixed layout for the
  * lifetime of the GMAC. Merely preparing storage publishes no address,
  * claims no interrupt, and never writes the ring selection registers. */
 static inline struct uf_gmac_omcc_rx *
@@ -590,7 +793,7 @@ uf_gmac_port_prepare_rx(struct uf_gmac_tx_port *p, u32 count, u32 stride, u32 sh
 	}
 	if (!uf_gmac_omcc_rx_valid(rx))
 		return ERR_PTR(-EINVAL);
-	if (rx->owner || rx->epoch || rx->head || rx->held_revision ||
+	if (rx->owner || rx->epoch || (rx->head && !rx->running) || rx->held_revision ||
 	    rx->count != count || rx->stride != stride || rx->shift != shift)
 		return ERR_PTR(-EBUSY);
 	return rx;
@@ -629,8 +832,11 @@ static inline bool uf_gmac_rings_disjoint(dma_addr_t a, u32 bytes, dma_addr_t b,
 /* RTNL pins the netdev, allocations and register mapping. NAPI and TX
  * producers may run, so compare only the immutable layout and mode bits.
  * Two matching passes are a prerequisite for using the rings. They do
- * not establish engine idle or certify the separate management queue. */
-static inline int uf_gmac_check_shared(struct uf_gmac_tx_port *p)
+ * not establish engine idle or certify the separate management queue. The
+ * Ethernet driver holds the only body, so it never depends on the switch. */
+int uf_gmac_check_shared(struct uf_gmac_tx_port *p);
+#ifdef UF_GMAC_SHARED_BODY
+int uf_gmac_check_shared(struct uf_gmac_tx_port *p)
 {
 	const struct uf_gmac_tx_ring *tx;
 	const struct uf_gmac_ingress *rx;
@@ -690,6 +896,7 @@ static inline int uf_gmac_check_shared(struct uf_gmac_tx_port *p)
 	}
 	return uf_gmac_port_live(p) ? 0 : -ENETDOWN;
 }
+#endif
 
 static inline ssize_t uf_gmac_ring_report(struct uf_gmac_tx_port *p, char *buf)
 {
@@ -722,7 +929,7 @@ static inline int uf_gmac_ingress_done(struct uf_gmac_rx *out, const struct uf_g
 
 	if (i >= rx->count)
 		return -EINVAL;
-	len = uf_gmac_rx_done(out, &rx->desc[i], expected, max_len);
+	len = uf_gmac_rx_check(out, &rx->desc[i], expected, max_len);
 	if (len > 0 && !!(out->opts1 & BIT(30)) != (i == rx->count - 1))
 		return -EIO;
 	return len;
@@ -734,29 +941,34 @@ static inline int uf_gmac_ingress_done(struct uf_gmac_rx *out, const struct uf_g
 static inline void uf_gmac_ingress_snapshot(struct uf_gmac_tx_port *p)
 {
 	struct uf_gmac_ingress *rx = &p->ingress;
-	u32 i;
+	u32 i, marked = 0;
 
 	lockdep_assert_held(p->lock);
 	bitmap_zero(rx->stale, rx->count);
 	for (i = 0; i < rx->count; i++)
-		if (!(READ_ONCE(rx->desc[i].opts1) & BIT(31)))
+		if (!(READ_ONCE(rx->desc[i].opts1) & BIT(31))) {
 			__set_bit(i, rx->stale);
+			marked++;
+		}
+	WRITE_ONCE(rx->marked, marked);
 }
 
-/* Serialize OWN handoff with a generation change on every path, even
- * when allocation failed and the receiver reuses the same buffer. */
+/* Marks exist only during the first lap after a generation change. NAPI
+ * takes the lock for that lap alone, even when allocation failed and it
+ * reuses the same buffer. A mark that this unlocked test misses stays set
+ * and costs one new PON frame. It never admits an old one. */
 static inline void uf_gmac_ingress_rearm(struct uf_gmac_tx_port *p, u32 i,
 					 dma_addr_t dma, u32 size)
 {
 	struct uf_gmac_ingress *rx = &p->ingress;
 
-	if (p->dedicated_pon) {
+	if (unlikely(READ_ONCE(rx->marked))) {
 		spin_lock_bh(p->lock);
-		__clear_bit(i, rx->stale);
+		if (__test_and_clear_bit(i, rx->stale))
+			WRITE_ONCE(rx->marked, rx->marked - 1);
+		spin_unlock_bh(p->lock);
 	}
 	uf_gmac_rx_arm(&rx->desc[i], dma, size, i == rx->count - 1);
-	if (p->dedicated_pon)
-		spin_unlock_bh(p->lock);
 }
 
 /* Called by NAPI after unmapping, with the complete linear Ethernet
@@ -775,14 +987,13 @@ static inline bool uf_gmac_ingress_receive(struct uf_gmac_tx_port *p, u32 i,
 		return false;
 	rcu_read_lock();
 	spin_lock_bh(p->lock);
-	if (!uf_gmac_ingress_valid(p) || i >= rx->count ||
-	    (READ_ONCE(rx->desc[i].opts1) & BIT(31))) {
+	if (!uf_gmac_ingress_valid(p) || i >= rx->count) {
 		uf_gmac_count(&rx->counts.rejected);
 	} else if (test_bit(i, rx->stale)) {
 		uf_gmac_count(&rx->counts.stale);
-	} else if (!b->pon || !rcu_dereference(p->ndev->rx_handler) ||
+	} else if (rx->closed || !b->pon || !rcu_dereference(p->ndev->rx_handler) ||
 		   rcu_dereference(p->ndev->rx_handler_data) != b->pon ||
-		   !uf_gmac_port_live(p) || !b->live(b->pon)) {
+		   !uf_gmac_port_live(p) || !b->live(b->pon, ktime_get_boottime_ns())) {
 		uf_gmac_count(&rx->counts.inactive);
 	} else {
 		/* Only the unshared DMA buffer may be transformed. Do not
@@ -808,6 +1019,21 @@ static inline bool uf_gmac_ingress_receive(struct uf_gmac_tx_port *p, u32 i,
 	return true;
 }
 
+/* Admission of downstream data for an owner without a hardware gate. A
+ * frame that completed before the opening belongs to an earlier grant. */
+static inline int uf_gmac_data_admit(struct uf_gmac_tx_port *p, bool open)
+{
+	ASSERT_RTNL();
+	if (!p || !p->ring || !p->lock || !uf_gmac_ingress_valid(p))
+		return -ENODEV;
+	spin_lock_bh(p->lock);
+	if (open)
+		uf_gmac_ingress_snapshot(p);
+	p->ingress.closed = !open;
+	spin_unlock_bh(p->lock);
+	return 0;
+}
+
 /* Call before reserve(), with no CAM or VLAN changes yet. Old mappings
  * stay on the shared ring until OWN is returned. LAN remains usable. */
 static inline int uf_gmac_data_idle(struct uf_gmac_tx_port *p)
@@ -827,7 +1053,7 @@ static inline int uf_gmac_data_idle(struct uf_gmac_tx_port *p)
 }
 
 static inline int uf_gmac_data_bind(struct uf_gmac_tx_port *p, struct net_device *pon,
-				    bool (*live)(struct net_device *),
+				    bool (*live)(struct net_device *, u64),
 				    bool (*receive)(struct net_device *, u32, struct sk_buff *),
 				    const struct uf_pon_service *s,
 				    u32 timeout_ms)
@@ -894,7 +1120,7 @@ static inline int uf_gmac_data_verify(struct uf_gmac_tx_port *p, struct net_devi
 		return err;
 	spin_lock_bh(p->lock);
 	b = &p->ring->data;
-	if (uf_gmac_data_failed(p->ring))
+	if (uf_gmac_data_failed(p->ring, ktime_get_boottime_ns()))
 		err = -EIO;
 	else if (!b->live || !b->receive || !uf_gmac_ingress_valid(p) ||
 		 b->pon != pon || b->generation != s->generation || b->rx_sid != s->rx_sid ||
@@ -904,30 +1130,77 @@ static inline int uf_gmac_data_verify(struct uf_gmac_tx_port *p, struct net_devi
 	return err;
 }
 
+/* One doorbell starts the engine for every published descriptor. Whoever
+ * rings it also passes on the timer request of a pending batch. */
+static inline int uf_gmac_tx_ring_doorbell(struct uf_gmac_tx_port *p, bool empty)
+{
+	struct uf_gmac_tx_ring *r = p->ring;
+
+	lockdep_assert_held(p->lock);
+	if (r->unkicked && r->was_empty)
+		empty = true;
+	WRITE_ONCE(r->unkicked, false);
+	r->was_empty = false;
+	return p->kick(p, empty);
+}
+
+static inline int uf_gmac_data_kick(struct uf_gmac_tx_port *p)
+{
+	int err = p->ring->unkicked ? uf_gmac_tx_ring_doorbell(p, false) : 0;
+
+	if (err) {
+		uf_gmac_count(&p->ring->counts.faults);
+		WRITE_ONCE(p->ring->data.failed, true);
+	}
+	return err;
+}
+
+/* A list can end in a frame that never reaches the ring. Its producer
+ * sees its own frames here without the lock. */
+static inline void uf_gmac_data_flush(struct uf_gmac_tx_port *p)
+{
+	if (!READ_ONCE(p->ring->unkicked))
+		return;
+	spin_lock_bh(p->lock);
+	uf_gmac_data_kick(p);
+	spin_unlock_bh(p->lock);
+}
+
 /* Called from pon0 ndo_start_xmit. Consume the skb on every path. A
- * successful map transfers ownership even if the subsequent kick fails.
- * No lower qdisc can retain an unversioned PON packet across cutover. */
+ * successful place transfers ownership even if the subsequent kick fails.
+ * No lower qdisc can retain an unversioned PON packet across cutover.
+ * With more, the doorbell waits for the end of the list. */
 static inline int uf_gmac_data_send(struct uf_gmac_tx_port *p, struct net_device *pon,
-				    u32 generation, struct sk_buff *skb)
+				    u32 generation, struct sk_buff *skb, bool more)
 {
 	struct uf_gmac_tx_ring *r = p->ring;
 	struct uf_gmac_data_binding *b = &r->data;
+	int mapped, err, rc;
+	dma_addr_t dma = 0;
 	bool empty;
-	int err;
+	u64 now;
 
+	if (skb->dev != p->ndev || skb_is_gso(skb) || skb_vlan_tag_present(skb) ||
+	    skb->ip_summed == CHECKSUM_PARTIAL)
+		mapped = -EINVAL;
+	else
+		mapped = uf_gmac_tx_data_full(r) ? -EBUSY : uf_gmac_tx_map(r->dev, skb, &dma);
 	spin_lock_bh(p->lock);
-	empty = r->head == r->tail;
 	if (!pon || !generation || b->pon != pon || b->generation != generation)
 		err = -ESTALE;
-	else if (uf_gmac_data_failed(r) || !uf_gmac_port_live(p) || !b->live(pon))
+	else if (b->failed)
 		err = -ENOLINK;
-	else if (skb->dev != p->ndev || skb_is_nonlinear(skb) || skb_is_gso(skb) ||
-		 skb_vlan_tag_present(skb) || skb->ip_summed == CHECKSUM_PARTIAL)
-		err = -EINVAL;
 	else
-		err = uf_gmac_data_frame(skb->data, skb->len, b->sid, &b->vlans);
+		err = mapped ? 0 : uf_gmac_data_frame(skb->data, skb->len, b->sid, &b->vlans);
 	if (!err) {
-		err = uf_gmac_tx_map(r, skb, NULL, generation);
+		/* An IRQ can revoke online without this lock. Take the clock
+		 * and the only full answer last, right before OWN. */
+		empty = r->head == r->tail;
+		now = ktime_get_boottime_ns();
+		if (uf_gmac_data_failed(r, now) || !uf_gmac_port_live(p) || !b->live(pon, now))
+			err = -ENOLINK;
+		else
+			err = mapped ?: uf_gmac_tx_place(r, skb, dma, NULL, generation, now);
 		if (err == -EBUSY)
 			uf_gmac_count(&r->counts.busy);
 		else if (err == -EIO || err == -ERANGE)
@@ -935,18 +1208,23 @@ static inline int uf_gmac_data_send(struct uf_gmac_tx_port *p, struct net_device
 	}
 	if (!err) {
 		skb = NULL;
-		err = p->kick(p, empty);
-		if (err) {
-			uf_gmac_count(&r->counts.faults);
-			WRITE_ONCE(b->failed, true);
-		}
-		if (uf_gmac_tx_lan_full(r))
+		if (!r->unkicked)
+			r->was_empty = empty;
+		WRITE_ONCE(r->unkicked, true);
+		if (uf_gmac_tx_lan_full(r)) {
 			netif_stop_queue(p->ndev);
+			more = false;
+		}
 	}
+	/* A refused frame may be the last of its list. */
+	rc = more ? 0 : uf_gmac_data_kick(p);
 	spin_unlock_bh(p->lock);
-	if (skb)
+	if (skb) {
+		if (!mapped)
+			dma_unmap_single(r->dev, dma, skb->len, DMA_TO_DEVICE);
 		dev_kfree_skb_any(skb);
-	return err;
+	}
+	return err ?: rc;
 }
 
 static inline int uf_gmac_port_reserve(struct uf_gmac_tx_port *p,
@@ -1024,7 +1302,7 @@ static inline int uf_gmac_port_submit(struct uf_gmac_tx_port *p,
 		err = uf_gmac_tx_post(r, skb, tx);
 	if (!err) {
 		skb = NULL;
-		err = p->kick(p, empty);
+		err = uf_gmac_tx_ring_doorbell(p, empty);
 	}
 	spin_unlock_bh(p->lock);
 	kfree_skb(skb);
@@ -1033,7 +1311,9 @@ static inline int uf_gmac_port_submit(struct uf_gmac_tx_port *p,
 
 /* Linked once with the actual GMAC, or with the diskless guest fixture. */
 struct uf_gmac_tx_port *rtl9607c_gmac_data_port(struct net_device *);
-int rtl9607c_gmac_data_submit(struct uf_gmac_tx_port *, struct net_device *, u32, struct sk_buff *);
+int rtl9607c_gmac_data_submit(struct uf_gmac_tx_port *, struct net_device *, u32, struct sk_buff *,
+			      bool more);
+void rtl9607c_gmac_data_flush(struct uf_gmac_tx_port *);
 struct uf_omcc_poller *rtl9607c_gmac_rx_poller(struct net_device *);
 struct uf_gmac_omcc_rx *rtl9607c_gmac_prepare_rx(struct net_device *, u32, u32, u32, bool);
 int rtl9607c_gmac_reserve(struct net_device *, const struct uf_gmac_omcc_binding *);

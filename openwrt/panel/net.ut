@@ -1,0 +1,127 @@
+{%
+const net = require('luci.controller.ufnet');
+const conn = require('luci.controller.ufconn'), sum = conn.traffic();
+const state = net.status(), id = net.identity(), tag = net.internet(), six = net.six();
+const url = dispatcher.build_url('admin/network/wan/apply');
+const page = dispatcher.build_url('admin/network/wan');
+const line = state.line, data = state.data, now = state.summary;
+const uses = net.uses();
+// The steps in order: provider details, laser, registration and internet.
+const icons = ['form', 'laser', 'provider', 'globe'];
+const offer = state.problem ? net.offer(state) : null;
+// What was typed and refused comes back.
+const again = form && form('access') != null, typed = (name, value) => (again ? form(name) : null) ?? value;
+const reach = {
+    shared: _('The provider shares this address between customers (CGNAT), so connections from outside do not reach this router.'),
+    private: _('This is a private address, so connections from outside do not reach this router.')
+};
+include('header');
+%}
+<div class="uf" data-page-url="{{ page }}" data-summary>
+<div class="uf-title"><h2>{{ _('Internet') }}</h2><span id="uf-state" data-live class="uf-pill {{ now.level }}">{{ now.headline }}</span></div>
+{% if (feedback): %}
+<div role="status" class="alert-message {{ feedback[0] ? 'success' : 'error' }}">{{ entityencode(feedback[1]) }}</div>
+{% endif %}
+<div class="uf-hero">
+<section class="cbi-section" id="uf-line" data-live>
+<h3>{{ _('Fiber connection') }}</h3>
+<ol class="uf-path">
+{% for (let i, step in now.steps): %}
+<li class="{{ step.level }}"><i class="ic i-{{ icons[i] }}" aria-hidden="true"></i><strong>{{ step.name }}</strong><span>{{ entityencode(step.text) }}</span></li>
+{% endfor %}
+</ol>
+{% if (now.address): %}
+<p class="uf-address">{{ _('Internet address:') }} <strong>{{ now.address.ip }}</strong></p>
+{% if (reach[now.address.kind]): %}<p class="uf-note">{{ reach[now.address.kind] }} {{ _('Port forwarding, a server at home or remote access will not work. Browsing is not affected. Ask the provider for a public IP address if you need one.') }}</p>{% endif %}
+{% endif %}
+{% if (offer): %}
+<form action="{{ url }}" method="post" class="uf-action">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<input type="hidden" name="vid" value="{{ offer }}">
+<button class="btn cbi-button-apply important ic i-tag" name="action" value="use-vlan">{{ offer == 'untagged' ? _('Connect without a VLAN') : sprintf(_('Use VLAN %s'), offer) }}</button>
+<small>{{ _('Saves what the provider delivers as the internet VLAN and reconnects the fiber. The other details stay.') }}</small>
+</form>
+{% endif %}
+</section>
+{% if (sum): %}
+<dl class="uf-tiles" data-traffic>
+<div hidden><dt>{{ _('Download now') }}</dt><dd>–</dd></div>
+<div hidden><dt>{{ _('Upload now') }}</dt><dd>–</dd></div>
+<div><dt>{{ _('Received since power-on') }}</dt><dd>{{ conn.amount(sum.rx) }}</dd></div>
+<div><dt>{{ _('Sent since power-on') }}</dt><dd>{{ conn.amount(sum.tx) }}</dd></div>
+</dl>
+{% endif %}
+</div>
+<section class="cbi-section" id="uf-details" data-part>
+<h3>{{ _('In use') }}</h3>
+<dl>
+{% if (data?.vlan): %}
+<dt>{{ _('Connection type') }}</dt><dd>{{ data.login ? 'PPPoE' : 'DHCP' }}</dd>
+<dt>VLAN</dt><dd>{{ data.vlan == 'untagged' ? _('Automatic') : data.vlan }}{{ tag.name ? ' · ' + entityencode(tag.name) : '' }}</dd>
+<dt>{{ _('VLAN priority (802.1p)') }}</dt><dd>{{ +tag.priority }} · {{ uses[+tag.priority] }}</dd>
+{% endif %}
+{% if (data?.vlan): %}<dt>IPv6</dt><dd>{{ six.text }}</dd>{% endif %}
+<dt>{{ _('GPON serial number') }}</dt><dd>{{ entityencode(id.serial == null ? _('No reading') : id.serial || _('Not set')) }}</dd>
+<dt>{{ _('WAN MAC') }}</dt><dd>{{ id.mac ?? _('No reading') }}</dd>
+<dt>{{ _('GPON password (SLID)') }}</dt><dd>{{ entityencode(id.slid || _('Not set')) }}</dd>
+</dl>
+<p class="uf-note">{{ sprintf(_('To change the serial number or the MAC, and to see the registration details, open <a href="%s">Network / GPON</a>. The history, a test of the connection and the diagnostics are in <a href="%s">Status / Connection</a>.'),
+	dispatcher.build_url('admin/network/gpon'), dispatcher.build_url('admin/status/connection')) }}</p>
+</section>
+{% if (data): %}
+<section class="cbi-section" id="uf-provider" data-part{{ data.vlan && !again ? '' : ' data-open' }}>
+<h3>{{ _('Provider details') }}</h3>
+<form action="{{ url }}" method="post" autocomplete="off">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<div class="uf-pair">
+<div><label for="access">{{ _('Connection type') }}</label><select name="access" id="access" required>
+<option value="pppoe">{{ _('PPPoE · with username and password') }}</option>
+<option value="dhcp"{{ typed('access', data.vlan && !data.login ? 'dhcp' : '') == 'dhcp' ? ' selected' : '' }}>{{ _('DHCP · no username or password') }}</option>
+</select></div>
+<div><label for="vid">VLAN</label>
+<input id="vid" name="vid" type="number" min="1" max="4083" step="1" placeholder="{{ _('Automatic') }}" value="{{ entityencode(typed('vid', data.vlan && data.vlan != 'untagged' ? data.vlan : ''), true) }}">
+<small>{{ _('Fill in only if the provider gave you one.') }}</small></div>
+</div>
+<div class="uf-pair">
+<div><label for="priority">{{ _('VLAN priority (802.1p)') }}</label><select name="priority" id="priority">
+{% const priority = typed('priority', '' + tag.priority); for (let i, use in uses): %}<option value="{{ i }}"{{ priority == i ? ' selected' : '' }}>{{ i }} · {{ use }}</option>{% endfor %}
+</select>
+<small>{{ _('Leave 0 unless the provider asks for another. A priority set by the provider wins.') }}</small></div>
+<div><label for="label">{{ _('VLAN name') }}</label>
+<input id="label" name="label" maxlength="20" autocomplete="off" placeholder="{{ _('E.g. Internet') }}" value="{{ entityencode(typed('label', tag.name), true) }}">
+<small>{{ _('Only for you. The provider never sees it.') }}</small></div>
+</div>
+<div class="uf-pair" data-only="pppoe">
+<div><label for="user">{{ _('PPPoE username') }}</label>
+<input id="user" name="user" maxlength="63" pattern=" *[!-~]{1,63} *" title="{{ _('Letters, numbers and symbols, without spaces or accents') }}" autocomplete="off" autocapitalize="none" spellcheck="false" value="{{ entityencode(typed('user', ''), true) }}">
+{% if (data.login): %}<small>{{ _('A login is saved. Leave both fields empty to keep it.') }}</small>{% endif %}</div>
+<div><label for="secret">{{ _('PPPoE password') }}</label>
+<input id="secret" name="secret" type="password" maxlength="63" pattern="[!-~]{1,63}" title="{{ _('Letters, numbers and symbols, without spaces or accents') }}" autocomplete="new-password">
+{% if (typed('user', '')): %}<small>{{ _('Type the password again.') }}</small>{% endif %}</div>
+</div>
+<div class="uf-pair">
+<div><label for="slid">{{ _('GPON password (SLID)') }}</label>
+<input id="slid" name="slid" maxlength="20" pattern="[!-~]{1,10}|[0-9A-Fa-f]{20}" title="{{ _('Up to 10 characters without spaces or accents, or 20 hex digits') }}" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="{{ _('Only if the provider gave you one') }}" value="{{ entityencode(typed('slid', id.slid), true) }}">
+<small>{{ _('Up to 10 characters or 20 hex digits. Leave empty for none.') }}</small></div>
+<div><label for="six">IPv6</label><select name="six" id="six">
+<option value="">{{ _('Off') }}</option>
+<option value="on"{{ typed('six', six.on ? 'on' : '') == 'on' ? ' selected' : '' }}>{{ _('On, if the provider delivers it') }}</option>
+</select>
+<small>{{ _('Nobody from the internet reaches your devices over IPv6. Forwarded ports and the guest network stay on IPv4.') }}</small></div>
+</div>
+<div class="uf-buttons">
+<button class="btn cbi-button-apply important" name="action" value="save">{{ _('Save') }}</button>
+<small>{{ _('The router keeps this data even without power.') }}{{ line?.on ? ' ' + _('Saving reconnects the fiber.') : '' }}</small>
+</div>
+</form>
+{% if (data.vlan): %}
+<form action="{{ url }}" method="post" class="uf-danger" data-sure="{{ _('Erase the provider details saved on this router?') }}">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<button class="btn cbi-button-remove" name="action" value="erase">{{ _('Erase the provider details') }}</button>
+</form>
+{% endif %}
+</section>
+{% endif %}
+</div>
+<script src="{{ resource }}/uf-page.js?v={{ pkgs_update_time }}"></script>
+{% include('footer') %}

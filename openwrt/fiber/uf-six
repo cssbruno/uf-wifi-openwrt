@@ -1,0 +1,356 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# IPv6 for the home network, only if the owner asked for it. The IPv4 session
+# in uf-ipoe comes first and never waits for this: IPv6 opens after it, on the
+# same link, and closes with it. A fault here costs only IPv6.
+#
+#   uf-six rules   the firewall. It stays from the start-up on, also without IPv6
+#   uf-six run     the service: ask for a prefix, give the first /64 to the LAN
+#
+# The LAN learns its addresses from odhcpd. The names still come over IPv4, so
+# that the owner's choice of name servers counts for every device.
+set -u
+umask 022
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+net=/sys/class/net
+six=/proc/sys/net/ipv6/conf
+dir=/tmp/uf-six
+ipoe=/tmp/uf-ipoe/state
+still=/tmp/uf-router/still
+seen=/etc/uf-six
+
+# Nothing from outside enters without an answer from inside, and nobody but the
+# LAN goes out. The sets are empty while there is no IPv6. "asks" is the link
+# on which the client asks for a prefix. "mute" has the addresses that paused
+# devices used.
+rules() {
+    nft -f - <<'EOF'
+add table ip6 uf_six
+delete table ip6 uf_six
+create table ip6 uf_six
+add set ip6 uf_six asks { type iface_index; }
+add set ip6 uf_six live { type iface_index; flags timeout; timeout 30s; }
+add set ip6 uf_six own { type ipv6_addr; flags interval; }
+add set ip6 uf_six still { type ether_addr; }
+add set ip6 uf_six mute { type ipv6_addr; size 256; flags dynamic,timeout; timeout 2m; }
+add chain ip6 uf_six wire
+add rule ip6 uf_six wire iif != @asks drop
+add rule ip6 uf_six wire ct state established,related accept
+add rule ip6 uf_six wire ip6 saddr fe80::/10 udp dport 546 accept
+add rule ip6 uf_six wire ip6 hoplimit 255 icmpv6 type { nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } accept
+add rule ip6 uf_six wire drop
+add chain ip6 uf_six ingress { type filter hook input priority filter; policy accept; }
+add rule ip6 uf_six ingress iifname "pon0*" goto wire
+add rule ip6 uf_six ingress iifname "ppp*" goto wire
+add chain ip6 uf_six quick
+add chain ip6 uf_six up
+add rule ip6 uf_six up ct state established jump quick
+add rule ip6 uf_six up ct state new,established,related accept
+add chain ip6 uf_six route { type filter hook forward priority filter; policy drop; }
+add rule ip6 uf_six route ether saddr @still ip6 saddr @own update @mute { ip6 saddr } drop
+add rule ip6 uf_six route ether saddr @still drop
+add rule ip6 uf_six route iif @live ip6 daddr @mute drop
+add rule ip6 uf_six route tcp flags & (syn | rst) == syn tcp option maxseg size set rt mtu
+add rule ip6 uf_six route iifname "br-lan" oif @live ip6 saddr @own goto up
+add rule ip6 uf_six route iif @live oifname "br-lan" ip6 daddr @own ct state established,related accept
+EOF
+}
+
+# odhcp6c runs this script for each event. Pass checked data to the service,
+# never executable text. The first prefix that can feed a LAN is enough.
+offer() {
+    case "${UF_SIX_RUN:-}" in "$dir"/session.*) ;; *) exit 1 ;; esac
+    awk '
+    function number(s) { return s ~ /^[0-9]+$/ && length(s) <= 10 }
+    function near(s) { return s ~ /^fe80::[0-9a-f:]+$/ && length(s) <= 39 }
+    BEGIN {
+        n=split(ENVIRON["PREFIXES"], list, " ")
+        for (i=1; i<=n && prefix==""; i++) {
+            m=split(list[i], f, ",")
+            if (m<3 || split(f[1], p, "/")!=2 || p[1] !~ /^[23][0-9a-f]?[0-9a-f]?[0-9a-f]?:[0-9a-f:]*::$/ || length(p[1])>39 ||
+                !number(p[2]) || p[2]<32 || p[2]>64 || !number(f[2]) || !number(f[3]) || f[2]+0<1 || f[3]+0<1) continue
+            prefix=f[1]; ttl=f[3]
+        }
+        n=split(ENVIRON["RA_ROUTES"], list, " ")
+        for (i=1; i<=n && way==""; i++) {
+            m=split(list[i], f, ",")
+            if (m>=3 && f[1]=="::/0" && near(f[2]) && f[3]+0>0) way=f[2]
+        }
+        # Without that news the server of the prefix is the best guess.
+        if (way=="" && near(ENVIRON["SERVER"])) way=ENVIRON["SERVER"]
+        if ((getline < "/proc/uptime")!=1) exit 1
+        if (prefix=="") print "none"
+        else printf "%.0f %s %s\n", int($1)+ttl, prefix, way=="" ? "-" : way
+    }' > "$UF_SIX_RUN/new" && mv -f "$UF_SIX_RUN/new" "$UF_SIX_RUN/event"
+}
+
+say() { logger -t uf-six "$1"; }
+
+is() {
+    { read -r found || :; } 2>/dev/null < "$1" && [ "$found" = "$2" ]
+}
+
+# For the panel, without an address.
+told=
+tell() {
+    [ "$1" = "$told" ] || { echo "six=v1 phase=$1" > "$dir/state.new" && mv -f "$dir/state.new" "$dir/state" && told=$1; }
+}
+
+# The link of the IPv4 session, once that works. "key" changes with the session.
+seek() {
+    key= link=
+    read -r now _ < /proc/uptime && now=${now%%.*}
+    read -r _ generation vid index _ phase _ 2>/dev/null < "$ipoe" || return 1
+    [ "$phase" = phase=active ] || return 1
+    link=pon0
+    [ "$vid" = vid=0 ] || link=pon0.${vid#vid=}
+    [ ! -e "$net/ppp-wan" ] || link=ppp-wan
+    { read -r idx < "$net/$link/ifindex"; } 2>/dev/null || return 1
+    key="$generation $index $link $idx"
+}
+
+# Without its own address on the link the client could only fail. A provider
+# without IPv6 never agrees on one.
+addressed() {
+    while read -r _ hex _ scope _ name; do
+        [ "$name" = "$link" ] && [ "$scope" = 20 ] && [ $((0x$hex)) = "$idx" ] && return 0
+    done < /proc/net/if_inet6
+    return 1
+}
+
+ask() {
+    asked=$link
+    session=$(mktemp -d "$dir/session.XXXXXXXX") || return 1
+    # The client reads the router's news itself. The kernel would take
+    # addresses and routes of its own from them.
+    { echo 0 > "$six/$link/accept_ra"; } 2>/dev/null || return 1
+    [ "$link" = ppp-wan ] || { echo 0 > "$six/$link/disable_ipv6"; } 2>/dev/null || return 1
+    nft add element ip6 uf_six asks "{ $idx }" || return 1
+}
+
+call() {
+    UF_SIX_RUN=$session odhcp6c -s /usr/libexec/uf-six -f -a -N try -P 0 -t 60 -l 3 "$link" 9>&- &
+    client=$!
+}
+
+# The same ports as for IPv4, see uf-router. Established connections skip the
+# rules, so a device that gets paused has to lose this too.
+fast() {
+    ports='pon0, "phy0-ap*"'
+    for port in $(ls "$net/br-lan/brif"); do
+        case "$port" in pon0|phy0-ap*) ;; *) ports="$ports, $port" ;; esac
+    done
+    nft -f - <<EOF || say 'Working without the fast path.'
+add flowtable ip6 uf_six fast { hook ingress priority filter; devices = { $ports }; }
+flush chain ip6 uf_six quick
+add rule ip6 uf_six quick meta l4proto { tcp, udp } flow add @fast
+EOF
+}
+
+slow() {
+    nft -f - <<'EOF'
+flush chain ip6 uf_six quick
+destroy flowtable ip6 uf_six fast
+EOF
+}
+
+# The devices that uf-lists stops for IPv4 at this moment. Without that file
+# nobody knows whether one is paused, and then IPv6 stays closed.
+hush() {
+    quiet=
+    { read -r quiet || :; } 2>/dev/null < "$still" && [ -e "$still" ] || return 1
+    [ "$quiet" != "$hushed" ] || return 0
+    case "$quiet" in *[!0-9a-f:,\ ]*) return 1 ;; esac
+    more=
+    [ -z "$quiet" ] || more="add element ip6 uf_six still { $quiet }"
+    slow && nft -f - <<EOF || return 1
+flush set ip6 uf_six still
+flush set ip6 uf_six mute
+$more
+EOF
+    hushed=$quiet
+    fast
+}
+
+# A permission that ends by itself if this process hangs.
+allow() {
+    [ "$now" -ge "$due" ] || return 0
+    nft -f - <<EOF || return 1
+destroy element ip6 uf_six live { $idx }
+add element ip6 uf_six live { $idx timeout 30s }
+EOF
+    due=$((now + 10))
+}
+
+# odhcpd stays when the prefix goes, to take it back from the devices. It keeps
+# the last ones in flash, so that it can also do so after a power cut.
+advertise() {
+    [ -n "$server" ] && [ "$mtu" = "$said" ] && kill -0 "$server" 2>/dev/null && return 0
+    [ -z "$server" ] || { kill "$server" 2>/dev/null; wait "$server" 2>/dev/null; }
+    mkdir -p "$dir/config" "$seen" && cat > "$dir/config/dhcp" <<EOF || return 1
+config odhcpd 'odhcpd'
+	option maindhcp '0'
+	option loglevel '3'
+	option piodir '$seen'
+
+config dhcp 'lan'
+	option interface 'lan'
+	option ifname 'br-lan'
+	option ra 'server'
+	option dhcpv6 'disabled'
+	option ra_dns '0'
+	list ra_flags 'none'
+	option ra_mtu '$mtu'
+	option ra_lifetime '900'
+	option ra_maxinterval '300'
+	option ra_mininterval '100'
+	option max_preferred_lifetime '30m'
+	option max_valid_lifetime '60m'
+EOF
+    odhcpd -u -c "$dir/config" 9>&- 2>/dev/null &
+    server=$! said=$mtu
+}
+
+# A router says so to its neighbors with "forwarding". "force_forwarding" lets
+# frames through. The switch for all interfaces stays off.
+open() {
+    [ -e "$still" ] || return 1
+    read -r mtu < "$net/$link/mtu" && [ "$mtu" -ge 1280 ] || return 1
+    [ "$mtu" -le 1500 ] || mtu=1500
+    prefix=$wanted way=$gate link_open=$link hushed=again due=0
+    echo "$prefix $link" > "$dir/open" &&
+    ip -6 addr add "${prefix%/*}1/64" dev br-lan || return 1
+    # What no device uses must not travel back and forth to the provider.
+    [ "${prefix#*/}" = 64 ] || ip -6 route add unreachable "$prefix" metric 2048 || return 1
+    if [ "$link" = ppp-wan ]; then
+        ip -6 route add default dev "$link" metric 600 || return 1
+    else
+        [ "$way" != - ] && ip -6 route add default via "$way" dev "$link" metric 600 || return 1
+    fi
+    nft add element ip6 uf_six own "{ ${prefix%/*}/64 }" && hush && allow &&
+    echo 1 > "$six/br-lan/forwarding" && echo 1 > "$six/br-lan/force_forwarding" &&
+    echo 1 > "$six/$link/force_forwarding" && advertise
+}
+
+# The bridge loses its address when it goes down, for example for a new setup.
+whole() {
+    is "$six/br-lan/force_forwarding" 1 && is "$six/$link/force_forwarding" 1 || return 1
+    while read -r _ _ _ scope _ name; do
+        [ "$name" = br-lan ] && [ "$scope" = 00 ] && return 0
+    done < /proc/net/if_inet6
+    return 1
+}
+
+# In any state, also after the links are gone. Without the address the devices
+# hear that this router has no internet over IPv6, and use IPv4 alone.
+shut() {
+    { echo 0 > "$six/br-lan/force_forwarding" && echo 0 > "$six/br-lan/forwarding"; } 2>/dev/null
+    [ -z "$link_open" ] || { echo 0 > "$six/$link_open/force_forwarding"; } 2>/dev/null
+    nft -f - <<'EOF' || rules
+flush set ip6 uf_six live
+flush set ip6 uf_six own
+flush chain ip6 uf_six quick
+destroy flowtable ip6 uf_six fast
+EOF
+    if [ -n "$prefix" ]; then
+        ip -6 route del default dev "$link_open" metric 600 2>/dev/null
+        ip -6 route del unreachable "$prefix" metric 2048 2>/dev/null
+        ip -6 addr del "${prefix%/*}1/64" dev br-lan 2>/dev/null
+    fi
+    rm -f "$dir/open"
+    prefix= way= link_open=
+}
+
+quit() {
+    [ -z "$client" ] || { kill "$client" 2>/dev/null; wait "$client" 2>/dev/null; }
+    nft flush set ip6 uf_six asks
+    [ -z "$session" ] || rm -rf "$session"
+    [ -z "$asked" ] || [ "$asked" = ppp-wan ] || { echo 1 > "$six/$asked/disable_ipv6"; } 2>/dev/null
+    client= session= asked= wanted= gate=
+}
+
+# "UPTIME PREFIX GATEWAY" or "none", see offer.
+take() {
+    event=
+    read -r event 2>/dev/null < "$session/event" || return 0
+    rm -f "$session/event"
+    wanted= gate=
+    [ "$event" = none ] || read -r until wanted gate <<EOF
+$event
+EOF
+}
+
+case "$#:${1:-}" in
+    # Another start of the connection must not empty the sets in use.
+    1:rules) nft list table ip6 uf_six > /dev/null 2>&1 || rules; exit ;;
+    1:run) ;;
+    2:*) offer; exit ;;
+    *) echo 'Usage: uf-six rules | run' >&2; exit 2 ;;
+esac
+
+mkdir -p "$dir" && chmod 755 "$dir" || exit 1
+exec 9> "$dir/lock" && flock -n 9 || exit 1
+prefix= way= link_open= asked= session= client= server= said= current= wanted= gate= until=0 pause=0 failed= stop=
+# What a killed service has left. Its last word no longer counts.
+tell waiting
+killall -q odhcp6c odhcpd
+rm -rf "$dir"/session.*
+read -r prefix link_open 2>/dev/null < "$dir/open"
+shut
+rules || exit 1
+# Devices can still have a prefix from before. Tell them that it is over.
+mtu=1492
+[ -z "$(ls "$seen" 2>/dev/null)" ] || advertise
+
+trap 'stop=1' INT TERM HUP
+while [ -z "$stop" ]; do
+    seek || key=
+    if [ "$key" != "$current" ]; then
+        shut
+        quit
+        current=$key since=$now pause=0 failed=
+    fi
+    if [ -n "$current" ] && [ "$now" -ge "$pause" ]; then
+        if [ -z "$asked" ]; then
+            ask || { quit; pause=$((now + 30)); }
+        elif [ -z "$client" ]; then
+            ! addressed || call
+        elif ! kill -0 "$client" 2>/dev/null; then
+            wait "$client"
+            client= wanted= pause=$((now + 30))
+        else
+            take
+        fi
+        [ -z "$wanted" ] || [ "$now" -lt "$until" ] || wanted=
+        if [ -n "$prefix" ] && { [ "$wanted $gate" != "$prefix $way" ] || ! hush || ! allow || ! whole; }; then
+            shut
+            say 'IPv6 is off.'
+        fi
+        if [ -n "$wanted" ] && [ -z "$prefix" ]; then
+            if open; then
+                failed=
+                say 'IPv6 is on.'
+            else
+                # The first look at the lists can take some seconds.
+                [ "$((now - since))" -lt 60 ] || [ -n "$failed" ] || { failed=1; say 'IPv6 could not be turned on.'; }
+                shut
+                pause=$((now + 5))
+            fi
+        fi
+    fi
+    [ -z "$server" ] || advertise
+    if [ -n "$prefix" ]; then tell active
+    elif [ -z "$current" ]; then tell waiting
+    elif [ -n "$failed" ]; then tell failed
+    elif [ "$((now - since))" -lt 40 ]; then tell asking
+    else tell none
+    fi
+    sleep 2 9>&- &
+    wait $!
+done
+shut
+quit
+# The news leaves about a second after the address.
+[ -z "$server" ] || { sleep 3; kill "$server" 2>/dev/null; wait "$server"; }
+rm -f "$dir/state"
+exit 0

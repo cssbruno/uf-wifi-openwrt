@@ -1,0 +1,4 @@
+#!/usr/bin/ucode
+// SPDX-License-Identifier: GPL-2.0-only
+// Sort the new lines of the services into the history. See ufevents.uc.
+require('luci.ufevents').read();

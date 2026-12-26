@@ -1,0 +1,57 @@
+{
+  "format": "olt-profile-v1",
+  "source": "simulation",
+  "crc32": "ad9a5e23",
+  "olt": {
+    "manufacturer": "Simulator",
+    "model": "Virtual OLT",
+    "version": "v1",
+    "port": "Test PON",
+    "profile": "Test Ethernet"
+  },
+  "registration": {
+    "method": "sn_with_password",
+    "scope_confirmed": true,
+    "own_registration": true,
+    "olt_reading": true
+  },
+  "assignments": {
+    "onu_id": "dynamic",
+    "omcc_gem": 427,
+    "alloc_id": "dynamic",
+    "gem": 1724
+  },
+  "service": {
+    "tcont": 32769,
+    "ctp": 325,
+    "gal": 1,
+    "iw": 10,
+    "queue_us": 32770,
+    "queue_ds": 35,
+    "descriptor_us": 0,
+    "descriptor_ds": 0,
+    "sid_rx": 53,
+    "sid_tx": 87,
+    "untagged": true,
+    "vlans": [
+      202,
+      303,
+      600,
+      4083
+    ],
+    "encrypted": false,
+    "omci": "basic",
+    "inventory": "extended"
+  },
+  "access": {
+    "method": "dhcpv4",
+    "vlan": 600
+  },
+  "goals": {
+    "ip_mtu": 1500,
+    "upstream_min_kbit_s": 1000,
+    "downstream_min_kbit_s": 1000,
+    "loss_max_ppm": 0,
+    "rtt_p95_max_us": 300000
+  }
+}

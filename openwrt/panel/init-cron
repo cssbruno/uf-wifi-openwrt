@@ -1,0 +1,22 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-only
+# The standard page for scheduled tasks writes the file and asks for a reload.
+# uf-keep takes the tasks to flash and brings them back.
+START=99
+USE_PROCD=1
+TASKS=/etc/crontabs/root
+
+# Not before the clock is right, or a task runs at the date of the image.
+start_service() {
+	[ -s "$TASKS" ] || return 0
+	procd_open_instance
+	procd_set_param command /bin/sh -c 'until [ -e /tmp/uf-clock ]; do sleep 20; done; exec /bin/busybox crond -f -c /etc/crontabs'
+	procd_set_param file "$TASKS"
+	procd_set_param respawn 300 60 0
+	procd_close_instance
+}
+
+reload_service() {
+	/usr/libexec/uf-keep tasks 2>&1 | logger -t uf-keep
+	start
+}

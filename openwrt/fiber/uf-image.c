@@ -1,0 +1,226 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* Put a new image in the place of the one that this router started from. Linux
+ * runs from RAM, so the flash under it can change while the router works. The
+ * boot loader starts this one place only: from the first erase until the last
+ * write, a power cut leaves a router that only the serial cable brings back.
+ * So everything is checked before, and the start of the image is written last.
+ *
+ * uf-image check FILE           says what the file and the flash hold
+ * uf-image running              says what the flash holds
+ * uf-image write FILE CRC       replaces it, if the file still has this checksum
+ * uf-image write FILE CRC again the same, after a write that did not end
+ *
+ * Returns 1 if nothing was written, and 3 if the flash now holds no whole image.
+ */
+#include "../wan/flash.h"
+
+#define HEAD 64U
+#define FIRST (4 * UF_BLOCK)		/* bank.py compares blocks of this size */
+#define TRIES 3
+
+struct file {
+	unsigned char *data;
+	unsigned int size;
+	uint32_t crc;
+};
+
+static int fail(const char *what)
+{
+	fprintf(stderr, "uf-image: %s\n", what);
+	return 1;
+}
+
+/* The size of a header of this board's fiber image with its contents, or 0. */
+static unsigned int header(const unsigned char *head)
+{
+	/* Both addresses in RAM, then Linux, MIPS, a kernel, not packed again. */
+	static const unsigned char place[] = { 0x81, 0, 0, 0, 0x81, 0, 0, 0 }, kind[] = { 5, 5, 2, 0 };
+	static const unsigned char magic[] = { 0x27, 0x05, 0x19, 0x56 };
+	static const char name[32] = UF_IMAGE_NAME;
+	unsigned char copy[HEAD];
+	uint32_t size = uf_get32(head + 12);
+
+	memcpy(copy, head, HEAD);
+	memset(copy + 4, 0, 4);
+	if (memcmp(head, magic, 4) || uf_crc(copy, HEAD) != uf_get32(head + 4) || memcmp(head + 16, place, 8) ||
+	    memcmp(head + 28, kind, 4) || memcmp(head + 32, name, 32) || size < UF_BLOCK || size > 0x1000000)
+		return 0;
+	return size + HEAD;
+}
+
+/* The file goes to memory first, and only that copy counts from then on. */
+static int read_file(const char *path, unsigned int room, struct file *f)
+{
+	struct stat st;
+	int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW), bad;
+
+	if (fd < 0)
+		return fail("There is no file.");
+	if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size < HEAD + UF_BLOCK) {
+		close(fd);
+		return fail("This is not an image of this router.");
+	}
+	if (st.st_size > room) {
+		close(fd);
+		return fail("The image is too large.");
+	}
+	f->size = st.st_size;
+	f->data = malloc(f->size);
+	bad = !f->data || whole(fd, 0, f->data, f->size, 0);
+	close(fd);
+	if (bad)
+		return fail("Could not read the file.");
+	if (memcmp(f->data, "\x27\x05\x19\x56", 4) || !header(f->data))
+		return fail("This is not an image of this router.");
+	if (header(f->data) != f->size || uf_crc(f->data + HEAD, f->size - HEAD) != uf_get32(f->data + 24))
+		return fail("The file is incomplete or damaged.");
+	f->crc = uf_crc(f->data, f->size);
+	return 0;
+}
+
+/* The image in flash, if it is whole. */
+static int read_flash(int fd, unsigned int room, struct file *f)
+{
+	unsigned char head[HEAD];
+
+	if (whole(fd, 0, head, HEAD, 0))
+		return -EIO;
+	f->size = header(head);
+	if (!f->size || f->size > room)
+		return -ENOENT;
+	f->data = malloc(f->size);
+	if (!f->data)
+		return -ENOMEM;
+	if (whole(fd, 0, f->data, f->size, 0))
+		return -EIO;
+	f->crc = uf_crc(f->data, f->size);
+	return uf_crc(f->data + HEAD, f->size - HEAD) == uf_get32(f->data + 24) ? 0 : -ENOENT;
+}
+
+static unsigned char now[UF_BLOCK], next[UF_BLOCK];
+
+/* One block, only as far as it differs. Its first bytes go last. */
+static int renew(int fd, unsigned int at)
+{
+	struct erase_info_user block = { .start = at, .length = UF_BLOCK };
+	int err = -EIO;
+
+	for (int i = 0; i < TRIES; i++) {
+		int erased = 1;
+
+		err = whole(fd, at, now, UF_BLOCK, 0);
+		if (!err && !memcmp(now, next, UF_BLOCK))
+			return 0;
+		for (unsigned int n = 0; !err && erased && n < UF_BLOCK; n++)
+			erased = now[n] == 0xff;
+		if (!err && !erased && ioctl(fd, MEMERASE, &block))
+			err = -errno;
+		/* A part that stays empty needs no write. */
+		for (unsigned int n = UF_BLOCK; !err && n; n -= 4096) {
+			unsigned int k = 0;
+
+			while (k < 4096 && next[n - 4096 + k] == 0xff)
+				k++;
+			if (k < 4096)
+				err = whole(fd, at + n - 4096, next + n - 4096, 4096, 1);
+		}
+		if (!err && !whole(fd, at, now, UF_BLOCK, 0) && !memcmp(now, next, UF_BLOCK))
+			return 0;
+	}
+	return err ? err : -EIO;
+}
+
+static void take(const struct file *f, unsigned int at)
+{
+	unsigned int n = at < f->size ? f->size - at : 0;
+
+	n = n < UF_BLOCK ? n : UF_BLOCK;
+	memcpy(next, f->data + (n ? at : 0), n);
+	memset(next + n, 0xff, UF_BLOCK - n);
+}
+
+/* From the end to the start. What follows the image becomes empty. The lock is
+ * for the first block only, so that the settings can be read during the rest.
+ */
+static int replace(int fd, int lock, unsigned int room, const struct file *f)
+{
+	unsigned int all = room / UF_BLOCK + 4, done = 0;
+	struct file back = { 0 };
+	int err = 0;
+
+	/* This much of it tells everyone that the image is not whole. */
+	for (unsigned int at = 0; !err && at < FIRST; at += UF_BLOCK) {
+		memset(next, 0xff, UF_BLOCK);
+		if (!at)
+			memcpy(next, MARK, sizeof(MARK));
+		err = renew(fd, at);
+		flock(lock, LOCK_UN);
+		printf("%u %u\n", ++done, all);
+		fflush(stdout);
+	}
+	for (unsigned int at = room; !err && at; at -= UF_BLOCK) {
+		take(f, at - UF_BLOCK);
+		if (at == UF_BLOCK)
+			flock(lock, LOCK_EX);
+		err = renew(fd, at - UF_BLOCK);
+		printf("%u %u\n", ++done, all);
+		fflush(stdout);
+	}
+	flock(lock, LOCK_UN);
+	if (!err)
+		err = read_flash(fd, room, &back);
+	return !err && back.size == f->size && !memcmp(back.data, f->data, f->size) ? 0 : 3;
+}
+
+int main(int argc, char **argv)
+{
+	const char *action = argc > 1 ? argv[1] : "";
+	int check = argc == 3 && !strcmp(action, "check"), running = argc == 2 && !strcmp(action, "running");
+	int again = argc == 5 && !strcmp(argv[4], "again"), change = (argc == 4 || again) && !strcmp(action, "write");
+	struct sizes size = { 0 };
+	struct file new = { 0 }, old = { 0 };
+	int fd, lock, state;
+	char crc[9];
+
+	if (!check && !running && !change)
+		return fail("Usage: uf-image check FILE | running | write FILE CRC [again]");
+	if (layout(1, &size))
+		return fail("The flash did not answer as expected. Nothing was written.");
+	if (!running && read_file(argv[2], size.bank, &new))
+		return 1;
+	snprintf(crc, sizeof(crc), "%08x", (unsigned int)new.crc);
+	if (change && strcmp(argv[3], crc))
+		return fail("The file changed in the meantime. Nothing was written.");
+	fd = open_mtd("/dev/mtd0", change ? O_RDWR : O_RDONLY, size.bank, 1);
+	if (fd < 0)
+		return fail("The flash did not answer as expected. Nothing was written.");
+	/* To find the whole running image here also proves the addresses. */
+	state = read_flash(fd, size.bank, &old);
+	if (state == -EIO || state == -ENOMEM)
+		return fail("The flash did not answer as expected. Nothing was written.");
+	if (!change) {
+		printf("image=v1");
+		if (check)
+			printf(" file=%s size=%u", crc, new.size);
+		if (state)
+			puts(" flash=broken");
+		else
+			printf(" flash=%08x\n", (unsigned int)old.crc);
+		return fflush(stdout) ? 1 : 0;
+	}
+	if (state && !again)
+		return fail("The flash does not hold the image that this router started from. Nothing was written.");
+	if (!state && old.crc == new.crc && old.size == new.size)
+		return fail("The flash already holds this image. Nothing was written.");
+	/* A save or a restart that has begun comes first. The caller has already
+	 * told the others to wait. Without the image's first block the settings
+	 * refuse every change by themselves.
+	 */
+	lock = open_mtd("/dev/mtd1", O_RDONLY, 2 * UF_BLOCK, 1);
+	if (lock < 0 || flock(lock, LOCK_EX))
+		return fail("The flash did not answer as expected. Nothing was written.");
+	state = replace(fd, lock, size.bank, &new);
+	if (state)
+		fail("The flash did not take the image.");
+	return state;
+}

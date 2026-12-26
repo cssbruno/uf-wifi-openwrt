@@ -1,0 +1,13 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-only
+START=98
+USE_PROCD=1
+
+# Only with a plan of the owner. The Restart page starts this again after a change.
+start_service() {
+    plan=$(uf-settings get restart 2>/dev/null) || return 0
+    procd_open_instance
+    procd_set_param command /usr/libexec/uf-restart plan "$plan"
+    procd_set_param respawn 300 60 0
+    procd_close_instance
+}

@@ -17,7 +17,7 @@
  # SPDX-License-Identifier: GPL-2.0-only
  obj-$(CONFIG_NET_DSA_RTL960X) += rtl960x.o
  rtl960x-objs := rtl960x_dsa.o rtl960x_vlan.o rtl960x_l2.o
-+rtl960x-$(CONFIG_RTL9607C_GPON_MONITOR) += rtl9607c_gpon.o rtl9607c_controller.o rtl9607c_irq.o rtl9607c_rxtx.o rtl9607c_onu.o rtl9607c_tables.o onu_activation.o
++rtl960x-$(CONFIG_RTL9607C_GPON_MONITOR) += rtl9607c_gpon.o rtl9607c_regs.o rtl9607c_controller.o rtl9607c_irq.o rtl9607c_rxtx.o rtl9607c_onu.o rtl9607c_tables.o onu_activation.o
 --- a/rtl960x_dsa.h
 +++ b/rtl960x_dsa.h
 @@ -38,6 +38,7 @@

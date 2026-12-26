@@ -1,0 +1,27 @@
+{% const line = require('luci.uflaser').status(); %}
+<section class="cbi-section">
+<h3>Fiber</h3>
+<dl>
+<dt>Laser</dt><dd>{{ line ? line.text : 'Reading unavailable. Refresh the page' }}</dd>
+{% if (line?.on): %}
+<dt>Registration</dt><dd>O{{ line.phase }}</dd>
+<dt>New attempts</dt><dd>{{ line.restarts }}</dd>
+{% endif %}
+</dl>
+<form action="{{ url }}" method="post">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+{% if (line?.on): %}
+<button class="btn cbi-button-remove" name="action" value="laser-off">Turn off the laser</button>
+{% elif (line): %}
+<div class="uf-pair">
+<div><label for="pon-vid">Provider VLAN, if given</label>
+<input id="pon-vid" name="pon_vid" type="number" min="1" max="4083" step="1"></div>
+<div><label for="pon-secret">GPON password, if given</label>
+<input id="pon-secret" name="pon_secret" type="password" maxlength="20" autocomplete="new-password"></div>
+</div>
+<p class="uf-note">The laser uses this ONU's serial number and calibration. It only transmits when the OLT allows it.</p>
+<p><label><input type="checkbox" name="pon_ready" value="yes" required> The provider fiber is connected</label></p>
+<button class="btn cbi-button-apply" name="action" value="laser-on">Turn on the laser</button>
+{% endif %}
+</form>
+</section>

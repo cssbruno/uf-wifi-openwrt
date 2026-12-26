@@ -1,0 +1,139 @@
+{#
+ Copyright 2008 Steven Barth <steven@midlink.org>
+ Copyright 2012 David Menting <david@nut-bolt.nl>
+ Copyright 2008-2022 Jo-Philipp Wich <jo@mein.io>
+ Licensed to the public under the Apache License 2.0.
+ Changed for the UF-WIFI: response headers, own style sheet, a menu button for
+ phones, the current page marked in the menu, a notice about settings that were
+ not saved, no notices about the root password and the RAM file system.
+-#}
+
+{%
+	const boardinfo = ubus.call('system', 'board');
+	// Browsers keep scripts and styles under their address. The build puts a digest
+	// of this image's own ones here, so that an update never meets old copies.
+	pkgs_update_time = '@VERSION@';
+	const darkpref = (theme == 'bootstrap-dark' ? 'true' : (theme == 'bootstrap-light' ? 'false' : null));
+
+	// The owner's choice may name a language that this image does not have.
+	const lang = dispatcher.lang == 'pt-br' ? 'pt-br' : 'en';
+
+	// The answer to a form has no title of its own.
+	const title = dispatched?.title ?? { wan: 'Internet', gpon: 'GPON', admin: 'Password and reset', connection: 'Connection',
+		devices: 'Devices', wifi: 'Wi-Fi', forwards: 'Port forwarding', backup: 'Backup', packages: 'Software', update: 'Update', reboot: 'Restart' }[ctx.request_path[2] ?? ''];
+
+	http.prepare_content('text/html; charset=UTF-8');
+	http.header('Cache-Control', 'no-store');
+	http.header('Referrer-Policy', 'same-origin');
+	http.header('X-Content-Type-Options', 'nosniff');
+	// The standard views build their classes from text, hence unsafe-eval.
+	http.header('Content-Security-Policy', "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; " +
+		"style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+-%}
+
+<!DOCTYPE html>
+<html lang="{{ lang == 'pt-br' ? 'pt-BR' : lang }}" {{ darkpref ? `data-darkmode="${darkpref}"` : '' }}>
+	<head>
+		<meta charset="utf-8">
+		<title>{{ striptags(`${boardinfo.hostname ?? '?'}${title ? ` | ${_(title)}` : ''}`) }}</title>
+		{% if (!darkpref): %}
+			<script>
+				var mediaQuery = window.matchMedia('(prefers-color-scheme: dark)'),
+				    rootElement = document.querySelector(':root'),
+				    setDarkMode = function(match) { rootElement.setAttribute('data-darkmode', match.matches) };
+
+				mediaQuery.addEventListener('change', setDarkMode);
+				setDarkMode(mediaQuery);
+			</script>
+		{% endif %}
+		<meta name="viewport" content="width=device-width, initial-scale=1">
+		<meta name="darkreader-lock">
+		<link rel="stylesheet" href="{{ media }}/cascade.css?v=26.288.56989~75a306d">
+		<link rel="stylesheet" media="only screen and (max-device-width: 854px)" href="{{ media }}/mobile.css?v=26.288.56989~75a306d" />
+		<link rel="icon" href="{{ media }}/uf-logo.svg?v={{ pkgs_update_time }}" sizes="any">
+		<link rel="stylesheet" href="{{ media }}/uf.css?v={{ pkgs_update_time }}">
+		{# The standard script draws the menu without marking the page that is open. #}
+		{% if (!blank_page && length(ctx.path) > 2): %}
+		<style>#topmenu a[href="{{ entityencode(dispatcher.build_url(...slice(ctx.path, 0, 3)), true) }}"] { background:var(--line); color:var(--text); font-weight:600 }</style>
+		{% endif %}
+		<noscript><style>.uf-frame { padding-left:0 } .uf-frame > header { position:static; width:auto } .uf-menu { display:none }</style></noscript>
+		{# With scripts, the parts of a page are tabs. Show one from the start, not all of them for a moment. #}
+		<script>document.documentElement.classList.add('uf-js');</script>
+		{% if (node?.css): %}
+		<link rel="stylesheet" href="{{ resource }}/{{ node.css }}">
+		{% endif %}
+		{% if (css): %}
+		<style title="text/css">{{ css }}</style>
+		{% endif %}
+		{# Asking the server for a catalogue starts a program each time, so the scripts' own words
+		   are in a file. The page brings the words that the style sheet shows and looks for. -#}
+		{% if (lang == 'en'): %}<script>window.TR = {};</script>
+		{%- else %}<script src="{{ resource }}/uf-{{ lang }}.js?v={{ pkgs_update_time }}"></script>
+		<style>:root { --look-only:"{{ _('For viewing only. The local network always uses 192.168.58.1, and the fiber is set up in Network / Internet.') }}"; --no-rules:"{{ _('No rules right now. The router creates the firewall and NAT rules when the fiber internet connects.') }}" } button[title="{{ _('Find and join network') }}"] { display:none }</style>
+		{%- endif %}
+
+		<script src="{{ resource }}/cbi.js?v=26.288.56989~75a306d"></script>
+	</head>
+
+	<body class="{{ blank_page ? '' : 'uf-frame ' }}lang_{{ lang }} {{ entityencode(striptags(node?.title ?? ''), true) }}" data-page="{{ entityencode(join('-', ctx.request_path), true) }}">
+		{% if (!blank_page): %}
+		<header>
+			<button type="button" class="uf-menu" aria-label="{{ _('Menu') }}" aria-controls="topmenu" aria-expanded="false" onclick="this.setAttribute('aria-expanded', this.getAttribute('aria-expanded') != 'true')"><svg width="20" height="20" viewBox="0 0 20 20" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M3 5.5h14M3 10h14M3 14.5h14"/></svg></button>
+			{# A bundle of fibers that opens, with light at the ends. #}
+			<a class="brand" href="/" aria-label="{{ entityencode(striptags(boardinfo.hostname ?? '?'), true) }}"><svg class="uf-mark" viewBox="0 0 112 38" fill="none" aria-hidden="true"><path d="M2 19H38C62 19 68 5 88 5M2 19H38C62 19 68 11.5 99 11.5M2 19H38C62 19 68 19 104 19M2 19H38C62 19 68 26.5 99 26.5M2 19H38C62 19 68 33 88 33"/><circle cx="92" cy="5" r="2.2"/><circle cx="103" cy="11.5" r="2.2"/><circle cx="108" cy="19" r="2.2"/><circle cx="103" cy="26.5" r="2.2"/><circle cx="92" cy="33" r="2.2"/></svg></a>
+			<ul class="nav" id="topmenu" style="display:none"></ul>
+			<div id="indicators" class="pull-right"></div>
+		</header>
+		<script src="{{ resource }}/uf-menu.js?v={{ pkgs_update_time }}"></script>
+
+		<div id="maincontent" class="container">
+			<noscript>
+				<div class="alert-message warning">
+					<h4>{{ _('JavaScript required!') }}</h4>
+					<p>{{ _('You must enable JavaScript in your browser or LuCI will not work properly.') }}</p>
+				</div>
+			</noscript>
+
+			{# uf-keep leaves this file after a change that did not reach flash. #}
+			{% const missed = require('fs').readfile('/tmp/uf-keep/missed'); if (missed): %}
+			<div class="alert-message warning" role="status">
+				<p>{{ sprintf(match(missed, /restart/) ?
+					_('The last change on %s works now, but was not saved. The router first needs a restart, because you brought back or erased settings. Then make the change again.') :
+					_('The last change on %s works now, but the router could not save it, and a restart may undo it. Long notes and long lists may not fit. Shorten them, or save again.'),
+					match(missed, /wireless/) ? (match(missed, /system|luci/) ? _('Wi-Fi and System') : 'Wi-Fi') : _('System')) }}</p>
+			</div>
+			{% endif %}
+
+			{# The start-up went without the owner's file system in flash, see uf-root. #}
+			{% const files = ctx.authtoken ? trim(require('fs').readfile('/etc/uf-files') ?? 'flash') : 'flash'; if (files !== 'flash'): %}
+			<div class="alert-message warning" role="status">
+				<p>{{ files === 'safe' ?
+					_('The router did not finish three starts in a row, so this time it left out your programs and files. A restart tries again with them. If they are the cause, erase them on the Software page.') :
+					_('Your programs and files are missing, because their space in flash did not open. Restart the router. If that does not help, erase them on the Software page.') }}</p>
+			</div>
+			{% endif %}
+
+			{# The image in RAM may be the only one that works, see uf-update. #}
+			{% const image = ctx.authtoken && require('fs').stat('/tmp/uf-update/state') ? require('luci.controller.ufupdate').state() : null;
+			const held = image in [ 'writing', 'broken' ];
+			if (held && ctx.request_path[2] != 'update'): %}
+			<div class="alert-message {{ image === 'broken' ? 'error' : 'warning' }}" role="status">
+				<p>{{ image === 'broken' ?
+					_('The update did not end, and the flash holds no whole image now. Do not turn the router off and do not restart it. Open the Update page and try again.') :
+					_('The router is updating. Do not unplug it. It restarts by itself at the end.') }} <a href="{{ dispatcher.build_url('admin/system/update') }}">{{ _('Update') }}</a></p>
+			</div>
+			{% endif %}
+
+			{# Something was saved that only a restart brings into use, see ufrestart.uc. #}
+			{% if (ctx.authtoken && !held && ctx.request_path[2] != 'reboot' && require('fs').stat('/tmp/uf-restart.needed')): %}
+			<form class="alert-message warning uf-wait" action="{{ dispatcher.build_url('admin/system/reboot/apply') }}" method="post">
+				<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+				<p>{{ _('A restart is needed for a change that you saved. The internet and the Wi-Fi then stop for about two minutes.') }}</p>
+				<button class="btn" name="action" value="restart">{{ _('Restart now') }}</button>
+			</form>
+			{% endif %}
+
+			{% if (ctx.authtoken && join('/', slice(ctx.path, 0, 3)) in [ 'admin/status/overview', 'admin/network/wan' ]) include('guide'); %}
+
+			<div id="tabmenu" style="display:none"></div>
+		{% endif %}

@@ -1,0 +1,104 @@
+{#
+ SPDX-License-Identifier: GPL-2.0-only
+-#}
+{%
+const software = require('luci.controller.ufpackages');
+const url = dispatcher.build_url('admin/system/packages/apply'), page = dispatcher.build_url('admin/system/packages');
+const now = software.state(), ready = software.ready();
+include('header');
+%}
+<div class="uf" data-page-url="{{ page }}">
+<div class="uf-title"><h2>{{ _('Software') }}</h2></div>
+{% if (feedback): %}
+<div role="status" class="alert-message {{ feedback[0] ? 'success' : 'error' }}">{{ entityencode(feedback[1]) }}</div>
+{% endif %}
+<div id="uf-job" data-live>
+{% if (now.text): %}
+<div role="status" class="alert-message {{ now.bad ? 'error' : now.busy ? 'notice' : 'success' }}">{{ entityencode(now.text) }}</div>
+{% endif %}
+</div>
+{% if (!ready): %}
+<section class="cbi-section" id="uf-erase" data-part>
+<h3>{{ _('Erase programs and files') }}</h3>
+<p>{{ _('Your space in flash becomes empty with the next restart. The settings of the router stay.') }}</p>
+<form action="{{ url }}" method="post" class="uf-action">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<label><input name="sure" type="checkbox" value="yes" required> {{ _('I want to erase the programs and files that I added') }}</label>
+<button class="btn cbi-button-negative important" name="action" value="erase">{{ _('Erase') }}</button>
+</form>
+</section>
+{% else %}
+{% const list = software.own(now), known = software.known(), free = software.space(); %}
+<section class="cbi-section" id="uf-added" data-part>
+<h3>{{ _('Your programs') }}</h3>
+<p>{{ _('They are kept in flash with their settings, and work after a restart without the internet.') }}</p>
+<div id="uf-mine" data-live>
+{% if (!length(list)): %}
+<p>{{ _('None yet.') }}</p>
+{% else %}
+<table class="table">
+<tr class="tr table-titles"><th class="th">{{ _('Name') }}</th><th class="th">{{ _('What it is') }}</th><th class="th">{{ _('Size') }}</th><th class="th"></th></tr>
+{% for (let item in list): %}
+<tr class="tr">
+<td class="td" data-title="{{ _('Name') }}"><strong>{{ entityencode(item.name) }}</strong><small>{{ entityencode(item.version ?? '') }}</small></td>
+<td class="td" data-title="{{ _('What it is') }}">{{ entityencode(item.state || item.says) }}</td>
+<td class="td" data-title="{{ _('Size') }}">{{ item.size }}</td>
+<td class="td cbi-section-actions"><form action="{{ url }}" method="post"><input type="hidden" name="token" value="{{ ctx.authtoken }}"><input type="hidden" name="name" value="{{ entityencode(item.name, true) }}">
+<button class="btn cbi-button-remove" name="action" value="remove"{{ now.busy ? ' disabled' : '' }}>{{ _('Remove') }}</button></form></td>
+</tr>
+{% endfor %}
+</table>
+{% endif %}
+{% if (free): %}
+<p>{{ sprintf(_('Free space in flash: %s.'), free) }}</p>
+{% endif %}
+</div>
+</section>
+{% function lists(): %}
+<div id="uf-lists" data-live>
+<form action="{{ url }}" method="post" class="uf-action">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<button class="btn{{ known ? '' : ' cbi-button-apply important' }}" name="action" value="update"{{ now.busy ? ' disabled' : '' }}>{{ known ? _('Get a new list') : _('Get the list of programs') }}</button>
+<small>{{ known ? _('The router also does this by itself when the list is older than one day.') : _('The first step. The router forgets the list with a restart.') }}</small>
+</form>
+</div>
+{% endfunction %}
+<section class="cbi-section" id="uf-search" data-part{{ found || term ? ' data-open' : '' }}>
+<h3>{{ _('Add a program') }}</h3>
+<p>{{ _('From the official OpenWrt servers. A program works with full rights on the router, so add only what you know.') }}</p>
+{% if (!known) lists(); %}
+<form action="{{ url }}" method="post" autocomplete="off">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<div class="uf-pair"><div><label for="term">{{ _('Name or description') }}</label>
+<input id="term" name="term" maxlength="40" autocapitalize="none" spellcheck="false" placeholder="{{ _('E.g. iperf3') }}" value="{{ entityencode(term ?? '', true) }}" required></div></div>
+<div class="uf-buttons"><button class="btn cbi-button-action" name="action" value="search">{{ _('Search') }}</button></div>
+</form>
+{% if (found): %}
+<div id="uf-found">
+{% if (!found.count): %}
+<p>{{ _('Nothing found. Try another word, in English.') }}</p>
+{% else %}
+{% if (found.count > length(found.list)): %}
+<p>{{ sprintf(_('The first %d of %d.'), length(found.list), found.count) }}</p>
+{% endif %}
+<table class="table">
+<tr class="tr table-titles"><th class="th">{{ _('Name') }}</th><th class="th">{{ _('What it is') }}</th><th class="th">{{ _('Size') }}</th><th class="th"></th></tr>
+{% for (let item in found.list): %}
+<tr class="tr">
+<td class="td" data-title="{{ _('Name') }}"><strong>{{ entityencode(item.name) }}</strong><small>{{ entityencode(item.version ?? '') }}</small></td>
+<td class="td" data-title="{{ _('What it is') }}">{{ entityencode(item.says) }}</td>
+<td class="td" data-title="{{ _('Size') }}">{{ item.size }}</td>
+<td class="td cbi-section-actions">{% if (item.module): %}<small>{{ _('Needs a kernel module') }}</small>{% else %}<form action="{{ url }}#uf-added" method="post"><input type="hidden" name="token" value="{{ ctx.authtoken }}"><input type="hidden" name="name" value="{{ entityencode(item.name, true) }}">
+<button class="btn cbi-button-action" name="action" value="install">{{ _('Install') }}</button></form>{% endif %}</td>
+</tr>
+{% endfor %}
+</table>
+{% endif %}
+</div>
+{% endif %}
+{% if (known) lists(); %}
+</section>
+{% endif %}
+</div>
+<script src="{{ resource }}/uf-page.js?v={{ pkgs_update_time }}"></script>
+{% include('footer') %}

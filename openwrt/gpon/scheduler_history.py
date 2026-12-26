@@ -12,12 +12,29 @@ DATA_FEEDBACK = (b'datafeedback=v2 profiles=8 queues=48 gem=48 cycles=3 '
                  b'stopped=45 idle=3 live=12 lost=36')
 DRAIN_RESULT = b'queuedrain=v1 refused=5 cycles=3 busy=6 idle=7 waits=10 rebound=1'
 OWNER_END = b'Guest verified exclusive scheduler ownership across three service recoveries.'
+# The guest first had status bits for idle engines, which no source says that
+# the chip has. The second set comes from the guest that models the valid bit,
+# the drain and the page count instead. There the valid bit is the admission,
+# so every open command that arrives also opens the stream.
+ENGINE_ROWS = (SID_RESULT, TX_RESULT, DATA_FEEDBACK, DRAIN_RESULT)
+STREAM_ROWS = (b'sidgate=v3 refused=11 conflicts=1 opens=29 closed=29 shared=188 inactive=15 dropped=1',
+               b'omcctx=v2 refused=12 aborted=6 live=4 retained=3 opens=29 closed=29',
+               b'datafeedback=v3 profiles=4 queues=48 gem=48 cycles=3 stopped=45 idle=3 live=12 lost=36',
+               b'queuedrain=v2 refused=5 cycles=3 busy=6 idle=7 waits=10 rebound=1')
 
 
-def _header(crc, sid_gate=False, data=False, drain=False):
+def has_stream(output):
+    return b'txstream=' in output or b'sidgate=v3 ' in output
+
+
+def result_rows(stream):
+    return STREAM_ROWS if stream else ENGINE_ROWS
+
+
+def _header(crc, sid_gate=False, data=False, drain=False, stream=False):
     if not re.fullmatch(r'[0-9a-f]{8}', crc):
         raise ValueError('Invalid image CRC')
-    version = b'v4' if drain else b'v3' if data else b'v2' if sid_gate else b'v1'
+    version = b'v5' if stream else b'v4' if drain else b'v3' if data else b'v2' if sid_gate else b'v1'
     return b'queues=' + version + b' source=qemu crc32=' + crc.encode('ascii')
 
 
@@ -50,7 +67,7 @@ def _rows(output):
     windows = (
         (b'Guest verified bounded reservation retries,', b'Controller events verified.'),
         (b'Guest verified eight TO1 boundaries ', b'Guest entered O5 after three withheld '),
-        (b'Recovery signal durante guard ', b'Recovery signal depois guard '),
+        (b'Recovery signal during guard ', b'Recovery signal after guard '),
         (b'Guest verified O5 recovery after LOS,', b'Guest verified conflicting encryption,'),
         (b'gpio=', b'rxgate='),
     )
@@ -63,13 +80,13 @@ def _rows(output):
     return rows[1::3]
 
 
-def _sid_totals(rows, totals):
-    if rows != [SID_RESULT, TX_RESULT]:
+def _sid_totals(rows, totals, stream=False):
+    if rows != list(result_rows(stream)[:2]):
         raise ValueError('Incomplete SID command or independent TX feedback')
     sid, engine = [tuple(int(field.split(b'=')[1]) for field in line.split()[1:]) for line in rows]
-    # One management enable reached the command word only. Separately,
-    # one data write was accepted without changing either data gate.
-    if (sid[2] != sid[3] or engine[4] != engine[5] or sid[2] != engine[4] + 1
+    # With a separate engine, one management enable reached the command word
+    # only. Separately, one data write changed neither data gate.
+    if (sid[2] != sid[3] or engine[4] != engine[5] or sid[2] != engine[4] + (not stream)
             or sid[4] + sid[5] != totals[1] + totals[2] + sid[6]):
         raise ValueError('Inconsistent management and data SID totals')
     return sid, engine
@@ -84,12 +101,13 @@ def _sid_rows(output, totals):
             or selected[6] != SID_END or not selected[8].startswith(b'qmap=')):
         raise ValueError('Misplaced SID gate history')
     rows = [selected[5], selected[7]]
-    _sid_totals(rows, totals)
+    _sid_totals(rows, totals, has_stream(output))
     return rows
 
 
-def _data_totals(rows, *, drain=False):
-    if rows != [OWNER_RESULT, DATA_FEEDBACK] + ([DRAIN_RESULT] if drain else []):
+def _data_totals(rows, *, drain=False, stream=False):
+    _, _, engine, drained = result_rows(stream)
+    if rows != [OWNER_RESULT, engine] + ([drained] if drain else []):
         raise ValueError('Incomplete data engine or scheduler ownership history')
     owner, data = [tuple(int(field.split(b'=')[1]) for field in line.split()[1:]) for line in rows[:2]]
     # The aborted claim also returns its reservation. Every completed
@@ -115,22 +133,24 @@ def _data_rows(output, sid):
             raise ValueError('Queue drain without data engine observations')
         return []
     rows = output.splitlines()
-    sample = EARLY_FEEDBACK if EARLY_FEEDBACK in rows else DATA_FEEDBACK
-    block = [OWNER_BEGIN, OWNER_RESULT, sample] + ([DRAIN_RESULT] if drain else []) + [OWNER_END]
+    stream = has_stream(output)
+    _, _, engine, drained = result_rows(stream)
+    sample = EARLY_FEEDBACK if EARLY_FEEDBACK in rows else engine
+    block = [OWNER_BEGIN, OWNER_RESULT, sample] + ([drained] if drain else []) + [OWNER_END]
     markers = (OWNER_BEGIN, b'queueowner=', b'datafeedback=', b'queuedrain=', OWNER_END)
     selected = [row for row in rows if row.startswith(markers)]
-    if not sid or selected != block or (drain and sample == EARLY_FEEDBACK):
+    if not sid or selected != block or (drain and sample == EARLY_FEEDBACK) or (stream and not drain):
         raise ValueError('Missing or repeated data engine observations')
     start = rows.index(OWNER_BEGIN)
     end = start + len(block)
-    if (rows[start:end] != block or start <= rows.index(TX_RESULT)
-            or not any(r.startswith(b'qmap=') for r in rows[end:])):
+    if (rows[start:end] != block or start <= rows.index(sid[1])
+            or not any(rows[i].startswith(b'qmap=') for i in range(end, len(rows)))):
         raise ValueError('Misplaced data engine observations')
     # Early captures reported the three cycles only on the console.
     # Preserve their queues=v2 export, which has no state matrix.
     if sample == EARLY_FEEDBACK:
         return []
-    _data_totals(selected[1:-1], drain=drain)
+    _data_totals(selected[1:-1], drain=drain, stream=stream)
     return selected[1:-1]
 
 
@@ -148,18 +168,22 @@ def export(output, crc):
     rows = _rows(output)
     sid = _sid_rows(output, _check(rows)[1])
     data = _data_rows(output, sid)
-    return b'\n'.join([_header(crc, bool(sid), bool(data), len(data) == 3), *rows, *sid, *data, b''])
+    stream = has_stream(output)
+    if stream and len(data) != 3:
+        raise ValueError('Missing data engine observations')
+    return b'\n'.join([_header(crc, bool(sid), bool(data), len(data) == 3, stream), *rows, *sid, *data, b''])
 
 
-def read_export(raw, crc, *, sid_gate=False, data=False, drain=False):
+def read_export(raw, crc, *, sid_gate=False, data=False, drain=False, stream=False):
     rows = raw.split(b'\n')
-    if rows[0] != _header(crc, sid_gate, data, drain) or rows[-1] or b'\r' in raw:
+    if rows[0] != _header(crc, sid_gate, data, drain, stream) or rows[-1] or b'\r' in raw:
         raise ValueError('Invalid scheduler export header or line endings')
+    drain = drain or stream
     if data or drain:
         offset = -6 if drain else -5
         progress, totals = _check(rows[1:offset])
-        return (progress, totals, *_sid_totals(rows[offset:offset+2], totals),
-                *_data_totals(rows[offset+2:-1], drain=drain))
+        return (progress, totals, *_sid_totals(rows[offset:offset+2], totals, stream),
+                *_data_totals(rows[offset+2:-1], drain=drain, stream=stream))
     if sid_gate:
         progress, totals = _check(rows[1:-3])
         return progress, totals, *_sid_totals(rows[-3:-1], totals)

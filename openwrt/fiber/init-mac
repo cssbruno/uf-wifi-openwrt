@@ -1,0 +1,23 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-only
+# Before the network. The drivers draw new addresses at every power-on. A
+# computer then takes the router for another network, and a provider can take
+# it for another customer. Derive both from the radio's calibration, which
+# differs between units.
+START=19
+
+start() {
+    data=/sys/kernel/debug/ieee80211/phy0/mt76/eeprom pon=/sys/class/net/pon0
+    [ -r "$data" ] && [ "$(wc -c < "$data")" = 1024 ] || return 0
+    mac=$(md5sum < "$data" | sed -E 's/(..)(..)(..)(..)(..).*/:\1:\2:\3:\4:\5/')
+    for port in eth0 lan1 lan2 lan3 lan4; do ip link set dev "$port" address "02$mac"; done
+    # An address that the driver found in flash stays, and the owner's own one
+    # comes later, see uf-saved. The driver refuses while the network is busy.
+    for try in 1 2 3; do
+        case "$(cat "$pon/onu_status" 2>/dev/null)" in
+            *' mac=random '*) { printf 'mac %s' "06$mac" > "$pon/onu_identity"; } 2>/dev/null && return 0 ;;
+            ?*) return 0 ;;
+        esac
+        [ "$try" -lt 3 ] && [ -e "$pon" ] && sleep 1 || return 0
+    done
+}

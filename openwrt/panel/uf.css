@@ -1,0 +1,499 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/* The look of the UF-WIFI panel, on top of the standard theme: colors, frame, parts, pages. */
+:root,:root[data-darkmode] {
+  --page:#fff; --card:#fff; --raised:#f6f7f8; --line:#e4e6e9; --edge:#cfd3d8; --field:#858c94; --text:#1b1e22; --muted:#5c636b;
+  --link:#0062e0; --fill:#0062e0; --over:#0052bd; --tint:#e8f1fe; --on-tint:#004caf; --red:#c8102e;
+  --good:#00713f; --good-tint:#e0f3e8; --warn:#7d5000; --warn-tint:#ffedcc; --bad:#c00a2b; --bad-tint:#fde7ea; --dot-good:#00985a; --dot-warn:#e59500;
+  --font-sans:system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif; --font-mono:ui-monospace,Menlo,Consolas,monospace;
+  /* The names that the standard theme and its pages use. */
+  --background-color-high:var(--card); --background-color-medium:var(--raised); --background-color-low:var(--raised);
+  --text-color-highest:var(--text); --text-color-high:var(--text); --text-color-medium:var(--muted); --text-color-low:var(--muted);
+  --border-color-high:var(--edge); --border-color-medium:var(--line); --border-color-low:var(--line);
+  --primary-color-high:var(--link); --primary-color-medium:var(--fill); --primary-color-low:var(--over); --on-primary-color:#fff;
+  --error-color-high:var(--bad); --error-color-medium:var(--bad); --success-color-high:var(--good); --success-color-medium:var(--good);
+  --warn-color-high:var(--dot-warn); --disabled-opacity:.5;
+}
+:root[data-darkmode=true] {
+  --page:#141619; --card:#141619; --raised:#1b1e22; --line:#2a2e33; --edge:#40464d; --field:#767e87; --text:#e8eaed; --muted:#9ba3ac;
+  --link:#6cabff; --tint:#152c4a; --on-tint:#8fc0ff;
+  --good:#4fd08a; --good-tint:#0e2f1e; --warn:#ffc048; --warn-tint:#352708; --bad:#ff8593; --bad-tint:#3d1219; --dot-good:#1fb870; --dot-warn:#ffb020;
+}
+
+/* Frame: a bar on top and, with enough room, the menu in a column on the left. */
+* { scroll-margin-top:72px }
+::selection { background:rgba(0,98,224,.25) }
+body { padding:0; background:var(--page); color:var(--text); line-height:20px; accent-color:var(--fill); scrollbar-color:var(--edge) transparent }
+a { color:var(--link); text-underline-offset:2px }
+header { height:56px; margin:0; padding:0 16px; align-items:center; gap:8px; background:var(--raised); color:var(--text); border-bottom:1px solid var(--line); box-shadow:none }
+header .brand { display:block!important; margin:0; padding:4px; line-height:0 }
+header .brand,header .brand:hover { background:none }
+.uf-mark { display:block; width:94px; height:32px }
+.uf-mark path { stroke:var(--text); stroke-width:1.200 }
+.uf-mark circle { fill:var(--link) }
+header .pull-right { display:flex; flex-flow:row wrap; flex:none; gap:6px; margin:0 0 0 auto }
+header .pull-right:empty { display:none }
+header [data-indicator],.label { margin:0; padding:0 7px; border-radius:2px; background:var(--line); color:var(--text); font-size:12px; font-weight:500; line-height:22px; text-transform:none }
+.label.notice,.label.important { background:var(--tint); color:var(--on-tint) }
+header [data-indicator][data-style=active] { background:none; padding:0; color:var(--muted) }
+header [data-indicator=uci-changes][data-style=active] { padding:0 7px; background:var(--fill); color:#fff }
+.label.success { background:var(--good-tint); color:var(--good) }
+.label.warning { background:var(--warn-tint); color:var(--warn) }
+.uf-menu { display:none; flex:none; width:44px; height:44px; margin-left:-10px; background:none; color:var(--text) }
+.uf-menu svg { display:block; margin:auto }
+#topmenu { margin:0; padding:0 12px 16px; background:var(--raised); overflow-y:auto; scrollbar-width:thin; scrollbar-color:var(--line) transparent }
+#topmenu li { float:none }
+#topmenu ul { position:static; float:none; margin:0 0 12px; padding:0; background:none; border:0; box-shadow:none }
+#topmenu a { position:relative; display:flex; align-items:center; gap:11px; padding:5px 10px; border-radius:4px; background:none; color:var(--text); text-shadow:none; box-shadow:none; line-height:20px }
+#topmenu a::before { color:var(--muted) }
+#topmenu ul a:hover { background:var(--line) }
+#topmenu a.menu { padding:8px 10px 2px; background:none; color:var(--muted); font-size:12px; font-weight:400; pointer-events:none }
+#topmenu li[hidden],.uf-find p:empty { display:none }
+.uf-find { padding:0 0 8px }
+.uf-find input[type=search] { width:100%; height:32px; margin:0; padding:5px 8px; box-sizing:border-box }
+.uf-find input::placeholder { color:var(--muted) }
+.uf-find p { margin:8px 8px 0; color:var(--muted) }
+#topmenu a.menu::before,#topmenu a.menu::after { content:none }
+.container { max-width:1080px; margin:0; padding:32px 40px 8px }
+footer { padding:16px 40px; border:0; font-size:11px; text-align:left }
+footer span { margin:0 }
+footer a { color:var(--muted); text-decoration:none }
+footer a:hover { text-decoration:underline }
+@media (min-width:855px) {
+  .uf-frame { --side:220px; padding-left:var(--side) }
+  [lang=pt-BR] .uf-frame { --side:244px }
+  .uf-frame > header { position:fixed; inset:0 auto 0 0; width:var(--side); height:auto; flex-direction:column; align-items:stretch; gap:0; padding:0; border:0; border-right:1px solid var(--line) }
+  .uf-frame > header .brand { align-self:flex-start; margin:16px 0 12px 16px }
+  .uf-frame #topmenu { flex:1; min-height:0; background:none }
+  .uf-frame > header .pull-right { margin:0; padding:8px 22px }
+  * { scroll-margin-top:20px }
+}
+
+/* Icons. One picture holds them all, one below the other, and --n picks one. They
+   take the color of the text and only go with words, never alone. */
+:root { --icons:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='16' height='928' viewBox='0 0 16 928' fill='none' stroke='%23000' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'><path d='M2 2h5v5H2zM9 2h5v5H9zM2 9h5v5H2zM9 9h5v5H9z'/><path transform='translate(0 16)' d='M3 13V8a3 3 0 013-3h7M10 2l3 3-3 3'/><path transform='translate(0 32)' d='M8 2l5 2v4c0 3-2 5-5 6-3-1-5-3-5-6V4z'/><path transform='translate(0 48)' d='M3 3h10M3 6.5h10M3 10h10M3 13.5h6'/><path transform='translate(0 64)' d='M4 4h8v8H4zM6.5 2v2M9.5 2v2M6.5 12v2M9.5 12v2M2 6.5h2M2 9.5h2M12 6.5h2M12 9.5h2'/><path transform='translate(0 80)' d='M3 13V9M6.5 13V4M10 13V7M13.5 13v-2'/><path transform='translate(0 96)' d='M2 8h3l2-5 3 10 2-5h2'/><path transform='translate(0 112)' d='M8 2a6 6 0 100 12A6 6 0 008 2zM2 8h12M8 2c-4 4-4 8 0 12 4-4 4-8 0-12'/><path transform='translate(0 128)' d='M2 8h5l5-4.5M7 8l5 4.5M7 8h6'/><path transform='translate(0 144)' d='M2 6.5c3.5-3.3 8.5-3.3 12 0M4.3 9.2c2.2-2 5.2-2 7.4 0M8 12.4v.1'/><path transform='translate(0 160)' d='M3 3h10v6H3zM8 9v4M4 13h8'/><path transform='translate(0 176)' d='M7 2.5a4.5 4.5 0 100 9 4.5 4.5 0 000-9zM10.3 10.3L14 14'/><path transform='translate(0 192)' d='M2 5h6M11 5h3M9.5 3.5v3M2 11h3M8 11h6M6.5 9.5v3'/><path transform='translate(0 208)' d='M4 7.5h8V14H4zM5.5 7.5V5a2.5 2.5 0 015 0v2.5'/><path transform='translate(0 224)' d='M5 3l8 5-8 5z'/><path transform='translate(0 240)' d='M8 2v6M4.5 4a5.5 5.5 0 107 0'/><path transform='translate(0 256)' d='M6 3H3v10h3M7 8h7M11 5l3 3-3 3'/><path transform='translate(0 272)' d='M2 3.5h12v9H2zM6 6a1.5 1.5 0 100 3 1.5 1.5 0 000-3M4 11h4M10.5 6.5h1.5M10.5 9h1.5'/><path transform='translate(0 288)' d='M4 3h8v11H4zM6 2h4v2H6zM6 7.5h4M6 10.5h4'/><path transform='translate(0 304)' d='M2.5 2.5H8l6 6L8.5 14l-6-6zM5.3 5.3v.1'/><path transform='translate(0 320)' d='M2 8h6M10.5 8v.1M11 3.5V5M11 11v1.5M14.5 8h-1M13.7 5.3l-1 1M13.7 10.7l-1-1'/><path transform='translate(0 336)' d='M6.5 9.5l3-3M7 4.5L8.5 3A3.1 3.1 0 0113 7.5L11.5 9M9 11.5L7.5 13A3.1 3.1 0 013 8.5L4.5 7'/><path transform='translate(0 352)' d='M2 9h12v4.5H2zM4.5 9V3M11.5 9V3M4.5 11.3v.1M7 11.3v.1'/><path transform='translate(0 368)' d='M3 14V3h6v11M9 7h4v7M1.5 14h13M5 6h2M5 9h2'/><path transform='translate(0 384)' d='M3 8.5L6.5 12 13 4.5'/><path transform='translate(0 400)' d='M8 2a6 6 0 100 12A6 6 0 008 2zM8 7.5V11M8 5v.1'/><path transform='translate(0 416)' d='M8 2a6 6 0 100 12A6 6 0 008 2zM5.3 8.2l2 2 3.4-4'/><path transform='translate(0 432)' d='M8 2.5l6.5 11h-13zM8 6.5V10M8 11.8v.1'/><path transform='translate(0 448)' d='M1.5 8C4.5 3 11.5 3 14.5 8 11.5 13 4.5 13 1.5 8zM8 6a2 2 0 100 4 2 2 0 000-4'/><path transform='translate(0 464)' d='M8 3v10M3 8h10'/><path transform='translate(0 480)' d='M3 4.5h10M6 4.5v-2h4v2M4.5 4.5l.7 9h5.6l.7-9'/><path transform='translate(0 496)' d='M3 13l.7-3 6.8-6.8 2.3 2.3L6 12.3z'/><path transform='translate(0 512)' d='M3 3v4h4M3.3 7a5.2 5.2 0 111 4.5'/><path transform='translate(0 528)' d='M4 6.5l4 4 4-4'/><path transform='translate(0 544)' d='M2.5 9.5l2-6.5h7l2 6.5V13h-11zM2.5 9.5H6l1 1.5h2l1-1.5h3.5'/><path transform='translate(0 560)' d='M9 11.5H1.5M3 11.5V4h9v2M10.5 7.5h4v6h-4zM12.2 11.8h.6'/><path transform='translate(0 576)' d='M9 2.5h4.5v11H9M1.5 8h8M6.8 5.2L9.6 8l-2.8 2.8'/><path transform='translate(0 592)' d='M8 2v7.5M5 6.8l3 3 3-3M2.5 10.5v3h11v-3'/><path transform='translate(0 608)' d='M8 13.5V6M5 8.8L8 6l3 2.8M2.5 5.5v-3h11v3'/><path transform='translate(0 624)' d='M5.5 3v10M10.5 3v10'/><path transform='translate(0 640)' d='M8 7.5V14M5.5 14h5M8 5.5v.1M4.7 9a4.6 4.6 0 010-7M11.3 9a4.6 4.6 0 000-7'/><path transform='translate(0 656)' d='M4.5 6V2h7v4M4.5 11H2V6h12v5h-2.5M4.5 9h7v5h-7z'/><path transform='translate(0 672)' d='M5.5 5.5h8v8h-8zM10.5 5.5v-3h-8v8h3'/><path transform='translate(0 688)' d='M8 2a6 6 0 100 12A6 6 0 008 2zM8 4.8V8l2.3 1.6'/><path transform='translate(0 704)' d='M6 3a2.4 2.4 0 100 4.8A2.4 2.4 0 006 3zM1.5 13.5c0-5 9-5 9 0M10.6 3.3a2.4 2.4 0 010 4.2M12.2 9.8c1.6.6 2.3 1.9 2.3 3.7'/><path transform='translate(0 768)' d='M5 2h6v12H5zM7.5 11.5h1'/><path transform='translate(0 784)' d='M3 3h10v7H3zM1.5 13h13'/><path transform='translate(0 800)' d='M2 4h12v8H2zM5.5 14.5h5M6 1.5L8 4l2-2.5'/><path transform='translate(0 816)' d='M4.5 6V2h7v4M4.5 11H2V6h12v5h-2.5M4.5 9h7v5h-7z'/><path transform='translate(0 832)' d='M2 4h12v7H2zM8 5.5a2 2 0 100 4 2 2 0 000-4M5 14h6M8 11v3'/><path transform='translate(0 848)' d='M4.5 4.5h7c2 0 3 2 3 5s-2 3-3.5 1h-6c-1.5 2-3.5 2-3.5-1s1-5 3-5zM5.5 6v3M4 7.5h3M11 7v0M10 9v0'/><path transform='translate(0 864)' d='M3 2h10v12H3zM6 6a2 2 0 112.5 2c-.5.2-.5.6-.5 1M8 11.5v0'/><path transform='translate(0 880)' d='M8 2a6 6 0 100 12A6 6 0 008 2zM5.5 8l2 2 3.5-4'/><path transform='translate(0 896)' d='M8 2a6 6 0 100 12A6 6 0 008 2z'/><path transform='translate(0 912)' d='M8 2l5.5 3v6L8 14l-5.5-3V5zM2.5 5L8 8l5.5-3M8 8v6'/></svg>") }
+#topmenu a::before,.ic::before,h2[name=content] + #view h3::before,.alert-message:not(.modal,.spinning)::before,.placeholder em::before,.modal.login > h4::before,
+:is(.cbi-page-actions,.button-row,.uf) :is(.cbi-button-apply,.cbi-button-save,.cbi-button-reset):not(.spinning)::before,[data-page=admin-status-nftables] #view > div:empty::after,
+:is(.cbi-button-edit,.cbi-button-remove,.cbi-button-add):not(.spinning,.cbi-dynlist *,[data-page=admin-status-processes] *)::before,.cbi-input-password + button::before {
+  content:""; display:inline-block; flex:none; width:var(--s,16px); height:var(--s,16px); background:currentColor;
+  -webkit-mask:var(--icons) 0 calc(var(--n)*-1*var(--s,16px))/var(--s,16px) auto; mask:var(--icons) 0 calc(var(--n)*-1*var(--s,16px))/var(--s,16px) auto }
+.btn::before,.cbi-button::before { margin-right:7px; vertical-align:-3px }
+.cbi-dropdown.btn::before { align-self:center; margin:0 -7px 0 14px }
+.cbi-button-apply,.cbi-button-save { --n:24 }
+.cbi-button-remove { --n:30 }
+.cbi-button-reset { --n:32 }
+.cbi-button-edit { --n:31 }
+.cbi-button-add { --n:29 }
+.cbi-input-password + button { --n:28; width:40px; padding:0; font-size:0!important; text-align:center; text-overflow:clip }
+.cbi-input-password + button::before { margin:0 }
+#topmenu [href$="/overview"] { --n:0 }
+#topmenu [href$="/routes"] { --n:1 }
+#topmenu [href$="/nftables"] { --n:2 }
+#topmenu [href$="/logs"] { --n:3 }
+#topmenu [href$="/processes"] { --n:4 }
+#topmenu [href$="/channel_analysis"] { --n:5 }
+#topmenu [href$="/realtime"] { --n:6 }
+#topmenu [href$="/wan"],.i-globe { --n:7 }
+#topmenu [href$="/gpon"],.i-fiber { --n:8 }
+#topmenu [href$="/wifi"] { --n:9 }
+#topmenu [href$="/wireless"] { --n:40 }
+#topmenu [href$="/network"] { --n:10 }
+#topmenu [href$="/diagnostics"],.i-search { --n:11 }
+#topmenu [href$="/system"] { --n:12 }
+#topmenu [href$="/admin"],.i-lock { --n:13 }
+#topmenu [href$="/startup"] { --n:14 }
+#topmenu [href$="/reboot"],.i-power { --n:15 }
+#topmenu [href$="/logout"] { --n:16 }
+#topmenu [href$="/devices"],.i-devices { --n:35 }
+#topmenu [href$="/forwards"] { --n:36 }
+#topmenu [href$="/backup"] { --n:37 }
+#topmenu [href$="/update"] { --n:38 }
+.i-pause { --n:39 }
+#topmenu [href$="/crontab"] { --n:43 }
+#topmenu [href$="/packages"] { --n:57 }
+.i-print { --n:41 }
+.i-copy { --n:42 }
+.i-phone { --n:48 }
+.i-computer { --n:49 }
+.i-tv { --n:50 }
+.i-printer { --n:51 }
+.i-camera { --n:52 }
+.i-console { --n:53 }
+.i-unknown { --n:54 }
+.i-done { --n:55 }
+.i-todo { --n:56 }
+.i-add { --n:29 }
+.i-form { --n:18 }
+.i-tag { --n:19 }
+.i-laser { --n:20 }
+#topmenu [href$="/connection"],.i-link { --n:21 }
+.i-provider { --n:23 }
+.i-eye { --n:28 }
+.i-undo { --n:32 }
+:is(h3,h4).ic,h2[name=content] + #view h3 { display:flex; align-items:center; gap:8px; justify-content:flex-start!important }
+:is(h3,h4)::before { color:var(--muted) }
+h3:has(> .label) { flex-wrap:wrap }
+h3 > .label { margin-left:auto; padding:3px 10px; line-height:18px; white-space:normal }
+
+/* Text and cards */
+a:hover { color:var(--link) }
+h1,h2,h3,h4,h5,legend { font-weight:600 }
+h2 { margin-bottom:16px; font-size:22px; line-height:28px; letter-spacing:-.01em }
+h3,legend { margin-bottom:12px; font-size:15px; line-height:22px }
+h4,h5 { font-size:14px; line-height:24px }
+strong,dl dt { font-weight:600 }
+p,li,.cbi-map-descr,.cbi-section-descr { line-height:20px }
+.cbi-map-descr,.cbi-section-descr,.cbi-tab-descr { margin:0 0 12px; color:var(--muted) }
+.cbi-section-descr:empty { display:none }
+:is(a,button,.btn,summary,[tabindex],[type=checkbox],[type=radio]):focus-visible { outline:2px solid var(--link)!important; outline-offset:2px }
+.cbi-section { margin:0 0 28px; padding:0; background:none; border:0; border-radius:0; box-shadow:none }
+.cbi-section + .cbi-section { padding-top:24px; border-top:1px solid var(--line) }
+.cbi-section + .cbi-section[role=tabpanel] { padding-top:0; border-top:0 }
+.cbi-section .cbi-section,.modal .cbi-section { margin:0; padding:0; border:0; box-shadow:none }
+.cbi-section > :last-child,.cbi-section-node > :last-child,.cbi-section > div > .table:last-child { margin-bottom:0 }
+[data-tab-title]:not([data-tab-active=true]) { margin-block:0; padding-block:0; border-block:0 }
+
+/* Buttons */
+:is(.btn,.cbi-button,summary,#topmenu a) { transition:background-color .12s,border-color .12s }
+.btn,.cbi-button,.item::after { --on-color:var(--text); min-height:34px; background:var(--card); border-color:var(--edge); border-radius:4px; box-shadow:none; font-weight:500; line-height:32px; text-decoration:none }
+:is(.btn,.cbi-button):is(:hover,:focus) { box-shadow:none; color:var(--on-color); border-color:var(--field)!important }
+:is(.btn,.cbi-button):hover { background:var(--raised) }
+:is(.btn,.cbi-button):active { background:var(--line) }
+.cbi-button-positive,.cbi-button-fieldadd,.cbi-button-add,.cbi-button-action,.cbi-button-apply,.cbi-button-reload { --on-color:var(--link); border-color:var(--edge) }
+.cbi-button-negative,.cbi-button-remove,.cbi-section-remove .cbi-button { --on-color:var(--bad); border-color:var(--edge) }
+.cbi-button-reset,.cbi-page-actions .cbi-button-save.cbi-button-save,.cbi-section-actions .cbi-button-edit { --on-color:var(--text); background:var(--card); border-color:var(--edge) }
+.btn.primary,:is(.btn,.cbi-button).important,.cbi-page-actions .cbi-button-apply { --on-color:#fff; background:var(--fill); border-color:transparent }
+.cbi-button-negative.important.important,.cbi-page-actions .cbi-button-negative { --on-color:#fff; background:var(--red); border-color:transparent }
+:is(.btn.primary,.important,.cbi-page-actions .cbi-button-apply):is(:hover,:focus) { background:var(--over); border-color:transparent!important }
+.cbi-button-negative.important.important:hover { background:#b91f25 }
+.actions,.cbi-page-actions { margin:0 0 20px; padding:12px 0; background:var(--page); border:0; border-top:1px solid var(--line); border-radius:0; box-shadow:none }
+#maincontent .cbi-page-actions { position:sticky; bottom:0; z-index:5 }
+#maincontent .cbi-page-actions ul.dropdown { inset:auto 0 100% auto!important; max-height:50vh!important }
+.cbi-section-create { margin:8px 0 0; padding:0 }
+
+/* Fields */
+input,textarea,select,.cbi-dropdown:not(.btn):not(.cbi-button),.cbi-dynlist > .item { max-width:100%; background:var(--card); border:1px solid var(--field); border-radius:3px; box-shadow:none; padding:5px 10px; line-height:20px }
+input,select,.cbi-dropdown:not(.btn):not(.cbi-button) { width:260px; height:32px }
+.cbi-dropdown:not(.btn):not(.cbi-button) { height:auto; min-height:32px }
+.cbi-dynlist { width:260px; max-width:100% }
+textarea { font-family:var(--font-mono) }
+input:focus,textarea:focus,select:focus,.cbi-dropdown:not(.btn):focus,.cbi-dropdown[open]:not(.btn) { box-shadow:0 0 0 1px var(--link); border-color:var(--link)!important }
+input[readonly],textarea[readonly] { background:var(--raised); border-color:var(--line) }
+.cbi-dynlist > .item { padding-right:40px }
+.cbi-dynlist > .item::after { min-height:0; color:var(--bad); border-color:var(--field); border-radius:0 2px 2px 0; padding:0 10px }
+input[type=checkbox],input[type=radio],input[type=checkbox]::before,input[type=radio]::before { width:16px; height:16px }
+input[type=checkbox],input[type=radio] { padding:0; border:0; background:none; border-radius:2px; box-shadow:none; vertical-align:text-bottom }
+input[type=checkbox]::before,input[type=radio]::before { background:var(--card); border-color:var(--field); box-shadow:none!important }
+input[type=checkbox]::before { border-radius:2px }
+input[type=checkbox]::after,input[type=radio]::after { top:3px; left:3px }
+input:checked { --fg-color:#fff }
+input:checked::before { background:var(--fill)!important; border-color:var(--fill) }
+.cbi-value { margin-bottom:16px }
+.cbi-value label.cbi-value-title { flex-basis:200px; line-height:20px; text-align:left; font-weight:500 }
+.cbi-value-description { margin-top:4px; color:var(--muted); line-height:18px }
+.cbi-value-description:not(:empty)::before { background:var(--field) }
+.cbi-dropdown > .open,.cbi-dropdown > .more { padding:0 8px; line-height:20px }
+.cbi-dropdown[open] > ul.dropdown { padding:4px; background:var(--card); border-color:var(--field); border-radius:3px; box-shadow:0 3px 10px rgba(0,0,0,.2) }
+.cbi-dropdown:not(.btn):not(.cbi-button) > ul > li { padding:4px 8px; line-height:20px }
+.cbi-dropdown[open] > ul.dropdown > li { padding:6px 8px!important; border:0; border-radius:5px }
+.cbi-dropdown[open] > ul.dropdown > li:is(.focus,:hover) { background:var(--raised); color:var(--text) }
+.cbi-dropdown[open] > ul.dropdown > li[selected][selected] { background:var(--tint); color:var(--on-tint) }
+
+/* Tabs and tables */
+.tabs.tabs,.cbi-tabmenu.cbi-tabmenu { margin:0 0 16px; padding:0; gap:4px; background:none; border-bottom:1px solid var(--line) }
+:is(.tabs,.cbi-tabmenu) > li:is(li,:hover):not(#x) { height:36px; max-width:none; margin:0 0 -1px; background:none; border:0; border-bottom:2px solid transparent; border-radius:0; color:var(--muted); font-size:13px; font-weight:500 }
+:is(.tabs > .active,.cbi-tabmenu > .cbi-tab):not(#x#x) { border-color:var(--link); color:var(--text) }
+:is(.tabs,.cbi-tabmenu) > li > a { padding:0 10px; line-height:34px; border-radius:4px }
+:is(.tabs,.cbi-tabmenu) > li > a:hover { color:var(--text) }
+:is(.tabs,.cbi-tabmenu) > li > a:focus-visible { outline-offset:-3px }
+.table .th,.table .td { padding:8px 10px; line-height:20px }
+.table .tr > :first-child { padding-left:0 }
+.table .tr > :last-child { padding-right:0 }
+.tr.table-titles,.tr.cbi-section-table-titles,.cbi-rowstyle-2,.cbi-section-table .tr:hover > * { background:none }
+.table .tr:first-child .th,.table-titles .th,.cbi-section-table-titles .th { padding-block:6px; border-top:0; color:var(--muted); font-size:12px; font-weight:500 }
+.table .tr:first-child .td { border-top:0 }
+.td.cbi-section-actions > * { gap:6px; justify-content:flex-end }
+
+.table-titles + .tr > *,.cbi-section-table-titles + .tr > * { border-top-color:var(--field)!important }
+.placeholder em { font-style:normal; color:var(--muted); --n:34 }
+.placeholder em::before { margin-right:8px; vertical-align:-3px }
+
+/* The overview: one sheet, with the connection as its head, and two columns when they fit. */
+h2[name=content] + #view { --n:10 }
+h2[name=content] + #view > :nth-child(2) { --n:22 }
+h2[name=content] + #view > :nth-child(3) { --n:4 }
+h2[name=content] + #view > :nth-child(n+6) { --n:9 }
+h2[name=content] + #view .cbi-section { margin:0; padding:24px 0; border:0 }
+h2[name=content] + #view > * + * { border-top:1px solid var(--line) }
+h2[name=content] + #view > :first-child:not(.spinning),h2[name=content] + #view > :first-child .cbi-section { padding:0!important }
+h2[name=content] + #view > :first-child .cbi-title,h2[name=content] + #view > :first-child h3,h3:has(+ #status_leases) { display:none!important }
+h2[name=content] + #view h3 > .label { background:none; padding-inline:0; opacity:.75 }
+@media (min-width:1100px) {
+  h2[name=content] + #view { display:grid; grid-template-columns:1fr 1fr; column-gap:56px }
+  h2[name=content] + #view > * { grid-column:1/-1; min-width:0 }
+  h2[name=content] + #view > :nth-child(2) { grid-area:2/1/4/2 }
+  h2[name=content] + #view > :is(:nth-child(3),:nth-child(4)) { grid-column:2 }
+}
+
+/* Messages, dialogs, hints */
+.alert-message.alert-message,.cbi-section-error { margin:0 0 16px; padding:10px 14px; background:var(--raised); color:var(--text); border:0; border-radius:3px; box-shadow:none }
+.alert-message.info { background:var(--tint); color:var(--on-tint) }
+.alert-message.success { background:var(--good-tint); color:var(--good) }
+.alert-message.warning { background:var(--warn-tint); color:var(--warn) }
+.alert-message.error,.alert-message.danger,.cbi-section-error,.cbi-section-error ul li { background:var(--bad-tint); color:var(--bad); font-weight:500 }
+.alert-message { --n:25 }
+.alert-message.success { --n:26 }
+.alert-message:is(.warning,.error,.danger) { --n:27 }
+.alert-message:not(.modal,.spinning) { padding-left:40px }
+.alert-message:not(.modal,.spinning)::before { position:absolute; left:14px; top:12px }
+.alert-message a:not(.btn) { color:inherit; text-decoration:underline }
+#modal_overlay { background:rgba(0,0,0,.55) }
+.modal.modal { margin:5em auto; padding:20px 24px; background:var(--card); border:1px solid var(--edge); border-radius:4px; box-shadow:0 6px 20px rgba(0,0,0,.3) }
+.modal > h4:first-child { margin-bottom:12px; font-size:16px }
+.modal > .button-row { margin:16px 0 0; row-gap:8px }
+.cbi-tooltip { padding:6px 10px; border:1px solid var(--edge); border-radius:6px; box-shadow:0 2px 8px rgba(0,0,0,.18) }
+.cbi-progressbar { height:6px; margin:1.7em 0 4px; background:var(--line); border:0 }
+.cbi-progressbar::before { top:-1.7em }
+.spinning::before { background:var(--on-color,var(--link))!important }
+.cbi-progressbar > div { background:var(--fill)!important }
+
+/* Interfaces and ports */
+.ifacebox,.ifacebadge { background:var(--card); border-color:var(--line); border-radius:3px; box-shadow:none; text-shadow:none; line-height:18px }
+.ifacebadge { background:var(--raised); padding:3px 6px }
+.ifacebadge-active { border-color:var(--link) }
+.ifacebox .ifacebox-head { background:var(--raised); border-color:var(--line); padding:4px 8px; text-shadow:none }
+.ifacebox .ifacebox-head.active { background:var(--tint); color:var(--on-tint) }
+.ifacebox .ifacebox-head[style][style] { background:rgba(var(--zone-color-rgb,128,128,128),.16)!important }
+.ifacebox .ifacebox-body { padding:6px }
+.td > .ifacebox { margin-left:0 }
+.zonebadge { text-shadow:none }
+#view svg text { fill:var(--text)!important; text-shadow:none!important }
+#view strong[style*=blue] { border-color:var(--link)!important }
+img[src$="/port_up.svg"],img[src$="/port_down.svg"] { width:32px; height:32px; border-radius:2px; background:var(--dot-good); content:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><path d='M8 23V12h4V9h8v3h4v11zM12 23v-4M16 23v-4M20 23v-4' fill='none' stroke='%23fff' stroke-width='2'/></svg>") }
+img[src$="/port_down.svg"] { background:var(--field) }
+
+/* The router's own pages */
+.uf-title { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 16px; margin-bottom:20px }
+.uf-title h2 { margin:0 }
+/* The state in words. */
+.uf-pill { font-weight:500; font-size:13px; line-height:22px; color:var(--muted) }
+.uf-pill::before { content:""; display:inline-block; width:7px; height:7px; border-radius:50%; margin-right:8px; background:var(--field); vertical-align:1px }
+.uf-pill.good { color:var(--good) }
+.uf-pill.busy { color:var(--warn) }
+.uf-pill.bad { color:var(--bad) }
+.uf-pill.good::before { background:var(--dot-good) }
+.uf-pill.busy::before { background:var(--dot-warn) }
+.uf-pill.bad::before { background:var(--red) }
+/* One part at a time. */
+.uf-js section[data-part] ~ section[data-part]:not([role]),.uf [hidden] { display:none!important }
+[role=tabpanel] > h3 { display:none }
+/* The address may name a part. The page still starts at its top. */
+section[data-part] { scroll-margin-top:100vh }
+.uf-tabs { display:flex; gap:24px; margin:0 0 24px; border-bottom:1px solid var(--line); overflow-x:auto; scrollbar-width:none }
+.uf-tabs button { flex:none; padding:6px 0; border-bottom:2px solid transparent; background:none; color:var(--muted); font:inherit; font-weight:500; line-height:22px; cursor:pointer }
+.uf-tabs button:hover { color:var(--text) }
+.uf-tabs button[aria-selected=true] { border-color:var(--link); color:var(--text) }
+.uf-tabs button:focus-visible { outline-offset:-3px }
+.uf-tabs .label { margin-left:6px; padding:0; background:none; color:var(--muted); font-size:12px; font-weight:400; line-height:22px }
+.uf-halves { display:grid; grid-template-columns:1fr 1fr }
+.uf-halves > section { min-width:0; padding-right:32px }
+.uf-halves > section + section { padding:0 0 0 32px; border-left:1px solid var(--line) }
+/* The way to the internet: one thin line, lit as far as the connection works.
+   At a fault it ends. */
+.uf-hero { margin:0 0 28px }
+.uf-hero .cbi-section { margin:0; padding:0; border:0 }
+.uf-hero h3 { display:none }
+.uf-hero .uf-title { margin-bottom:20px }
+.uf-hero .uf-title .uf-pill { font-size:15px }
+.uf-path li,.uf-steps li { --state:var(--muted) }
+.uf-path .good,.uf-steps .good { --state:var(--good) }
+.uf-path .busy,.uf-steps .busy { --state:var(--warn) }
+.uf-path .bad,.uf-steps .bad { --state:var(--bad) }
+.uf-path { display:grid; grid-template-columns:repeat(4,1fr); margin:4px 0 24px; padding:0 }
+.uf-path li { position:relative; padding:20px 20px 0 0 }
+.uf-path .good { --state:var(--link) }
+.uf-path .busy { --state:var(--dot-warn) }
+.uf-path li::after { content:""; position:absolute; top:4px; left:9px; right:0; height:1px; background:var(--edge) }
+.uf-path li:last-child::after { content:none }
+.uf-path li:has(+ .good)::after { background:linear-gradient(90deg,transparent,var(--page) 50%,transparent) 0 0/48px 1px no-repeat var(--link); animation:uf-light 4s linear infinite }
+.uf-path li:has(+ .busy)::after { background:linear-gradient(90deg,var(--link) 50%,var(--edge) 0) }
+.uf-path li:has(+ .bad)::after { right:auto; width:40%; background:var(--link) }
+@keyframes uf-light { from { background-position:-48px 0 } to { background-position:calc(100% + 48px) 0 } }
+.uf-path .ic { position:absolute; top:0; left:0; width:9px; height:9px; border-radius:50%; background:var(--page); box-shadow:inset 0 0 0 1px var(--field) }
+.uf-path :is(.good,.busy,.bad) .ic { background:var(--state); box-shadow:none }
+.uf-path .ic::before { content:none }
+.uf-path strong,.uf-path span { display:block }
+.uf-path .bad span { color:var(--bad) }
+.uf-path strong { color:var(--text); font-size:13px }
+.uf-path span { margin-top:2px; color:var(--muted); font-size:12px; line-height:17px; overflow-wrap:anywhere }
+.uf-hero p { max-width:75ch }
+.uf-address strong { font-size:13px; font-variant-numeric:tabular-nums }
+.uf-steps .ic { display:flex; margin-right:10px; color:var(--state) }
+/* Key figures: one line of them, not boxes. */
+.uf .uf-tiles { display:flex; flex-wrap:wrap; grid-template-columns:none; gap:16px 0; margin:0 0 20px }
+.uf-tiles div { flex:1 1 0; min-width:130px; padding:0 20px 0 0 }
+.uf-tiles div:first-child,.uf-tiles div[hidden]:first-child + [hidden] + div { padding-left:0 }
+.uf-tiles dt,.uf-tiles dd { padding:0!important; border:0!important }
+.uf-tiles dt { font-size:12px }
+.uf .uf-tiles dd { font-size:16px; font-weight:600; line-height:24px; font-variant-numeric:tabular-nums }
+.uf-hero .uf-tiles { margin:24px 0 0; padding-top:20px; border-top:1px solid var(--line) }
+.uf-now { margin-bottom:28px }
+.uf-now > p { font-size:15px; margin-bottom:16px }
+.uf-now .uf-tiles { margin-bottom:12px }
+.uf form > small + .uf-buttons { margin-top:16px }
+.uf form > small + .uf-pair { margin-top:16px }
+.uf p + form,.uf .alert-message + form { margin-top:16px }
+.uf .uf-check { margin:14px 0 18px }
+.uf input[type=file] { padding:0; border:0; background:none }
+::file-selector-button { height:36px; margin-right:12px; padding:0 14px; border:1px solid var(--field); border-radius:3px; background:var(--card); color:var(--text); font:inherit; font-weight:500; cursor:pointer }
+.uf-eye { position:absolute; top:-10px; right:-8px; padding:10px 8px; background:none; border-radius:6px; color:var(--link); font-size:12px; font-weight:500; line-height:20px }
+.uf-eye::before { margin-right:5px; vertical-align:-3px }
+.uf-pair > div { position:relative; min-width:0 }
+.uf h4 { margin:16px 0 4px }
+.uf-steps { margin:0 0 12px }
+.cbi-section .uf .uf-steps { margin:0 }
+.uf-steps li { display:grid; grid-template-columns:auto minmax(9rem,14rem) 1fr; align-items:center; padding:8px 0; border-bottom:1px solid var(--line) }
+.uf-steps li:last-child { border-bottom:0 }
+.uf-steps strong { color:var(--text); font-weight:500 }
+.uf-events li { grid-template-columns:auto minmax(9rem,20rem) 1fr; align-items:start }
+.uf-events b { font-weight:500 }
+.uf-action + .uf-action,.uf-action + p { margin-top:16px }
+#uf-found,#uf-lists { margin-block:28px 0 }
+#uf-lists:has(+ form) { margin-block:0 24px }
+.uf-action,.uf-buttons { display:flex; flex-wrap:wrap; align-items:center; gap:8px 16px }
+.uf label { display:block; margin-bottom:4px; font-weight:500; line-height:20px }
+.uf-action label { margin:0; font-weight:400 }
+.uf input:not([type=checkbox]):not([type=hidden]),.uf select { width:100%; min-width:0; height:38px }
+.uf .btn { min-height:38px; line-height:36px; padding-inline:16px }
+.uf-pair { display:grid; grid-template-columns:1fr 1fr; gap:20px 24px; max-width:800px; margin-bottom:20px }
+.uf p { max-width:80ch }
+.uf small { display:block; margin:4px 0; line-height:18px; font-size:12px; color:var(--muted) }
+.uf-action small,.uf-buttons small { flex:1 1 16rem; max-width:70ch; margin:0 }
+.uf-buttons:has(.important) small { flex-basis:100% }
+/* The first steps: a strip above the page. */
+#uf-guide .cbi-section { position:relative; margin-bottom:28px; padding:0 0 20px; border-bottom:1px solid var(--line) }
+#uf-guide h3 { margin-bottom:10px }
+#uf-guide h3::before,#uf-guide small { display:none }
+#uf-guide .uf-action { position:absolute; top:-4px; right:0 }
+#uf-guide .btn { min-height:32px; padding:0; border-color:transparent; line-height:30px; color:var(--muted) }
+#uf-guide ol { display:grid; grid-template-columns:repeat(auto-fit,minmax(12rem,1fr)); gap:8px 24px; margin:0 }
+#uf-guide li { grid-template-columns:auto 1fr; align-content:start; padding:0; border:0 }
+#uf-guide li span { grid-column:2 }
+#uf-guide .good strong { color:var(--muted) }
+#uf-guide .good span { display:none }
+/* Devices, restart */
+.uf-wait { display:flex; flex-wrap:wrap; align-items:center; gap:8px 16px }
+.uf-wait > p { flex:1 1 20rem; margin:0 }
+@media (min-width:601px) { .alert-message.uf-wait:not(.modal)::before { top:calc(50% - 8px) } }
+.uf td > .ic::before { margin-right:8px; vertical-align:-3px; color:var(--muted) }
+.uf-new { padding:1px 6px; border-radius:2px; background:var(--tint); color:var(--on-tint); font-size:12px; font-weight:600 }
+.uf-note { margin:0 0 16px; color:var(--muted) }
+.uf-danger { margin-top:16px; padding-top:16px; border-top:1px solid var(--line) }
+.uf details { margin-top:28px }
+.uf details > summary { display:flex; align-items:center; gap:6px; margin:-8px; padding:8px; border-radius:6px; cursor:pointer; list-style:none; --n:33 }
+.uf details > summary:hover { background:var(--raised) }
+.uf details > summary h3 { flex:1 }
+.uf summary > i { color:var(--link); transition:transform .15s }
+.uf details[open] > summary > i { transform:rotate(180deg) }
+.uf details > summary h3 { margin:0 }
+.uf details > summary span { color:var(--link); font-weight:500 }
+.uf summary::-webkit-details-marker { display:none }
+.uf details[open] > summary { margin-bottom:8px }
+.uf details[open] > summary span { visibility:hidden }
+.uf dl { margin:0 0 8px; display:grid; grid-template-columns:minmax(10rem,17rem) 1fr }
+.uf dl:first-of-type:not(.uf-tiles) > :is(dt,dd):is(:nth-child(1),:nth-child(2)) { padding-top:0 }
+.uf dt,.uf dd { margin:0; padding:8px 0; border-bottom:1px solid var(--line); line-height:20px }
+.uf dt { font-weight:400; color:var(--muted) }
+.uf dd { font-weight:500; overflow-wrap:anywhere }
+.uf dt:last-of-type,.uf dd:last-of-type { border-bottom:0 }
+/* A network with its code to join. On paper there is nothing else. */
+.uf-card { display:flex; flex-wrap:wrap; align-items:center; gap:16px 24px }
+.uf-card [data-code] { flex:none; width:200px; height:200px; border-radius:0; overflow:hidden }
+.uf-card svg { display:block; width:100%; height:100% }
+.uf-card dl { flex:1 1 14rem }
+.uf-card .uf-buttons { flex-basis:100% }
+@media print {
+  body:has(.uf-card) :is(header,footer,#tabmenu,.uf-title,.alert-message,.uf-note,.uf > .cbi-section:not(.uf-card),.uf-card .uf-buttons) { display:none!important }
+  .uf-frame { padding:0 }
+  body:has(.uf-card),body:has(.uf-card) .container,.uf-card { margin:0; padding:0; border:0; background:#fff }
+  .uf-card :is(dt,dd) { color:#000; font-size:14pt; line-height:20pt }
+}
+/* Standard pages that are for reading only here: say so, and show no buttons. */
+body[data-page=admin-network-network] #view::before { content:var(--look-only,"For viewing only. The local network always uses 192.168.58.1, and the fiber is set up in Network / Internet."); display:block; margin-bottom:16px; padding:10px 14px; background:var(--tint); color:var(--on-tint); border-radius:3px }
+body[data-page=admin-network-network] :is(.cbi-section-actions,.cbi-section-create,.cbi-page-actions),
+body[data-page=admin-system-startup] :is(td .btn,.cbi-page-actions,[data-tab=rc] button) { display:none }
+/* This router offers its own Wi-Fi and does not join another one, nor a mesh. */
+button[title="Find and join network"], .cbi-value-description:has(> #installmesh) { display:none }
+/* The router has firewall rules only while the fiber gives internet. */
+body[data-page=admin-status-nftables] #view > div:empty::before { content:var(--no-rules,"No rules right now. The router creates the firewall and NAT rules when the fiber internet connects.") }
+body[data-page=admin-status-nftables] #view > div:empty { display:flex; align-items:center; gap:12px; --n:34 }
+body[data-page=admin-status-nftables] #view > div:empty::after { order:-1 }
+body[data-page=admin-status-nftables] #view > div:empty { padding:16px 20px; background:var(--raised) }
+/* The router carries IPv4 only. */
+h3:has(+ #status_leases6),#status_leases6 { display:none!important }
+
+/* Sign-in: the form alone on the page. */
+#modal_overlay:has(> .login) { background:var(--page) }
+.modal.login { max-width:300px; margin:18vh auto 24px; padding:0 0 24px; background:none; border:0; box-shadow:none }
+.modal.login > h4 { margin-bottom:20px; font-size:18px }
+.modal.login > h4::before { display:block; width:40px; height:40px; margin:0 0 20px; background:url(uf-logo.svg) center/contain; -webkit-mask:none; mask:none }
+.modal.login hr { display:none }
+.modal.login .cbi-value { display:block; margin:0 0 12px; padding:0; border:0 }
+.modal.login .cbi-value label.cbi-value-title { display:block; padding:0 0 4px }
+.modal.login .cbi-value-field { margin:0 }
+.modal.login input { width:100%; height:40px }
+#modal_overlay > .modal.login > button.important { min-height:40px; font-size:14px!important }
+
+@media (max-width:854px) {
+  .uf-menu { display:block }
+  .uf-frame #topmenu { display:none; position:fixed; z-index:20; inset:56px 0 0; padding-top:12px }
+  .uf-menu[aria-expanded=true] ~ #topmenu { display:block }
+  #topmenu a { padding:10px 12px; font-size:15px }
+  .container { padding:24px 16px 8px }
+  footer { padding:12px 16px }
+}
+@media (max-width:600px) {
+  .ifacebox .ifacebox-body { padding:6px 0; font-size:12px }
+  .btn,.cbi-button,.uf .btn { min-height:40px; padding:0 14px; line-height:38px }
+  input,select,.cbi-dropdown:not(.btn):not(.cbi-button),.uf input:not([type=checkbox]):not([type=hidden]),.uf select { min-height:40px; font-size:16px }
+  input[type=checkbox],input[type=radio],input[type=checkbox]::before,input[type=radio]::before { min-height:0; width:20px; height:20px }
+  input[type=checkbox]::after,input[type=radio]::after { width:14px; height:14px }
+  .tabs.tabs,.cbi-tabmenu.cbi-tabmenu { flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none }
+  :is(.tabs,.cbi-tabmenu) > li:is(li,:hover):not(#x) { flex:none; height:40px; margin:0 }
+  :is(.tabs,.cbi-tabmenu) > li > a { line-height:38px }
+  .cbi-value { padding:0; border:0; margin-bottom:16px }
+  .cbi-value label.cbi-value-title { display:block; padding:0 0 4px }
+  .tr { margin:0; padding:8px 0 }
+  .table .tr:first-child { border-top:0 }
+  .table .th,.table .td,.table .tr > :first-child,.table .tr > :last-child { padding:4px 6px 4px 0!important }
+  .td[data-title]::before { color:var(--muted); font-size:12px; font-weight:500 }
+  .cbi-page-actions { display:flex; flex-wrap:wrap; gap:8px; padding:10px 0 }
+  .cbi-page-actions > * { flex:1 1 auto!important; min-width:max-content; margin:0!important; text-align:center }
+  .cbi-dropdown.btn > ul > li { font-size:14px!important }
+  .td:has(> .cbi-progressbar),[data-page=admin-status-processes] .td.cbi-section-actions { flex-basis:100%!important }
+  #content_syslog :is(select,input:not([type=checkbox])) { width:100% }
+  .modal.modal { width:auto; margin:16px 12px; padding:16px }
+  .uf-pair { grid-template-columns:1fr }
+  .uf-steps li { grid-template-columns:auto 1fr }
+  .uf-hero .uf-title { flex-wrap:nowrap; align-items:flex-start }
+  .uf-hero .uf-title .btn { flex:none }
+  .uf-path { grid-template-columns:1fr }
+  .uf-path { grid-template-columns:1fr }
+  .uf-path li { padding:0 0 18px 24px }
+  .uf-path li:last-child { padding-bottom:0 }
+  .uf-path .ic { top:5px }
+  .uf-path li::after { top:14px; bottom:-5px; left:4px; right:auto; width:1px; height:auto }
+  .uf-path li:has(+ .good)::after { background:var(--link); animation:none }
+  .uf-path li:has(+ .busy)::after { background:linear-gradient(var(--link) 50%,var(--edge) 0) }
+  .uf-path li:has(+ .bad)::after { bottom:50%; width:1px }
+  .uf-halves { grid-template-columns:1fr }
+  .uf-halves > section { padding:0 }
+  .uf-halves > section + section { margin-top:24px; padding:24px 0 0; border:0; border-top:1px solid var(--line) }
+  h2[name=content] + #view .cbi-section { padding:20px 0 }
+  .uf-steps span { grid-column:2 }
+  .uf-tiles div { flex:1 1 40%; min-width:0; padding:0!important; border:0!important }
+  .uf dl { grid-template-columns:1fr }
+  .uf dt { padding-bottom:0; border-bottom:0 }
+  .uf dd { padding-top:0 }
+  .uf-action .btn,.uf-buttons .btn { flex:1 1 100%; text-align:center }
+}
+@media (prefers-reduced-motion:reduce) { *,::before,::after { transition:none!important; animation:none!important } }

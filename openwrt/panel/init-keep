@@ -1,0 +1,25 @@
+#!/bin/sh /etc/rc.common
+# After the flash store and before the panel. A change applied on a standard
+# page reaches flash through the same trigger that reloads its service.
+START=95
+USE_PROCD=1
+
+logging() {
+	uci -q show system | sed -n 's/.*[.]\(log_[a-z_]*=\)/\1/p'
+}
+
+start_service() {
+	before=$(logging)
+	/usr/libexec/uf-keep boot > /dev/console 2>&1
+	/etc/init.d/system reload
+	# The log started with the image's own file. A restart loses the first lines.
+	[ "$(logging)" = "$before" ] || /etc/init.d/log reload
+}
+
+reload_service() {
+	/usr/libexec/uf-keep store 2>&1 | logger -t uf-keep
+}
+
+service_triggers() {
+	procd_add_reload_trigger wireless system luci
+}

@@ -1,0 +1,5 @@
+{
+  "state": 5, "onu_id": 42, "omci": "basic", "omcc_gem": 427,
+  "alloc_id": 1451, "tcont": 32769, "gem": 1724, "queue_us": 32770,
+  "queue_ds": 35, "encrypted": false, "untagged": true, "vlans": [600, 303, 4083, 202]
+}

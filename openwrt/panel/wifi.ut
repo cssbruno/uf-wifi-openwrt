@@ -1,0 +1,156 @@
+{#
+ SPDX-License-Identifier: GPL-2.0-only
+-#}
+{%
+const control = require('luci.controller.ufwifi'), wifi = control.status(), days = control.days();
+const url = dispatcher.build_url('admin/network/wifi/apply');
+const page = dispatcher.build_url('admin/network/wifi');
+const quoted = (text) => entityencode('' + (text ?? ''), true);
+// After a refused form the name keeps what was typed. A password is never sent back.
+const sent = http.formvalue('action') ?? '', refused = suggested || (feedback && !feedback[0]);
+const again = (action, name, value) => quoted(refused && (sent === action || sent === 'suggest' + (action === 'guest' ? '-guest' : '')) ? http.formvalue(name) ?? value : value);
+const guest = wifi.guest, daily = wifi.hours, limits = { '1': _('1 hour'), '4': _('4 hours'), '24': _('24 hours') };
+const kinds = { wpa2: _('WPA2 · every device'), both: _('WPA2 and WPA3 · new devices use WPA3'), wpa3: _('WPA3 only · the strongest') };
+const typed = (name, value) => quoted(refused && sent === 'hours' ? http.formvalue(name) ?? '' : value);
+const ticked = (i) => refused && sent === 'hours' ? http.formvalue('day' + i) === '1' : !daily || daily.bits & (1 << i);
+include('header');
+%}
+<div class="uf" data-page-url="{{ page }}">
+<div class="uf-title"><h2>Wi-Fi</h2><span id="uf-state"{{ wifi.level == 'busy' ? ' data-live' : '' }} class="uf-pill {{ wifi.level }}">{{ wifi.headline }}</span></div>
+{% if (feedback): %}
+<div role="status" class="alert-message {{ feedback[0] ? 'success' : 'error' }}">{{ entityencode(feedback[1]) }}</div>
+{% endif %}
+{% if (shown): %}
+<section class="cbi-section uf-card" id="uf-card">
+<div data-code="{{ quoted(shown.code) }}" hidden></div>
+<dl>
+<dt>{{ _('Wi-Fi network') }}</dt><dd>{{ entityencode(shown.name) }}</dd>
+<dt>{{ _('Password') }}</dt><dd id="uf-word">{{ shown.open ? _('None. Anyone can join.') : entityencode(shown.password) }}</dd>
+</dl>
+<div class="uf-buttons">
+{% if (!shown.open): %}<button type="button" class="btn ic i-copy" data-copy="uf-word" hidden>{{ _('Copy password') }}</button>{% endif %}
+<button type="button" class="btn ic i-print" data-print hidden>{{ _('Print card') }}</button>
+<a class="btn" href="{{ page }}">{{ _('Hide') }}</a>
+<small>{{ _('Point the camera of a phone at the square code to join. The printed card has only the name, the password and the code.') }}</small></div>
+</section>
+{% endif %}
+<section class="cbi-section" id="uf-home" data-part>
+<h3>{{ _('Your network') }}</h3>
+{% if (!wifi.radio): %}
+<p>{{ _('Radio not found. Restart the router.') }}</p>
+{% else %}
+{% if (wifi.name && wifi.security == 'open'): %}<div class="alert-message warning">{{ _('This network has no password. Anyone nearby can use it and reach your devices.') }}</div>{% endif %}
+<form action="{{ url }}" method="post" autocomplete="off">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<div class="uf-pair">
+<div><label for="name">{{ _('Name') }}</label>
+<input id="name" name="name" maxlength="32" autocomplete="off" spellcheck="false" value="{{ again('home', 'name', wifi.name) }}" required></div>
+<div><label for="password">{{ _('New password') }}</label>
+<input id="password" name="password" type="{{ suggested && sent == 'suggest' ? 'text' : 'password' }}" maxlength="63" autocomplete="new-password" autocapitalize="none" spellcheck="false" placeholder="{{ wifi.name && wifi.security != 'open' ? _('Leave empty to keep the current one') : _('From 8 to 63 characters') }}" value="{{ sent == 'suggest' ? quoted(suggested) : '' }}"></div>
+<div><label for="kind">{{ _('Protection') }}</label>
+<select id="kind" name="kind">{% if (!wifi.protection): %}<option value="">{{ _('As set on the Wireless page') }}</option>{% endif %}
+{% for (let value, text in kinds): %}<option value="{{ value }}"{{ again('home', 'kind', wifi.protection) == value ? ' selected' : '' }}>{{ text }}</option>{% endfor %}
+</select></div>
+</div>
+<div class="uf-buttons">
+<button class="btn cbi-button-apply important" name="action" value="home">{{ _('Save') }}</button>
+<button class="btn ic i-lock" name="action" value="suggest" data-suggest="password" formnovalidate>{{ _('Suggest a password') }}</button>
+<small>{{ _('Every device has to join again after a change. Older devices often cannot join with WPA3 only. A LAN cable then brings you back to this page.') }}</small></div>
+</form>
+<div class="uf-danger uf-buttons">
+{% if (wifi.name): %}<form action="{{ url }}" method="post"><input type="hidden" name="token" value="{{ ctx.authtoken }}"><input type="hidden" name="which" value="home">
+<button class="btn ic i-eye" name="action" value="show">{{ _('Show password and QR code') }}</button></form>{% endif %}
+{% if (wifi.asleep): %}<form action="{{ url }}" method="post"><input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<button class="btn cbi-button-positive ic i-power" name="action" value="wake">{{ _('Turn on now') }}</button></form>{% endif %}
+{% if (wifi.on): %}<form action="{{ url }}" method="post" data-sure="{{ _('Turn the Wi-Fi off? Without a LAN cable you lose this page too.') }}"><input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<button class="btn ic i-power" name="action" value="off">{{ _('Turn off') }}</button></form>
+{% elif (wifi.name): %}<form action="{{ url }}" method="post"><input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<button class="btn cbi-button-positive ic i-power" name="action" value="on">{{ _('Turn on') }}</button></form>{% endif %}
+<small>{{ wifi.on ? _('Turned off here, the Wi-Fi stays off after a restart too. Only a LAN cable then reaches this page.') : _('A LAN cable always works.') }}</small></div>
+{% endif %}
+</section>
+{% if (wifi.radio && wifi.name): %}
+<section class="cbi-section" id="uf-guests" data-part>
+<h3>{{ _('Guest network') }}<span class="label{{ guest.on ? ' success' : '' }}">{{ guest.text }}</span></h3>
+<p>{{ _('A second network for visitors. They only reach the internet: not your devices, not this panel, and not each other. No forwarded port leads to them.') }}</p>
+{% if (!guest.whole): %}<div class="alert-message warning">{{ _('This network was changed on the Wireless page and no longer keeps guests apart. Turn it on here to set it up again.') }}</div>{% endif %}
+<form action="{{ url }}" method="post" autocomplete="off">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<div class="uf-pair">
+<div><label for="guest-name">{{ _('Name') }}</label>
+<input id="guest-name" name="name" maxlength="32" autocomplete="off" spellcheck="false" value="{{ again('guest', 'name', guest.name) }}" required></div>
+<div><label for="guest-password">{{ guest.name && !guest.open ? _('New password') : _('Password') }}</label>
+<input id="guest-password" name="password" type="{{ suggested && sent == 'suggest-guest' ? 'text' : 'password' }}" maxlength="63" autocomplete="new-password" autocapitalize="none" spellcheck="false" placeholder="{{ guest.name && !guest.open ? _('Leave empty to keep the current one') : _('From 8 to 63 characters') }}" value="{{ sent == 'suggest-guest' ? quoted(suggested) : '' }}"></div>
+<div><label for="guest-kind">{{ _('Protection') }}</label>
+<select id="guest-kind" name="kind">{% if (!guest.protection): %}<option value="">{{ _('As set on the Wireless page') }}</option>{% endif %}
+{% for (let value, text in kinds): %}<option value="{{ value }}"{{ again('guest', 'kind', guest.protection) == value ? ' selected' : '' }}>{{ text }}</option>{% endfor %}
+</select></div>
+<div><label for="hours">{{ _('On for') }}</label>
+<select id="hours" name="hours"><option value="">{{ _('Until I turn it off') }}</option>
+{% for (let value, text in limits): %}<option value="{{ value }}"{{ again('guest', 'hours', guest.hours) == value ? ' selected' : '' }}>{{ text }}</option>{% endfor %}
+</select></div>
+</div>
+<div class="uf-buttons">
+<button class="btn cbi-button-apply important" name="action" value="guest">{{ guest.on ? _('Save') : _('Turn on') }}</button>
+<button class="btn ic i-lock" name="action" value="suggest-guest" data-suggest="guest-password" formnovalidate>{{ _('Suggest a password') }}</button>
+<small>{{ _('A time starts when you press the button. It also ends with a restart. Without one, the guest network comes back after a restart.') }}</small></div>
+</form>
+{% if (guest.name): %}
+<div class="uf-danger uf-buttons">
+<form action="{{ url }}" method="post"><input type="hidden" name="token" value="{{ ctx.authtoken }}"><input type="hidden" name="which" value="guest">
+<button class="btn ic i-eye" name="action" value="show">{{ _('Show password and QR code') }}</button></form>
+{% if (guest.on): %}<form action="{{ url }}" method="post"><input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<button class="btn ic i-power" name="action" value="guest-off">{{ _('Turn off') }}</button></form>{% endif %}
+<small>{{ sprintf(_('Pauses and daily hours under <a href="%s">Devices</a> count here too. Most phones show another MAC address on each network, so a device paused at home is not paused here until you pause it again.'),
+	dispatcher.build_url('admin/network/devices')) }}</small></div>
+{% endif %}
+</section>
+{% endif %}
+{% if (wifi.radio && wifi.name): %}
+<section class="cbi-section" id="uf-hours" data-part>
+<h3>{{ _('Hours without Wi-Fi') }}<span class="label{{ daily ? ' success' : '' }}">{{ daily ? sprintf(_('%s to %s'), daily.from, daily.to) : _('Never') }}</span></h3>
+<p>{{ _('The router turns the Wi-Fi off at these hours, with the guest network, and on again after them.') }}</p>
+{% if (daily && !wifi.clock): %}<div class="alert-message notice">{{ _('The router does not have the time from the internet yet, so the hours do not count for now.') }}</div>
+{% elif (daily && wifi.skipped): %}<div class="alert-message notice">{{ _('The Wi-Fi stays on this time. The hours count again from the next time on.') }}</div>{% endif %}
+<div class="alert-message warning">{{ _('During these hours nobody can use the Wi-Fi, and this page only opens with a LAN cable. To get the Wi-Fi back sooner, press “Turn on now” here, or unplug the router and plug it in again.') }}</div>
+<form action="{{ url }}" method="post" autocomplete="off">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<div class="uf-pair">
+<div><label for="from">{{ _('Off from') }}</label><input id="from" name="from" type="time" value="{{ typed('from', daily?.from) }}"></div>
+<div><label for="to">{{ _('Until') }}</label><input id="to" name="to" type="time" value="{{ typed('to', daily?.to) }}"></div>
+</div>
+<p>{% for (let i, day in days): %}<label style="display:inline-block;margin-right:1rem"><input type="checkbox" name="day{{ i }}" value="1"{{ ticked(i) ? ' checked' : '' }}> {{ day }}</label>{% endfor %}</p>
+<div class="uf-buttons">
+<button class="btn cbi-button-apply important" name="action" value="hours">{{ _('Save') }}</button>
+<small>{{ _('Leave both times empty for none. If the end comes before the start, it is on the next day. The hours only count after the router got the time from the internet.') }}</small></div>
+</form>
+</section>
+<section class="cbi-section" id="uf-channel" data-part>
+<h3>{{ _('Channel') }}<span class="label">{{ wifi.channel == 'auto' ? _('Automatic') : entityencode(wifi.channel) }}</span></h3>
+{% if (found): %}
+<table class="table">
+<tr class="tr table-titles"><th class="th">{{ _('Channel') }}</th><th class="th">{{ _('Other networks') }}</th><th class="th">{{ _('Strongest') }}</th></tr>
+{% for (let c in found.all): %}
+<tr class="tr"><td class="td" data-title="{{ _('Channel') }}"><strong>{{ c.number }}</strong>{{ '' + c.number === found.current ? ' ' + _('(yours)') : '' }}</td>
+<td class="td" data-title="{{ _('Other networks') }}">{{ c.networks || _('None') }}</td>
+<td class="td" data-title="{{ _('Strongest') }}">{{ c.networks ? c.strongest + ' dBm' : '-' }}</td></tr>
+{% endfor %}
+</table>
+{% if (found.stay): %}<p><strong>{{ sprintf(_('Stay on channel %d.'), found.best.number) }}</strong> {{ found.best.points ? _('No other channel is clearly better.') : _('No other network disturbs it.') }}</p>
+{% else %}<p><strong>{{ sprintf(_('Channel %d looks better.'), found.best.number) }}</strong> {{ found.best.networks ? _('The other networks on it are fewer or weaker.') : _('No other network disturbs it.') }}</p>
+<form action="{{ url }}" method="post"><input type="hidden" name="token" value="{{ ctx.authtoken }}"><input type="hidden" name="channel" value="{{ found.best.number }}">
+<button class="btn cbi-button-apply important" name="action" value="channel">{{ sprintf(_('Use channel %d'), found.best.number) }}</button></form>{% endif %}
+<p><small>{{ _('A network a few channels away also counts, because channels overlap. The router sees how strong the others are, not how much they are used.') }}</small></p>
+{% else %}
+<p>{{ _('If the Wi-Fi is slow close to the router, the networks of your neighbors may be on the same channel. The router can look which one is the least crowded: 1, 6 or 11.') }}</p>
+{% endif %}
+<form class="uf-buttons" action="{{ url }}#uf-channel" method="post"><input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<button class="btn ic i-search" name="action" value="scan"{{ wifi.on && !wifi.asleep ? '' : ' disabled' }}>{{ found ? _('Look again') : _('Look for the best channel') }}</button>
+<small>{{ _('It takes a few seconds, and the Wi-Fi may pause meanwhile. Nothing changes until you choose.') }}</small></form>
+</section>
+{% endif %}
+<p class="uf-note"><small>{{ sprintf(_('Other options are on the <a href="%s">Wireless</a> page.'), dispatcher.build_url('admin/network/wireless')) }}</small></p>
+</div>
+<script src="{{ resource }}/uf-page.js?v={{ pkgs_update_time }}"></script>
+<script src="{{ resource }}/uf-wifi.js?v={{ pkgs_update_time }}"></script>
+{% include('footer') %}

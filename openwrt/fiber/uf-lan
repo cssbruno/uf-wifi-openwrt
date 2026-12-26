@@ -1,0 +1,46 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Hand the owner's choices for the LAN to who applies them: fixed addresses to
+# dnsmasq, and the rest to the owner of the internet session, see uf-lists.
+# uf-settings has checked every value. Names stay in flash.
+set -uf
+umask 077
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+dir=/tmp/uf-router
+
+mkdir "$dir" 2>/dev/null
+[ -d "$dir" ] && [ ! -L "$dir" ] && chmod 755 "$dir" || exit 1
+# Of two callers, the second one reads the flash after the first.
+exec 9> "$dir/lock" && flock 9 || exit 1
+read -r now _ < /proc/uptime
+# The last line confirms both a complete snapshot and a successful exit.
+{ uf-settings get lan 2>/dev/null && echo done; } | awk -F, -v tag="$now-$$" -v hosts="$dir/hosts.new" '
+    BEGIN { print tag; printf "" > hosts }
+    NR==1 {
+        for (i=1; i<=NF; i++) {
+            split($i, d, ":")
+            mac=d[1]; gsub(/../, "&:", mac); sub(/:$/, "", mac)
+            if (d[2]) print mac ",192.168.58." d[2] > hosts
+            if (d[4]) print "quiet", mac
+            # A leading 1 keeps the shell from reading 0830 as octal.
+            if (d[5]) print "times", mac, 16*(substr(d[5],1,1)) + index("123456789abcdef", substr(d[5],2,1)),
+                            1 substr(d[5],3,4), 1 substr(d[5],7,4)
+        }
+    }
+    NR==2 {
+        for (i=1; i<=NF; i++) {
+            split($i, d, ":")
+            if (d[1]!="u") print "tcp", d[2], d[3], d[4], d[5]
+            if (d[1]!="t") print "udp", d[2], d[3], d[4], d[5]
+        }
+    }
+    NR==3 && NF { print "dns", $1, $2 }
+    NR==4 && $0=="done" { done=1 }
+    END { if (NR!=4 || !done) exit 1 }' > "$dir/lan.new" || exit 1
+chmod 644 "$dir/hosts.new" "$dir/lan.new" &&
+mv -f "$dir/hosts.new" "$dir/hosts" && mv -f "$dir/lan.new" "$dir/lan" || exit 1
+# dnsmasq reads the addresses again. If it is not running, it does so when it starts.
+read -r pid 2>/dev/null < "$dir/dnsmasq.pid" || exit 0
+case "$pid" in ''|0*|1|*[!0-9]*) exit 0 ;; esac
+read -r name 2>/dev/null < "/proc/$pid/comm" && [ "$name" = dnsmasq ] && kill -HUP "$pid"
+exit 0

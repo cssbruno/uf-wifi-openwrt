@@ -29,7 +29,7 @@ def extract(output):
 
 def check(rows, paths, totals, summary):
     """A sequence and a duplex interval per socket direction, without SYN or FIN."""
-    if len(rows) != len(paths) or len(rows) != len(totals) or len(rows) != len(summary['rodadas']):
+    if len(rows) != len(paths) or len(rows) != len(totals) or len(rows) != len(summary['rounds']):
         raise ValueError('Missing TCP interval')
     result = []
     for n, (row, path, frames) in enumerate(zip(rows, paths, totals, strict=True), 1):
@@ -37,7 +37,7 @@ def check(rows, paths, totals, summary):
         if not match:
             raise ValueError(f'Malformed TCP record in round {n}')
         dev, *numbers = match.groups()
-        session = summary['rodadas'][n-1]['sessao']
+        session = summary['rounds'][n-1]['session']
         index, begin, split, end, *values = map(int, numbers)
         p50, p95, up, down = path['times']
         # Sorted RTTs 16 through 30 are at least p50, 31 and 32 at least p95.
@@ -60,15 +60,15 @@ def check(rows, paths, totals, summary):
                 raise ValueError(f'TCP counters disagree in round {n}, {label}')
             accounted[direction] += all_tx
             ns = path['tcp'] if duplex else (up, down)[direction]
-            result.append(dict(rodada=n, interface=path['dev'], ifindex=index,
-                               sessao=session['epoch'], revisao=session['revision'], geracao=session['generation'],
-                               fase='simultanea' if duplex else 'sequencial',
-                               sentido='descida' if direction else 'subida',
-                               inicio_coleta_ns=split if duplex else begin, fim_coleta_ns=end if duplex else split,
-                               duracao_carga_ns=ns, bytes_uteis=size, bytes_enviados=sent, bytes_recebidos=received,
-                               bytes_confirmados=acked, bytes_retransmitidos=repeated, segmentos_retransmitidos=retrans,
-                               segmentos_dados=tx, segmentos_sem_dados=all_tx-tx,
-                               kbit_s_uteis=size * 8_000_000 // ns))
+            result.append(dict(round=n, interface=path['dev'], ifindex=index,
+                               session=session['epoch'], revision=session['revision'], generation=session['generation'],
+                               phase='simultaneous' if duplex else 'sequential',
+                               direction='downstream' if direction else 'upstream',
+                               collection_start_ns=split if duplex else begin, collection_end_ns=end if duplex else split,
+                               load_duration_ns=ns, payload_bytes=size, bytes_sent=sent, bytes_received=received,
+                               bytes_confirmed=acked, bytes_retransmitted=repeated, retransmitted_segments=retrans,
+                               data_segments=tx, segments_without_data=all_tx-tx,
+                               payload_kbit_s=size * 8_000_000 // ns))
         # DMA also carried at least 1 MTU datagram, 32 echoes, 32 UDP duplex
         # datagrams and 1 DNS packet in each direction. ARP and the handshake
         # stay outside the socket window. Never label the residual as loss.
@@ -82,27 +82,27 @@ def main():
     import offline
     import endpoint_history
 
-    parser = argparse.ArgumentParser(description='Comparar as duas pontas TCP e exportar os valores por sentido.')
-    parser.add_argument('pontas', type=Path)
-    parser.add_argument('--trafego', required=True, type=Path)
-    parser.add_argument('--serie-qemu', required=True, type=Path)
-    parser.add_argument('--csv', action='store_true', help='Emitir uma linha por rodada, fase e sentido')
+    parser = argparse.ArgumentParser(description='Compare the two TCP endpoints and export the values per direction.')
+    parser.add_argument('endpoints', type=Path)
+    parser.add_argument('--traffic', required=True, type=Path)
+    parser.add_argument('--qemu-series', required=True, type=Path)
+    parser.add_argument('--csv', action='store_true', help='Print one line per round, phase and direction')
     args = parser.parse_args()
     result = []
     try:
         crc = offline.report()['crc32']
-        endpoint_history.read_export(offline.read_local(args.pontas), crc, offline.read_local(args.trafego),
-                                     offline.read_local(args.serie_qemu), tcp=result)
+        endpoint_history.read_export(offline.read_local(args.endpoints), crc, offline.read_local(args.traffic),
+                                     offline.read_local(args.qemu_series), tcp=result)
         if not result:
-            parser.error('A captura precisa conter contadores TCP das duas pontas no formato v5 ou v6')
+            parser.error('The capture needs TCP counters of both endpoints in the v5 or v6 format')
     except (OSError, ValueError, RuntimeError, KeyError, IndexError, RecursionError, zipfile.BadZipFile, zlib.error):
-        parser.error('Contadores TCP, tráfego ou recuperações ausentes ou incompatíveis')
+        parser.error('TCP counters, traffic or recoveries missing or not matching')
     if args.csv:
         writer = csv.DictWriter(sys.stdout, result[0], lineterminator='\n')
         writer.writeheader()
         writer.writerows(result)
     else:
-        print(json.dumps(dict(origem='qemu', ensaio_fisico=False, crc32=crc, medicoes=result), indent=2))
+        print(json.dumps(dict(source='qemu', physical_trial=False, crc32=crc, measurements=result), indent=2))
 
 
 if __name__ == '__main__':

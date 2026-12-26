@@ -26,7 +26,7 @@ def check_fdt(cmd, tree=TREE):
           'Truncated or inconsistent FDT')
     summary, issues = compare_fdt(tree.read_bytes(), blob)
     check(not issues, 'FDT header, memory reservations or board properties differ')
-    return summary['nos'], summary['propriedades_initrd']
+    return summary['nodes'], summary['initrd_properties']
 
 
 def check_owners(data):

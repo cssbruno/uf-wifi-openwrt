@@ -1,0 +1,52 @@
+{
+  "format": "olt-profile-v1",
+  "source": null,
+  "crc32": null,
+  "olt": {
+    "manufacturer": null,
+    "model": null,
+    "version": null,
+    "port": null,
+    "profile": null
+  },
+  "registration": {
+    "method": null,
+    "scope_confirmed": null,
+    "own_registration": null,
+    "olt_reading": null
+  },
+  "assignments": {
+    "onu_id": null,
+    "omcc_gem": null,
+    "alloc_id": null,
+    "gem": null
+  },
+  "service": {
+    "tcont": null,
+    "ctp": null,
+    "gal": null,
+    "iw": null,
+    "queue_us": null,
+    "queue_ds": null,
+    "descriptor_us": null,
+    "descriptor_ds": null,
+    "sid_rx": null,
+    "sid_tx": null,
+    "untagged": null,
+    "vlans": null,
+    "encrypted": null,
+    "omci": null,
+    "inventory": null
+  },
+  "access": {
+    "method": null,
+    "vlan": null
+  },
+  "goals": {
+    "ip_mtu": null,
+    "upstream_min_kbit_s": null,
+    "downstream_min_kbit_s": null,
+    "loss_max_ppm": null,
+    "rtt_p95_max_us": null
+  }
+}

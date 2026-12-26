@@ -1,0 +1,125 @@
+{#
+ SPDX-License-Identifier: GPL-2.0-only
+-#}
+{%
+const lan = require('luci.controller.uflan');
+const conn = require('luci.controller.ufconn');
+const state = lan.devices(), dns = lan.name_servers();
+const url = dispatcher.build_url('admin/network/devices/apply');
+const page = dispatcher.build_url('admin/network/devices');
+const one = edit ? filter(state.list, d => d.mac === edit)[0] ?? { mac: edit, name: '', host: '' } : null;
+// After a refused form the fields keep what was typed.
+const again = feedback && !feedback[0] && http.formvalue('action') === 'device';
+const typed = (name, value) => entityencode('' + (again ? http.formvalue(name) ?? '' : value ?? ''), true);
+const daily = lan.hours(one?.times);
+const ticked = (i) => again ? http.formvalue('day' + i) === '1' : !daily || daily.bits & (1 << i);
+include('header');
+%}
+<div class="uf" data-page-url="{{ page }}">
+<div class="uf-title"><h2>{{ _('Devices') }}</h2></div>
+{% if (feedback): %}
+<div role="status" class="alert-message {{ feedback[0] ? 'success' : 'error' }}">{{ entityencode(feedback[1]) }}</div>
+{% endif %}
+{% if (state.broken): %}
+<div role="status" class="alert-message error">{{ _('Router memory not responding. Names and fixed addresses are not shown.') }}</div>
+{% endif %}
+{% if (one): %}
+<section class="cbi-section" id="uf-device" data-part data-open>
+<h3 class="ic i-devices">{{ entityencode(one.name || one.says || _('Device')) }}</h3>
+<form action="{{ url }}#uf-list" method="post" autocomplete="off">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}"><input type="hidden" name="mac" value="{{ one.mac }}">
+<p>{{ _('MAC address') }} · <strong>{{ lan.colons(one.mac) }}</strong></p>
+{% if (one.last != null): %}<small>{{ sprintf(one.port ? _('First seen %s ago, last seen just now.') : _('First seen %s ago, last seen %s ago.'), conn.lasting(state.now - one.first), conn.lasting(one.ago)) }}</small>{% endif %}
+<div class="uf-pair">
+<div><label for="name">{{ _('Name') }}</label>
+<input id="name" name="name" maxlength="20" autocomplete="off" placeholder="{{ _('E.g. TV in the living room') }}" value="{{ typed('name', one.name) }}"></div>
+<div><label for="address">{{ _('Fixed address') }}</label>
+<input id="address" name="address" maxlength="14" autocomplete="off" inputmode="decimal" placeholder="{{ _('Automatic') }}" value="{{ typed('address', one.host ? lan.home + one.host : '') }}">
+<small>{{ _('From 192.168.58.2 to 192.168.58.254. Leave empty for an automatic one. The device keeps working with its current address until it connects again.') }}</small></div>
+<div><label for="type">{{ _('Type') }}</label><select id="type" name="type">
+<option value="">{{ _('Automatic') }}{{ one.guess && lan.types[one.guess] ? ' (' + lc(lan.type_of(one.guess)[0]) + ')' : '' }}</option>
+{% for (let key in lan.types): %}<option value="{{ key }}"{{ typed('type', one.type) === key ? ' selected' : '' }}>{{ lan.type_of(key)[0] }}</option>
+{% endfor %}
+</select><small>{{ _('Only for the icon. Automatic goes by the name of the device.') }}</small></div>
+</div>
+<h4>{{ _('Daily hours without internet') }}</h4>
+<div class="uf-pair">
+<div><label for="from">{{ _('From') }}</label><input id="from" name="from" type="time" value="{{ typed('from', daily?.from) }}"></div>
+<div><label for="to">{{ _('Until') }}</label><input id="to" name="to" type="time" value="{{ typed('to', daily?.to) }}"></div>
+</div>
+<p>{% for (let i, day in lan.days()): %}<label style="display:inline-block;margin-right:1rem"><input type="checkbox" name="day{{ i }}" value="1"{{ ticked(i) ? ' checked' : '' }}> {{ day }}</label>{% endfor %}</p>
+<small>{{ _('Leave both times empty for none. If the end comes before the start, it is on the next day. The hours only count after the router got the time from the internet. Up to 8 devices.') }}</small>
+<div class="uf-buttons">
+<button class="btn cbi-button-apply important" name="action" value="device">{{ _('Save') }}</button>
+{% if (one.own): %}<button class="btn cbi-button-remove" name="action" value="forget" formnovalidate>{{ _('Forget') }}</button>{% endif %}
+<a class="btn" href="{{ page }}">{{ _('Cancel') }}</a></div>
+</form>
+</section>
+{% endif %}
+<section class="cbi-section" id="uf-list" data-part>
+<h3>{{ _('On your network') }}</h3>
+{% if (length(state.list)): %}
+<table class="table">
+<tr class="tr table-titles"><th class="th">{{ _('Name') }}</th><th class="th">{{ _('Address') }}</th><th class="th">MAC</th><th class="th">{{ _('Connection') }}</th><th class="th"></th></tr>
+{% for (let d in state.list): %}
+<tr class="tr">
+<td class="td" data-title="{{ _('Name') }}"><strong class="ic i-{{ d.kind?.[1] ?? 'unknown' }}">{{ entityencode(d.name || d.says || _('No name')) }}</strong>{% if (d.fresh): %} <b class="uf-new">{{ _('New') }}</b>{% endif %}{% if (d.kind): %}<small>{{ d.kind[0] }}</small>{% endif %}</td>
+<td class="td" data-title="{{ _('Address') }}">{{ d.guest && !d.now ? d.guest : d.now || d.host ? lan.home + (d.now ?? d.host) : _('None now') }}{{ d.host && !(d.guest && !d.now) ? d.now && d.now !== d.host ? sprintf(_(', then %s'), lan.home + d.host) : ' ' + _('(fixed)') : '' }}</td>
+<td class="td" data-title="MAC">{{ lan.colons(d.mac) }}</td>
+<td class="td" data-title="{{ _('Connection') }}">{{ d.port ? d.port + ' · ' + _('Online now') : d.ago != null ? sprintf(_('Last seen %s ago'), conn.lasting(d.ago)) : _('Not seen since power-on') }}{% if (d.paused == '1'): %} · <strong>{{ _('Internet paused') }}</strong>{% endif %}{% if (d.signal): %}<small>{{ d.signal }}</small>{% endif %}{% if (d.times): %}<small>{{ sprintf(_('No internet from %s'), lan.hours(d.times).text) }}</small>{% endif %}</td>
+<td class="td cbi-section-actions"><form action="{{ url }}" method="post"><input type="hidden" name="token" value="{{ ctx.authtoken }}"><input type="hidden" name="mac" value="{{ d.mac }}">
+<button class="btn cbi-button-edit" name="action" value="edit">{{ _('Edit') }}</button>
+{% if (d.paused == '1'): %}<button class="btn cbi-button-positive" name="action" value="resume">{{ _('Resume') }}</button>
+{% else %}<button class="btn ic i-pause" name="action" value="pause">{{ _('Pause') }}</button>{% endif %}</form></td>
+</tr>
+{% endfor %}
+</table>
+{% if (state.fresh): %}
+<form action="{{ url }}" method="post" class="uf-action"><input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<button class="btn" name="action" value="known">{{ _('I know them all') }}</button>
+<small>{{ _('“New” marks a device without a name that you have not opened yet. The router forgets this without power, so give the ones you know a name.') }}</small></form>
+{% endif %}
+{% if (state.scheduled && !state.clock): %}<p>{{ _('The router does not have the time from the internet yet, so the daily hours do not count for now.') }}</p>{% endif %}
+<p><small>{{ _('Pause stops the internet of one device, and it still reaches the devices at home. It also works on the guest network. The router knows a device by its MAC address. A phone with a random (“private”) MAC can get around a pause: turn that option off for this Wi-Fi on the phone.') }}</small></p>
+{% else %}
+<p>{{ _('No device has used the network yet.') }}</p>
+{% endif %}
+<details{{ http.formvalue('added') && !one ? ' open' : '' }}>
+<summary><h3 class="ic i-add">{{ _('Another device') }}</h3><span>{{ _('Add') }}</span></summary>
+<form action="{{ url }}" method="post" autocomplete="off">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}"><input type="hidden" name="added" value="1">
+<div class="uf-pair"><div><label for="mac">{{ _('MAC address') }}</label>
+<input id="mac" name="mac" maxlength="17" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="02:11:22:33:44:55" required></div></div>
+<div class="uf-buttons"><button class="btn cbi-button-add" name="action" value="edit">{{ _('Continue') }}</button>
+<small>{{ sprintf(_('For a device that is off right now. The router keeps up to 16 devices with a name, a fixed address or a pause, also without power. %d in use.'), state.own) }}</small></div>
+</form>
+</details>
+</section>
+<section class="cbi-section" id="uf-names" data-part>
+<h3>{{ _('Name servers (DNS)') }}</h3>
+{% if (dns.broken): %}
+<p>{{ _('Router memory not responding.') }}</p>
+{% else %}
+<p>{{ _('They turn names like example.com into addresses. The router only tells the devices which ones to use.') }}</p>
+<form action="{{ url }}" method="post" autocomplete="off">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<div class="uf-pair"><div><label for="access">{{ _('Servers') }}</label><select name="servers" id="access" required>
+<option value="provider">{{ _('From the provider') }}</option>
+{% for (let key, pair in lan.servers): %}<option value="{{ key }}"{{ dns.choice == key ? ' selected' : '' }}>{{ pair[0] }} · {{ pair[1] }}</option>
+{% endfor %}
+<option value="own"{{ dns.choice == 'own' ? ' selected' : '' }}>{{ _('Others') }}</option>
+</select></div></div>
+<div class="uf-pair" data-only="own">
+<div><label for="dns1">{{ _('First server') }}</label>
+<input id="dns1" name="dns1" maxlength="15" inputmode="decimal" autocomplete="off" placeholder="{{ _('Only for “Others”') }}" value="{{ dns.choice == 'own' ? entityencode(dns.own[0] ?? '', true) : '' }}"></div>
+<div><label for="dns2">{{ _('Second server') }}</label>
+<input id="dns2" name="dns2" maxlength="15" inputmode="decimal" autocomplete="off" placeholder="{{ _('Optional') }}" value="{{ dns.choice == 'own' ? entityencode(dns.own[1] ?? '', true) : '' }}"></div>
+</div>
+<div class="uf-buttons"><button class="btn cbi-button-apply important" name="action" value="dns">{{ _('Save') }}</button>
+<small>{{ _('Turn a device\'s Wi-Fi off and on, or unplug its cable, for it to use the new ones right away.') }}</small></div>
+</form>
+{% endif %}
+</section>
+</div>
+<script src="{{ resource }}/uf-page.js?v={{ pkgs_update_time }}"></script>
+{% include('footer') %}

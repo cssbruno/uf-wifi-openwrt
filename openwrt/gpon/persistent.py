@@ -25,7 +25,7 @@ EMPTY = b'\xff' * UNIT
 BASE = 0x94000000
 STAGE = 0x82000000
 READBACK = 0x82500000
-MESSAGE = 'Não foi possível confirmar o perfil persistente. Confira a placa antes de repetir.'
+MESSAGE = 'Could not confirm the persistent profile. Check the board before trying again.'
 
 
 def payload(sn, mac, mode):
@@ -82,17 +82,17 @@ def generation_at_boot(cmd):
     meta = native_id.checked(cmd('cat /sys/class/net/pon0/onu_storage' + native_id.RC))
     matches = [m for line in meta if (m := re.fullmatch(
         rb'profile_v1 state=(empty|loaded|fallback|invalid) generation=([0-9]{1,10})', line))]
-    check(len(matches) == 1, 'Esta imagem não tem suporte a perfis persistentes.')
+    check(len(matches) == 1, 'This image does not support persistent profiles.')
     state, gen = matches[0].groups()
     check(state in (b'empty', b'loaded') and (state == b'empty') == (int(gen) == 0) and
           int(gen) <= 0xffffffff,
-          'Armazenamento inconsistente. O perfil anterior foi preservado.')
+          'Inconsistent storage. The previous profile was preserved.')
     return int(gen)
 
 
 def read_current(cmd):
     before = native_id.status(cmd)
-    check(before[2:] == ('1f', '0', '0'), 'A via GPON precisa estar inativa.')
+    check(before[2:] == ('1f', '0', '0'), 'The GPON lane must be inactive.')
     gen = generation_at_boot(cmd)
     lines = native_id.checked(cmd('cat /sys/class/net/pon0/onu_identity' + native_id.RC))
     pairs = [line.split() for line in lines if re.fullmatch(
@@ -140,14 +140,14 @@ def match_layout(c, image):
     choice = checked(c, 'printenv sw_active sw_commit sw_tryactive').replace(b'\r', b'').splitlines()[1:-1]
     candidates = [i for i in (0, 1) if choice == [
         f'sw_active={i}'.encode(), f'sw_commit={i}'.encode(), b'sw_tryactive=2']]
-    check(len(candidates) == 1, 'Seleção de boot incompatível.')
+    check(len(candidates) == 1, 'Unsupported boot selection.')
     active = candidates[0]
     for keys, values in (
             ('img0_kernel img1_kernel', ('94080000', '95030000')),
             ('fl_kernel1 fl_kernel2 fl_kernel1_sz fl_kernel2_sz', ('80000','1030000','400000','400000')),
             ('fl_rootfs1 fl_rootfs2 fl_rootfs1_sz fl_rootfs2_sz', ('480000','1430000','bb0000','bb0000'))):
         reply = checked(c, 'printenv ' + keys).replace(b'\r', b'').splitlines()[1:-1]
-        check(reply == [f'{k}={v}'.encode() for k, v in zip(keys.split(), values)], 'Banco incompatível.')
+        check(reply == [f'{k}={v}'.encode() for k, v in zip(keys.split(), values)], 'Unsupported bank.')
     checked(c, 'sf probe 0')
     # These are fixed firmware fingerprints. Neither the boot environment
     # nor the customer's configuration is part of either region.
@@ -203,7 +203,7 @@ def transfer(c, data):
 def install(c, generation, profile):
     slots = [read_slot(c, i) for i in range(2)]
     last, previous = max(slots, key=lambda item: item[0])
-    check(last == generation, 'O perfil mudou durante a operação.')
+    check(last == generation, 'The profile changed during the operation.')
     check(OFFSETS == (0x1fa0000, 0x1fb0000) and UNIT == 0x10000, MESSAGE)
     if profile == payload('', '', 'auto'):
         if last:
@@ -254,14 +254,14 @@ def restart(c, active=1):
 
 
 def save():
-    check(shutil.which('sb') and hasattr(os, 'memfd_create'), 'Instale lrzsz no PC Linux.')
+    check(shutil.which('sb') and hasattr(os, 'memfd_create'), 'Install lrzsz on the Linux PC.')
     with redirect_stdout(None):
         image = guarded.verify()
         with serial_test.console(transport=True) as (cmd, c):
             guarded.runtime(cmd)
             gen, profile = read_current(cmd)
             idle = cmd('test ! -e /root/.uf-id && test ! -e /sys/class/net/phy0-ap0 && test ! -e /sys/class/net/phy0-sta0 && test ! -e /sys/class/net/pon0/master && echo UF_IDLE')
-            check(b'UF_IDLE' in idle.splitlines(), 'A placa está em uso. Perfil não gravado.')
+            check(b'UF_IDLE' in idle.splitlines(), 'The board is in use. Profile not written.')
             check(os.write(c.fd, b'reboot\r') == 7, MESSAGE)
             check(watch_boot.listen(c, 75, True) == 0, MESSAGE)
             check(os.write(c.fd, b'\r') == 1 and c.receive(3, boot.PROMPT).endswith(boot.PROMPT), MESSAGE)

@@ -48,7 +48,10 @@ static inline int uf_trx_match(const struct uf_trx *t, const struct uf_europa *p
 		return -EINVAL;
 	if (memcmp(p->a0, r->a0, sizeof(p->a0)) || memcmp(p->a2, r->a2, sizeof(p->a2)) ||
 	    memcmp(p->a4, r->a4, sizeof(p->a4)) || p->p0 != r->p0 ||
-	    p->p1 != r->p1 || p->pavg != r->pavg)
+	    p->p1 != r->p1 || p->pavg != r->pavg ||
+	    memcmp(p->laser, r->laser, sizeof(p->laser)) || memcmp(p->apd, r->apd, sizeof(p->apd)) ||
+	    p->dac != r->dac || p->crossing != r->crossing || p->step != r->step ||
+	    memcmp(p->rx, r->rx, sizeof(p->rx)))
 		return -EUCLEAN;
 	return 0;
 }

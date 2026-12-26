@@ -1,0 +1,26 @@
+{
+  "format": "gem-qemu-v1",
+  "source": "simulation",
+  "crc32": "ad9a5e23",
+  "traffic_sha256": "32b59565c047fca70da76c6cc1f1059e30e45c27d0732b2b9ef7f9e3fda9e129",
+  "recoveries": [
+    {
+      "reason": "supply",
+      "withdrawal_ns": 306792724588,
+      "engine": "gemwindow=v1 start=315299689339 first=315299705829 last=315299714129 end=315299726960 epoch=200 revision=4 generation=255 onu_id=42 alloc_id=1451 gem=1724 sid_rx=53 sid_tx=87 encrypted=0",
+      "traffic_ns": 324021151604
+    },
+    {
+      "reason": "isolation",
+      "withdrawal_ns": 324118394959,
+      "engine": "gemwindow=v1 start=329654256230 first=329654270106 last=329654275296 end=329654285867 epoch=201 revision=4 generation=256 onu_id=42 alloc_id=1451 gem=1724 sid_rx=53 sid_tx=87 encrypted=0",
+      "traffic_ns": 343424235551
+    },
+    {
+      "reason": "watchdog",
+      "withdrawal_ns": 343574559351,
+      "engine": "gemwindow=v1 start=354463411616 first=354463423096 last=354463429408 end=354463440403 epoch=202 revision=4 generation=257 onu_id=42 alloc_id=1451 gem=1724 sid_rx=53 sid_tx=87 encrypted=0",
+      "traffic_ns": 361782580334
+    }
+  ]
+}

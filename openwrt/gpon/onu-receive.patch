@@ -1,0 +1,92 @@
+Take the switch tag and one customer tag off a received PON frame in a single
+step. The original moves the addresses once here and once more in the kernel's
+skb_vlan_untag(), and runs eth_type_trans() twice. The stack gets the same frame
+either way. For the router images only, after onu-management.patch and
+onu-ipoe.patch.
+---
+--- a/rtl9607c_onu.c
++++ b/rtl9607c_onu.c
+@@ -671,23 +671,35 @@
+ }
+ 
+-/* eth_type_trans() on the lower GMAC already pulled ETH_HLEN. */
++/* skb->data is at the MAC header, as the GMAC left it. Drop the switch tag
++ * and move one 802.1Q tag into the skb in the same step. This is the state
++ * that eth_type_trans() on the GMAC and skb_vlan_untag() would reach with
++ * two moves of the addresses.
++ */
+ static int uf_rx_frame(struct sk_buff *skb, struct net_device *ndev)
+ {
++	unsigned int cut = UF_TAG_LEN;
+ 	unsigned char *frame;
++	__be16 *inner;
+ 
+-	if (skb->len < UF_TAG_LEN || skb->len > VLAN_ETH_FRAME_LEN - ETH_HLEN + UF_TAG_LEN ||
+-	    !pskb_may_pull(skb, UF_TAG_LEN))
++	if (skb->len < VLAN_ETH_HLEN + UF_TAG_LEN || skb->len > VLAN_ETH_FRAME_LEN + UF_TAG_LEN ||
++	    !pskb_may_pull(skb, VLAN_ETH_HLEN + UF_TAG_LEN))
+ 		return -EMSGSIZE;
+-	if (skb_cow_head(skb, ETH_HLEN))
++	if (skb_cow_head(skb, 0))
+ 		return -ENOMEM;
+-	frame = skb->data - ETH_HLEN;
+-	memmove(frame + UF_TAG_LEN, frame, 2 * ETH_ALEN);
+-	skb_pull_rcsum(skb, UF_TAG_LEN);
+-	skb_push(skb, ETH_HLEN);
++	frame = skb->data;
++	inner = (__be16 *)(frame + 2 * ETH_ALEN + UF_TAG_LEN);
++	if (inner[0] == htons(ETH_P_8021Q)) {
++		__vlan_hwaccel_put_tag(skb, inner[0], ntohs(inner[1]));
++		cut += VLAN_HLEN;
++	}
++	/* The source first. Without a customer tag the ranges overlap. */
++	ether_addr_copy(frame + cut + ETH_ALEN, frame + ETH_ALEN);
++	ether_addr_copy(frame + cut, frame);
++	__skb_pull(skb, cut);
+ 	skb->pkt_type = PACKET_HOST;
+ 	skb->ip_summed = CHECKSUM_NONE;
+ 	skb_clear_hash(skb);
+ 	skb->protocol = eth_type_trans(skb, ndev);
+-	/* The GMAC's offsets still point into the stripped switch tag. */
++	/* The GMAC's offsets still point into the stripped tags. */
+ 	skb_reset_network_header(skb);
+ 	skb_reset_transport_header(skb);
+@@ -706,5 +718,5 @@
+ 	struct sk_buff *skb;
+ 	u8 *p, *original;
+-	unsigned int i;
++	unsigned int i, cut = vlan ? VLAN_HLEN : 0;
+ 	int err = -EIO;
+ 
+@@ -740,8 +752,16 @@
+ 	if (skb->protocol != htons(netdev_uses_dsa(lower) ? ETH_P_XDSA : ETH_P_REALTEK) ||
+ 	    uf_tag_rx(skb->data - 2, 86) != -EACCES ||
+-	    uf_tag_rx(skb->data - 2, 87) || uf_rx_frame(skb, ndev) ||
++	    uf_tag_rx(skb->data - 2, 87))
++		goto out;
++	/* The driver takes the frame before eth_type_trans() on the GMAC. */
++	skb_push(skb, ETH_HLEN);
++	if (uf_rx_frame(skb, ndev) || skb_vlan_tag_present(skb) != vlan ||
++	    (vlan && skb_vlan_tag_get(skb) != 600) || skb->protocol != htons(0x88b5) ||
+ 	    skb_network_header(skb) != skb->data || skb_transport_header(skb) != skb->data ||
+ 	    skb->mac_len != ETH_HLEN ||
+-	    skb->len != len - ETH_HLEN || memcmp(skb_mac_header(skb), original, len))
++	    skb->len != len - ETH_HLEN - cut ||
++	    memcmp(skb_mac_header(skb), original, 2 * ETH_ALEN) ||
++	    memcmp(skb_mac_header(skb) + 2 * ETH_ALEN, original + 2 * ETH_ALEN + cut,
++		   len - 2 * ETH_ALEN - cut))
+ 		goto out;
+ 	err = 0;
+@@ -940,9 +960,10 @@
+ 	if (onu->service.generation != generation)
+ 		return false;
+-	skb->protocol = eth_type_trans(skb, onu->service.lower);
+ 	if (uf_rx_frame(skb, ndev) || !uf_service_bound(onu) ||
+ 	    !uf_service_frame(onu, skb, true))
+ 		return false;
+-	dev_sw_netstats_rx_add(ndev, skb->len + ETH_HLEN);
++	/* Count the customer tag, which is part of the frame on the fiber. */
++	dev_sw_netstats_rx_add(ndev, skb->len + ETH_HLEN +
++			       (skb_vlan_tag_present(skb) ? VLAN_HLEN : 0));
+ 	return true;
+ }

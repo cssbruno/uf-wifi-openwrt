@@ -1,0 +1,146 @@
+{
+  "format": "map-v1",
+  "crc32": "ad9a5e23",
+  "documented": {
+    "reference": null,
+    "board_revision": null,
+    "marking": null,
+    "part_revision": null,
+    "i2c": {
+      "port": null,
+      "address": null,
+      "reference_hz": null,
+      "bus_hz": null,
+      "readings_without_effect": null
+    },
+    "signals": {
+      "scl": {
+        "pin": null,
+        "source": null,
+        "target": null,
+        "reset_level": null,
+        "exclusive": null
+      },
+      "sda": {
+        "pin": null,
+        "source": null,
+        "target": null,
+        "reset_level": null,
+        "exclusive": null
+      },
+      "txdis": {
+        "pin": null,
+        "source": null,
+        "target": null,
+        "reset_level": null,
+        "exclusive": null,
+        "active": null
+      },
+      "txpwr": {
+        "pin": null,
+        "source": null,
+        "target": null,
+        "reset_level": null,
+        "exclusive": null,
+        "active": null
+      },
+      "interrupt": {
+        "pin": null,
+        "source": null,
+        "target": null,
+        "reset_level": null,
+        "exclusive": null,
+        "active": null
+      },
+      "tx_inhibited": {
+        "pin": null,
+        "source": null,
+        "target": null,
+        "reset_level": null,
+        "exclusive": null,
+        "active": null,
+        "independent": null
+      },
+      "powered": {
+        "pin": null,
+        "source": null,
+        "target": null,
+        "reset_level": null,
+        "exclusive": null,
+        "active": null,
+        "independent": null
+      }
+    }
+  },
+  "measured": {
+    "reference": null,
+    "board_revision": null,
+    "marking": null,
+    "part_revision": null,
+    "i2c": {
+      "port": null,
+      "address": null,
+      "reference_hz": null,
+      "bus_hz": null,
+      "readings_without_effect": null
+    },
+    "signals": {
+      "scl": {
+        "pin": null,
+        "source": null,
+        "target": null,
+        "reset_level": null,
+        "exclusive": null
+      },
+      "sda": {
+        "pin": null,
+        "source": null,
+        "target": null,
+        "reset_level": null,
+        "exclusive": null
+      },
+      "txdis": {
+        "pin": null,
+        "source": null,
+        "target": null,
+        "reset_level": null,
+        "exclusive": null,
+        "active": null
+      },
+      "txpwr": {
+        "pin": null,
+        "source": null,
+        "target": null,
+        "reset_level": null,
+        "exclusive": null,
+        "active": null
+      },
+      "interrupt": {
+        "pin": null,
+        "source": null,
+        "target": null,
+        "reset_level": null,
+        "exclusive": null,
+        "active": null
+      },
+      "tx_inhibited": {
+        "pin": null,
+        "source": null,
+        "target": null,
+        "reset_level": null,
+        "exclusive": null,
+        "active": null,
+        "independent": null
+      },
+      "powered": {
+        "pin": null,
+        "source": null,
+        "target": null,
+        "reset_level": null,
+        "exclusive": null,
+        "active": null,
+        "independent": null
+      }
+    }
+  }
+}

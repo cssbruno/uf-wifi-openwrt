@@ -1,0 +1,9 @@
+{
+  "admin/network/wan": {
+    "title": "Internet", "order": 5,
+    "action": {"type": "template", "path": "wan"}
+  },
+  "admin/network/wan/apply": {
+    "action": {"type": "function", "module": "luci.controller.ufwan", "function": "apply", "post": true}
+  }
+}

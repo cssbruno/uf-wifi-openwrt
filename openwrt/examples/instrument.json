@@ -1,0 +1,36 @@
+{
+  "format": "instrument-v1",
+  "source": "simulation",
+  "crc32": "ad9a5e23",
+  "round": "example-LOS-01",
+  "board": "virtual",
+  "transceiver": "simulated",
+  "calibration": "fictitious",
+  "olt": "virtual",
+  "point": "fictitious",
+  "diagram": "simulated-diagram",
+  "stop_criteria": "simulated-criteria",
+  "bench_return": "simulated",
+  "isolated": true,
+  "attenuation_db": "20.0",
+  "instrument": "simulator",
+  "model": "fictitious-model",
+  "certificate": "fictitious-example",
+  "valid_from": "2000-01-01",
+  "valid_until": "2000-12-31",
+  "measured_on": "2000-06-01",
+  "burst_meter": true,
+  "uncertainty_min_ns": 10,
+  "rx": {
+    "min_dbm": "-20.0",
+    "max_dbm": "-18.0",
+    "uncertainty_min_db": "0.2",
+    "window_min_ns": 9500
+  },
+  "tx": {
+    "min_dbm": "2.5",
+    "max_dbm": "3.0",
+    "uncertainty_min_db": "0.1",
+    "window_min_ns": 9900
+  }
+}

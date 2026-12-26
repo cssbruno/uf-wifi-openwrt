@@ -1,0 +1,59 @@
+{%
+const state = require('luci.controller.ufwan').status();
+const url = dispatcher.build_url('admin/network/wan/apply');
+const vlan = (v) => v == 'untagged' ? 'no VLAN' : 'VLAN ' + v;
+include('themes/bootstrap/header');
+%}
+<main id="maincontent" class="container uf">
+<div class="uf-title"><h2>Internet</h2><a class="btn" href="/cgi-bin/luci/admin/network/wan">Refresh</a></div>
+{% if (feedback): %}
+<div role="status" class="alert-message {{ feedback[0] ? 'success' : 'error' }}">{{ entityencode(feedback[1]) }}</div>
+{% endif %}
+<section class="cbi-section">
+<h3>PPPoE through port LAN4</h3>
+<dl>
+<dt>Connection</dt><dd>{{ !state.service ? 'Service manager unavailable' : state.service.running ? state.phase : 'Stopped' }}</dd>
+{% if (state.service?.running): %}
+<dt>Provider delivery</dt><dd>LAN4, {{ vlan(state.service.vlan) }}</dd>
+{% endif %}
+<dt>Username and password</dt><dd>{{ !state.saved ? 'Router memory not responding' : state.saved.login ? 'Saved, ' + vlan(state.saved.vlan) : 'Nothing saved' }}</dd>
+</dl>
+{% if (state.service?.running): %}
+<form action="{{ url }}" method="post">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<p class="uf-note">To change the username, password or VLAN, stop the connection first.</p>
+<button class="btn cbi-button-remove" name="action" value="stop">Stop connection</button>
+</form>
+{% elif (state.service): %}
+<form action="{{ url }}" method="post">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<p class="uf-note">Connect LAN4 to the modem in bridge mode. Use LAN1, LAN2, LAN3 or Wi-Fi for your devices.</p>
+<div class="uf-pair">
+<div><label for="user">PPPoE username</label>
+<input id="user" name="user" maxlength="63" autocomplete="off" autocapitalize="none" spellcheck="false" required></div>
+<div><label for="secret">PPPoE password</label>
+<input id="secret" name="secret" type="password" maxlength="63" autocomplete="new-password" required></div>
+</div>
+<div class="uf-pair">
+<div><label for="vid">VLAN number</label>
+<input id="vid" name="vid" type="number" min="1" max="4083" step="1"></div>
+</div>
+<p class="uf-note">Leave the VLAN empty if the modem already delivers the internet without a VLAN. The router keeps this data and connects by itself when it turns on.</p>
+<button class="btn cbi-button-apply" name="action" value="start">Save and connect</button>
+</form>
+{% endif %}
+</section>
+{% if (state.saved?.login): %}
+<section class="cbi-section">
+<h3>Saved data</h3>
+<form action="{{ url }}" method="post">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<div class="uf-row"><span>The username, password and VLAN stay on the router even without power.</span>
+{% if (state.service && !state.service.running): %}
+<button class="btn" name="action" value="stored">Connect</button>
+{% endif %}
+<button class="btn cbi-button-remove" name="action" value="erase">Erase</button></div>
+</form>
+</section>
+{% endif %}
+</main></body></html>

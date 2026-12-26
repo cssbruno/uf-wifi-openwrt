@@ -4,97 +4,97 @@
  include('themes/bootstrap/header');
 %}
 <main id="maincontent" class="container uf">
-<div class="uf-title"><h2>GPON</h2><a class="btn" href="/cgi-bin/luci/admin/network/gpon">Atualizar</a></div>
+<div class="uf-title"><h2>GPON</h2><a class="btn" href="/cgi-bin/luci/admin/network/gpon">Refresh</a></div>
 {% if (feedback): %}
 <div role="status" class="alert-message {{ feedback[0] ? 'success' : 'error' }}">{{ entityencode(feedback[1]) }}</div>
 {% endif %}
-<div class="alert-message warning"><strong>Sem registro na OLT</strong> · Calibração óptica pendente. Mantenha a fibra desconectada.</div>
+<div class="alert-message warning"><strong>Not registered with the OLT</strong> · Optical calibration pending. Keep the fiber disconnected.</div>
 <section class="cbi-section">
-<h3>Estado da ONU</h3>
+<h3>ONU status</h3>
 <dl>
-<dt>Perfil óptico de fábrica</dt><dd>{{ state.optics }}</dd>
-<dt>Proteção do transceptor</dt><dd>{{ state.guard.state }}</dd>
-<dt>Última falha monitorada</dt><dd>{{ state.guard.last }}</dd>
-<dt>Ativação desde a inicialização</dt><dd>{{ state.gtc.phases }}</dd>
-<dt>Eventos GPON</dt><dd>{{ state.gtc.events }}</dd>
-<dt>Via óptica</dt><dd>{{ state.startup.lane }}</dd>
-<dt>Reset do MAC GPON</dt><dd>{{ state.startup.reset }}</dd>
-<dt>Controles digitais</dt><dd>{{ state.startup.controls }}</dd>
-<dt>Recepção no controlador</dt><dd>{{ state.rx }}</dd>
-<dt>Gerenciamento GPON</dt><dd>{{ state.service.omcc }}</dd>
-<dt>Filas OMCI</dt><dd>{{ state.service.queues }}</dd>
-<dt>OMCI desde a inicialização</dt><dd>{{ state.dma.totals }}</dd>
-<dt>Eventos do DMA de recepção</dt><dd>{{ state.dma.events }}</dd>
-<dt>Serviço de dados</dt><dd>{{ state.service.data }}</dd>
-<dt>Quadros recebidos da PON</dt><dd>{{ state.ingress.totals }}</dd>
-<dt>Descartes por troca ou perda de serviço</dt><dd>{{ state.ingress.drops }}</dd>
-<dt>WAN na VLAN 600</dt><dd>{{ state.wan }}</dd>
-<dt>Descritores DMA de transmissão da PON</dt><dd>{{ state.data_tx.totals }}</dd>
-<dt>Eventos do DMA de transmissão</dt><dd>{{ state.data_tx.events }}</dd>
+<dt>Factory optical profile</dt><dd>{{ state.optics }}</dd>
+<dt>Transceiver protection</dt><dd>{{ state.guard.state }}</dd>
+<dt>Last monitored fault</dt><dd>{{ state.guard.last }}</dd>
+<dt>Activation since startup</dt><dd>{{ state.gtc.phases }}</dd>
+<dt>GPON events</dt><dd>{{ state.gtc.events }}</dd>
+<dt>Optical lane</dt><dd>{{ state.startup.lane }}</dd>
+<dt>GPON MAC reset</dt><dd>{{ state.startup.reset }}</dd>
+<dt>Digital controls</dt><dd>{{ state.startup.controls }}</dd>
+<dt>Controller receive</dt><dd>{{ state.rx }}</dd>
+<dt>GPON management</dt><dd>{{ state.service.omcc }}</dd>
+<dt>OMCI queues</dt><dd>{{ state.service.queues }}</dd>
+<dt>OMCI since startup</dt><dd>{{ state.dma.totals }}</dd>
+<dt>Receive DMA events</dt><dd>{{ state.dma.events }}</dd>
+<dt>Data service</dt><dd>{{ state.service.data }}</dd>
+<dt>Frames received from the PON</dt><dd>{{ state.ingress.totals }}</dd>
+<dt>Drops from service change or loss</dt><dd>{{ state.ingress.drops }}</dd>
+<dt>WAN on VLAN 600</dt><dd>{{ state.wan }}</dd>
+<dt>PON transmit DMA descriptors</dt><dd>{{ state.data_tx.totals }}</dd>
+<dt>Transmit DMA events</dt><dd>{{ state.data_tx.events }}</dd>
 {% if (state.service.grant): %}
-<dt>Identificadores</dt><dd>{{ state.service.grant.ids }}</dd>
-<dt>Alocação</dt><dd>{{ state.service.grant.path }}</dd>
-<dt>Filas de dados</dt><dd>{{ state.service.grant.queues }}</dd>
-<dt>Última alteração do serviço</dt><dd>{{ state.service.grant.format }}</dd>
-<dt>Criptografia do serviço</dt><dd>{{ state.service.grant.encryption }}</dd>
-<dt>VLANs autorizadas</dt><dd>{{ state.service.grant.vlans }}</dd>
+<dt>Identifiers</dt><dd>{{ state.service.grant.ids }}</dd>
+<dt>Allocation</dt><dd>{{ state.service.grant.path }}</dd>
+<dt>Data queues</dt><dd>{{ state.service.grant.queues }}</dd>
+<dt>Last service change</dt><dd>{{ state.service.grant.format }}</dd>
+<dt>Service encryption</dt><dd>{{ state.service.grant.encryption }}</dd>
+<dt>Authorized VLANs</dt><dd>{{ state.service.grant.vlans }}</dd>
 {% endif %}
-<dt>TX pelo driver</dt><dd>{{ state.tx }}</dd>
-<dt>Potência óptica</dt><dd>Sem medição</dd>
-<dt>VLAN da WAN</dt><dd>{{ state.vlan ? '600 · pon0.600' : 'Sem confirmação' }}</dd>
-<dt>Detecção automática</dt><dd>{{ state.observed }}</dd>
-<dt>Perfil de inicialização</dt><dd>{{ state.profile ? 'Carregado da flash' : 'Sem perfil confirmado' }}</dd>
+<dt>TX by the driver</dt><dd>{{ state.tx }}</dd>
+<dt>Optical power</dt><dd>Not measured</dd>
+<dt>WAN VLAN</dt><dd>{{ state.vlan ? '600 · pon0.600' : 'Not confirmed' }}</dd>
+<dt>Automatic detection</dt><dd>{{ state.observed }}</dd>
+<dt>Startup profile</dt><dd>{{ state.profile ? 'Loaded from flash' : 'No confirmed profile' }}</dd>
 </dl>
 </section>
-<p class="uf-note">As edições valem até reiniciar. O perfil gravado na placa permanece intacto.</p>
+<p class="uf-note">Changes last until reboot. The profile stored on the board stays intact.</p>
 <section class="cbi-section">
-<h3>VLANs da WAN</h3>
-<p>Interfaces verificadas · <strong>{{ entityencode(state.devices) }}</strong></p>
+<h3>WAN VLANs</h3>
+<p>Verified interfaces · <strong>{{ entityencode(state.devices) }}</strong></p>
 <form action="{{ url }}" method="post" autocomplete="off">
 <input type="hidden" name="token" value="{{ ctx.authtoken }}"><input type="hidden" name="action" value="vlans">
 <div class="uf-pair">
-<div><label for="policy">Criação de interfaces</label><select id="policy" name="policy">
-<option value="auto" {{ state.manual ? '' : 'selected' }}>Automática e manual</option>
-<option value="manual" {{ state.manual ? 'selected' : '' }}>Somente manual</option></select></div>
-<div><label for="extra">VLANs extras</label><input id="extra" name="extra" value="{{ entityencode(state.extra, true) }}" maxlength="100" placeholder="Ex. 100, 200">
-<small>Até 8 IDs de 1 a 4083. A VLAN 600 é fixa.</small></div>
+<div><label for="policy">Interface creation</label><select id="policy" name="policy">
+<option value="auto" {{ state.manual ? '' : 'selected' }}>Automatic and manual</option>
+<option value="manual" {{ state.manual ? 'selected' : '' }}>Manual only</option></select></div>
+<div><label for="extra">Extra VLANs</label><input id="extra" name="extra" value="{{ entityencode(state.extra, true) }}" maxlength="100" placeholder="E.g. 100, 200">
+<small>Up to 8 IDs from 1 to 4083. VLAN 600 is fixed.</small></div>
 </div>
-<div class="uf-row"><span>O modo automático adiciona as VLANs observadas no serviço GPON.</span>
-<button class="btn cbi-button-apply">Aplicar VLANs</button></div>
-<small>As interfaces ficam isoladas da LAN. Deixe a lista vazia para remover as extras manuais.</small>
+<div class="uf-row"><span>Automatic mode adds the VLANs seen on the GPON service.</span>
+<button class="btn cbi-button-apply">Apply VLANs</button></div>
+<small>The interfaces stay isolated from the LAN. Leave the list empty to remove the manual extras.</small>
 </form>
 </section>
 <section class="cbi-section">
-<h3>Identificação</h3>
+<h3>Identification</h3>
 <form action="{{ url }}" method="post" autocomplete="off">
 <input type="hidden" name="token" value="{{ ctx.authtoken }}"><input type="hidden" name="action" value="identity">
 <div class="uf-pair">
-<div><label for="sn">Serial GPON</label><input id="sn" name="sn" maxlength="16" spellcheck="false" placeholder="{{ state.sn ? 'Configurado' : 'Sem serial' }}"><small>4 caracteres e 8 hexadecimais ou 16 hexadecimais</small></div>
-<div><label for="mac">MAC da WAN</label><input id="mac" name="mac" maxlength="17" spellcheck="false" placeholder="{{ state.mac ? 'Configurado' : 'Automático' }}"><small>6 pares de dígitos hexadecimais</small></div>
+<div><label for="sn">GPON serial</label><input id="sn" name="sn" maxlength="16" spellcheck="false" placeholder="{{ state.sn ? 'Configured' : 'No serial' }}"><small>4 characters and 8 hex digits or 16 hex digits</small></div>
+<div><label for="mac">WAN MAC</label><input id="mac" name="mac" maxlength="17" spellcheck="false" placeholder="{{ state.mac ? 'Configured' : 'Automatic' }}"><small>6 pairs of hex digits</small></div>
 </div>
-<div class="uf-row"><span>Deixe em branco o campo que deseja manter.</span><button class="btn cbi-button-apply" {{ state.ready ? '' : 'disabled' }}>Aplicar dados</button></div>
+<div class="uf-row"><span>Leave blank any field you want to keep.</span><button class="btn cbi-button-apply" {{ state.ready ? '' : 'disabled' }}>Apply data</button></div>
 </form>
 </section>
 <section class="cbi-section">
-<h3>Modo da OLT</h3>
+<h3>OLT mode</h3>
 <form action="{{ url }}" method="post">
 <input type="hidden" name="token" value="{{ ctx.authtoken }}"><input type="hidden" name="action" value="mode">
-<div class="uf-row"><select aria-label="Modo da OLT" name="mode">
-<option value="auto" {{ state.mode == 'auto' ? 'selected' : '' }}>Automático</option>
-<option value="bench" {{ state.mode == 'bench' ? 'selected' : '' }}>Somente bancada</option>
-</select><button class="btn cbi-button-apply" {{ state.ready ? '' : 'disabled' }}>Aplicar modo</button></div>
-<small>O modo automático mantém o transmissor desligado até a validação física.</small>
+<div class="uf-row"><select aria-label="OLT mode" name="mode">
+<option value="auto" {{ state.mode == 'auto' ? 'selected' : '' }}>Automatic</option>
+<option value="bench" {{ state.mode == 'bench' ? 'selected' : '' }}>Bench only</option>
+</select><button class="btn cbi-button-apply" {{ state.ready ? '' : 'disabled' }}>Apply mode</button></div>
+<small>Automatic mode keeps the transmitter off until physical validation.</small>
 </form>
 </section>
 <section class="cbi-section">
-<h3>SLID de bancada</h3>
+<h3>Bench SLID</h3>
 <form action="{{ url }}" method="post" autocomplete="off">
 <input type="hidden" name="token" value="{{ ctx.authtoken }}">
-<label for="slid">{{ state.slid ? 'Guardado na memória · valor oculto' : 'Nenhum valor guardado' }}</label>
-<div class="uf-row"><input id="slid" name="slid" type="password" autocomplete="new-password" maxlength="20" placeholder="10 caracteres ou 20 hexadecimais">
-<button class="btn cbi-button-apply" name="action" value="slid" {{ state.ready ? '' : 'disabled' }}>Guardar em RAM</button>
-{% if (state.slid): %}<button class="btn cbi-button-remove" name="action" value="forget">Apagar</button>{% endif %}</div>
-<small>Use 10 caracteres ASCII sem espaços ou 20 dígitos hexadecimais. O valor não é enviado à OLT.</small>
+<label for="slid">{{ state.slid ? 'Stored in memory · value hidden' : 'No stored value' }}</label>
+<div class="uf-row"><input id="slid" name="slid" type="password" autocomplete="new-password" maxlength="20" placeholder="10 characters or 20 hex digits">
+<button class="btn cbi-button-apply" name="action" value="slid" {{ state.ready ? '' : 'disabled' }}>Store in RAM</button>
+{% if (state.slid): %}<button class="btn cbi-button-remove" name="action" value="forget">Erase</button>{% endif %}</div>
+<small>Use 10 ASCII characters without spaces or 20 hex digits. The value is not sent to the OLT.</small>
 </form>
 </section>
 <footer>OpenWrt 25.12.6 · LuCI {{ version.luciversion }}</footer>

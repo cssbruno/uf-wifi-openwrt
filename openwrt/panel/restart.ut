@@ -1,0 +1,63 @@
+{#
+ SPDX-License-Identifier: GPL-2.0-only
+-#}
+{%
+const restart = require('luci.controller.ufrestart');
+const page = dispatcher.build_url('admin/system/reboot'), url = dispatcher.build_url('admin/system/reboot/apply');
+const plan = going ? null : restart.plan();
+// After a refused form the fields keep what was chosen.
+const again = feedback && !feedback[0] && http.formvalue('action') === 'plan';
+const ticked = (i) => again ? http.formvalue('day' + i) === '1' : !plan.on || plan.bits & (1 << i);
+// Longer than the restart takes, so that the panel answers when the page returns.
+const wait = 120;
+include('header');
+%}
+<div class="uf" data-page-url="{{ page }}">
+<div class="uf-title"><h2>{{ _('Restart') }}</h2></div>
+{% if (going): %}
+<section class="cbi-section" role="status" data-restart="{{ wait }}">
+<h3 class="ic i-power">{{ _('The router is restarting') }}</h3>
+<p>{{ _('This takes about two minutes. Until then there is no internet, no Wi-Fi and no panel. Do not unplug the router.') }}</p>
+<p data-left hidden>{{ _('Back to the panel in <strong></strong>.') }}</p>
+<p data-away hidden>{{ _('This device is not connected to the router\'s network yet. Connect it again.') }}</p>
+<div class="uf-buttons"><a class="btn" href="/">{{ _('Open the panel') }}</a>
+<small>{{ _('Use this after two minutes. The browser may warn about the certificate again, because the router makes a new one at every start. Then sign in.') }}</small></div>
+</section>
+<noscript><meta http-equiv="refresh" content="{{ wait + 10 }}; url=/"></noscript>
+{% else %}
+{% if (feedback): %}
+<div role="status" class="alert-message {{ feedback[0] ? 'success' : 'error' }}">{{ entityencode(feedback[1]) }}</div>
+{% endif %}
+<div class="uf-halves cbi-section">
+{% if (!require('luci.controller.ufupdate').held()): %}
+<section>
+<h3>{{ _('Restart now') }}</h3>
+<form action="{{ url }}" method="post" class="uf-action">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<button class="btn cbi-button-action important ic i-power" name="action" value="restart">{{ _('Restart now') }}</button>
+<small>{{ _('The internet and the Wi-Fi stop for about two minutes. Saved settings stay.') }}</small>
+</form>
+</section>
+{% endif %}
+<section>
+<h3>{{ _('Planned restart') }}</h3>
+{% if (plan.broken): %}
+<p>{{ _('Router memory not responding.') }}</p>
+{% else %}
+<p>{% if (plan.on): %}{{ sprintf(_('The router restarts at <strong>%s</strong>, %s.'), plan.time, plan.text) }}{% else %}{{ _('Off. The router does not need one, but it can help with a connection that gets slow after many days.') }}{% endif %}</p>
+<form action="{{ url }}" method="post">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<label><input type="checkbox" name="on" value="1"{{ (again ? http.formvalue('on') === '1' : plan.on) ? ' checked' : '' }}> {{ _('Restart by itself') }}</label>
+<div class="uf-pair"><div><label for="at">{{ _('Time') }}</label>
+<input id="at" name="at" type="time" value="{{ entityencode('' + (again ? http.formvalue('at') ?? '' : plan.time || '04:00'), true) }}"></div></div>
+<p>{% for (let i, day in restart.days()): %}<label style="display:inline-block;margin-right:1rem"><input type="checkbox" name="day{{ i }}" value="1"{{ ticked(i) ? ' checked' : '' }}> {{ day }}</label>{% endfor %}</p>
+<div class="uf-buttons"><button class="btn cbi-button-apply important" name="action" value="plan">{{ _('Save') }}</button>
+<small>{{ _('It waits while something is being saved, and is left out if the router started less than two hours before.') }}{{ plan.clock ? '' : ' ' + _('The router does not have the time from the internet yet, and without it nothing happens.') }}</small></div>
+</form>
+{% endif %}
+</section>
+</div>
+{% endif %}
+</div>
+<script src="{{ resource }}/uf-page.js?v={{ pkgs_update_time }}"></script>
+{% include('footer') %}

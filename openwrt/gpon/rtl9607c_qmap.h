@@ -8,6 +8,7 @@
 #include <linux/rtnetlink.h>
 #include "rtl9607c_controller.h"
 #endif
+#include "rtl9607c_queues.h"
 
 /* Switch-relative GPON registers. See README.md for the register list,
  * packed array addressing and GPON scheduler groups. No EPON mirroring. */
@@ -58,9 +59,13 @@ struct uf_qmap {
 	int (*receive)(void *, bool);
 	int (*claim)(void *, const struct uf_pon_service *);
 	int (*drop)(void *, const struct uf_pon_service *);
+	/* Optional. Discard what the closed physical queue still holds. Runs
+	 * once per stop, after both directions are confirmed closed. */
+	int (*flush)(void *, unsigned int);
 	struct uf_pon_service held;
 	struct uf_qmap_pair pair;
 	struct uf_qmap_drain drain;
+	bool planned;	/* see struct uf_table_lease */
 	bool live, stopped, blocked, pinned;
 };
 
@@ -81,31 +86,24 @@ static inline int uf_qmap_binding(const struct uf_qmap *q, const struct uf_contr
 	return 0;
 }
 
-static inline bool uf_qmap_same(const struct uf_pon_service *a, const struct uf_pon_service *b)
-{
-	return b && a->generation && a->generation == b->generation && a->epoch == b->epoch &&
-		a->revision == b->revision && a->lower == b->lower && a->onu_id == b->onu_id &&
-		a->alloc == b->alloc && a->gem == b->gem && a->encryption == b->encryption &&
-		a->rx_sid == b->rx_sid && a->tx_sid == b->tx_sid &&
-		uf_queue_layout_equal(&a->queues, &b->queues) && uf_vlans_equal(&a->vlans, &b->vlans);
-}
-
 static inline bool uf_qmap_pair_valid(unsigned int slot, const struct uf_qmap_pair *p)
 {
-	/* Physical queue 127 has special handling in the reference SDK. */
-	return p && p->local_us < 32 && p->selector_ds < 4 && p->parked_us < 128 &&
-	       p->parked_ds < 4 && !(slot >= 24 && p->local_us == 31);
+	/* Physical queue 127 has special handling in the reference SDK.
+	 * There are three downstream queues, although the field has two bits. */
+	return p && p->local_us < 32 && p->selector_ds < UF_PON_DS_QUEUES && p->parked_us < 128 &&
+	       p->parked_ds < UF_PON_DS_QUEUES && !(slot >= 24 && p->local_us == 31);
 }
 
 /* Check even the routes not selected in this session. A shared field
  * has one parked value. Membership in each group of eight is static. */
 static inline bool uf_qmap_profile_valid(const struct uf_queue_route *routes,
 					const struct uf_qmap_pair *pairs, unsigned int count,
-					unsigned int tcont, unsigned int reserved_sid)
+					unsigned int tcont, unsigned int tconts,
+					unsigned int reserved_sid)
 {
 	unsigned int i, j;
 
-	if (!pairs || !uf_queue_routes_valid(routes, count, tcont, reserved_sid))
+	if (!pairs || !uf_queue_routes_valid(routes, count, tcont, tconts, reserved_sid))
 		return false;
 	for (i = 0; i < count; i++) {
 		const struct uf_queue_layout *a = &routes[i].layout;
@@ -145,7 +143,13 @@ static inline int uf_qmap_select(const struct uf_qmap *q, const struct uf_pon_se
 	     (s->queues.tcont_slot == c->omcc.ops.tcont_slot) != (s->alloc == s->onu_id))))
 		return -EACCES;
 	for (i = 0; i < q->count; i++) {
-		if (!uf_queue_layout_equal(&s->queues, &q->routes[i].layout) ||
+		struct uf_queue_layout route = q->routes[i].layout;
+
+		/* The OLT may have changed the decoder of this port. The
+		 * controller's bound layout, checked above, carries that. */
+		route.traffic = (route.traffic & ~UF_TRAFFIC_DECRYPT) |
+				(s->queues.traffic & UF_TRAFFIC_DECRYPT);
+		if (!uf_queue_layout_equal(&s->queues, &route) ||
 		    !uf_vlans_equal(&s->vlans, &q->routes[i].vlans))
 			continue;
 		if (match)
@@ -237,6 +241,11 @@ static inline bool uf_omcc_sid_valid(const struct uf_omcc_sid *p, const struct u
 	       !(p->tcont_slot >= 24 && p->local_us == 31);
 }
 
+static inline unsigned int uf_omcc_sid_queue(const struct uf_omcc_sid *p)
+{
+	return 32 * (p->tcont_slot / 8) + p->local_us;
+}
+
 /* An inactive selector may be unavailable during power-down. Validate
  * the complete route just before opening and while TX is admitted. */
 static inline int uf_omcc_sid_path(const struct uf_omcc_sid *p, struct uf_controller *c,
@@ -254,7 +263,7 @@ static inline int uf_omcc_sid_path(const struct uf_omcc_sid *p, struct uf_contro
 		rc = uf_qmap_membership(p->map, p->tcont_slot, p->local_us);
 		if (!rc)
 			rc = uf_qmap_check(p->map, uf_qmap_field(UF_QMAP_US, p->sid, 7),
-					    32 * (p->tcont_slot / 8) + p->local_us);
+					    uf_omcc_sid_queue(p));
 	}
 	return rc ?: uf_qmap_check(p->map, uf_qmap_field(UF_QMAP_VALID, p->sid, 1), enabled);
 }
@@ -280,6 +289,20 @@ static inline int uf_omcc_sid_command(const struct uf_omcc_sid *p, struct uf_con
 	if (rc)
 		return uf_qmap_status(rc);
 	return uf_omcc_sid_path(p, c, open, open);
+}
+
+/* The admission bit itself, as 0 or 1. */
+static inline int uf_pon_sid_valid(struct regmap *map, unsigned int sid)
+{
+	struct uf_qmap_field f = uf_qmap_field(UF_QMAP_VALID, sid, 1);
+	int rc = uf_qmap_check(map, f, 0);
+
+	/* A packed word of all ones is legal. Read twice instead, so that a
+	 * read without a result cannot pass for either state. */
+	if (rc != -ESTALE)
+		return rc;
+	rc = uf_qmap_check(map, f, 1);
+	return rc ?: 1;
 }
 
 static inline unsigned int uf_qmap_upstream(const struct uf_qmap *q)
@@ -375,7 +398,9 @@ static inline int uf_qmap_reserve(struct uf_qmap *q, struct uf_controller *c,
 		rc = -ENOLINK;
 	if (rc)
 		return uf_qmap_block(q, rc);
-	*lease = (struct uf_table_lease){ q->map, s->queues.tcont_slot, s->queues.traffic };
+	*lease = (struct uf_table_lease){
+		q->map, s->queues.tcont_slot, s->queues.traffic, q->planned
+	};
 	return 0;
 }
 
@@ -392,8 +417,9 @@ static inline int uf_qmap_read(struct uf_qmap *q, struct uf_controller *c,
 }
 
 /* Never wait for data in the middle of an optical cutoff. While the
- * line is operational the entire remaining drain must fit strictly
- * inside the existing watchdog window. No observation extends it. */
+ * session is in O5 the entire remaining drain must fit strictly inside
+ * the existing watchdog window. No observation extends it. A new revision
+ * clears operational first, so only the phase tells it from a cutoff. */
 static inline bool uf_qmap_wait_allowed(struct uf_controller *c, u64 now, u64 remaining)
 {
 	s64 end;
@@ -403,7 +429,7 @@ static inline bool uf_qmap_wait_allowed(struct uf_controller *c, u64 now, u64 re
 	if (!c->io.running)
 		return !c->io.hold_required && !c->io.monitor.inhibited;
 	end = atomic64_read(&c->io.supervision_end_ns);
-	return c->gtc.automatic && c->gtc.operational && !c->gtc.fault &&
+	return c->gtc.automatic && c->state.phase == UF_OPERATION && !c->gtc.fault &&
 	       end > 0 && (u64)end > now && (u64)end - now > remaining;
 }
 
@@ -413,7 +439,7 @@ static inline int uf_qmap_drain_check(struct uf_qmap *q, struct uf_controller *c
 {
 	if (now < start || now - start >= limit)
 		return -ETIMEDOUT;
-	if (uf_qmap_binding(q, c) || !uf_qmap_same(&q->held, s) ||
+	if (uf_qmap_binding(q, c) || !uf_service_equal(&q->held, s) ||
 	    q->blocked || q->live || q->stopped)
 		return -ESTALE;
 	if (waited && !uf_qmap_wait_allowed(c, now, limit - (now - start)))
@@ -477,7 +503,7 @@ static inline int uf_qmap_stop(struct uf_qmap *q, struct uf_controller *c,
 
 	if (rc)
 		return rc;
-	if (!uf_qmap_same(&q->held, s))
+	if (!uf_service_equal(&q->held, s))
 		return -ESTALE;
 	/* The provider also quiesces after a failed publish. Never replay
 	 * an uncertain command or repeat a confirmed fallback shutdown. */
@@ -495,6 +521,8 @@ static inline int uf_qmap_stop(struct uf_qmap *q, struct uf_controller *c,
 	rc = tx ?: rx;
 	if (!rc && !uf_qmap_drain_valid(&q->drain))
 		rc = -EINVAL;
+	if (!rc && q->flush)
+		rc = uf_qmap_status(q->flush(c, uf_qmap_upstream(q)));
 	if (!rc)
 		rc = q->drain.timeout_us ? uf_qmap_drain_idle(q, c, s, start) :
 					   uf_qmap_sample(q, UF_QMAP_GATED, NULL);
@@ -512,7 +540,7 @@ static inline int uf_qmap_publish(struct uf_qmap *q, struct uf_controller *c,
 	if (rc)
 		return rc;
 	if (q->blocked || c->net.bank.blocked || q->stopped || q->live ||
-	    !uf_qmap_same(&q->held, s))
+	    !uf_service_equal(&q->held, s))
 		return -ESTALE;
 	if (!c->net.live(c, s->generation))
 		return -ENOLINK;
@@ -547,7 +575,7 @@ static inline int uf_qmap_release(struct uf_qmap *q, struct uf_controller *c,
 
 	if (rc)
 		return rc;
-	if (!uf_qmap_same(&q->held, s))
+	if (!uf_service_equal(&q->held, s))
 		return -ESTALE;
 	if (quarantine || q->blocked || c->net.bank.blocked || !q->stopped || q->live ||
 	    c->net.bank.generation || c->net.live(c, s->generation))

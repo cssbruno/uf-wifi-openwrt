@@ -1,0 +1,22 @@
+{#
+ SPDX-License-Identifier: GPL-2.0-only
+ Included by header.ut. The Internet page refreshes this part, so it is there also when it is empty.
+-#}
+{% const steps = require('luci.controller.ufguide').steps(); %}
+<div id="uf-guide" class="uf" data-live>
+{% if (steps): %}
+<section class="cbi-section">
+<h3 class="ic i-form">{{ _('First steps') }}</h3>
+<ol class="uf-steps">
+{% for (let step in steps): %}
+<li class="{{ step.done ? 'good' : 'idle' }}"><i class="ic i-{{ step.done ? 'done' : 'todo' }}" aria-hidden="true"></i><strong>{{ step.name }}</strong><span>{% if (step.done): %}{{ _('Done') }}{% else %}<a href="{{ dispatcher.build_url(step.to) }}">{{ step.text }}</a>{% endif %}</span></li>
+{% endfor %}
+</ol>
+<form action="{{ dispatcher.build_url('admin/status/guide') }}" method="post" class="uf-action">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<button class="btn">{{ _('Hide') }}</button>
+<small>{{ _('This list goes away by itself when everything is done.') }}</small>
+</form>
+</section>
+{% endif %}
+</div>

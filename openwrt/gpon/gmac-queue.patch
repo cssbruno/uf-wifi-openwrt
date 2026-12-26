@@ -1,0 +1,96 @@
+No queue above the Ethernet ring, for the router images only. A frame that
+finds the ring full is dropped and counted. The ring holds 1,024 frames, more
+than any queue should, so one above it only cost its lock and its bookkeeping
+on every frame. pon0 has no queue either.
+---
+--- a/rtl9607c_dma.h
++++ b/rtl9607c_dma.h
+@@ -1260,10 +1260,8 @@ static inline int uf_gmac_data_send(struct uf_gmac_tx_port *p, struct net_device
+ 		if (!r->unkicked)
+ 			r->was_empty = empty;
+ 		WRITE_ONCE(r->unkicked, true);
+-		if (uf_gmac_tx_lan_full(r)) {
+-			netif_stop_queue(p->ndev);
++		if (uf_gmac_tx_lan_full(r))
+ 			more = false;
+-		}
+ 	}
+ 	/* A refused frame may be the last of its list. */
+ 	rc = more ? 0 : uf_gmac_data_kick(p);
+@@ -1291,25 +1289,19 @@ static inline int uf_gmac_port_reserve(struct uf_gmac_tx_port *p,
+ 		return err;
+ 	spin_lock_bh(p->lock);
+ 	err = uf_gmac_port_live(p) ? uf_gmac_tx_bind(p->ring, b) : -ENETDOWN;
+-	if (!err && uf_gmac_tx_lan_full(p->ring))
+-		netif_stop_queue(p->ndev);
+ 	spin_unlock_bh(p->lock);
+ 	return err;
+ }
+ 
+ static inline int uf_gmac_port_release(struct uf_gmac_tx_port *p, struct uf_controller *owner)
+ {
+-	bool full;
+ 	int err;
+ 
+ 	ASSERT_RTNL();
+ 	if (!p)
+ 		return -ENODEV;
+ 	spin_lock_bh(p->lock);
+-	full = uf_gmac_tx_lan_full(p->ring);
+ 	err = uf_gmac_tx_unbind(p->ring, owner);
+-	if (full && !uf_gmac_tx_lan_full(p->ring) && uf_gmac_port_live(p))
+-		netif_wake_queue(p->ndev);
+ 	spin_unlock_bh(p->lock);
+ 	return err;
+ }
+--- a/rtl960x_gmac.c
++++ b/rtl960x_gmac.c
+@@ -492,7 +492,7 @@ static int rtl960x_gmac_poll(struct napi_struct *napi, int budget)
+ 	struct sk_buff *skb;
+ 	int done;
+ 
+-	/* Reclaim finished TX descriptors and wake the queue if it had filled. */
++	/* Reclaim finished TX descriptors. */
+ 	__skb_queue_head_init(&finished);
+ 	spin_lock(&priv->tx_lock);
+ 	rtl960x_gmac_tx_reclaim(priv, &finished);
+@@ -500,8 +500,6 @@ static int rtl960x_gmac_poll(struct napi_struct *napi, int budget)
+ 		mod_timer(&priv->tx_timer, jiffies + TX_TIMER_DELAY);
+ 	else
+ 		timer_delete(&priv->tx_timer);
+-	if (netif_queue_stopped(priv->dev) && !uf_gmac_tx_lan_full(&priv->tx))
+-		netif_wake_queue(priv->dev);
+ 	spin_unlock(&priv->tx_lock);
+ 	while ((skb = __skb_dequeue(&finished)))
+ 		napi_consume_skb(skb, budget);
+@@ -607,19 +605,14 @@ static netdev_tx_t rtl960x_gmac_start_xmit(struct sk_buff *skb,
+ 		if (!err)
+ 			uf_gmac_tx_ring_doorbell(&priv->management, tx_empty);
+ 	}
+-	/* No room for one more frame: stop now, NAPI wakes us on TX reclaim. */
+-	if (uf_gmac_tx_lan_full(&priv->tx))
+-		netif_stop_queue(dev);
+ 	spin_unlock(&priv->tx_lock);
+ 	while ((old = __skb_dequeue(&finished)))
+ 		dev_consume_skb_any(old);
+ 
+ 	if (likely(!full && !err))
+ 		return NETDEV_TX_OK;
+-	/* The queue takes the frame back. Only its padding has changed. */
++	/* No queue above the ring takes the frame back. */
+ 	dma_unmap_single(priv->tx.dev, dma, skb->len, DMA_TO_DEVICE);
+-	if (full)
+-		return NETDEV_TX_BUSY;
+ drop:
+ 	dev->stats.tx_dropped++;
+ 	dev_kfree_skb_any(skb);
+@@ -894,6 +887,9 @@ static int rtl960x_gmac_probe(struct platform_device *pdev)
+ 	priv->dev = dev;
+ 	priv->dma_dev = &pdev->dev;
+ 	dev->pcpu_stat_type = NETDEV_PCPU_STAT_TSTATS;
++	/* The ring is longer than any queue should be, so one above it would only
++	 * cost its lock and its bookkeeping on every frame. */
++	dev->priv_flags |= IFF_NO_QUEUE;
+ 	spin_lock_init(&priv->tx_lock);
+ 	priv->management = (struct uf_gmac_tx_port){
+ 		.ndev = dev, .ring = &priv->tx, .lock = &priv->tx_lock,

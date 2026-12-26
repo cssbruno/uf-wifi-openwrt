@@ -3,22 +3,19 @@
 #define UF_RTL9607C_MIB_H
 
 #include "rtl9607c_service.h"
+#include "rtl9607c_links.h"
 
 /* G.988 A.3 and I.1. The serial and T-CONT instance are fixed for the
  * activation epoch. Latch the mutable part once, independently of Get.
  */
 struct uf_mib {
 	struct uf_path snapshot;
+	struct uf_bridge_mib bridge;
+	struct uf_links links;
 	unsigned long long last_ns;
 	unsigned int count, format;
 	unsigned char sync, snapshot_sync;
 };
-
-static inline void uf_put16(unsigned char *p, unsigned int value)
-{
-	p[0] = value >> 8;
-	p[1] = value;
-}
 
 static inline unsigned char uf_mib_increment(unsigned char value)
 {
@@ -78,7 +75,7 @@ static inline unsigned int uf_mib_values(const struct uf_mib_profile *profile,
 		UF_COPY(0x4000, profile->version, 14);
 		UF_COPY(0x2000, sn->bytes, 8);
 		UF_BYTE(0x1000, profile->traffic);
-		UF_BYTE(0x0400, 0);
+		UF_BYTE(0x0400, path->battery);
 		UF_BYTE(0x0200, path->admin);
 		break;
 	case 257:
@@ -97,7 +94,7 @@ static inline unsigned int uf_mib_values(const struct uf_mib_profile *profile,
 		break;
 	case 263:
 		UF_BYTE(0x8000, 0);
-		UF_WORD(0x4000, 1);
+		UF_WORD(0x4000, profile->tconts ? profile->tconts : 1);
 		UF_WORD(0x2000, path->block ? path->block : 48);
 		UF_BYTE(0x1000, 4);
 		UF_BYTE(0x0800, 0);
@@ -106,16 +103,16 @@ static inline unsigned int uf_mib_values(const struct uf_mib_profile *profile,
 		break;
 	case 266:
 		UF_WORD(0x8000, path->ctp);
-		UF_BYTE(0x4000, 1);
+		UF_BYTE(0x4000, path->passive ? 6 : path->mapper ? 5 : 1);
 		UF_WORD(0x2000, path->bridge);
-		UF_WORD(0x1000, 0);
+		UF_WORD(0x1000, path->iw_tp);
 		UF_WORD(0x0200, path->gal);
 		UF_BYTE(0x0100, 0);
 		break;
 	case 268:
 		UF_WORD(0x8000, path->gem);
-		UF_WORD(0x4000, tcont);
-		UF_BYTE(0x2000, 3);
+		UF_WORD(0x4000, path->passive ? 0 : tcont);
+		UF_BYTE(0x2000, path->passive ? 2 : 3);
 		UF_WORD(0x1000, path->upstream);
 		UF_WORD(0x0800, path->us_descriptor);
 		UF_WORD(0x0200, path->downstream);
@@ -230,19 +227,34 @@ static inline unsigned int uf_mib_rows(const struct uf_mib_profile *p,
 
 static inline unsigned int uf_mib_upload(struct uf_mib *mib, const struct uf_mib_profile *p,
 					  const struct uf_onu_serial *sn, unsigned int tcont,
-					  const struct uf_path *path, unsigned long long now,
+					  const struct uf_path *now_path,
+					  const struct uf_bridge_mib *bridge,
+					  const struct uf_links *links, unsigned long long now,
 					  const unsigned char *m, unsigned char *r, int ext)
 {
 	struct uf_mib_row row = { 0 };
-	unsigned int seq = uf_be16(m + 8), size;
+	unsigned int seq = uf_be16(m + 8), size, fixed, own;
+	/* The selected connection is one of the links. Report it there. */
+	static const struct uf_path none;
+	const struct uf_path *path = p->tconts ? &none : now_path;
+	struct uf_link_view view;
+	unsigned char get[10] = { 0 };
 	unsigned char *me = r + (ext ? 2 : 0);
+	struct uf_me value;
 
 	if (m[2] == 0x4d) {
-		mib->snapshot = *path;
+		mib->snapshot = *now_path;
+		mib->bridge = *bridge;
+		if (p->tconts)
+			mib->links = *links;
 		mib->snapshot_sync = mib->sync;
 		mib->last_ns = now;
 		mib->format = ext;
-		mib->count = uf_mib_rows(p, path, tcont, ext, 0, &row);
+		mib->count = uf_mib_rows(p, path, tcont, ext, 0, &row) +
+			     uf_bridge_rows(p, bridge, ext, 0, &row.entity, &row.id, &row.mask);
+		if (p->tconts)
+			mib->count += uf_links_rows(p, links, tcont, ext, 0, &row.entity, &row.id,
+						    &row.mask);
 		uf_put16(r, mib->count);
 		return 2;
 	}
@@ -251,12 +263,33 @@ static inline unsigned int uf_mib_upload(struct uf_mib *mib, const struct uf_mib
 	if (seq >= mib->count || mib->format != (unsigned int)ext)
 		return 0;
 	mib->last_ns = now;
-	uf_mib_rows(p, &mib->snapshot, tcont, ext, seq, &row);
+	fixed = uf_mib_rows(p, p->tconts ? &none : &mib->snapshot, tcont, ext, seq, &row);
+	own = fixed;
+	if (seq >= fixed)
+		own += uf_bridge_rows(p, &mib->bridge, ext, seq - fixed, &row.entity, &row.id,
+				      &row.mask);
+	if (seq >= own)
+		uf_links_rows(p, &mib->links, tcont, ext, seq - own, &row.entity, &row.id, &row.mask);
 	uf_put16(me, row.entity);
 	uf_put16(me + 2, row.id);
 	uf_put16(me + 4, row.mask);
-	size = uf_mib_values(p, sn, tcont, &mib->snapshot, mib->snapshot_sync,
-			     row.entity, row.id, row.mask, me + 6);
+	if (p->tconts && (row.entity == 262 || row.entity == 266 || row.entity == 268 ||
+			  row.entity == 272)) {
+		uf_put16(get + 4, row.entity);
+		uf_put16(get + 6, row.id);
+		uf_links_view(p, &mib->links, tcont, get, &view);
+		size = uf_mib_values(p, sn, view.tcont, &view.path, 0, row.entity, row.id, row.mask,
+				     me + 6);
+	} else if (seq < fixed)
+		size = uf_mib_values(p, sn, tcont, &mib->snapshot, mib->snapshot_sync,
+				     row.entity, row.id, row.mask, me + 6);
+	else if (seq >= own)
+		size = uf_me_values(uf_me_class(row.entity),
+				    uf_links_me(&mib->links, row.entity, row.id), 0, row.mask, me + 6);
+	else if (uf_me_read(p, &mib->bridge, row.entity, row.id, &value))
+		size = uf_me_values(uf_me_class(row.entity), &value, 0, row.mask, me + 6);
+	else
+		return 0;
 	if (ext)
 		uf_put16(r, size);
 	return 8 + size;

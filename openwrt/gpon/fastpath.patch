@@ -1,0 +1,186 @@
+Take work out of every forwarded frame, for the router images only.
+
+- The fast path finds a connection by a key of 50 bytes. Hash and compare it as
+  whole aligned words, and leave out the six words that are always zero for
+  IPv4. It is the same lookup with another hash.
+- Clear only the part of that key which the packet may leave unset.
+- For IPv4 NAT, skip the port write and transport checksum update when
+  the two directions of the connection already use the same port.
+- Do not work out the offload features of the device for a plain frame in one
+  piece that is only passing through. Nothing would read the result.
+---
+--- a/net/core/dev.c
++++ b/net/core/dev.c
+@@ -4035,6 +4035,16 @@
+ 	return NULL;
+ }
+ 
++/* Whether validate_xmit_skb() reads the features of the device for this skb.
++ * A plain linear frame that this host only forwards needs none of them.
++ */
++static bool skb_needs_features(const struct sk_buff *skb)
++{
++	return skb_is_nonlinear(skb) || skb_is_gso(skb) || skb->sk ||
++	       skb->ip_summed == CHECKSUM_PARTIAL ||
++	       skb_vlan_tag_present(skb) || xfrm_offload((struct sk_buff *)skb);
++}
++
+ /* Returns the skb on success, NULL if dropped, or ERR_PTR(-EINPROGRESS)
+  * if stolen by async xfrm crypto (delivered via xfrm_dev_resume()).
+  */
+@@ -4058,7 +4068,7 @@
+ 		     !(skb_shinfo(skb)->gso_type & SKB_GSO_FRAGLIST)))
+ 		skb->ip_summed = CHECKSUM_NONE;
+ 
+-	features = netif_skb_features(skb);
++	features = skb_needs_features(skb) ? netif_skb_features(skb) : 0;
+ 	skb = validate_xmit_vlan(skb, features);
+ 	if (unlikely(!skb))
+ 		goto out_null;
+--- a/net/netfilter/nf_flow_table_core.c
++++ b/net/netfilter/nf_flow_table_core.c
+@@ -274,18 +274,64 @@
+ }
+ EXPORT_SYMBOL_GPL(flow_offload_free);
+ 
+-static u32 flow_offload_hash(const void *data, u32 len, u32 seed)
++/* The key is twelve words and encap[1].proto, all aligned. The upper three
++ * words of both addresses only belong to it for IPv6.
++ */
++static u32 flow_offload_tuple_hash(const struct flow_offload_tuple *tuple, u32 seed)
++{
++	const u32 *key = (const u32 *)tuple;
++	u32 a, b, c;
++
++	BUILD_BUG_ON(offsetof(struct flow_offload_tuple, dst_v4) != 16);
++	BUILD_BUG_ON(offsetof(struct flow_offload_tuple, src_port) != 32);
++	BUILD_BUG_ON(offsetof(struct flow_offload_tuple, iifidx) != 36);
++	BUILD_BUG_ON(offsetof(struct flow_offload_tuple, l3proto) != 40);
++	BUILD_BUG_ON(offsetof(struct flow_offload_tuple, encap[1].proto) != 48);
++	BUILD_BUG_ON(offsetof(struct flow_offload_tuple, __hash) != 50);
++
++	/* encap[1].proto is only compared. */
++	if (tuple->l3proto != AF_INET)
++		return jhash2(key, 12, seed);
++
++	a = b = c = JHASH_INITVAL + 6 * sizeof(u32) + seed;
++	a += key[0];
++	b += key[4];
++	c += key[8];
++	__jhash_mix(a, b, c);
++	a += key[9];
++	b += key[10];
++	c += key[11];
++	__jhash_final(a, b, c);
++
++	return c;
++}
++
++static bool flow_offload_tuple_equal(const struct flow_offload_tuple *x,
++				     const struct flow_offload_tuple *y)
+ {
+-	const struct flow_offload_tuple *tuple = data;
++	const u32 *a = (const u32 *)x, *b = (const u32 *)y;
+ 
+-	return jhash(tuple, offsetof(struct flow_offload_tuple, __hash), seed);
++	if (a[0] != b[0] || a[4] != b[4] || a[8] != b[8] || a[9] != b[9] ||
++	    a[10] != b[10] || a[11] != b[11] ||
++	    x->encap[1].proto != y->encap[1].proto)
++		return false;
++
++	/* Word 10 holds l3proto, so both are of the same family here. */
++	return x->l3proto == AF_INET ||
++	       (a[1] == b[1] && a[2] == b[2] && a[3] == b[3] &&
++		a[5] == b[5] && a[6] == b[6] && a[7] == b[7]);
++}
++
++static u32 flow_offload_hash(const void *data, u32 len, u32 seed)
++{
++	return flow_offload_tuple_hash(data, seed);
+ }
+ 
+ static u32 flow_offload_hash_obj(const void *data, u32 len, u32 seed)
+ {
+ 	const struct flow_offload_tuple_rhash *tuplehash = data;
+ 
+-	return jhash(&tuplehash->tuple, offsetof(struct flow_offload_tuple, __hash), seed);
++	return flow_offload_tuple_hash(&tuplehash->tuple, seed);
+ }
+ 
+ static int flow_offload_hash_cmp(struct rhashtable_compare_arg *arg,
+@@ -294,10 +340,7 @@
+ 	const struct flow_offload_tuple *tuple = arg->key;
+ 	const struct flow_offload_tuple_rhash *x = ptr;
+ 
+-	if (memcmp(&x->tuple, tuple, offsetof(struct flow_offload_tuple, __hash)))
+-		return 1;
+-
+-	return 0;
++	return !flow_offload_tuple_equal(&x->tuple, tuple);
+ }
+ 
+ static const struct rhashtable_params nf_flow_offload_rhash_params = {
+--- a/net/netfilter/nf_flow_table_ip.c
++++ b/net/netfilter/nf_flow_table_ip.c
+@@ -127,13 +127,20 @@
+ 			  unsigned int thoff, enum flow_offload_tuple_dir dir,
+ 			  struct iphdr *iph)
+ {
++	const struct flow_offload_tuple *orig = &flow->tuplehash[FLOW_OFFLOAD_DIR_ORIGINAL].tuple;
++	const struct flow_offload_tuple *reply = &flow->tuplehash[FLOW_OFFLOAD_DIR_REPLY].tuple;
++
++	/* The lookup matched both ports. The same pair tells us whether
++	 * translation changes the port in either direction. */
+ 	if (test_bit(NF_FLOW_SNAT, &flow->flags)) {
+-		nf_flow_snat_port(flow, skb, thoff, iph->protocol, dir);
++		if (orig->src_port != reply->dst_port)
++			nf_flow_snat_port(flow, skb, thoff, iph->protocol, dir);
+ 		nf_flow_snat_ip(flow, skb, iph, thoff, dir);
+ 	}
+ 	if (test_bit(NF_FLOW_DNAT, &flow->flags)) {
+-		nf_flow_dnat_port(flow, skb, thoff, iph->protocol, dir);
++		if (orig->dst_port != reply->src_port)
++			nf_flow_dnat_port(flow, skb, thoff, iph->protocol, dir);
+ 		nf_flow_dnat_ip(flow, skb, iph, thoff, dir);
+ 	}
+ }
+ 
+@@ -168,6 +175,16 @@
+ 	}
+ }
+ 
++/* Clear what the lookup reads and nf_flow_tuple_ip() and its IPv6 twin may not
++ * set. The rest of the tuple stays undefined.
++ */
++static void nf_flow_tuple_init(struct flow_offload_tuple *tuple)
++{
++	tuple->src_port = 0;
++	tuple->dst_port = 0;
++	memset(tuple->encap, 0, sizeof(tuple->encap));
++}
++
+ struct nf_flowtable_ctx {
+ 	const struct net_device	*in;
+ 	u32			offset;
+@@ -364,8 +381,9 @@
+ nf_flow_offload_lookup(struct nf_flowtable_ctx *ctx,
+ 		       struct nf_flowtable *flow_table, struct sk_buff *skb)
+ {
+-	struct flow_offload_tuple tuple = {};
++	struct flow_offload_tuple tuple;
+ 
++	nf_flow_tuple_init(&tuple);
+ 	if (skb->protocol != htons(ETH_P_IP) &&
+ 	    !nf_flow_skb_encap_protocol(skb, htons(ETH_P_IP), &ctx->offset))
+ 		return NULL;
+@@ -727,8 +745,9 @@
+ 			    struct nf_flowtable *flow_table,
+ 			    struct sk_buff *skb)
+ {
+-	struct flow_offload_tuple tuple = {};
++	struct flow_offload_tuple tuple;
+ 
++	nf_flow_tuple_init(&tuple);
+ 	if (skb->protocol != htons(ETH_P_IPV6) &&
+ 	    !nf_flow_skb_encap_protocol(skb, htons(ETH_P_IPV6), &ctx->offset))
+ 		return NULL;

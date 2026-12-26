@@ -8,7 +8,7 @@ import struct
 import sys
 import zlib
 
-from check_map import require
+from verify import check as require
 from optics_metadata import BLOCK, NAMES, PARTITIONS, _index, crc, read_at
 
 SIZE = 1600

@@ -68,6 +68,12 @@ static void uf_board_halt(struct uf_controller *c)
 		b->dma_error = rc;
 }
 
+/* Runs without RTNL, so never through uf_board_of(). */
+static void uf_board_cut(void *ctx)
+{
+	uf_gpio_cut(ctx);
+}
+
 /* The transceiver counts its own quiet interval from an earlier sample
  * than the controller. A shorter controller interval could never pass. */
 static bool uf_board_timing(const struct uf_optics *line, const struct uf_trx *t)
@@ -91,6 +97,7 @@ int uf_board_bind(struct uf_board *b, struct uf_controller *c, const struct uf_b
 		return -EINVAL;
 	line = &cfg->line;
 	if (line->calibration || line->irq || line->power || line->powered || line->halt ||
+	    line->cut || line->cut_ctx ||
 	    !line->prepare_lane || !line->qualify || !line->hold || !line->resume ||
 	    (line->order != UF_TX_MSB_FIRST && line->order != UF_TX_LSB_FIRST))
 		return -EINVAL;
@@ -153,6 +160,8 @@ int uf_board_attach(struct uf_board *b, const struct uf_rx2_service *service,
 	line.power = uf_board_power;
 	line.powered = uf_board_powered;
 	line.halt = uf_board_halt;
+	line.cut = uf_board_cut;
+	line.cut_ctx = t->supply;
 	request = *scheduler;
 	request.optics = &line;
 	/* Copies the line, routes and queue profile before returning. */
@@ -168,8 +177,15 @@ int uf_board_unbind(struct uf_board *b)
 	if (!b || b->self != b || uf_board_of(b->owner) != b)
 		return -ESTALE;
 	t = b->parts.trx;
-	if (!uf_board_idle(b->owner) || t->requested || t->pending || b->dma_error)
+	if (!uf_board_idle(b->owner) || t->requested || t->pending)
 		return -EBUSY;
+	/* As in uf_board_attach(), only look again whether the stream closed. */
+	if (b->dma_error) {
+		rc = uf_rx2_halt(b->parts.rx2, b->owner);
+		if (rc)
+			return rc;
+		b->dma_error = 0;
+	}
 	/* Current feedback only. A latched shutdown error stays in the
 	 * transceiver and still prevents any later start. */
 	rc = uf_gpio_idle(&t->supply->wiring);

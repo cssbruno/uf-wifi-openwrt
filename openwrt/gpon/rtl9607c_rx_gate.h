@@ -6,23 +6,27 @@
 #include "rtl9607c_rx_ring.h"
 #endif
 
-/* GMAC offsets and masks checked against the pinned MIPS driver.
- * No default priority, selector, or multi-ring configuration. */
 #define UF_GATE_PRI_FIELDS 0x77777777U
-#define UF_GATE_MULTI (1U << 25)
-#define UF_GATE_RX2 (1U << 17)
 
 enum uf_gate_policy {
 	UF_GATE_UNKNOWN,
-	/* Verified active-high gate, non-destructive reads, independent
-	 * engine feedback and safe serialized read/modify/write of IO1. */
+	/* The GMAC owner programmed the ring map, the multi-ring mode and
+	 * the interrupt split at open, and nobody else writes IO1. */
 	UF_GATE_ISOLATED_RX2,
 };
 
+/* Admission to ring 2. The chip has one enable bit, and no source says when
+ * a ring stops after that bit is cleared. So the bit is set once per GMAC
+ * start and only the full stop clears it. In between, "admitted" decides
+ * whether frames reach the controller. While it is clear, no poller runs on
+ * the ring and every frame is dropped unread. */
 struct uf_rx_gate {
 	const struct uf_ring2 *ring;
 	enum uf_gate_policy policy;
 	unsigned int route, selector, priorities;
+	bool admitted;
+	/* The enable bit was written and not yet read back. */
+	bool starting;
 	/* A failed command requires an observed close before any new open. */
 	bool uncertain;
 };
@@ -45,53 +49,67 @@ static inline bool uf_gate_route_valid(const struct uf_rx_gate *g)
 
 static inline int uf_gate_binding(const struct uf_rx_gate *g)
 {
-	const struct uf_ring2 *q;
-
 	if (!g || g->policy != UF_GATE_ISOLATED_RX2 || !g->ring)
 		return -EINVAL;
-	q = g->ring;
-	if (!q->port || !q->port->ring || !q->port->ring->dev ||
-	    !q->source || !q->source->map || (!q->engine && !q->feedback) ||
-	    q->source->enable != UF_RING2_ENABLE ||
-	    q->source->lock != &q->port->poller.lock ||
-	    regmap_get_device(q->source->map) != q->port->ring->dev)
-		return -ENODEV;
+	return uf_ring2_binding(g->ring);
+}
+
+/* What ring 2 needs from the GMAC as a whole: the descriptor format, more
+ * than one ring, one interrupt bit per ring, and the priority map. The map
+ * is seven words. Stock gives all of them the same value, and so must we,
+ * because no source says which traffic each one serves. */
+static inline int uf_gate_audit_locked(const struct uf_rx_gate *g)
+{
+	const struct uf_ring2 *q = g->ring;
+	unsigned int value = 0, i;
+	int rc;
+
+	if (!uf_gate_route_valid(g))
+		return -ESTALE;
+	rc = uf_ring2_read(q, UF_GATE_IO1, &value);
+	if (rc)
+		return rc;
+	if ((value & (UF_GMAC_IO1_MASK | UF_GATE_MULTI)) != (UF_GMAC_IO1_REQUIRED | UF_GATE_MULTI))
+		return -ESTALE;
+	value = 0;
+	rc = uf_ring2_read(q, UF_GMAC_CONFIG, &value);
+	if (rc)
+		return rc;
+	if (!(value & UF_GMAC_CONFIG_SPLIT))
+		return -ESTALE;
+	for (i = 0; i < UF_GATE_ROUTES; i++) {
+		value = ~g->route;
+		rc = uf_ring2_read(q, UF_GATE_ROUTE + 4 * i, &value);
+		if (rc)
+			return rc;
+		if ((value & UF_GATE_PRI_FIELDS) != g->route)
+			return -ESTALE;
+	}
 	return 0;
 }
 
-/* Always sample the actual admission and activity independently of the
- * command. During close, a damaged route must not prevent disabling RX2. */
-static inline int uf_gate_feedback_locked(const struct uf_rx_gate *g, bool audit,
-					  struct uf_rx_state *out)
+/* A damaged map must not prevent a close, so a close skips the audit. The
+ * enable bit must always agree with the driver's own record of it. */
+static inline int uf_gate_sample_locked(const struct uf_rx_gate *g, bool audit,
+					struct uf_rx_state *out)
 {
 	const struct uf_ring2 *q = g->ring;
-	unsigned int io, route, open = 2, idle = 2;
+	const struct uf_gmac_omcc_rx *r = q->port->rx;
 	int rc;
 
 	lockdep_assert_held(q->source->lock);
 	lockdep_assert_irqs_disabled();
-	rc = uf_ring2_read(q, UF_GATE_IO1, &io);
+	if (!r)
+		return -ESTALE;
+	rc = audit ? uf_gate_audit_locked(g) : 0;
+	if (!rc)
+		rc = uf_ring2_enabled(q, r->running);
 	if (rc)
 		return rc;
-	if (audit) {
-		if ((io & (UF_GMAC_IO1_MASK | UF_GATE_MULTI)) !=
-		    (UF_GMAC_IO1_REQUIRED | UF_GATE_MULTI) || !uf_gate_route_valid(g))
-			return -ESTALE;
-		rc = uf_ring2_read(q, UF_GATE_ROUTE, &route);
-		if (rc)
-			return rc;
-		if ((route & UF_GATE_PRI_FIELDS) != g->route)
-			return -ESTALE;
-	}
-	rc = uf_ring2_sense(q, &open, &idle);
-	if (rc)
-		return rc < 0 ? rc : -EIO;
-	if (open > 1 || idle > 1 || open != !!(io & UF_GATE_RX2))
-		return -EIO;
 	rc = uf_rx_source_masked(q->source);
 	if (rc < 0)
 		return rc;
-	*out = (struct uf_rx_state){ .gate_open = open, .idle = idle, .irq_masked = rc };
+	*out = (struct uf_rx_state){ .gate_open = g->admitted && r->running, .irq_masked = rc };
 	return 0;
 }
 
@@ -105,28 +123,35 @@ static inline int uf_gate_state_locked(const struct uf_rx_gate *g, struct uf_rx_
 		return -EINVAL;
 	if (g->uncertain)
 		return -EIO;
-	return uf_gate_feedback_locked(g, true, out);
+	return uf_gate_sample_locked(g, true, out);
 }
 
-/* A close can run before the first grant, or during optical halt with
- * IRQ dispatch stopped and NAPI still attached. A closed gate is not a
- * DMA fence. A separate idle check and IRQ synchronization remain required. */
+/* A close can run before the first grant, or during optical halt with IRQ
+ * dispatch stopped and NAPI still attached. It never writes a register, so
+ * it cannot fail to revoke. It reports an error if the hardware disagrees
+ * with the record. A closed gate is not a DMA fence. */
 static inline int uf_gate_shut_locked(struct uf_rx_gate *g)
 {
 	const struct uf_ring2 *q = g->ring;
+	struct uf_gmac_omcc_rx *r = q->port->rx;
 	struct uf_rx_state state;
+	unsigned int io;
 	int rc;
 
 	lockdep_assert_held(q->source->lock);
+	g->admitted = false;
 	g->uncertain = true;
-	rc = regmap_update_bits(q->source->map, UF_GATE_IO1, UF_GATE_RX2, 0);
-	if (rc)
-		return rc < 0 ? rc : -EIO;
-	rc = uf_gate_feedback_locked(g, false, &state);
+	if (g->starting && r) {
+		/* An enable that never arrived leaves the ring as it was. */
+		rc = uf_ring2_read(q, UF_GATE_IO1, &io);
+		if (rc)
+			return rc;
+		r->running = !!(io & UF_GATE_RX2);
+		g->starting = false;
+	}
+	rc = uf_gate_sample_locked(g, false, &state);
 	if (rc)
 		return rc;
-	if (state.gate_open)
-		return -EIO;
 	g->uncertain = false;
 	return 0;
 }
@@ -168,16 +193,17 @@ static inline int uf_gate_ready_locked(const struct uf_rx_gate *g,
 	if (p->owner != owner || !p->enabled || p->armed || p->waiting || p->failed ||
 	    !p->interrupt || r != q->port->rx || r->owner != owner || r->epoch != epoch)
 		return -ESTALE;
-	rc = uf_ring2_snapshot_locked(q, &layout, true);
+	rc = uf_ring2_snapshot_locked(q, &layout);
 	if (rc)
 		return rc;
 	rc = uf_gate_state_locked(g, &state);
 	if (rc)
 		return rc;
-	if (state.gate_open || !state.idle || !state.irq_masked)
+	if (state.gate_open || !state.irq_masked)
 		return -EBUSY;
+	/* A running ring latches events with no session behind them. */
 	rc = uf_rx_source_pending(q->source);
-	return rc > 0 ? -EBUSY : rc;
+	return rc > 0 && !r->running ? -EBUSY : rc < 0 ? rc : 0;
 }
 
 /* Only the owner calls this after the controller's post-ACK switch,
@@ -210,28 +236,30 @@ static inline int uf_gate_open(struct uf_rx_gate *g, struct uf_controller *owner
 	rc = uf_gate_ready_locked(g, r, owner, epoch);
 	spin_unlock_irqrestore(&p->lock, flags);
 	if (!rc)
-		rc = uf_gmac_omcc_rx_pristine(r);
+		rc = uf_gmac_omcc_rx_ready(r);
 	if (rc)
 		return rc;
 	spin_lock_irqsave(&p->lock, flags);
 	rc = uf_gate_ready_locked(g, r, owner, epoch);
 	if (rc)
 		goto out;
-	g->uncertain = true;
-	rc = regmap_update_bits(q->source->map, UF_GATE_IO1, UF_GATE_RX2, UF_GATE_RX2);
-	if (rc > 0)
-		rc = -EIO;
+	g->admitted = true;
+	if (!r->running) {
+		/* From here on the device may own the memory, whatever the
+		 * write reports. Only a full stop or a readback of zero ends it. */
+		g->uncertain = g->starting = r->running = true;
+		rc = regmap_update_bits(q->source->map, UF_GATE_IO1, UF_GATE_RX2, UF_GATE_RX2);
+		if (rc > 0)
+			rc = -EIO;
+	}
 	if (!rc)
-		rc = uf_gate_feedback_locked(g, true, &state);
+		rc = uf_gate_sample_locked(g, true, &state);
 	if (!rc && (!state.gate_open || !state.irq_masked))
 		rc = -EIO;
-	if (rc) {
-		/* A failed open can have reached the device. Close only RX2,
-		 * preserve the original error and withhold reuse on doubt. */
+	if (rc)
 		uf_gate_shut_locked(g);
-	} else {
-		g->uncertain = false;
-	}
+	else
+		g->uncertain = g->starting = false;
 out:
 	spin_unlock_irqrestore(&p->lock, flags);
 	return rc;

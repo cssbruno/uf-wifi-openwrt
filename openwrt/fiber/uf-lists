@@ -1,0 +1,171 @@
+
+# From here on only in the fiber image, see fiber_bank.py. The owner's lists:
+# forwarded ports, paused devices and name servers. They are looked at after
+# each renewal of the permission, so they never delay it, and a list that
+# cannot be read or applied never closes the session.
+# SPDX-License-Identifier: GPL-2.0-only
+
+# uf-lan writes the file. The first line changes with every change. One line
+# that does not belong there means a damaged file, and then none of it counts.
+router_read() {
+    router_dns= router_aim= router_openings= router_quiet= router_times= router_look=0
+    router_seen=none
+    router_parse 2>/dev/null < "$router_opts/lan" && return
+    router_dns= router_aim= router_openings= router_quiet= router_times=
+}
+
+router_parse() {
+    read -r router_seen || return 1
+    while read -r router_kind router_a router_b router_c router_d router_rest; do
+        case "$router_a$router_b$router_c$router_d" in ''|*[!0-9a-f:.]*) return 1 ;; esac
+        [ -z "$router_rest" ] || return 1
+        case "$router_kind" in
+            dns) router_dns=$router_a${router_b:+,$router_b} ;;
+            quiet) router_quiet="$router_quiet${router_quiet:+, }$router_a" ;;
+            times) router_times="$router_times$router_a $router_b $router_c $router_d
+" ;;
+            tcp|udp)
+                [ "$router_c" -ge 2 ] && [ "$router_c" -le 254 ] || return 1
+                router_c=192.168.58.$router_c router_to=
+                [ "$router_a" = "$router_b" ] || router_a=$router_a-$router_b
+                if [ "${router_a%-*}" = "$router_d" ]; then router_d=$router_a; else router_to=:$router_d; fi
+                router_aim="$router_aim
+add rule ip uf_ipoe aim $router_kind dport $router_a dnat to $router_c$router_to"
+                router_openings="$router_openings${router_openings:+, }$router_kind . $router_a . $router_c . $router_d" ;;
+            *) return 1 ;;
+        esac
+    done
+}
+
+# The devices without internet at this moment. The hours only count once the
+# clock came from the internet. A range can end on the next day.
+router_hush() {
+    router_still=$router_quiet
+    [ -n "$router_times" ] && [ -e /tmp/uf-clock ] && router_day=$(date +%u%H%M) || return 0
+    case "$router_day" in [1-7][0-2][0-9][0-5][0-9]) ;; *) return 0 ;; esac
+    router_clock=1${router_day#?} router_day=${router_day%????}
+    router_today=$((1 << (router_day - 1))) router_before=$((1 << (router_day + 5) % 7))
+    while read -r router_a router_b router_c router_d; do
+        [ -n "$router_d" ] || continue
+        case "$router_still" in *"$router_a"*) continue ;; esac
+        router_to=0
+        if [ "$router_c" -lt "$router_d" ]; then
+            [ "$router_clock" -lt "$router_c" ] || [ "$router_clock" -ge "$router_d" ] || router_to=$router_today
+        elif [ "$router_clock" -ge "$router_c" ]; then
+            router_to=$router_today
+        fi
+        [ "$router_c" -lt "$router_d" ] || [ "$router_clock" -ge "$router_d" ] ||
+            router_to=$((router_to | router_before))
+        [ "$((router_b & router_to))" = 0 ] || router_still="$router_still${router_still:+, }$router_a"
+    done <<EOF
+$router_times
+EOF
+}
+
+# The guest network, for as long as uf-wifi keeps it up. It needs exactly its
+# own address, no IPv6 and the table that keeps guests away from the LAN. A
+# network of the provider with the same addresses comes first. Guests are looked
+# at after the renewal, like the lists: a fault there costs only their access.
+router_visitors() {
+    router_new=
+    read -r router_new 2>/dev/null < "$net/br-guest/ifindex" || :
+    case "$router_new" in ''|*[!0-9]*) router_new= ;; esac
+    case " $address ${gateway:-}" in *' 192.168.59.'*) router_new= ;; esac
+    if [ -n "$router_new" ]; then
+        [ -d "$net/br-guest/bridge" ] && is "$router_six/br-guest/disable_ipv6" 1 &&
+        uf-lease only "$router_new" 192.168.59.1/24 || router_new=
+    fi
+    # The table stays there from the start-up on. Twice a minute is enough.
+    if [ -n "$router_new" ] && { [ "$router_new" != "$router_guest" ] || [ "$router_now" -ge "$router_look" ]; }; then
+        nft list table ip uf_guest > /dev/null 2>&1 || router_new=
+    fi
+    router_guest=$router_new
+    [ -n "$router_guest" ] || router_shut || :
+}
+
+# Without the flag nothing that comes from guests is forwarded.
+router_shut() {
+    [ ! -e "$router_conf/br-guest" ] || { echo 0 > "$router_conf/br-guest/forwarding"; } 2>/dev/null ||
+        [ ! -e "$router_conf/br-guest" ]
+}
+
+# The same news for the guests, whose gateway has another address.
+router_inform() {
+    router_line=$router_text
+    case "$router_line" in 3,192.168.58.1*) router_line=3,192.168.59.1${router_line#3,192.168.58.1} ;; esac
+    printf '%s\n' "$router_line" > "$router_opts/options-guest.new" &&
+    chmod 644 "$router_opts/options-guest.new" &&
+    mv -f "$router_opts/options-guest.new" "$router_opts/options-guest" || return 1
+    read -r router_pid 2>/dev/null < "$router_opts/guest.pid" || return 0
+    case "$router_pid" in ''|0*|1|*[!0-9]*) return 0 ;; esac
+    ! is "/proc/$router_pid/comm" dnsmasq || kill -HUP "$router_pid"
+}
+
+# The same devices have no IPv6 either, see uf-six.
+router_tell() {
+    printf '%s\n' "$router_still" > "$router_opts/still.new" &&
+    mv -f "$router_opts/still.new" "$router_opts/still" && router_told=$router_still
+}
+
+# After each renewal of the permission.
+router_lists() {
+    router_tag=none
+    read -r router_tag 2>/dev/null < "$router_opts/lan" || :
+    if [ "$router_tag" != "$router_seen" ]; then
+        router_kept=$router_dns
+        router_read
+        # A full /tmp must not cost the session: the next check compares these.
+        if router_options on && ! holds "$router_opts/options" "$router_text"; then
+            router_announce on || holds "$router_opts/options" "$router_text" ||
+                { router_dns=$router_kept router_seen=again; }
+        fi
+    fi
+    router_visitors
+    # Twice a minute is enough for the clock, also after it jumped.
+    if [ "$router_now" -ge "$router_look" ]; then
+        router_hush
+        router_look=$((router_now + 30))
+    fi
+    [ "$router_still" = "$router_told" ] || router_tell 2>/dev/null || :
+    [ "$router_openings/$router_still/$router_guest$router_aim" = "$router_applied" ] || router_apply || return 1
+    [ -z "$router_guest" ] || is "$router_conf/br-guest/forwarding" 1 ||
+        { echo 1 > "$router_conf/br-guest/forwarding"; } 2>/dev/null
+}
+
+# One transaction. It also empties the fast path, whose connections would not
+# meet the new rules. The allowed ones enter it again with their next packets.
+# "delete" fails if the watcher has just closed the fast path, and then it must
+# stay closed until there is a new watcher.
+router_apply() {
+    router_lines="flush chain ip uf_ipoe aim
+flush set ip uf_ipoe open
+flush set ip uf_ipoe quiet
+flush set ip uf_ipoe still
+flush set ip uf_ipoe guests$router_aim"
+    [ -z "$router_guest" ] || router_lines="$router_lines
+add element ip uf_ipoe guests { $router_guest }"
+    [ -z "$router_openings" ] || router_lines="$router_lines
+add element ip uf_ipoe open { $router_openings }"
+    [ -z "$router_still" ] || router_lines="$router_lines
+add element ip uf_ipoe quiet { $router_still }"
+    if nft -f - <<EOF || nft -f - <<EOF2
+flush chain ip uf_ipoe quick
+delete flowtable ip uf_ipoe fast
+$router_lines
+add flowtable ip uf_ipoe fast { hook ingress priority filter; devices = { $router_ports }; }
+add rule ip uf_ipoe quick ip protocol { tcp, udp } flow add @fast
+EOF
+flush chain ip uf_ipoe quick
+destroy flowtable ip uf_ipoe fast
+$router_lines
+EOF2
+    then
+        router_applied=$router_openings/$router_still/$router_guest$router_aim router_tries=0
+        return
+    fi
+    # Try again with the next renewal. Then rather no list than an old one.
+    router_tries=$((router_tries + 1))
+    [ "$router_tries" -lt 3 ] || router_openings= router_aim=
+    [ "$router_tries" -lt 6 ] || router_quiet= router_times= router_still=
+    return 1
+}

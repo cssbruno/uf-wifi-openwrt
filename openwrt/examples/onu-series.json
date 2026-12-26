@@ -1,0 +1,97 @@
+{
+  "format": "onu-v1",
+  "source": "simulation",
+  "round": "example-LOS-01",
+  "crc32": "ad9a5e23",
+  "board": "virtual",
+  "transceiver": "simulated",
+  "calibration": "fictitious",
+  "signal_sha256": "36da2f74bdfa6d436777d9422768d2e53883aa0c9765811aedd61676e8907fdf",
+  "epoch": 198,
+  "generation": 11,
+  "uncertainty_ns": 5,
+  "los": [
+    false,
+    true,
+    false
+  ],
+  "los_limits_ns": {
+    "loss": 100000000,
+    "return": 100000000
+  },
+  "tolerance_db": {
+    "rx": "0.5",
+    "tx": "0.4"
+  },
+  "milestones_ns": {
+    "loss": 278833802459,
+    "return": 284341968475,
+    "o2": 284346141874,
+    "o3": 284346620112,
+    "o4": 284346939836,
+    "o5": 284347271046,
+    "service": 284355408595
+  },
+  "readings": [
+    {
+      "order": 1,
+      "phase": "before",
+      "burst": 31,
+      "epoch": 198,
+      "generation": 11,
+      "rx": {
+        "ns": 278831596230,
+        "dbm": "-19.3"
+      },
+      "tx": {
+        "ns": 278831696230,
+        "dbm": "2.6"
+      }
+    },
+    {
+      "order": 2,
+      "phase": "before",
+      "burst": 32,
+      "epoch": 198,
+      "generation": 11,
+      "rx": {
+        "ns": 278832596230,
+        "dbm": "-19.4"
+      },
+      "tx": {
+        "ns": 278832696230,
+        "dbm": "2.6"
+      }
+    },
+    {
+      "order": 3,
+      "phase": "after",
+      "burst": 33,
+      "epoch": 199,
+      "generation": 12,
+      "rx": {
+        "ns": 284356408595,
+        "dbm": "-19.5"
+      },
+      "tx": {
+        "ns": 284356508595,
+        "dbm": "2.7"
+      }
+    },
+    {
+      "order": 4,
+      "phase": "after",
+      "burst": 34,
+      "epoch": 199,
+      "generation": 12,
+      "rx": {
+        "ns": 284357408595,
+        "dbm": "-19.2"
+      },
+      "tx": {
+        "ns": 284357508595,
+        "dbm": "2.5"
+      }
+    }
+  ]
+}

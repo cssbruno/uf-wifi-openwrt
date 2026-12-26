@@ -22,7 +22,7 @@ class CleanDisplay:
         for ch in text:
             if ch == '\ufffd':
                 if not self.invalid:
-                    result.append('[erro RX]')
+                    result.append('[RX error]')
                 self.escape = ''
                 self.invalid, self.cr = True, False
                 continue
@@ -60,28 +60,28 @@ class CleanDisplay:
 def select_port():
     adapters = list(Path('/dev/serial/by-id').glob(CP2102))
     if len(adapters) != 1:
-        raise ValueError('Conecte um único CP2102 ao PC.')
+        raise ValueError('Connect a single CP2102 to the PC.')
     if 'UF_SERIAL' in os.environ and Path(os.environ['UF_SERIAL']) != adapters[0]:
-        raise ValueError('O CP2102 conectado diverge de UF_SERIAL.')
+        raise ValueError('The connected CP2102 does not match UF_SERIAL.')
     port = boot.serial_device(adapters[0])
     if not os.access(port, os.R_OK | os.W_OK):
-        raise ValueError('Sem permissão de leitura e escrita na porta serial.')
+        raise ValueError('No read and write permission on the serial port.')
     boot.require_idle(port)
     if boot.serial_device(adapters[0]) != port:
-        raise ValueError('O adaptador mudou durante a consulta.')
+        raise ValueError('The adapter changed during the check.')
     return port
 
 
 def main():
     if len(sys.argv) != 1:
-        sys.exit('Uso: python3 scripts/console.py')
+        sys.exit('Usage: python3 scripts/console.py')
     from serial.tools import miniterm
     try:
         port = select_port()
     except ValueError as error:
         sys.exit(str(error))
     except (OSError, RuntimeError):
-        sys.exit('Não foi possível confirmar o adaptador USB.')
+        sys.exit('Could not confirm the USB adapter.')
     miniterm.TRANSFORMATIONS['uf-clean'] = CleanDisplay
     sys.argv[1:] = ['--eol', 'CR', '--encoding', 'UTF-8', '-f', 'uf-clean', str(port), '115200']
     miniterm.main()

@@ -1,6 +1,119 @@
 --- a/uf-ipoe
 +++ b/uf-ipoe
-@@ -162,6 +162,8 @@
+@@ -16,8 +16,24 @@
+     exit 1
+ }
+ 
++# The owner waits a second between two checks, or less when a callback or a
++# signal has news. No other program runs for that. The owner holds both ends
++# of the pipe, and opening it like that never blocks a callback either.
++pause() {
++    # Here the end of the client counts as a signal too, but not in "wait".
++    trap : CHLD
++    read -r -t 1 _ <&9 || :
++    trap - CHLD
++}
++
++wake() {
++    [ ! -p "$lock/wake" ] || echo 1<>"$lock/wake"
++}
++
+ # BusyBox runs this script synchronously for each event. Pass data to the
+ # owner, never executable shell text. The callback cannot change networking.
++# A lost event would leave the owner without an address for the whole lease or
++# call, for example with a full /tmp. Without its client it starts again.
+ offer() {
+     awk '
+     function number(s) { return s ~ /^(0|[1-9][0-9]*)$/ }
+@@ -66,31 +82,30 @@
+     1:bound|1:renew|1:deconfig|1:nak|1:leasefail)
+         case "$UF_IPOE_RUN" in "$lock"/session.????????) ;; *) exit 1 ;; esac
+         read -r expected < "$UF_IPOE_RUN/device" && [ "$interface" = "$expected" ] || exit 1
++        trap 'kill "$PPID"' EXIT
+         case "$1" in
+             bound|renew) offer > "$UF_IPOE_RUN/new" || echo invalid > "$UF_IPOE_RUN/new" ;;
+             leasefail) echo retry > "$UF_IPOE_RUN/new" ;;
+             *) echo clear > "$UF_IPOE_RUN/new" ;;
+         esac
+         mv -f "$UF_IPOE_RUN/new" "$UF_IPOE_RUN/event"
++        trap - EXIT
++        wake
++        exit ;;
++    6:ppp-wan)
++        # pppd ip-up: interface, device, speed, local, peer, session.
++        case "$6" in "$lock"/session.????????) ;; *) exit 1 ;; esac
++        [ -f "$6/device" ] || exit 1
++        trap 'kill "$PPID"' EXIT
++        . /usr/libexec/uf-ppp
++        ppp_offer "$4" "$5" > "$6/new" || echo invalid > "$6/new"
++        mv -f "$6/new" "$6/event"
++        trap - EXIT
++        wake
+         exit ;;
+     *) fail 'Usage: uf-ipoe {run|watch|await} {auto|untagged|VID}' ;;
+ esac
+ 
+-# One line of a small file, without another program per check. The shell
+-# reads byte by byte, and /proc/sys then gives only the first digit. That is
+-# enough there to tell off from on.
+-is() {
+-    { read -r found || :; } 2>/dev/null < "$1" && [ "$found" = "$2" ]
+-}
+-
+-# All the lines of a small file.
+-holds() {
+-    lines=
+-    while IFS= read -r found; do lines="$lines$found
+-"; done 2>/dev/null < "$1" && [ -z "$found" ] && [ "$lines" = "$2
+-" ]
+-}
+-
+ same_link() {
+     [ ! -e "$pon/master" ] && is "$pon/ifindex" "$parent" || return 1
+     if [ "$vid" = 0 ]; then [ "$idx" = "$parent" ]; return; fi
+@@ -107,10 +122,13 @@
+ read_status() {
+     # The driver holds these records while it changes a link, for up to half
+     # a second when the laser starts. A busy moment is not a lost service.
+-    # The 10 s permission of the router still bounds an unreadable one.
+-    for try in 1 2 3 4; do
+-        records=$(uf-lease status) && break
+-        [ "$try" -lt 4 ] && sleep 1 || return 1
++    # The 10 s permission of the router still bounds an unreadable one. Without
++    # light a start holds them for up to five seconds. While only waiting for a
++    # grant there is nothing to protect, so the caller allows more tries.
++    left=${1:-4}
++    while ! records=$(uf-lease status); do
++        left=$((left - 1))
++        [ "$left" -gt 0 ] && sleep 1 || return 1
+     done
+     # Exactly three lines.
+     case "$records" in
+@@ -161,9 +179,23 @@
+          END {exit !ok || found}' /proc/net/route
+ }
+ 
++# A PPPoE server can drop the session at any moment. That is not a local
++# conflict. Leave the cleanup and the next call to the main loop.
++session_lost() {
++    [ "$access" = pppoe ] && ! ppp_up
++}
++
++# The server can also renegotiate the session between two checks. The
++# interface is up again, but without the route. Hang up and dial again.
++ppp_bounced() {
++    [ "$access" = pppoe ] && no_default || return 1
++    kill "$client" 2>/dev/null || :
++}
++
+ # The interface snapshot requires exactly one IPv4 address. The helper checks
+ # its prefix, the actual gateway/DNS paths and the only default route.
+ lease_config() {
++    if [ "$access" = pppoe ]; then ppp_config; return; fi
+     set -- "$dev" "$idx" "$address" "$gateway" "$dns1"
+     if [ -n "$dns2" ]; then set -- "$@" "$dns2"; fi
+     uf-lease "$@" && read -r now _ < /proc/uptime && [ "${now%%.*}" -lt "$expires" ] &&
+@@ -181,38 +213,59 @@
  }
  
  withdraw() {
@@ -9,8 +122,30 @@
      if [ "$(readlink "$resolver")" = "$session/dns" ]; then
          ln -sf "$original" "$resolver" || return 1
      fi
-@@ -175,10 +177,12 @@
-         address=
++    [ "$(readlink "$resolver")" != "$session/dns" ] || route_error=1
+     same_link || return 1
++    if [ "$access" = pppoe ]; then
++        # pppd owns the address and removes it together with the interface.
++        if [ -n "$gateway" ]; then
++            ip -4 route del default dev "$ppp_dev" metric 600 2>/dev/null || :
++            no_default || route_error=1
++        fi
++        gateway= address=
++    fi
+     if [ -n "$gateway" ]; then
+         ip -4 route del default via "$gateway" dev "$dev" metric 600 2>/dev/null || :
+-        gateway=
++        # Not forgotten on failure: retire tries again.
++        if no_default; then gateway=; else route_error=1; fi
+     fi
+     if [ -n "$address" ]; then
+         ip -4 addr del "$address" dev "$dev" 2>/dev/null || :
+-        address=
++        if ip -4 addr show dev "$dev" | awk -v ip="$address" '$1=="inet" && $2==ip {exit 1}'; then
++            address=
++        else
++            route_error=1
++        fi
      fi
      lease_data=
 +    return "$route_error"
@@ -21,39 +156,324 @@
 +    router_close || cleanup=1
      if [ -n "$client" ]; then
          kill "$client" 2>/dev/null || :
-         wait "$client" 2>/dev/null || :
-@@ -228,7 +232,8 @@
+-        wait "$client" 2>/dev/null || :
++        router_reap "$client" 2>/dev/null
+         client=
+     fi
+     if [ "$opened" = 1 ]; then
+         withdraw || cleanup=1
++        if [ "$access" = pppoe ]; then ppp_guard_close || cleanup=1; fi
+         if [ "$native" = 0 ]; then
+             same_link && ip link set dev "$dev" down || cleanup=1
+         fi
+         opened=0
+     fi
+-    if [ -n "$session" ]; then
+-        rm -f "$session/event" "$session/pending" "$session/new" "$session/dns" "$session/dns.new" "$session/device" || cleanup=1
++    [ "$cleanup" = 0 ] || dirty=1
++    if [ -n "$session" ] && [ "$dirty" = 0 ]; then
++        rm -f "$session/ppp" "$session/event" "$session/pending" "$session/new" "$session/dns" "$session/dns.new" "$session/device" || cleanup=1
+         rmdir "$session" || cleanup=1
++        dirty=$cleanup
+         session=
+     fi
+     return "$cleanup"
+@@ -223,21 +276,38 @@
+     trap - EXIT
+     trap '' INT TERM HUP
+     retire || result=1
++    router_quit || { result=1; dirty=1; }
+     if [ "$created" = 1 ]; then
+         same_link && [ "$(cat "$net/$dev/flags")" = 0x1002 ] &&
+             remaining=$(ip -4 addr show dev "$dev") &&
+             printf '%s\n' "$remaining" | awk '$1=="inet" {exit 1}' &&
+             same_link && ip link del dev "$dev" || result=1
+     fi
++    # If something of the session may be left, keep the lock. The next start
++    # then clears it, as after a killed owner.
++    [ "$dirty" = 0 ] || exit 1
+     if [ -n "$hold" ]; then rm -f "$hold" || result=1; fi
+-    rm -f "$lock/state" || result=1
++    rm -f "$lock/state" "$lock/pid" "$lock/wake" || result=1
+     rmdir "$lock" || result=1
+     exit "$result"
+ }
+ 
++# The provider can also withdraw or renew the grant in the middle of a change.
++# That is an outage, not a local conflict. The main loop then takes the change
++# back and waits for the next grant. Anything else still ends the client.
++moved() {
++    [ "$mode" = watch ] && read_status && [ "$observed" != "$binding" ] || fail "$1"
++}
++
++name_servers() {
++    printf 'nameserver %s\n' "$dns1" > "$session/dns.new" &&
++    { [ -z "$dns2" ] || printf 'nameserver %s\n' "$dns2" >> "$session/dns.new"; } &&
++    mv "$session/dns.new" "$session/dns"
++}
++
+ install_offer() {
+     case "$1" in
+-        invalid) fail 'Invalid DHCP lease.' ;;
++        invalid) fail 'Invalid address, gateway or DNS offer.' ;;
+         clear|retry)
+             withdraw || fail 'VLAN changed.'
+             if [ "$1" = retry ]; then progress retry; else progress discover; fi
+@@ -246,33 +316,64 @@
+     read -r expires data <<EOF
  $1
  EOF
-     if [ "$data" = "$lease_data" ]; then
--        lease_current || fail 'Address, route or resolver changed during renewal.'
+-    if [ "$data" = "$lease_data" ]; then
++    # A PPP renegotiation drops the route even when the address stays.
++    if [ "$data" = "$lease_data" ] && [ "$access" = dhcp ]; then
 +        router_due=0
 +        lease_current && router_refresh || fail 'Address, route or resolver changed during renewal.'
++        return
++    fi
++    # Some servers change or rotate only the name servers at a renewal. The
++    # address and the route stay, and with them every connection.
++    if [ -n "$lease_data" ] && [ "$access" = dhcp ] && [ "${data#"$address $gateway "}" != "$data" ]; then
++        router_due=0
+         lease_current || fail 'Address, route or resolver changed during renewal.'
++        read -r cidr router dns1 dns2 <<EOF
++$data
++EOF
++        name_servers && lease_current && { router_announce on || ! router_daemon; } && router_refresh ||
++            fail 'Could not change the name servers.'
++        lease_data=$data
          return
      fi
      withdraw || fail 'VLAN changed.'
-@@ -251,6 +256,7 @@
-         [ ! -s "$original" ] || fail 'Grant or resolver changed.'
+     check_service 1 0 && no_default && [ "$(readlink "$resolver")" = "$original" ] &&
+-        [ ! -s "$original" ] || fail 'Service changed or another WAN is active.'
++        [ ! -s "$original" ] || { moved 'Service changed or another WAN is active.'; return; }
+     read -r cidr router dns1 dns2 <<EOF
+ $data
+ EOF
+-    ip -4 addr add "$cidr" dev "$dev"
++    if [ "$access" = pppoe ]; then
++        wan=$ppp_dev
++        wan_idx=$(cat "$net/$wan/ifindex") || return 0
++        ip -4 route add default dev "$wan" metric 600 || {
++            session_lost || moved 'Could not add the PPPoE route.'
++            return 0
++        }
++    else
++        ip -4 addr add "$cidr" dev "$dev"
++        address=$cidr
++        check_service 1 "$held" || { moved 'Grant changed during address assignment.'; return; }
++        ip -4 route add default via "$router" dev "$dev" metric 600 ||
++            { moved 'Could not add the route.'; return; }
++    fi
+     address=$cidr
+-    check_service 1 1 || fail 'Grant changed during address assignment.'
+-    ip -4 route add default via "$router" dev "$dev" metric 600
+     gateway=$router
+-    printf 'nameserver %s\n' "$dns1" > "$session/dns.new"
+-    if [ -n "$dns2" ]; then printf 'nameserver %s\n' "$dns2" >> "$session/dns.new"; fi
+-    mv "$session/dns.new" "$session/dns"
++    name_servers
+     # Do not publish a resolver whose effective route belongs to another link.
+-    lease_config || fail 'Lease expired or gateway or DNS route is inconsistent.'
+-    check_service 1 1 && [ "$(readlink "$resolver")" = "$original" ] &&
+-        [ ! -s "$original" ] || fail 'Grant or resolver changed.'
++    lease_config || {
++        session_lost || moved 'Lease expired or gateway or DNS route is inconsistent.'
++        return 0
++    }
++    check_service 1 "$held" && [ "$(readlink "$resolver")" = "$original" ] &&
++        [ ! -s "$original" ] || { moved 'Grant or resolver changed.'; return; }
      ln -sf "$session/dns" "$resolver"
      [ "$(readlink "$resolver")" = "$session/dns" ] || fail 'Resolver installation failed.'
-+    router_open || fail 'Could not share the lease with the LAN.'
++    router_open || {
++        session_lost || moved 'Could not share the lease with the LAN.'
++        return 0
++    }
      lease_data=$data
      progress active
-     echo "uf-ipoe: IPv4 lease, default route and DNS installed on $dev."
-@@ -381,6 +387,7 @@
+-    echo "uf-ipoe: IPv4 lease, default route and DNS installed on $dev."
++    echo "uf-ipoe: IPv4 lease, default route and DNS installed on $wan."
+ }
+ 
+ # Never guess which of several services carries internet and never probe
+@@ -318,12 +419,58 @@
+     [ -f "$original" ] && [ ! -s "$original" ]
+ }
+ 
++# A killed owner cannot clean up. Once it is gone, stop its client and undo
++# its work on the names that only this script uses. Safe to repeat.
++acquire() {
++    mkdir "$lock" 2>/dev/null && return
++    [ -s "$lock/pid" ] || sleep 1
++    owner=none
++    [ ! -s "$lock/pid" ] || read -r owner < "$lock/pid"
++    ! is_ours "$owner" || return 1
++    echo 'uf-ipoe: Clearing an interrupted session.'
++    echo 0 > "$router_conf/br-lan/forwarding" || return 1
++    for owner in $(ls /proc | grep '^[1-9]'); do
++        [ "$owner" = "$$" ] || ! is_ours "$owner" || kill "$owner" 2>/dev/null || :
++    done
++    # The guard of the PPP interface goes last, once no packet can arrive.
++    for try in 1 2 3 4 5 6 7 8; do
++        [ -e "$net/ppp-wan" ] || break
++        sleep 1
++    done
++    [ ! -e "$net/ppp-wan" ] || return 1
++    # Nothing may forward once its table is gone.
++    links=$(ls "$router_conf" | grep '^pon0') || return 1
++    for link in $links; do echo 0 > "$router_conf/$link/forwarding" || return 1; done
++    for table in uf_ipoe uf_ppp; do nft delete table ip "$table" 2>/dev/null || :; done
++    for old in $(ls "$lock" | grep '^session[.]' || :); do
++        read -r old < "$lock/$old/device" || continue
++        case "$old" in pon0|pon0.[1-9]*) ;; *) return 1 ;; esac
++        [ -e "$net/$old" ] || continue
++        ip -4 route del default dev "$old" metric 600 2>/dev/null || :
++        ip -4 addr flush dev "$old" || return 1
++        [ "$old" = pon0 ] || ip link set dev "$old" down || return 1
++    done
++    case "$(readlink "$resolver")" in "$lock"/*) ln -sf "$original" "$resolver" || return 1 ;; esac
++    router_announce off || return 1
++    rm -rf "$lock" && mkdir "$lock"
++}
++
++is_ours() {
++    # BusyBox ash can read the NUL-separated arguments without a
++    # pipeline for each process during recovery.
++    local arg=
++    while IFS= read -r -d '' arg || [ -n "$arg" ]; do
++        case "$arg" in */usr/bin/uf-ipoe*|*/tmp/uf-ipoe*) return 0 ;; esac
++    done 2>/dev/null < "/proc/$1/cmdline"
++    return 1
++}
++
+ # Explicitly requested, RAM-only wait. No VLAN, DHCP process, IP address,
+ # DNS change or forwarding until two matching eligible service observations.
+ wait_ready() {
+     [ ! -e "$pon/master" ] && is "$pon/ifindex" "$parent" &&
+     is /proc/sys/net/ipv4/ip_forward 0 && unused &&
+-    read_status &&
++    read_status 8 &&
+     printf '%s\n' "$guard" | grep -Eq '^guard=(idle|prepared|running) last=[a-z0-9_]+ phase=[0-7] trips=[0-9]+$'
+ }
+ 
+@@ -336,7 +483,7 @@
+     echo 'uf-ipoe: Waiting for the first GPON grant.'
+     previous=
+     while [ "$stop" = 0 ]; do
+-        sleep 1
++        pause
+         [ "$stop" = 0 ] || break
+         wait_ready || fail 'GPON guard, interface, routing or resolver changed.'
+         binding=$observed
+@@ -378,23 +525,34 @@
+                 return 0
+             fi
+         fi
+-        sleep 1
++        pause
+     done
+ }
+ 
+ start_session() {
+-    check_service "$native" 0 && unused || fail 'Expected an idle, authorized service and unused routing and DNS.'
++    check_service "$native" 0 && unused ||
++        { moved 'Expected an idle, authorized service and unused routing and DNS.'; return; }
+     [ "$stop" = 0 ] || exit 0
+     session=$(mktemp -d "$lock/session.XXXXXXXX")
+     echo "$dev" > "$session/device"
+     if [ "$native" = 0 ]; then ip link set dev "$dev" up; fi
+     opened=1
+-    check_service 1 0 || fail 'Service disappeared before DHCP.'
++    check_service 1 0 || { moved 'Service disappeared before DHCP.'; return; }
+     [ "$stop" = 0 ] || exit 0
+     # A provider may bring DHCP up later than the grant. Keep one client
+     # on the selected service, without respawning a failed process.
+     if [ "$mode" = watch ]; then set -- -A 15; else set -- -n; fi
+     progress discover
++    wan=$dev wan_idx=$idx
++    # The provider's link carries IPv4 only.
++    for link in pon0 "$dev"; do
++        [ ! -e "/proc/sys/net/ipv6/conf/$link" ] ||
++            echo 1 > "/proc/sys/net/ipv6/conf/$link/disable_ipv6" || :
++        # The link can be older than the default of 0 for new ones.
++        [ ! -e "$router_conf/$link/accept_redirects" ] ||
++            echo 0 > "$router_conf/$link/accept_redirects" || :
++    done
++    if [ "$access" = pppoe ]; then ppp_dial; return; fi
+     # Do not ask for broadcast answers. An OLT can send those on a GEM port
+     # of their own, which the driver does not receive.
+     UF_IPOE_RUN="$session" udhcpc -f "$@" -t 4 -T 3 -i "$dev" -s /usr/bin/uf-ipoe >/dev/null 2>&1 &
+@@ -402,12 +560,24 @@
  }
  
  [ ! -e /proc/mtd ] && grep -q ' / tmpfs ' /proc/mounts || fail 'Expected the RAM image.'
 +. /usr/libexec/uf-router
++dirty=0
++access=${UF_IPOE_ACCESS:-dhcp}
++case "$access" in
++    # IPv4 addresses expected on the GPON interface while connected.
++    dhcp) held=1 ;;
++    pppoe) held=0; . /usr/libexec/uf-ppp ;;
++    *) fail 'Expected UF_IPOE_ACCESS dhcp or pppoe.' ;;
++esac
  parent=$(cat "$pon/ifindex")
- read_status || fail 'Expected an idle, readable GPON service.'
+-read_status || fail 'Expected an idle, readable GPON service.'
++read_status 8 || fail 'Expected an idle, readable GPON service.'
  binding=$observed
-@@ -432,7 +439,7 @@
+ opened=0 client= session= address= gateway= lease_data= stop=0 created=0 hold= tagged= approved=
+-mkdir "$lock" 2>/dev/null || fail 'Another IPoE session owns the VLAN.'
++acquire || fail 'Another IPoE session owns the VLAN.'
+ trap finish EXIT
++echo $$ > "$lock/pid"
++mkfifo "$lock/wake"
++exec 9<>"$lock/wake"
+ # Defer shutdown until the current change is recorded for cleanup.
+ trap 'stop=1' HUP INT TERM
+ if [ "$mode" = await ]; then
+@@ -440,9 +610,25 @@
+ start_session
+ while [ "$stop" = 0 ]; do
+     count=0 problem=
+-    if [ -n "$address" ]; then count=1; fi
++    if [ -n "$address" ]; then count=$held; fi
+     if ! check_service 1 "$count"; then
+         problem='GPON service or VLAN changed.'
++    elif [ "$access" = pppoe ] && [ -z "$client" ]; then
++        # Between calls. Nothing is configured, so only check for a rival.
++        if ! unused; then
++            problem='Routing or resolver changed while awaiting PPPoE.'
++        elif ppp_ready; then
++            progress discover
++            ppp_dial
++        fi
++    elif [ "$access" = pppoe ] && { ! kill -0 "$client" 2>/dev/null ||
++        { [ -n "$address" ] && session_lost; } || ppp_mute; }; then
++        # pppd lowers the interface some time before it exits.
++        kill "$client" 2>/dev/null || :
++        ppp_ended || fail 'Could not retire the PPPoE session.'
++        [ "$mode" = watch ] || fail "PPPoE session ended ($ppp_phase)."
++        progress "$ppp_phase"
++        ppp_report uf-ipoe
+     elif ! kill -0 "$client" 2>/dev/null; then
+         problem='DHCP client stopped.'
+     elif [ -z "$address" ] && ! unused; then
+@@ -452,8 +638,9 @@
+         read -r event < "$session/pending"
          rm -f "$session/pending"
          install_offer "$event"
-     elif [ -n "$address" ]; then
+-    elif [ -n "$address" ]; then
 -        lease_current || problem='Lease expired or address, route or resolver changed.'
-+        lease_current && router_refresh || problem='Lease, route, resolver or LAN sharing changed.'
++    elif [ -n "$address" ] && router_is_due; then
++        lease_current && router_refresh || session_lost || ppp_bounced ||
++            problem='Lease, route, resolver or LAN sharing changed.'
      fi
      if [ -n "$problem" ]; then
          # A local conflict or failed DHCP client alone never permits a retry.
+@@ -464,6 +651,6 @@
+         start_session
+         continue
+     fi
+-    sleep 1
++    pause
+ done
+ exit 0

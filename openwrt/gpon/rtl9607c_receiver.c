@@ -6,19 +6,31 @@
 #include "rtl9607c_receiver.h"
 
 #define UF_RECEIVER_LOS_MASK 0x51fU
+#define UF_RECEIVER_LOS_RAW  0x500U
 #define UF_RECEIVER_CTRL     0x1d000
 
-static int uf_receiver_feedback_ok(const struct uf_receiver_profile *p, bool held)
+static int uf_receiver_ready(struct uf_controller *c);
+
+/* A wrong reading of the block comes first and is final. Light can go away
+ * between two reads of this check, which is a loss like any other. A MAC in
+ * reset gives neither light nor alarm, and that is no loss of light. The
+ * clock recovery can let go before the alarm rises, which is the same loss. */
+static int uf_receiver_feedback_ok(struct uf_controller *c, const struct uf_receiver_profile *p,
+				   bool held)
 {
 	struct uf_receiver_feedback s = { .inhibited = ~0U };
 	int err = p->sense(p->ctx, &s);
 
 	if (err)
 		return err < 0 ? err : -EIO;
-	if (s.reference != 1 || s.locked != 1 || s.signal != 1 || s.alarm_clear != 1 ||
-	    s.inhibited != (unsigned int)held)
+	if (s.inhibited != (unsigned int)held ||
+	    (s.reference | s.locked | s.signal | s.alarm_clear) > 1)
 		return -ENOLINK;
-	return 0;
+	if (!s.signal || !s.alarm_clear || !s.locked) {
+		err = uf_receiver_ready(c);
+		return err ?: uf_guard_trip(c, UF_TRIP_SIGNAL, -ENOLINK);
+	}
+	return s.reference ? 0 : -ENOLINK;
 }
 
 /* uf_irq_idle checks the gate before startup. Verify the live polarity
@@ -63,7 +75,8 @@ static int uf_receiver_signal(struct uf_controller *c, const struct uf_receiver_
 	}
 	if (err)
 		return err;
-	if ((ds & UF_DS_LOSS) || (los & UF_RECEIVER_LOS_MASK) != p->los_online)
+	if ((ds & UF_DS_LOSS) ||
+	    (los & UF_RECEIVER_LOS_MASK & ~p->los_ignored) != p->los_online)
 		return uf_guard_trip(c, UF_TRIP_SIGNAL, -ENOLINK);
 	return 0;
 }
@@ -93,10 +106,12 @@ static int uf_receiver_current(struct uf_controller *c, const struct uf_receiver
 {
 	u64 now = ktime_get_boottime_ns();
 
-	if (now < w->start || now - w->start >= w->limit)
-		return -ETIMEDOUT;
 	if (w->startup && now >= w->startup)
 		return uf_guard_trip(c, UF_TRIP_TIMEOUT, -ETIMEDOUT);
+	/* A late reading says nothing about the receiver. It names its cause,
+	 * so that the session may start again after a confirmed shutdown. */
+	if (now < w->start || now - w->start >= w->limit)
+		return uf_guard_trip(c, UF_TRIP_WATCHDOG, -ETIMEDOUT);
 	if (c->io.start_deadline_ns != w->startup || c->io.hold_required != w->held ||
 	    c->io.routed != w->routed || c->io.running != w->running ||
 	    !c->io.watching || c->io.power_fault || c->io.trip_latched)
@@ -121,6 +136,7 @@ int uf_receiver_qualify(struct uf_controller *c, const struct uf_receiver_profil
 	ASSERT_RTNL();
 	if (!c || !c->gtc.read || !profile || !profile->sense || !profile->interval_ns ||
 	    profile->qualified != 1 || (profile->los_online & ~UF_RECEIVER_LOS_MASK) ||
+	    (profile->los_ignored & ~UF_RECEIVER_LOS_RAW) || (profile->los_online & profile->los_ignored) ||
 	    (profile->tx.force & ~2U) || (profile->tx.burst & ~0xf00U) ||
 	    (profile->tx.delay & ~0x70U) || (profile->tx.output & (~0x7ffcU | UF_OPT_FORCED)))
 		return -EINVAL;
@@ -135,7 +151,7 @@ int uf_receiver_qualify(struct uf_controller *c, const struct uf_receiver_profil
 	};
 	err = uf_receiver_current(c, &w);
 	if (!err)
-		err = uf_receiver_feedback_ok(&p, w.held);
+		err = uf_receiver_feedback_ok(c, &p, w.held);
 	if (!err)
 		err = uf_receiver_current(c, &w);
 	if (!err)
@@ -155,6 +171,6 @@ int uf_receiver_qualify(struct uf_controller *c, const struct uf_receiver_profil
 	if (!err)
 		err = uf_receiver_current(c, &w);
 	if (!err)
-		err = uf_receiver_feedback_ok(&p, w.held);
+		err = uf_receiver_feedback_ok(c, &p, w.held);
 	return err ? err : uf_receiver_current(c, &w);
 }

@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The board of the fiber image plus the flash windows: the space of the image
+// for its successor, the settings, and the owner's programs and files.
+#include "uf-wifi-fiber.dts"
+#include "../wan/flash.dtsi"
+
+&flash_windows {
+	// The factory firmware never used this end of its second file system. The
+	// block after it stays blank, before the unit's own records.
+	partition@1a30000 {
+		label = "uf-data";
+		reg = <0x1a30000 0x560000>;
+	};
+};
+
+// All of the space of bank 1. See uf-image.c for who writes here, and when.
+&bank_window {
+	reg = <0x1030000 0x9c0000>;
+	/delete-property/ read-only;
+};

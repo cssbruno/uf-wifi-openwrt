@@ -29,36 +29,36 @@ def present(output):
 def capture(output):
     lines = output.splitlines()
     if lines.count(BEFORE) != 1 or lines.count(AFTER) != 1:
-        raise ValueError('Marcos de recuperação por LOS incompletos')
+        raise ValueError('Incomplete LOS recovery milestones')
     start, end = lines.index(BEFORE) + 1, lines.index(AFTER)
     if end - start != 14 or [i for i, row in enumerate(lines) if row.startswith((b'opttrace=', b'ot '))] != list(range(start, end)):
-        raise ValueError('Sequência de perda de sinal duplicada ou deslocada')
+        raise ValueError('Signal loss sequence duplicated or shifted')
     header = re.fullmatch(rb'opttrace=v1 epoch=([1-9][0-9]{0,19}) generation=([1-9][0-9]{0,9})', lines[start])
     if not header:
-        raise ValueError('Identificação inválida da sessão óptica')
+        raise ValueError('Invalid optical session identification')
     events = []
     for name, line in zip(STEPS, lines[start+1:end], strict=True):
         match = re.fullmatch(b'ot ' + name.encode() + b' ' + NS + (b' ' + WORD) * 3, line)
         if not match:
-            raise ValueError('Evento óptico inválido ou fora de ordem')
+            raise ValueError('Optical event invalid or out of order')
         ns, value, sampled, frame = map(int, match.groups())
-        events.append(dict(evento=name, ns=ns, valor=value, amostra_ns=sampled, superquadro=frame))
+        events.append(dict(event=name, ns=ns, value=value, sample_ns=sampled, superframe=frame))
     return int(header[1]), int(header[2]), events
 
 
 def references(traffic, series, crc):
     report, errors = offline.compare_traffic(traffic, crc, series)
-    if errors or not report['serie_conferida']:
-        raise ValueError('Tráfego e recuperações incompatíveis')
+    if errors or not report['series_checked']:
+        raise ValueError('Traffic and recoveries do not match')
     samples = traffic_report.decode(json.loads(traffic, object_pairs_hook=offline.unique))
     before, after = samples[5:7]
     old, new = [offline.parse_binding(s['binding'].encode('ascii'))[0] for s in (before, after)]
     if before['fault'] != 'signal' or new != dict(old, epoch=old['epoch']+1, generation=old['generation']+1):
-        raise ValueError('Retomada sem nova sessão de gerenciamento e dados')
-    return dict(crc32=crc, trafego_sha256=hashlib.sha256(traffic).hexdigest(),
-                serie_sha256=hashlib.sha256(series).hexdigest(),
-                epoch=old['epoch'], geracao=old['generation'], inicio_ns=before['start'],
-                retirada_ns=before['closed'], rede_ns=after['ready'])
+        raise ValueError('Recovery without a new management and data session')
+    return dict(crc32=crc, traffic_sha256=hashlib.sha256(traffic).hexdigest(),
+                series_sha256=hashlib.sha256(series).hexdigest(),
+                epoch=old['epoch'], generation=old['generation'], start_ns=before['start'],
+                withdrawal_ns=before['closed'], network_ns=after['ready'])
 
 
 def compact(data):
@@ -68,66 +68,68 @@ def compact(data):
 def verify(raw, crc, *, traffic=None, series=None, console=None):
     """Validate event order, the sampled clock and optional independent inputs."""
     d = json.loads(raw, object_pairs_hook=offline.unique)
-    keys = ('formato', 'origem', 'crc32', 'trafego_sha256', 'serie_sha256', 'epoch',
-            'geracao', 'inicio_ns', 'retirada_ns', 'rede_ns', 'eventos')
-    if (type(d) is not dict or set(d) != set(keys) or d['formato'] != 'v1' or d['origem'] != 'qemu' or
+    keys = ('format', 'source', 'crc32', 'traffic_sha256', 'series_sha256', 'epoch',
+            'generation', 'start_ns', 'withdrawal_ns', 'network_ns', 'events')
+    if (type(d) is not dict or set(d) != set(keys) or d['format'] != 'v1' or d['source'] != 'qemu' or
             d['crc32'] != crc or not re.fullmatch('[0-9a-f]{8}', crc) or
             any(type(d[k]) is not str or not re.fullmatch('[0-9a-f]{64}', d[k]) for k in keys[3:5]) or
             any(type(d[k]) is not int or not 0 < d[k] < 2**64-1 for k in keys[5:10]) or
-            d['geracao'] >= 2**32-1 or type(d['eventos']) is not list or len(d['eventos']) != len(STEPS)):
-        raise ValueError('Registro óptico do QEMU inválido')
-    values = (1025, 1, 0, 1, 1, 0, 2, 1, 2, 3, 4, 5, d['geracao'] + 1)
+            d['generation'] >= 2**32-1 or type(d['events']) is not list or len(d['events']) != len(STEPS)):
+        raise ValueError('Invalid QEMU optical record')
+    values = (1025, 1, 0, 1, 1, 0, 2, 1, 2, 3, 4, 5, d['generation'] + 1)
     times = {}
-    previous = d['inicio_ns']
-    for key, expected, row in zip(STEPS, values, d['eventos'], strict=True):
-        if (type(row) is not dict or set(row) != {'evento', 'ns', 'valor', 'amostra_ns', 'superquadro'}
-                or row['evento'] != key or any(type(row[k]) is not int for k in row if k != 'evento')
-                or row['valor'] != expected or not previous < row['ns'] < d['rede_ns']):
-            raise ValueError('Ordem, valor ou instante de evento divergente')
-        stamp, frame = row['amostra_ns'], row['superquadro']
+    previous = d['start_ns']
+    for key, expected, row in zip(STEPS, values, d['events'], strict=True):
+        if (type(row) is not dict or set(row) != {'event', 'ns', 'value', 'sample_ns', 'superframe'}
+                or row['event'] != key or any(type(row[k]) is not int for k in row if k != 'event')
+                or row['value'] != expected or not previous < row['ns'] < d['network_ns']):
+            raise ValueError('Event order, value or instant does not match')
+        stamp, frame = row['sample_ns'], row['superframe']
         if key in FRAMES:
             if not previous < stamp <= row['ns'] or frame != (stamp // 125000) % (1 << 30):
-                raise ValueError('Amostra de superquadro fora da fase')
+                raise ValueError('Superframe sample outside its phase')
         elif stamp or frame:
-            raise ValueError('Amostra sem leitura correspondente')
+            raise ValueError('Sample without a matching reading')
         previous = times[key] = row['ns']
-    if not times['stopped'] < d['retirada_ns'] < times['return']:
-        raise ValueError('Retirada de rota fora da interrupção de serviço')
+    if not times['stopped'] < d['withdrawal_ns'] < times['return']:
+        raise ValueError('Route withdrawal outside the service outage')
     if (traffic is None) != (series is None):
-        raise ValueError('É necessário informar o tráfego e a série juntos')
+        raise ValueError('Give the traffic and the series together')
     if traffic is not None and any(d[k] != v for k, v in references(traffic, series, crc).items()):
-        raise ValueError('O registro de sinal diverge da rodada de tráfego')
-    if console is not None and capture(console) != (d['epoch'], d['geracao'], d['eventos']):
-        raise ValueError('Os eventos de sinal divergem do console')
-    return dict(origem='qemu', ensaio_fisico=False, crc32=crc, epoch=d['epoch'], geracao=d['geracao'],
-                eventos=len(times), superquadros=len(FRAMES), serie_conferida=series is not None,
-                console_conferido=console is not None, reconhecimento_ns=times['ack']-times['los'],
-                inibicao_ns=times['hold']-times['los'], corte_ns=times['off']-times['los'],
-                parada_ns=times['stopped']-times['los'], ativacao_ns=times['o5']-times['o2'],
-                servico_ns=times['service']-times['o5'], rede_ns=d['rede_ns']-d['inicio_ns'])
+        raise ValueError('The signal record differs from the traffic round')
+    if console is not None and capture(console) != (d['epoch'], d['generation'], d['events']):
+        raise ValueError('The signal events differ from the console')
+    return dict(source='qemu', physical_trial=False, crc32=crc, epoch=d['epoch'], generation=d['generation'],
+                events=len(times), superframes=len(FRAMES), series_checked=series is not None,
+                console_checked=console is not None, ack_ns=times['ack']-times['los'],
+                inhibit_ns=times['hold']-times['los'], cutoff_ns=times['off']-times['los'],
+                stop_ns=times['stopped']-times['los'], activation_ns=times['o5']-times['o2'],
+                service_ns=times['service']-times['o5'], network_ns=d['network_ns']-d['start_ns'])
 
 
 def export(output, crc, traffic, series):
     epoch, generation, events = capture(output)
     ref = references(traffic, series, crc)
-    if (epoch, generation) != (ref['epoch'], ref['geracao']):
-        raise ValueError('Sessão óptica divergente da recuperação')
-    raw = compact(dict(formato='v1', origem='qemu', **ref, eventos=events))
+    if (epoch, generation) != (ref['epoch'], ref['generation']):
+        raise ValueError('Optical session differs from the recovery')
+    raw = compact(dict(format='v1', source='qemu', **ref, events=events))
     verify(raw, crc)
     return raw
 
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description='Conferir o registro de sinal e recuperação do QEMU.')
-    parser.add_argument('registro', type=Path)
-    parser.add_argument('--trafego', type=Path)
-    parser.add_argument('--serie-qemu', type=Path)
+    parser = argparse.ArgumentParser(description='Check the QEMU signal and recovery record.')
+    parser.add_argument('record', type=Path)
+    parser.add_argument('--traffic', type=Path)
+    parser.add_argument('--qemu-series', type=Path)
     parser.add_argument('--console', type=Path)
     args = parser.parse_args()
+    if (args.traffic is None) != (args.qemu_series is None):
+        parser.error('Give the traffic and the series together')
     try:
-        paths = (args.trafego, args.serie_qemu, args.console)
-        traffic, series, console = [offline.read_local(p) if p else None for p in paths]
-        result = verify(offline.read_local(args.registro), offline.report()['crc32'],
+        paths = (args.traffic, args.qemu_series, args.console)
+        traffic, series, console = [offline.read_local(p, limit=offline.CONSOLE_LIMIT) if p else None for p in paths]
+        result = verify(offline.read_local(args.record), offline.report()['crc32'],
                         traffic=traffic, series=series, console=console)
     except (OSError, ValueError, KeyError, IndexError, RuntimeError, BadZipFile, RecursionError) as exc:
         parser.error(str(exc))

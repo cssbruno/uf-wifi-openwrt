@@ -95,30 +95,53 @@ static inline int uf_route_reply(const struct uf_route_request *q, unsigned int 
 	return 0;
 }
 
-static inline int uf_route_lookup(struct in_addr to, unsigned int seq, struct uf_route_path *path)
+/* A series of lookups in one namespace can share the socket. Keep only one
+ * request outstanding and use a new sequence number for each answer. */
+static inline int uf_route_open(unsigned int *port)
 {
-	const struct uf_route_request q = uf_route_query(to, seq);
-	struct sockaddr_nl kernel = { .nl_family = AF_NETLINK }, local = { .nl_family = AF_NETLINK };
-	struct sockaddr_nl sender = { 0 };
+	struct sockaddr_nl local = { .nl_family = AF_NETLINK };
 	struct timeval timeout = { .tv_sec = 1 };
-	union { struct nlmsghdr header; unsigned char bytes[8192]; } reply;
-	socklen_t len = sizeof(local), n = sizeof(sender);
+	socklen_t len = sizeof(local);
 	int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
-	int rc = -EIO;
-	ssize_t size;
 
 	if (fd < 0)
-		return rc;
+		return -EIO;
 	if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) ||
 	    bind(fd, (void *)&local, len) || getsockname(fd, (void *)&local, &len) ||
-	    len != sizeof(local) || local.nl_family != AF_NETLINK || !local.nl_pid ||
-	    sendto(fd, &q, sizeof(q), 0, (void *)&kernel, sizeof(kernel)) != sizeof(q))
-		goto done;
+	    len != sizeof(local) || local.nl_family != AF_NETLINK || !local.nl_pid) {
+		close(fd);
+		return -EIO;
+	}
+	*port = local.nl_pid;
+	return fd;
+}
+
+static inline int uf_route_lookup_fd(int fd, unsigned int port, struct in_addr to,
+				     unsigned int seq, struct uf_route_path *path)
+{
+	const struct uf_route_request q = uf_route_query(to, seq);
+	struct sockaddr_nl kernel = { .nl_family = AF_NETLINK }, sender = { 0 };
+	union { struct nlmsghdr header; unsigned char bytes[8192]; } reply;
+	socklen_t n = sizeof(sender);
+	ssize_t size;
+
+	if (sendto(fd, &q, sizeof(q), 0, (void *)&kernel, sizeof(kernel)) != sizeof(q))
+		return -EIO;
 	size = recvfrom(fd, &reply, sizeof(reply), MSG_TRUNC, (void *)&sender, &n);
 	if (size > 0 && (size_t)size <= sizeof(reply) && n == sizeof(sender) &&
 	    sender.nl_family == AF_NETLINK && !sender.nl_pid && !sender.nl_groups)
-		rc = uf_route_reply(&q, local.nl_pid, &reply.header, size, path);
-done:
+		return uf_route_reply(&q, port, &reply.header, size, path);
+	return -EIO;
+}
+
+static inline int uf_route_lookup(struct in_addr to, unsigned int seq, struct uf_route_path *path)
+{
+	unsigned int port;
+	int fd = uf_route_open(&port), rc;
+
+	if (fd < 0)
+		return fd;
+	rc = uf_route_lookup_fd(fd, port, to, seq, path);
 	close(fd);
 	return rc;
 }

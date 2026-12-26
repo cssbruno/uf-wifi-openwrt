@@ -11,9 +11,12 @@ import offline
 from bench_records import fields, header
 from queue_routes import LIMITS, number
 
-SELECTORS = {'local_us': 31, 'seletor_ds': 3, 'repouso_us': 127, 'repouso_ds': 3}
-KEY = tuple(k for k in LIMITS if k not in ('slot', 'trafego'))
-GUEST = HERE/'vm/queue-profile.json'
+# Format v1 records the table of image 21d1b9a1, whose driver took the whole
+# two-bit field. The chip has downstream queues 0 to 2, which v2 enforces.
+SELECTORS = {'local_us': 31, 'selector_ds': 3, 'idle_us': 127, 'idle_ds': 3}
+DOWNSTREAM = {'v1': 3, 'v2': 2}
+KEY = tuple(k for k in LIMITS if k not in ('slot', 'traffic'))
+GUEST = HERE.parents[1]/'tests/vm/queue-profile.json'
 
 
 def load(path):
@@ -21,106 +24,110 @@ def load(path):
 
 
 def route_key(row):
-    return (*(row[k] for k in KEY), row['sem_tag'], tuple(row['vlans']))
+    return (*(row[k] for k in KEY), row['untagged'], tuple(row['vlans']))
 
 
-def validate_table(profile, crc, tcont):
+def _route_index(profile, crc, tcont):
     """Check every selector and route before a queue cycle is available."""
-    header(profile, ('crc32', 'sid_omcc', 'slot_omcc', 'rotas'))
+    header(profile, ('crc32', 'sid_omcc', 'slot_omcc', 'routes'), tuple(DOWNSTREAM))
+    last = DOWNSTREAM[profile['format']]
+    limits = {**LIMITS, **SELECTORS, 'selector_ds': last, 'idle_ds': last}
     if not isinstance(crc, str) or not re.fullmatch('[0-9a-f]{8}', crc) or profile['crc32'] != crc:
-        raise ValueError('Imagem de RAM divergente')
+        raise ValueError('RAM image does not match')
     number(profile['sid_omcc'], 127)
     number(profile['slot_omcc'], 31)
     number(tcont, 65535)
-    routes = profile['rotas']
+    routes = profile['routes']
     if type(routes) is not list or not routes:
-        raise ValueError('Tabela de seletores vazia')
+        raise ValueError('Selector table empty')
     upstream, downstream, slots = {}, {}, {}
-    seen = set()
-    selected = []
+    selected = {}
     for i, p in enumerate(routes, 1):
-        fields(p, (*LIMITS, 'sem_tag', 'vlans', *SELECTORS))
-        for key, limit in {**LIMITS, **SELECTORS}.items():
+        fields(p, (*LIMITS, 'untagged', 'vlans', *SELECTORS))
+        for key, limit in limits.items():
             number(p[key], limit)
         vids = p['vlans']
-        if (type(p['sem_tag']) is not bool or type(vids) is not list or
-                not (p['sem_tag'] or vids) or len(vids) > 17 or
+        if (type(p['untagged']) is not bool or type(vids) is not list or
+                not (p['untagged'] or vids) or len(vids) > 17 or
                 any(type(v) is not int or not 1 <= v <= 4083 for v in vids) or
                 vids != sorted(set(vids))):
-            raise ValueError(f'Concessão Ethernet inválida na rota {i}')
-        if (p['tcont'] != tcont or p['trafego'] not in (2, 3, 18, 19) or
+            raise ValueError(f'Invalid Ethernet service in route {i}')
+        if (p['tcont'] != tcont or p['traffic'] not in (2, 3, 18, 19) or
                 profile['sid_omcc'] in (p['sid_rx'], p['sid_tx'])):
-            raise ValueError(f'T-CONT, tráfego ou SID incompatível na rota {i}')
+            raise ValueError(f'T-CONT, traffic or SID does not match in route {i}')
         key = route_key(p)
-        if key in seen:
-            raise ValueError(f'Seleção ambígua na rota {i}')
-        seen.add(key)
+        if key in selected:
+            raise ValueError(f'Ambiguous selection in route {i}')
         queue = 32 * (p['slot'] // 8) + p['local_us']
         if queue == 127:
-            raise ValueError(f'Fila especial 127 na rota {i}')
+            raise ValueError(f'Special queue 127 in route {i}')
         if slots.setdefault(queue, p['slot']) != p['slot']:
-            raise ValueError(f'Fila de subida atribuída a dois T-CONT na rota {i}')
-        if (upstream.setdefault(p['sid_tx'], p['repouso_us']) != p['repouso_us'] or
-                downstream.setdefault(p['sid_rx'], p['repouso_ds']) != p['repouso_ds']):
-            raise ValueError(f'Repouso incompatível entre rotas no par {i}')
-        selected.append(dict(rota=i, fila_fisica_us=queue, seletor_ds=p['seletor_ds']))
+            raise ValueError(f'Upstream queue assigned to two T-CONTs in route {i}')
+        if (upstream.setdefault(p['sid_tx'], p['idle_us']) != p['idle_us'] or
+                downstream.setdefault(p['sid_rx'], p['idle_ds']) != p['idle_ds']):
+            raise ValueError(f'Idle does not match between routes in pair {i}')
+        selected[key] = dict(route=i, physical_queue_us=queue, selector_ds=p['selector_ds'])
     return selected
+
+
+def validate_table(profile, crc, tcont):
+    return list(_route_index(profile, crc, tcont).values())
 
 
 def select(profile, crc, request, implicit):
     """The offer supplies the key. Slot and traffic type are outputs of selection."""
-    selected = validate_table(profile, crc, request['tcont'])
-    wanted = route_key(request)
-    for index, route in enumerate(profile['rotas']):
-        if route_key(route) == wanted:
-            if (route['slot'] == profile['slot_omcc']) != implicit:
-                raise ValueError('Slot do OMCC incompatível com a regra de Alloc-ID')
-            return dict(selected[index], slot=route['slot'], trafego=route['trafego'])
-    raise ValueError('Nenhuma rota para a combinação solicitada de filas, SIDs e VLANs')
+    index = _route_index(profile, crc, request['tcont'])
+    selected = index.get(route_key(request))
+    if selected is None:
+        raise ValueError('No route for the requested combination of queues, SIDs and VLANs')
+    route = profile['routes'][selected['route'] - 1]
+    if (route['slot'] == profile['slot_omcc']) != implicit:
+        raise ValueError('OMCC slot does not match the Alloc-ID rule')
+    return dict(selected, slot=route['slot'], traffic=route['traffic'])
 
 
 def check(profile, record, crc, binding):
     """Require the same full, ordered route table, including unused entries."""
     selected = validate_table(profile, crc, binding[1]['tcont'])
-    if type(record) is not dict or record.get('formato') != 'v3':
-        raise ValueError('Falta o ciclo de filas v3')
+    if type(record) is not dict or record.get('format') != 'v3':
+        raise ValueError('The v3 queue cycle is missing')
     cycle, issues = offline.check_queues(record, crc, *binding)
-    if issues or not cycle['drenagem_conferida'] or binding[1]['estado'] != 5:
-        raise ValueError('Ciclo ou vínculo em O5 sem confirmação')
-    if any(profile[k] != record[k] for k in ('origem', 'sid_omcc', 'slot_omcc')):
-        raise ValueError('Origem ou reserva do gerenciamento divergente')
-    if len(selected) != cycle['rotas']:
-        raise ValueError('Número incorreto de pares de seletores')
-    for i, (p, route) in enumerate(zip(profile['rotas'], record['rotas'], strict=True), 1):
+    if issues or not cycle['drain_checked'] or binding[1]['state'] != 5:
+        raise ValueError('Cycle or binding in O5 not confirmed')
+    if any(profile[k] != record[k] for k in ('source', 'sid_omcc', 'slot_omcc')):
+        raise ValueError('Management source or reservation does not match')
+    if len(selected) != cycle['routes']:
+        raise ValueError('Wrong number of selector pairs')
+    for i, (p, route) in enumerate(zip(profile['routes'], record['routes'], strict=True), 1):
         if any(p[key] != val for key, val in route.items()):
-            raise ValueError(f'Rota {i} diferente da tabela de filas')
-    return dict(crc32=crc, origem=profile['origem'], geracao=binding[0]['generation'],
-                rota_ativa=cycle['rota'], seletores=selected, ensaio_fisico=False)
+            raise ValueError(f'Route {i} differs from the queue table')
+    return dict(crc32=crc, source=profile['source'], generation=binding[0]['generation'],
+                active_route=cycle['route'], selectors=selected, physical_trial=False)
 
 
 def verify_queue_window(trace, binding, paths):
     """All three paths of the first grant share the guest monotonic clock."""
-    rows = trace['leituras']
+    rows = trace['readings']
     if len(rows) != 6 or len(paths) < 4:
-        raise ValueError('Filas · captura incompleta')
+        raise ValueError('Queues · incomplete capture')
     opened, stopped = rows[3]['ns'], rows[5]['ns']
     for path in paths[:3]:
         if (path['binding'] != binding or not opened < path['ready'] < stopped or not path['dns']
                 or any(not path['ready'] < stamp < stopped for stamp, _ in path['dns'])):
-            raise ValueError('Filas · tráfego fora do intervalo da primeira concessão')
+            raise ValueError('Queues · traffic outside the interval of the first binding')
     if paths[3]['binding'] == binding or stopped >= paths[3]['ready']:
-        raise ValueError('Filas · parada posterior à troca de concessão')
+        raise ValueError('Queues · stop after the binding changed')
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Conferir arquivos locais de filas sem acessar a placa.')
-    for key in ('perfil', 'filas', 'onu'):
+    parser = argparse.ArgumentParser(description='Check local queue files without accessing the board.')
+    for key in ('profile', 'queues', 'onu'):
         parser.add_argument('--' + key, required=True, type=Path)
-    parser.add_argument('--crc32', help='CRC esperado. Por padrão, conferir a imagem de RAM local.')
+    parser.add_argument('--crc32', help='Expected CRC. By default, check the local RAM image.')
     args = parser.parse_args()
     try:
         crc = offline.report()['crc32'] if args.crc32 is None else args.crc32
-        result = check(load(args.perfil), load(args.filas), crc,
+        result = check(load(args.profile), load(args.queues), crc,
                        offline.parse_binding(offline.read_local(args.onu)))
     except (OSError, ValueError, RecursionError, RuntimeError) as exc:
         parser.error(str(exc))

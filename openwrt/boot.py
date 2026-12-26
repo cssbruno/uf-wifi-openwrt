@@ -31,9 +31,9 @@ def require_idle(port, fuser='fuser'):
     except (OSError, subprocess.TimeoutExpired):
         result = None
     if result is not None and result.returncode == 0:
-        raise ValueError('Porta ocupada. Feche o outro terminal.')
+        raise ValueError('Port in use. Close the other terminal.')
     if result is None or result.returncode != 1 or result.stdout or result.stderr:
-        raise ValueError('Não foi possível conferir o uso da porta.')
+        raise ValueError('Could not check whether the port is in use.')
 
 
 PROMPT = b'9607C/9603C# '
@@ -113,7 +113,8 @@ class Console:
                     print(marker.decode(), flush=True)
                     markers.remove(marker)
             if b'Please press Enter' in buf and b'Linux version 6.18.68' in buf:
-                self.receive(5)
+                buf.extend(self.receive(5))
+                require(b'Kernel panic' not in buf, 'Kernel panic during boot.')
                 require(b'UF-WIFI GPON monitor ready' in buf,
                         'Kernel log does not confirm the GPON monitor.')
                 print('Monitor running in RAM. Run python3 -B openwrt/gpon/guarded.py status --save')

@@ -1,19 +1,34 @@
 """Build a LAN-managed OpenWrt diagnostic archive without root or hardware writes."""
-import hashlib, os, re, subprocess, sys, tarfile
+import hashlib, json, os, re, subprocess, sys, tarfile
 from pathlib import Path
 from luci import package as luci
 root = Path(os.environ['ROOT']).resolve()
 wifi = Path(__file__).resolve().parent / "wifi"
-archive = root/'userspace.tar.gz'
-assert hashlib.sha256(archive.read_bytes()).hexdigest() == '75a54f56931936fafe0763f653f014a57ff49cefb47b5be1258e0cf9fae88ff9'
+# The images with internet access take the programs that stack/build.sh built.
+# build.sh names that archive. The others take the official one.
+archive = Path(os.environ.get('UF_USERSPACE') or root/'userspace.tar.gz')
+expected = '75a54f56931936fafe0763f653f014a57ff49cefb47b5be1258e0cf9fae88ff9'
+if 'UF_USERSPACE' in os.environ:
+    expected = (Path(__file__).resolve().parent/'stack/userspace.sha256').read_text().split()[0]
+if hashlib.sha256(archive.read_bytes()).hexdigest() != expected:
+    raise SystemExit(f'Unexpected programs in {archive}')
 temp=root/'payloads'
 temp.mkdir(exist_ok=True)
 files={}
-router_profile = sys.argv[1:] == ['--router']
+wan_profile = sys.argv[1:] == ['--wan']
+fiber_profile = sys.argv[1:] == ['--fiber']
+bank_profile = sys.argv[1:] == ['--fiber-bank']
+router_profile = wan_profile or fiber_profile or bank_profile or sys.argv[1:] == ['--router']
 if router_profile:
     import router
+if bank_profile:
+    import panel
+    import packages
+    listed = None
 def include(name):
-    if router_profile and name in router.NFT:
+    if bank_profile and panel.official(name):
+        return True
+    if router_profile and (name in router.NFT or name in router.PPP):
         return True
     if name in luci.OFFICIAL or name.startswith("usr/lib/liblucihttp.so"):
         return True
@@ -48,6 +63,11 @@ def include(name):
 with tarfile.open(archive) as tar:
     for m in tar:
         name=m.name.removeprefix('./')
+        if bank_profile and name == packages.DATABASE:
+            # Save the source list while reading the archive. The image's
+            # own package list can only be generated once all files are in.
+            listed = tar.extractfile(m).read().decode()
+            continue
         if m.isdir() or not include(name):continue
         assert not name.startswith('/') and '..' not in name.split('/')
         if m.issym():files[name]=('slink',m.linkname,0o777)
@@ -78,13 +98,13 @@ add('etc/config/wireless', (wifi/'wireless').read_text(), 0o600)
 files['usr/share/uf-wifi/wireless'] = files['etc/config/wireless']
 add('usr/bin/uf-ap', (wifi/'uf-ap').read_text(), 0o755)
 if sys.argv[1:] == ['--candidate'] or router_profile:
-    from candidate import recovery_script, vlan_worker, PX5G_SHA256, IPOE_LUCI, LEASE_SHA256
+    from candidate import recovery_script, vlan_worker, PX5G_SHA256, IPOE_LUCI, LEASE_SHA256, ROUTER_LEASE_SHA256
     generator = (root/'px5g-ip').read_bytes()
     if hashlib.sha256(generator).hexdigest() != PX5G_SHA256:
         raise ValueError('Unexpected MIPS px5g build')
     files['usr/sbin/px5g'] = ('file', generator, 0o755)
     lease = (root/'uf-lease').read_bytes()
-    if hashlib.sha256(lease).hexdigest() != LEASE_SHA256:
+    if hashlib.sha256(lease).hexdigest() != (ROUTER_LEASE_SHA256 if router_profile else LEASE_SHA256):
         raise ValueError('Unexpected MIPS lease checker')
     files['usr/bin/uf-lease'] = ('file', lease, 0o755)
     add('usr/bin/uf-recover', recovery_script(), 0o755)
@@ -102,12 +122,18 @@ if sys.argv[1:] == ['--candidate'] or router_profile:
         policy = policy.replace(key+'=1', key+'=0')
     add(defaults, policy)
     if router_profile:
+        router.quicken(files)
         for path, (mode, content) in router.overlay().items():
             files[path] = ('file', content, mode)
+        kind, content, mode = files[router.CONNTRACK]
+        files[router.CONNTRACK] = (kind, router.limits(content), mode)
+        kind, content, mode = files[router.DEFAULTS]
+        files[router.DEFAULTS] = (kind, router.steady(content), mode)
 elif sys.argv[1:]:
     raise ValueError('Unknown RAM profile')
 files['usr/bin/phy-status'] = ('file', (root/'phy-status').read_bytes(), 0o755)
-add('etc/board.json','{"model":{"id":"ubnt,uf-wifi","name":"Ubiquiti UFiber WiFi (RAM)"}}\n')
+add('etc/board.json', json.dumps(router.BOARD)+'\n' if router_profile else
+    '{"model":{"id":"ubnt,uf-wifi","name":"Ubiquiti UFiber WiFi (RAM)"}}\n')
 files['usr/bin/uf-reset-test'] = ('file', (root.parent/'gpon/check-reset-mips').read_bytes(), 0o755)
 add('usr/bin/uf-id', (wifi.parent/'uf-id').read_text(), 0o755)
 add('usr/bin/uf-check', (wifi.parent/'uf-check').read_text(), 0o755)
@@ -116,7 +142,18 @@ add('usr/bin/uf-gpon', (wifi.parent/'gpon/uf-gpon').read_text(), 0o755)
 add('etc/banner', '\nUF-WIFI | OpenWrt in RAM | Keep fiber disconnected | Wi-Fi off by default\nuf-check / uf-id status / uf-ap status / uf-gpon diagnose / uf-gpon identity\n\n')
 for path in ['etc/openwrt_release','usr/lib/os-release']:
     if path in files and files[path][0]=='file':
-        add(path,files[path][1].decode().replace('malta/be','realtek/rtl960x').replace("DISTRIB_TAINTS=''","DISTRIB_TAINTS='custom-ram-test'").replace('OPENWRT_TAINTS=""','OPENWRT_TAINTS="custom-ram-test"'))
+        # Programs built from source already carry a taint of their own.
+        add(path,re.sub(r'''(_TAINTS=)(['"]).*?\2''',r'\1\2custom-ram-test\2',
+                        files[path][1].decode().replace('malta/be','realtek/rtl960x')))
+if wan_profile:
+    import wan
+    wan.apply(files, root/'uf-settings')
+if fiber_profile:
+    import fiber
+    fiber.apply(files)
+if bank_profile:
+    import fiber_bank
+    fiber_bank.apply(files, root)
 # No firmware update or fresh activation of network services from preinit.
 add('lib/preinit/00_preinit.conf',"""pi_suppress_stderr='n'
 pi_init_path='/usr/sbin:/usr/bin:/sbin:/bin'
@@ -124,6 +161,10 @@ pi_preinit_no_failsafe='y'
 pi_preinit_no_failsafe_netmsg='y'
 pi_ifname=''
 """)
+if bank_profile:
+    if listed is None:
+        raise SystemExit(f'Missing {packages.DATABASE} in {archive}')
+    packages.apply(files, listed)
 dirs=set('dev dev/pts tmp root proc sys mnt overlay rom etc/config etc/uci-defaults etc/board.d etc/modules.d etc/modules-boot.d'.split())
 for name in files:
     p=Path(name)

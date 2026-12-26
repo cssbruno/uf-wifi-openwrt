@@ -1,35 +1,126 @@
 --- a/rtl960x_gmac.c
 +++ b/rtl960x_gmac.c
-@@ -20,2 +20,4 @@
+@@ -22,2 +22,4 @@
  #include "rtl9607c_dma.h"
 +#include "rtl9607c_gmac_irq.h"
 +#include "rtl9607c_gmac_rx.h"
  
-@@ -96,2 +98,4 @@
+@@ -100,2 +102,4 @@
  	struct uf_gmac_tx_port management;
 +	struct uf_gmac_irq_owner irq_owner;
 +	struct uf_gmac_rx_owner rx_owner;
  	spinlock_t tx_lock;		/* serializes TX producers and reclaim */
-@@ -500,2 +504,3 @@
+@@ -133,2 +137,41 @@
+ 
++/* What ring 2 needs from the shared part, before the engines start: one
++ * interrupt bit per ring, and one priority map in all seven words. The ring
++ * itself stays off until the management channel opens. */
++static void rtl960x_gmac_init_multi_ring(struct rtl960x_gmac *priv)
++{
++	unsigned int i;
++
++	regmap_set_bits(priv->map32, UF_GMAC_CONFIG, UF_GMAC_CONFIG_SPLIT);
++	for (i = 0; i < UF_GATE_ROUTES; i++)
++		regmap_write(priv->map32, UF_GATE_ROUTE + 4 * i, UF_OMCI_ROUTE);
++}
++
++/* After the full stop, with the handlers gone. Stock clears both command
++ * words, both masks and both latches, and lets handlers finish. Then it waits
++ * 10 us and resets its indexes. Only a confirmed stop returns the memory. */
++static int rtl960x_gmac_retire_ring2(struct rtl960x_gmac *priv)
++{
++	struct uf_gmac_omcc_rx *rx = priv->management.rx;
++	unsigned int io = ~0U, io1 = ~0U, imr = ~0U, imr0 = ~0U;
++	int err;
++
++	ASSERT_RTNL();
++	if (!rx)
++		return 0;
++	usleep_range(10, 20);
++	err = regmap_read(priv->map32, GMAC_IO_CMD, &io);
++	if (!err)
++		err = regmap_read(priv->map32, GMAC_IO_CMD1, &io1);
++	if (!err)
++		err = regmap_read(priv->map16, GMAC_IMR, &imr);
++	if (!err)
++		err = regmap_read(priv->map32, GMAC_IMR0, &imr0);
++	if (err)
++		return err;
++	if (io || io1 || imr || imr0)
++		return -EIO;
++	return uf_gmac_omcc_rx_stopped(rx);
++}
++
+ static void rtl960x_gmac_set_hwaddr(struct rtl960x_gmac *priv)
+@@ -275,3 +318,6 @@
+ 	/* Enable the datapath. */
+-	regmap_write(priv->map32, GMAC_IO_CMD1, RTL9607C_IO_CMD1_CONFIG);
++	if (priv->management.dedicated_pon)
++		rtl960x_gmac_init_multi_ring(priv);
++	regmap_write(priv->map32, GMAC_IO_CMD1, RTL9607C_IO_CMD1_CONFIG |
++		     (priv->management.dedicated_pon ? UF_GATE_MULTI : 0));
+ 	regmap_write(priv->map32, GMAC_IO_CMD, RTL9607C_IO_CMD_CONFIG |
+@@ -286,2 +332,4 @@
+ 	regmap_write(priv->map16, GMAC_IMR, INTR_NAPI);
++	if (priv->management.dedicated_pon)
++		regmap_set_bits(priv->map32, UF_RX_IMR0, UF_RING1_EVENT);
+ }
+@@ -292,2 +340,4 @@
+ 	writew(0, priv->base + GMAC_IMR);
++	if (priv->management.dedicated_pon)
++		regmap_clear_bits(priv->map32, UF_RX_IMR0, UF_RING1_EVENT);
+ }
+@@ -297,2 +347,4 @@
+ 	writew(INTR_NAPI, priv->base + GMAC_IMR);
++	if (priv->management.dedicated_pon)
++		regmap_set_bits(priv->map32, UF_RX_IMR0, UF_RING1_EVENT);
+ }
+@@ -424,3 +476,3 @@
+ 	struct rtl960x_gmac *priv = dev_id;
+-	unsigned int status = 0;
++	unsigned int status = 0, ring1 = 0;
+ 	bool management = uf_gmac_rx_irq(&priv->management.poller);
+@@ -431,6 +483,13 @@
+ 
+-	if (!status)
++	/* With one interrupt bit per ring, LAN frames may report only here. */
++	if (priv->management.dedicated_pon)
++		ring1 = readl(priv->base + UF_RX_ISR1) & UF_RING1_EVENT;
++
++	if (!status && !ring1)
+ 		return management ? IRQ_HANDLED : IRQ_NONE;
+ 
+-	regmap_write(priv->map16, GMAC_ISR, status);
++	if (status)
++		writew(status, priv->base + GMAC_ISR);
++	if (ring1)
++		writel(ring1, priv->base + UF_RX_ISR1);
+ 
+@@ -542,2 +601,3 @@
  
 +	uf_gmac_irq_opened(&priv->irq_owner, &priv->management, priv->irq);
  	napi_enable(&priv->napi);
-@@ -528,2 +533,4 @@
+@@ -575,2 +635,4 @@
  
 +	if (uf_gmac_irq_stopping(&priv->irq_owner, &priv->management, priv->irq))
 +		netdev_err(dev, "GMAC IRQ retirement failed, retaining any RX2 claim\n");
  	rtl960x_gmac_stop_hw(priv);
-@@ -582,2 +589,9 @@
- 	return p && p->dedicated_pon ? p : NULL;
-+}
-+
+@@ -583,2 +645,4 @@
+ 
++	if (rtl960x_gmac_retire_ring2(priv))
++		netdev_err(dev, "GMAC stop not confirmed, ring 2 stays out of service\n");
+ 	uf_gmac_tx_discard_fenced(&priv->tx);
+@@ -634,2 +698,9 @@
+ 
 +const struct uf_gmac_irq_owner *rtl9607c_gmac_irq_owner(struct net_device *dev)
 +{
 +	if (!rtl9607c_gmac_data_port(dev))
 +		return NULL;
 +	return &((struct rtl960x_gmac *)netdev_priv(dev))->irq_owner;
- }
-@@ -600,3 +614,16 @@
++}
++
+ int rtl9607c_gmac_data_submit(struct uf_gmac_tx_port *p, struct net_device *pon,
+@@ -655,3 +726,16 @@
  {
 -	return uf_gmac_port_prepare_rx(rtl960x_gmac_port(dev), count, stride, shift, extended);
 +	struct uf_gmac_tx_port *p = rtl9607c_gmac_data_port(dev);

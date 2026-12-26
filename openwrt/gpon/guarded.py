@@ -19,9 +19,6 @@ def mask_line(tree=TREE):
     return b'UF-WIFI GPIO mask confirmed 0x%08x' % reserved_mask(read_tree(tree.read_bytes()))
 
 
-MASK = mask_line()
-
-
 def runtime(cmd, tree=TREE):
     board_check.inspect(cmd, tree)
     expected = mask_line(tree)

@@ -1,0 +1,10 @@
+{
+  "measurements": "v1",
+  "source": "simulation",
+  "crc32": "ad9a5e23",
+  "attenuation_db": "20.0",
+  "burst_meter": true,
+  "los": [false, true, false],
+  "rx": {"reference_dbm": "-19.4", "uncertainty_db": "0.2", "onu_dbm": "-19.3", "tolerance_db": "0.5"},
+  "tx": {"reference_dbm": "2.7", "uncertainty_db": "0.1", "onu_dbm": "2.6", "tolerance_db": "0.4"}
+}

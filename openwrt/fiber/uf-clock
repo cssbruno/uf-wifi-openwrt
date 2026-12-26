@@ -1,0 +1,7 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# ntpd calls this with its news. From the first answer of a server on, the
+# hours of a paused device count, see uf-lists, and the pages show the time of day.
+case "${1:-}:${stratum:-16}" in
+    step:*|stratum:[1-9]|stratum:1[0-5]|periodic:[1-9]|periodic:1[0-5]) : > /tmp/uf-clock ;;
+esac

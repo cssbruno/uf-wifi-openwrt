@@ -9,17 +9,17 @@ import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 FILES = (
-    'UF-WIFI-RAM.uImage', 'UF-WIFI.dtb', 'SHA256SUMS', 'offline.py', 'gpon/exemplo-servico.json',
-    'gpon/exemplo-olt.json', 'gpon/exemplo-onu.txt', 'gpon/exemplo-wan.txt', 'gpon/exemplo-recuperacao.json',
-    'gpon/exemplo-recuperacao-wan.json', 'omci_profile.py', 'gpon/exemplo-perfil-omci.json',
-    'gpon/exemplo-sequencia-omci.json',
-    'measurements.py', 'gpon/exemplo-medicoes.json',
-    'gpon/exemplo-protecao.json',
-    'bench_records.py', 'gpon/exemplo-amostras.json', 'gpon/exemplo-retorno.json',
-    'gpon/exemplo-lan.json',
-    'queue_routes.py', 'gpon/exemplo-filas.json',
-    'omci_descriptors.py', 'gpon/exemplo-descritores.json',
-    'traffic_report.py', 'gpon/exemplo-trafego.json',
+    'UF-WIFI-RAM.uImage', 'UF-WIFI.dtb', 'SHA256SUMS', 'offline.py', 'examples/service.json',
+    'examples/olt.json', 'examples/onu.status', 'examples/wan.status', 'examples/recovery.json',
+    'examples/recovery-wan.json', 'omci_profile.py', 'examples/omci-profile.json',
+    'examples/omci-sequence.json',
+    'measurements.py', 'examples/measurements.json',
+    'examples/protection.json',
+    'bench_records.py', 'examples/samples.json', 'examples/return.json',
+    'examples/lan.json',
+    'queue_routes.py', 'examples/queues.json',
+    'omci_descriptors.py', 'examples/descriptors.json',
+    'traffic_report.py', 'examples/traffic.json',
     'luci/package.py', 'luci/menu', 'luci/init', 'luci/https', 'luci/ufgpon.uc',
     'luci/header.ut', 'luci/sysauth.ut', 'luci/gpon.ut', 'luci/uf.css', 'luci/vlans',
     'luci/csrftoken.ut', 'luci/error500.ut', 'luci/error404.ut',
@@ -40,7 +40,7 @@ case "${1:-}" in
         [ "$#" -eq 1 ] || exit 2
         exec python3 -B openwrt/gpon/guarded.py "$1" ;;
     -h|--help|'')
-        echo "sh onu-id offline | verify | diagnostico | conferir | boot-ram | preparar | perfil [auto|bench] | bancada | status | optics | vlan | channel | irq-test | set [serial|mac] | salvar | test | rx-tx | restore"
+        echo "sh onu-id offline | verify | diagnose | check | boot-ram | prepare | profile [auto|bench] | bench | status | optics | vlan | channel | irq-test | set [serial|mac] | save | test | rx-tx | restore"
         exit 0 ;;
 esac
 exec python3 -B openwrt/gpon/native_id.py "$@"
@@ -64,7 +64,7 @@ def kit_files():
 
 def main():
     name, files = kit_files()
-    dest = ROOT/'openwrt'/(name+'.zip')
+    dest = ROOT/'work'/(name+'.zip')
     with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
         directory = Path(tmp)
         archive = directory/dest.name
@@ -78,35 +78,36 @@ def main():
             result.extractall(directory)
         for command in (['sha256sum', '--check', '--quiet', 'SHA256SUMS'],
                         ['python3', '-B', '-c', 'from console import CleanDisplay, select_port, boot; assert callable(boot.require_idle)'],
-                        ['sh', 'onu-id', 'offline', '--arvore', 'openwrt/UF-WIFI.dtb'],
-                        ['sh', 'onu-id', 'offline', '--amostras', 'openwrt/gpon/exemplo-amostras.json'],
-                        ['sh', 'onu-id', 'offline', '--retorno', 'openwrt/gpon/exemplo-retorno.json'],
-                        ['sh', 'onu-id', 'offline', '--matriz-lan', 'openwrt/gpon/exemplo-lan.json'],
-                        ['sh', 'onu-id', 'offline', '--perfil-omci', 'openwrt/gpon/exemplo-perfil-omci.json'],
-                        ['sh', 'onu-id', 'offline', '--sequencia-omci', 'openwrt/gpon/exemplo-sequencia-omci.json'],
-                        ['sh', 'onu-id', 'offline', '--medicoes', 'openwrt/gpon/exemplo-medicoes.json'],
-                        ['sh', 'onu-id', 'offline', '--protecao', 'openwrt/gpon/exemplo-protecao.json'],
-                        ['sh', 'onu-id', 'offline', '--trafego', 'openwrt/gpon/exemplo-trafego.json'],
-                        ['sh', 'onu-id', 'offline', '--comparar', 'openwrt/gpon/exemplo-servico.json'],
-                        ['sh', 'onu-id', 'offline', '--recuperacao', 'openwrt/gpon/exemplo-recuperacao.json'],
-                        ['sh', 'onu-id', 'offline', '--recuperacao', 'openwrt/gpon/exemplo-recuperacao-wan.json'],
-                        ['sh', 'onu-id', 'offline', '--olt', 'openwrt/gpon/exemplo-olt.json',
-                         '--onu', 'openwrt/gpon/exemplo-onu.txt'],
-                        ['sh', 'onu-id', 'offline', '--olt', 'openwrt/gpon/exemplo-olt.json',
-                         '--onu', 'openwrt/gpon/exemplo-onu.txt', '--filas', 'openwrt/gpon/exemplo-filas.json',
-                         '--descritores-omci', 'openwrt/gpon/exemplo-descritores.json'],
-                        ['sh', 'onu-id', 'offline', '--descritores-omci', 'openwrt/gpon/exemplo-descritores.json'],
-                        ['sh', 'onu-id', 'offline', '--olt', 'openwrt/gpon/exemplo-olt.json',
-                         '--onu', 'openwrt/gpon/exemplo-onu.txt', '--wan', 'openwrt/gpon/exemplo-wan.txt'],
+                        ['sh', 'onu-id', 'offline', '--tree', 'openwrt/UF-WIFI.dtb'],
+                        ['sh', 'onu-id', 'offline', '--samples', 'openwrt/examples/samples.json'],
+                        ['sh', 'onu-id', 'offline', '--bench-return', 'openwrt/examples/return.json'],
+                        ['sh', 'onu-id', 'offline', '--lan-matrix', 'openwrt/examples/lan.json'],
+                        ['sh', 'onu-id', 'offline', '--omci-profile', 'openwrt/examples/omci-profile.json'],
+                        ['sh', 'onu-id', 'offline', '--omci-sequence', 'openwrt/examples/omci-sequence.json'],
+                        ['sh', 'onu-id', 'offline', '--measurements', 'openwrt/examples/measurements.json'],
+                        ['sh', 'onu-id', 'offline', '--protection', 'openwrt/examples/protection.json'],
+                        ['sh', 'onu-id', 'offline', '--traffic', 'openwrt/examples/traffic.json'],
+                        ['sh', 'onu-id', 'offline', '--compare', 'openwrt/examples/service.json'],
+                        ['sh', 'onu-id', 'offline', '--recovery', 'openwrt/examples/recovery.json'],
+                        ['sh', 'onu-id', 'offline', '--recovery', 'openwrt/examples/recovery-wan.json'],
+                        ['sh', 'onu-id', 'offline', '--olt', 'openwrt/examples/olt.json',
+                         '--onu', 'openwrt/examples/onu.status'],
+                        ['sh', 'onu-id', 'offline', '--olt', 'openwrt/examples/olt.json',
+                         '--onu', 'openwrt/examples/onu.status', '--queues', 'openwrt/examples/queues.json',
+                         '--omci-descriptors', 'openwrt/examples/descriptors.json'],
+                        ['sh', 'onu-id', 'offline', '--omci-descriptors', 'openwrt/examples/descriptors.json'],
+                        ['sh', 'onu-id', 'offline', '--olt', 'openwrt/examples/olt.json',
+                         '--onu', 'openwrt/examples/onu.status', '--wan', 'openwrt/examples/wan.status'],
                         ['sh', 'onu-id', 'verify'], ['sh', 'onu-id', 'channel', '--help'],
-                        ['sh', 'onu-id', 'diagnostico', '--help'],
-                        ['sh', 'onu-id', 'conferir', '--help'],
-                        ['sh', 'onu-id', 'perfil', '--help'],
+                        ['sh', 'onu-id', 'diagnose', '--help'],
+                        ['sh', 'onu-id', 'check', '--help'],
+                        ['sh', 'onu-id', 'profile', '--help'],
                         ['sh', 'onu-id', 'optics', '--help'],
                         ['python3', '-B', '-c', 'import sys; sys.path.insert(0,"openwrt/gpon"); import persistent']):
             subprocess.run(command, cwd=directory/name, check=True)
         archive.replace(dest)
-    print(dest.name, hashlib.sha256(dest.read_bytes()).hexdigest())
+    with dest.open('rb') as archive:
+        print(dest.name, hashlib.file_digest(archive, 'sha256').hexdigest())
 
 
 if __name__ == '__main__':

@@ -1,0 +1,29 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Turn the scripts behind the panel's pages into ucode's bytecode, once per
+# start-up. The web server runs them for every request, and more than half of
+# that time went into parsing the same text again. A file that does not
+# compile stays as it is.
+umask 022
+mkdir /tmp/uf-luci/compiled 2>/dev/null || exit 0
+# The image itself, in RAM. A result above it would only wear out the flash,
+# and would hide the pages of the next image.
+root=/rom
+[ -d $root/usr/share/ucode ] || root=
+
+compile() {	# file, mode of the result, options of the compiler
+    file=$1 mode=$2
+    shift 2
+    if ucode "$@" -s -o "$file.new" "$file" && chmod "$mode" "$file.new"; then
+        mv "$file.new" "$file"
+    else
+        rm -f "$file.new"
+    fi
+}
+
+compile $root/www/cgi-bin/luci 755 -cinterp=/usr/bin/ucode
+cd $root/usr/share/ucode/luci || exit 1
+for file in $(find template -name '*.ut'); do compile "$file" 644 -T -cno-interp; done
+for file in $(find controller -name '*.uc') ufsaved.uc uflaser.uc ufevents.uc ufseen.uc ufgate.uc; do compile "$file" 644 -cno-interp; done
+# Forget what the file system above has read of them.
+[ -z "$root" ] || echo 2 > /proc/sys/vm/drop_caches

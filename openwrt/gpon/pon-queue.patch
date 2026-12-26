@@ -1,0 +1,22 @@
+A shorter queue in front of the fiber, for the router images only. An upload
+filled the ring up to 400 ms on a line below 20 Mbit/s, and everything else in
+that direction waited behind it. The same measurement now aims at 100 ms.
+---
+--- a/rtl9607c_dma.h
++++ b/rtl9607c_dma.h
+@@ -436,11 +436,12 @@ static inline bool uf_gmac_data_failed(s
+ }
+ 
+ /* A returned frame tells how long the line takes for all that is waiting.
+- * An OMCI answer on the same ring has a second in all, so keep this below
+- * 400 ms. Grow while the sender finds no room and the wait is short. */
++ * A game or a call waits behind an upload here, and so does an OMCI answer, so
++ * keep this below 100 ms. One TCP upload is as fast with that as with 400 ms.
++ * Grow while the sender finds no room and the wait is short. */
+ #define UF_GMAC_DATA_FEW 32U
+ #define UF_GMAC_DATA_START 128U
+-#define UF_GMAC_DATA_WAIT 400
++#define UF_GMAC_DATA_WAIT 100
+ static inline void uf_gmac_data_pace(struct uf_gmac_tx_ring *r, u64 deadline_ns, u64 now)
+ {
+ 	struct uf_gmac_data_binding *b = &r->data;

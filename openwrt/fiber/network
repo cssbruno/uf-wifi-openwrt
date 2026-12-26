@@ -1,0 +1,14 @@
+
+# Only for guests, and only up while there is a guest network, see uf-wifi.
+config device
+ option name 'br-guest'
+ option type 'bridge'
+ option bridge_empty '1'
+ option ipv6 '0'
+
+config interface 'guest'
+ option device 'br-guest'
+ option proto 'static'
+ option ipaddr '192.168.59.1'
+ option netmask '255.255.255.0'
+ option auto '0'

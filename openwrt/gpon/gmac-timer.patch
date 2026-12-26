@@ -1,0 +1,19 @@
+Arm the timer backstop when the ring ran empty in the middle of a list. The
+engine may still be at work from an earlier doorbell, and NAPI then stops the
+timer between two frames. The last doorbell did not start it again, so one lost
+interrupt left the frame, its buffer and its place in the ring until other
+traffic came. For the router images only. tests/driver/test_rings.py finds it.
+---
+--- a/rtl9607c_dma.h
++++ b/rtl9607c_dma.h
+@@ -1263,8 +1263,8 @@ static inline int uf_gmac_data_send(struct uf_gmac_tx_port *p, struct net_device
+ 	}
+ 	if (!err) {
+ 		skb = NULL;
+-		if (!r->unkicked)
+-			r->was_empty = empty;
++		/* The ring can also run empty between two frames of a list. */
++		r->was_empty |= empty;
+ 		WRITE_ONCE(r->unkicked, true);
+ 		if (uf_gmac_tx_lan_full(r))
+ 			more = false;

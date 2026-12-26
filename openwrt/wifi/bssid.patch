@@ -1,0 +1,50 @@
+Give the radio the same address after every power-on. The one in the eFuse of
+this board has the group bit set, and mt76 then draws another at each start.
+--- a/drivers/net/wireless/mediatek/mt76/eeprom.c
++++ b/drivers/net/wireless/mediatek/mt76/eeprom.c
+@@ -8,6 +8,7 @@
+ #include <linux/mtd/partitions.h>
+ #include <linux/nvmem-consumer.h>
+ #include <linux/etherdevice.h>
++#include <linux/jhash.h>
+ #include "mt76.h"
+ 
+ static int mt76_get_of_eeprom_data(struct mt76_dev *dev, void *eep, int len)
+@@ -163,6 +164,22 @@
+ 	return mt76_get_of_data_from_nvmem(dev, eep, "eeprom", len);
+ }
+ 
++/* The calibration differs between units and never changes, so an address made
++ * from it is the same after every power-on. 02 and 06 belong to the LAN and
++ * the WAN of this board.
++ */
++static void mt76_fixed_addr(u8 *addr, const void *data, u32 size)
++{
++	u32 low = jhash(data, size, 0), high = jhash(data, size, low);
++
++	addr[0] = 0x12;
++	addr[1] = high;
++	addr[2] = low >> 24;
++	addr[3] = low >> 16;
++	addr[4] = low >> 8;
++	addr[5] = low;
++}
++
+ int
+ mt76_eeprom_override(struct mt76_phy *phy)
+ {
+@@ -175,9 +192,11 @@
+ 		return err;
+ 
+ 	if (!is_valid_ether_addr(phy->macaddr)) {
+-		eth_random_addr(phy->macaddr);
+-		dev_info(dev->dev,
+-			 "Invalid MAC address, using random address %pM\n",
++		if (dev->eeprom.data && dev->eeprom.size)
++			mt76_fixed_addr(phy->macaddr, dev->eeprom.data, dev->eeprom.size);
++		else
++			eth_random_addr(phy->macaddr);
++		dev_info(dev->dev, "Invalid MAC address, using %pM\n",
+ 			 phy->macaddr);
+ 	}
+ 

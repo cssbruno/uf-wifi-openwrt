@@ -1,0 +1,176 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* PC and MIPS userspace. Burst header, equalization delay and the order in
+ * which both reach the MAC. The expected words are written out by hand. */
+#include <assert.h>
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+#include "rtl9607c_mac.h"
+
+static struct {
+	unsigned int reg[32], word[32], used, ops, fail, fault, delays, first;
+	int held;
+} lab;
+
+static unsigned int *cell(unsigned int reg)
+{
+	unsigned int i;
+
+	for (i = 0; i < lab.used; i++)
+		if (lab.reg[i] == reg)
+			return lab.word + i;
+	assert(i < 32);
+	lab.reg[lab.used++] = reg;
+	lab.word[i] = 0x5a5a5a5a;
+	return lab.word + i;
+}
+
+static int step(void)
+{
+	return ++lab.ops == lab.fail ? (int)lab.fault : 0;
+}
+
+static int hold(void *ctx)
+{
+	assert(ctx == &lab);
+	return lab.held ? 0 : -EPERM;
+}
+
+static int read_word(void *ctx, unsigned int reg, unsigned int *value)
+{
+	int err = step();
+
+	assert(ctx == &lab);
+	*value = *cell(reg);
+	if (err == 2)
+		*value ^= 0xffffffff;
+	return err == 2 ? 0 : err;
+}
+
+static int update_word(void *ctx, unsigned int reg, unsigned int mask, unsigned int value)
+{
+	int err = step();
+
+	assert(ctx == &lab && lab.held && !(value & ~mask));
+	if (!lab.first)
+		lab.first = reg;
+	/* The delay is the last word, after the whole header. */
+	assert(!lab.delays);
+	lab.delays += reg == UF_EQ_DELAY;
+	if (err)
+		return err == 2 ? 0 : err;
+	*cell(reg) = (*cell(reg) & ~mask) | value;
+	return 0;
+}
+
+static const struct uf_mac_ops ops = { .read = read_word, .update = update_word, .hold = hold };
+
+static void fresh(void)
+{
+	memset(&lab, 0, sizeof(lab));
+	lab.held = 1;
+}
+
+static const struct uf_activation standby = { .phase = UF_STANDBY },
+	serial = { .phase = UF_SERIAL, .overhead = { 32, 0, 0, 0xaa, 0xab, 0x59, 0x83 },
+		   .extended = 1, .preamble_before = 50, .preamble_after = 18, .pre_delay = 7 };
+
+static void check_header(void)
+{
+	static const struct {
+		struct uf_activation a;
+		unsigned int setup;
+		unsigned char byte[12];
+	} c[] = {
+		/* 4 guard bytes, 50 of preamble, 3 of delimiter. */
+		{ { .phase = UF_SERIAL, .overhead = { 32, 0, 0, 0xaa, 0xab, 0x59, 0x83 },
+		    .extended = 1, .preamble_before = 50, .preamble_after = 18 }, 0x839,
+		  { 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xab, 0x59, 0x83 } },
+		/* The same OLT once the ONU is in operation: 4 + 18 + 3. */
+		{ { .phase = UF_OPERATION, .overhead = { 32, 0, 0, 0xaa, 0xab, 0x59, 0x83 },
+		    .extended = 1, .preamble_before = 50, .preamble_after = 18 }, 0x819,
+		  { 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xab, 0x59, 0x83 } },
+	};
+	struct uf_mac_burst b;
+	unsigned int i;
+
+	for (i = 0; i < sizeof(c) / sizeof(c[0]); i++) {
+		uf_mac_header(&c[i].a, &b);
+		if (b.setup != c[i].setup || b.bytes != 12 || memcmp(b.byte, c[i].byte, 12)) {
+			printf("header %u: setup 0x%x, %u bytes\n", i, b.setup, b.bytes);
+			assert(0);
+		}
+	}
+}
+
+static void check_delay(void)
+{
+	static const struct { struct uf_activation a; unsigned int word; } c[] = {
+		{ { .phase = UF_SERIAL, .pre_delay = 7 }, 0x00009800 },
+		{ { .phase = UF_RANGING, .pre_delay = 7, .eqd_bits = 99 }, 0x00009800 },
+		{ { .phase = UF_OPERATION, .pre_delay = 7, .eqd_bits = 0x12345 }, 0x0001b445 },
+		{ { .phase = UF_OPERATION, .eqd_bits = 0 }, 0x00009100 },
+		/* One frame of 155520 bits is carried over, less the 37120. */
+		{ { .phase = UF_OPERATION, .eqd_bits = 118399 }, 0x00025f7f },
+		{ { .phase = UF_OPERATION, .eqd_bits = 118400 }, 0x01000000 },
+	};
+	unsigned int i, word;
+
+	for (i = 0; i < sizeof(c) / sizeof(c[0]); i++) {
+		assert(!uf_mac_delay(&c[i].a, &word));
+		if (word != c[i].word) {
+			printf("delay %u: 0x%08x\n", i, word);
+			assert(0);
+		}
+	}
+}
+
+static void check_order(void)
+{
+	struct uf_activation ranged = serial, moved;
+	unsigned int ops_first, i, refused = 0;
+	static const int faults[] = { -EIO, 1, 2 };
+
+	fresh();
+	assert(!uf_mac_timing(&lab, &ops, &standby, &serial));
+	assert(lab.first == UF_BURST_BYTE(0) && lab.delays == 1 && lab.used == 14);
+	assert(*cell(UF_BURST_SETUP) == 0x5a5a5839 && *cell(UF_EQ_DELAY) == 0x58589800);
+	ops_first = lab.ops;
+	/* O4 sends the header of O3 after the same delay. */
+	ranged.phase = UF_RANGING;
+	fresh();
+	assert(!uf_mac_timing(&lab, &ops, &serial, &ranged) && !lab.used && !lab.ops);
+	/* O5 changes the header. A later Ranging_Time changes the delay only. */
+	ranged.phase = UF_OPERATION;
+	ranged.eqd_bits = 0x12345;
+	fresh();
+	assert(!uf_mac_timing(&lab, &ops, &serial, &ranged) && lab.used == 14);
+	moved = ranged;
+	moved.eqd_bits++;
+	fresh();
+	assert(!uf_mac_timing(&lab, &ops, &ranged, &moved));
+	assert(lab.used == 1 && lab.ops == 2 && (*cell(UF_EQ_DELAY) & 0x3ffff) == 0x1b446);
+	/* Without the block, or outside a registration, nothing is written. */
+	fresh();
+	lab.held = 0;
+	assert(uf_mac_timing(&lab, &ops, &standby, &serial) == -EPERM && !lab.ops);
+	fresh();
+	assert(uf_mac_timing(&lab, &ops, &serial, &standby) == -EPROTO && !lab.ops);
+	for (i = 0; i < 3 * ops_first; i++) {
+		fresh();
+		lab.fail = i % ops_first + 1;
+		lab.fault = faults[i / ops_first];
+		assert(uf_mac_timing(&lab, &ops, &standby, &serial) < 0);
+		refused++;
+	}
+	printf("Burst timing: %u accesses per state change, 2 per new delay, %u faults refused\n",
+	       ops_first, refused);
+}
+
+int main(void)
+{
+	check_header();
+	check_delay();
+	check_order();
+	return 0;
+}

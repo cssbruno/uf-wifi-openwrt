@@ -31,18 +31,21 @@ LOCAL = {
 }
 
 
-def auth():
+NOTE = 'UF-WIFI-LuCI.txt'
+
+
+def auth(private=HERE.parents[1]/'private'):
     # A different random credential per workspace. Never put the cleartext,
     # a private TLS key, an ISP identifier or a SLID into the image.
-    private = HERE.parents[1]/'private'
     private.mkdir(mode=0o700, exist_ok=True)
-    note = private/'UF-WIFI-LuCI.txt'
+    note = private/NOTE
     if not note.exists():
         with os.fdopen(os.open(note, os.O_CREAT|os.O_EXCL|os.O_WRONLY, 0o600), 'w') as out:
-            out.write('https://192.168.58.1/\nUsuário admin\nSenha ' + secrets.token_urlsafe(18) + '\n')
+            out.write('https://192.168.58.1/\nUsername admin\nPassword ' + secrets.token_urlsafe(18) + '\n')
     if note.is_symlink() or note.stat().st_mode & 0o077:
         raise ValueError('Check permissions on private/UF-WIFI-LuCI.txt')
-    password = note.read_text().splitlines()[2].removeprefix('Senha ')
+    # Files written by earlier versions have the Portuguese label.
+    password = re.sub('^(Password|Senha) ', '', note.read_text().splitlines()[2])
     if not re.fullmatch(r'[a-zA-Z0-9_-]{24}', password):
         raise ValueError('Check private LuCI access file')
     digest = subprocess.check_output(['openssl', 'passwd', '-6', '-salt', 'ufwifiLuCI', '-stdin'],
@@ -60,21 +63,24 @@ config login
 
 
 def install(files, add):
-    assert OFFICIAL <= files.keys()
+    missing = OFFICIAL - files.keys()
+    if missing:
+        raise ValueError('Missing LuCI files: ' + ', '.join(sorted(missing)))
+    cgi = 'www/cgi-bin/luci'
+    body = files[cgi][1].decode()
+    if body.count('dispatch(req);') != 1:
+        raise ValueError('Expected one LuCI dispatcher call')
     for path, local in LOCAL.items():
         add(path, (HERE/local).read_text(), 0o755 if local in ('init','https','vlans') else 0o644)
     # Reject query-string credentials before the standard LuCI login handler.
-    path = 'www/cgi-bin/luci'
-    body = files[path][1].decode()
-    assert body.count('dispatch(req);') == 1
-    add(path, body.replace('dispatch(req);', """if (getenv('HTTPS') !== 'on' ||
+    add(cgi, body.replace('dispatch(req);', """if (getenv('HTTPS') !== 'on' ||
     !match(getenv('REMOTE_ADDR') ?? '', /^192[.]168[.]58[.][0-9]{1,3}$/) ||
     length(getenv('QUERY_STRING') ?? '') || input_available > 1024 ||
     !(getenv('REQUEST_METHOD') == 'GET' ||
       (getenv('REQUEST_METHOD') == 'POST' &&
        getenv('CONTENT_TYPE') == 'application/x-www-form-urlencoded'))) {
     req.status(403, 'Forbidden');
-    req.write('Requisição inválida.');
+    req.write('Invalid request.');
 }
 else
     dispatch(req);"""), 0o755)

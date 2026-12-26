@@ -1,0 +1,54 @@
+--- a/spi-realtek-rtl.c
++++ b/spi-realtek-rtl.c
+@@ -7,6 +7,7 @@
+ 
+ struct rtspi {
+ 	void __iomem *base;
++	bool stuck;
+ };
+ 
+ /* SPI Flash Configuration Register */
+@@ -70,10 +71,17 @@
+ 	__raw_writel(value, REG(RTL_SPI_SFCSR));
+ }
+ 
++/* A transfer of four bytes takes microseconds. A bus that never answers must
++ * not stop the boot: fail every transfer from then on.
++ */
+ static inline void wait_ready(struct rtspi *rtspi)
+ {
+-	while (!(__raw_readl(REG(RTL_SPI_SFCSR)) & RTL_SPI_SFCSR_RDY))
++	unsigned int left = 1000000;
++
++	while (!rtspi->stuck && !(__raw_readl(REG(RTL_SPI_SFCSR)) & RTL_SPI_SFCSR_RDY)) {
++		rtspi->stuck = !--left;
+ 		cpu_relax();
++	}
+ }
+ static void send4(struct rtspi *rtspi, const u32 *buf)
+ {
+@@ -138,6 +146,8 @@
+ 		}
+ 	}
+ 
++	if (rtspi->stuck)
++		return -ETIMEDOUT;
+ 	spi_finalize_current_transfer(ctrl);
+ 
+ 	return 0;
+@@ -214,7 +224,14 @@
+ 	},
+ };
+ 
+-module_platform_driver(realtek_rtl_spi_driver);
++/* The PON driver reads the unit's records through the memory window of this
++ * bus. Start only after every other driver has finished probing.
++ */
++static int __init realtek_rtl_spi_init(void)
++{
++	return platform_driver_register(&realtek_rtl_spi_driver);
++}
++late_initcall(realtek_rtl_spi_init);
+ 
+ MODULE_LICENSE("GPL v2");
+ MODULE_AUTHOR("Bert Vermeulen <bert@biot.com>");

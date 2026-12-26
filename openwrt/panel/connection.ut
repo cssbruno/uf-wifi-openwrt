@@ -1,0 +1,75 @@
+{#
+ SPDX-License-Identifier: GPL-2.0-only
+-#}
+{%
+const conn = require('luci.controller.ufconn');
+const now = conn.view(), sum = now.sum, line = conn.line();
+const url = dispatcher.build_url('admin/status/connection/apply');
+const marks = { good: 'i-link', busy: 'i-fiber', bad: 'i-power', idle: 'i-form' };
+const count = (n) => sprintf(N_(n, '%d time', '%d times'), n);
+include('header');
+%}
+<div class="uf" data-page-url="{{ dispatcher.build_url('admin/status/connection') }}" data-summary="12">
+<div class="uf-title"><h2>{{ _('Connection') }}</h2><span id="uf-state" data-live class="uf-pill {{ now.state.level }}">{{ now.state.headline }}</span></div>
+{% if (feedback): %}
+<div role="status" class="alert-message {{ feedback[0] ? 'success' : 'error' }}">{{ entityencode(feedback[1]) }}</div>
+{% endif %}
+{% if (result): %}
+<section class="cbi-section" role="status">
+<h3 class="ic i-search">{{ _('Result of the test') }}</h3>
+<ol class="uf-steps">
+{% for (let step in result): %}
+<li class="{{ step.level }}"><i class="ic i-{{ step.level == 'good' ? 'link' : 'power' }}" aria-hidden="true"></i><strong>{{ step.name }} · {{ step.level == 'good' ? _('works') : _('fails here') }}</strong><span>{{ entityencode(step.text) }}</span></li>
+{% endfor %}
+</ol>
+</section>
+{% endif %}
+<section class="uf-now" id="uf-now" data-live>
+<p>{{ entityencode(now.sentence) }}</p>
+<dl class="uf-tiles">
+<div><dt>{{ now.online ? _('Connected for') : _('Offline for') }}</dt><dd>{{ now.since ?? '–' }}</dd></div>
+<div><dt>{{ _('Interruptions since power-on') }}</dt><dd>{{ count(sum.all.drops) }}, {{ conn.lasting(sum.all.offline) }}</dd></div>
+<div><dt>{{ _('In the last 24 hours') }}</dt><dd>{{ count(sum.day.drops) }}, {{ conn.lasting(sum.day.offline) }}</dd></div>
+<div><dt>{{ _('Router on for') }}</dt><dd>{{ conn.lasting(sum.now) }}</dd></div>
+</dl>
+<small>{{ _('What you did on this panel is not counted, nor the time before the first connection.') }}{{ sum.from ? ' ' + _('The older part of the history is lost, so the sums are too low.') : '' }}</small>
+</section>
+<section class="cbi-section" id="uf-history" data-live data-part>
+<h3>{{ _('History') }}</h3>
+<ol class="uf-steps uf-events">
+{% for (let e in now.list): %}
+<li class="{{ e.level }}"><i class="ic {{ marks[e.level] }}" aria-hidden="true"></i><strong>{{ entityencode(e.title) }}{{ e.n > 1 ? ' · ' + count(e.n) : '' }}<small>{{ sprintf(_('%s ago'), e.ago) }}{{ e.date ? ' · ' + e.date : '' }}{{ e.first ? ' · ' + sprintf(_('first %s ago'), e.first) : '' }}</small></strong><span>{{ entityencode(e.why ?? '') }}{% if (e.act): %} <b>{{ entityencode(e.act) }}</b>{% endif %}</span></li>
+{% endfor %}
+</ol>
+<small>{{ _('The last 200 events since power-on. They are only in memory, so a restart erases them.') }}{{ now.clock ? '' : ' ' + _('Dates appear once the router gets the time from the internet.') }}</small>
+</section>
+<section class="cbi-section" id="uf-help" data-part>
+<h3>{{ _('If something is wrong') }}</h3>
+<form action="{{ url }}" method="post" class="uf-action">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<button class="btn cbi-button ic i-search" name="action" value="test">{{ _('Test connection') }}</button>
+<small>{{ _('Checks light, registration, VLAN, address, names and web in this order, in up to 20 seconds. It asks for the public page example.com and sends nothing about you.') }}</small>
+</form>
+<form action="{{ url }}" method="post" class="uf-action">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<button class="btn cbi-button ic i-undo" name="action" value="reconnect">{{ _('Reconnect') }}</button>
+<small>{{ _('Closes the internet session and opens it again. The laser stays on.') }}</small>
+</form>
+<form action="{{ dispatcher.build_url('admin/status/connection/diagnostics') }}" method="post" class="uf-action" data-file>
+<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<button class="btn cbi-button ic i-form">{{ _('Download diagnostics') }}</button>
+<small>{{ _('A text file for whoever helps you: image version, memory, state of the fiber driver, traffic sums, this history and part of the system and kernel logs. Serial number, passwords, usernames, MAC and IP addresses, Wi-Fi and device names are taken out. Read it before you send it.') }}</small>
+</form>
+</section>
+{% if (length(line)): %}
+<section class="cbi-section" id="uf-alarms" data-live data-part>
+<h3>{{ _('Fiber alarms and sums') }}</h3>
+<dl>
+{% for (let row in line): %}<dt>{{ row[0] }}</dt><dd>{{ row[1] }}</dd>{% endfor %}
+</dl>
+<small>{{ _('The driver has no reading of the light level and no count of bit errors.') }}</small>
+</section>
+{% endif %}
+</div>
+<script src="{{ resource }}/uf-page.js?v={{ pkgs_update_time }}"></script>
+{% include('footer') %}

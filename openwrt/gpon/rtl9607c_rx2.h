@@ -7,8 +7,9 @@
 #include "rtl9607c_gmac_irq.h"
 #include "rtl9607c_gmac_rx.h"
 #include "rtl9607c_omcc_gate.h"
-#include "rtl9607c_data_feedback.h"
+#include "rtl9607c_drain.h"
 #include "rtl9607c_gem.h"
+#include "rtl9607c_data_feedback.h"
 
 struct uf_status_claim;
 struct uf_rx2_data;
@@ -26,11 +27,14 @@ struct uf_rx2_profile {
 	unsigned int count;
 	int (*claim)(void *, const struct uf_pon_service *);
 	int (*drop)(void *, const struct uf_pon_service *);
-	/* Exactly one source for queue staging and actual engine state. */
+	bool planned;	/* see struct uf_table_lease */
+	/* Either the board observes and gates both data directions with its
+	 * own observe() and receive(), or it supplies only the staging. The
+	 * driver then uses what the chip offers. See rtl9607c_data_feedback.h. */
 	int (*observe)(void *, struct uf_queue_sample *);
+	int (*receive)(void *, bool);
 	const struct uf_data_feedback *data_feedback;
 	struct uf_qmap_drain drain;
-	int (*receive)(void *, bool);
 	int (*gem)(void *, struct uf_encryption_sample *, u64 *);
 	u64 interval_ns;
 };
@@ -48,25 +52,20 @@ struct uf_rx2 {
 	spinlock_t *tx_lock;
 	struct uf_omcc_tx_gate tx;
 	struct uf_omcc_sid upstream;
-	struct uf_tx_feedback tx_feedback;
-	unsigned int feedback_sid;
-	int (*sense_tx)(struct uf_controller *, unsigned int *, unsigned int *);
+	/* The drain of this close was issued. Never issue a second one. */
+	bool drained;
 	struct uf_rx2_data *data;
 	struct uf_rx_storage storage;
 	struct device *dma;
 	struct regmap *map;
 	struct uf_rx_gate *gate;
 	const struct uf_ring2 *ring;
-	const struct uf_ring2 *original_ring;
-	struct uf_ring2 reserved_ring;
-	struct uf_rx_feedback feedback;
 	struct uf_rx_source *source;
 	unsigned int irq, pending;
 	struct uf_gmac_irq_ref registration;
 	struct irq_data *irq_data;
 	/* Successful controller operations, serialized by RTNL. */
 	u32 readbacks, fences;
-	u64 retired_irq_epoch;
 };
 
 /* The first successful preparation pins both board methods until
@@ -75,10 +74,11 @@ struct uf_rx2 {
 struct uf_rx2_service {
 	unsigned int sid, tcont_slot, rx_reason;
 	unsigned int completion_timeout_ms, rx_timeout_ms;
+	/* Either the board's own gate and observer, or the PON stream. With
+	 * the stream the driver uses the valid bit, the drain command and the
+	 * page count of the chip. See rtl9607c_drain.h. */
 	struct uf_omcc_tx_control tx;
-	/* Choose one command source and one independent observer. */
 	const struct uf_omcc_sid *upstream;
-	const struct uf_tx_feedback *tx_feedback;
 };
 
 /* The GMAC selects the addresses. Only the intended geometry and protocol
@@ -100,6 +100,11 @@ int uf_rx2_attach(struct uf_rx2 *b, struct uf_status_claim *status, struct uf_co
 int uf_rx2_attach_queues(struct uf_rx2 *b, struct uf_status_claim *status, struct uf_controller *c,
 			 const struct uf_rx2_service *service, const struct uf_scheduler *scheduler,
 			 const struct uf_rx2_profile *profile);
+/* Owner only, under RTNL, for a profile of exactly one row. Replace that
+ * row while no service is bound, live or running. The new one passes the
+ * same checks as at attachment. */
+int uf_rx2_route(struct uf_rx2 *b, struct uf_controller *c, const struct uf_queue_route *route,
+		 const struct uf_qmap_pair *pair);
 /* Owner only, under RTNL. Sample a published reservation without
  * returning any cached policy, register contents or key material. */
 int uf_rx2_measure_gem(struct uf_rx2 *b, struct uf_controller *c, struct uf_gem_measurement *out);
@@ -114,7 +119,6 @@ int uf_rx2_readback(struct uf_rx2 *b, struct uf_controller *c, struct uf_rx_layo
 int uf_rx2_gate(struct uf_rx2 *b, struct uf_controller *c, bool open);
 int uf_rx2_halt(struct uf_rx2 *b, struct uf_controller *c);
 int uf_rx2_fenced(struct uf_rx2 *b, struct uf_controller *c);
-int uf_rx2_retire_irq(struct uf_rx2 *b, struct uf_controller *c, u64 epoch);
 bool uf_rx2_bound(struct uf_rx2 *b, struct uf_controller *c);
 
 #endif

@@ -1,10 +1,10 @@
 {% include('themes/bootstrap/header') %}
 <main id="maincontent" class="container uf-login">
-<h2>Acesso ao LuCI</h2>
+<h2>Sign in to LuCI</h2>
 <p>UF-WIFI · OpenWrt 25.12.6</p>
-{% if (fuser): %}<p class="alert-message error">Usuário ou senha incorretos.</p>{% endif %}
+{% if (fuser): %}<p class="alert-message error">Wrong username or password.</p>{% endif %}
 <form method="post" action="/cgi-bin/luci/admin/network/gpon">
-<label for="user">Usuário</label><input id="user" name="luci_username" value="admin" autocomplete="username" required>
-<label for="password">Senha do LuCI</label><input id="password" name="luci_password" type="password" autocomplete="current-password" required autofocus>
-<button class="btn cbi-button-apply">Entrar</button>
+<label for="user">Username</label><input id="user" name="luci_username" value="admin" autocomplete="username" required>
+<label for="password">LuCI password</label><input id="password" name="luci_password" type="password" autocomplete="current-password" required autofocus>
+<button class="btn cbi-button-apply">Sign in</button>
 </form></main></body></html>

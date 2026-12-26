@@ -1,0 +1,18 @@
+--- a/rtl9607c_gpon.c
++++ b/rtl9607c_gpon.c
+@@ -7,6 +7,8 @@
+ #include "rtl960x_dsa.h"
+ #include "rtl9607c_gpon.h"
+ #include "rtl9607c_controller.h"
++
++void rtl9607c_panel_debugfs(struct device *dev, struct rtl960x_dsa *sw);
+ 
+ static int uf_read(void *ctx, unsigned int reg, unsigned int *v)
+ {
+@@ -162,4 +164,6 @@
+ 		dev_err(dev, "UF-WIFI pon0 registration failed: %d\n", err);
+ 	else if ((err = uf_irq_bind(dev, sw->gpon)))
+ 		dev_err(dev, "UF-WIFI switch IRQ unavailable: %d\n", err);
++	else
++		rtl9607c_panel_debugfs(dev, sw);
+ }

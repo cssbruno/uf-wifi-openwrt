@@ -4,11 +4,11 @@ This bench UF-WIFI boots OpenWrt with LuCI from bank 0. Only one firmware image 
 
 ## Current build
 
-Run `python3 -B scripts/bench_kit.py` from the repository root to assemble the RAM image and USB tools. It verifies the extracted files and runs the image checker without a device. The [Portuguese bench guide](BENCH-GUIDE.md) is included in the archive.
+Run `python3 -B scripts/bench_kit.py` from the repository root to assemble the RAM image and USB tools. It verifies the extracted files and runs the image checker without a device. The [bench guide](BENCH-GUIDE.md) is included in the archive.
 
 | Check | Result |
 | --- | --- |
-| RAM image | `UF-WIFI-RAM.uImage`, 4,138,919 bytes, CRC32 `21d1b9a1`. Host and guest tests only |
+| RAM image | `UF-WIFI-RAM.uImage`, 4,153,783 bytes, CRC32 `ad9a5e23`. Host and guest tests only |
 | Installed image | Bank 0, 4,110,823 bytes, CRC32 `9c457380` |
 | Device tree | `UF-WIFI.dtb`, 9,511 bytes. Compared with `fadc6046`, only the switch interrupt parent, input and name changed |
 | Rebuild | Image, device tree and [checksums](../../openwrt/SHA256SUMS) matched byte for byte on a local rebuild |
@@ -18,15 +18,15 @@ Run `python3 -B scripts/bench_kit.py` from the repository root to assemble the R
 
 The build checks the compiled monitor for the `regmap_read` dependency and rejects register write helpers. It also checks the compiled GPIO validation and the early return in the generic regmap debugfs registration function. The [image verifier](../../openwrt/image.py) checks CRCs, the load addresses, the embedded kernel configuration, radio files, device tree and initramfs.
 
-### OMCC RX preparation on 21d1b9a1
+### OMCC RX preparation on ad9a5e23
 
-The [current report](../reports/REPORT-21d1b9a1.md) covers the shared GMAC layout and the dedicated source before descriptor initialization, before publishing the base address and after readback. The [ring tests](../../openwrt/gpon/test_omcc_ring.c) cover 50 refusals each on the PC and MIPS. The [queue readings](../../openwrt/gpon/exemplo-filas.json), [traffic records](../../openwrt/gpon/exemplo-trafego.json) and [four recoveries](../../openwrt/QEMU-21d1b9a1.zip) are from the virtual controller. The physical ring selector, completion source and idle indication still require board integration.
+The tests cover the shared GMAC layout and the dedicated source before descriptor initialization, before publishing the base address and after readback. The [ring tests](../../tests/driver/test_omcc_ring.c) cover 50 refusals each on the PC and MIPS. The [queue readings](../../openwrt/examples/queues.json), [traffic records](../../openwrt/examples/traffic.json) and [four recoveries](../../tests/data/recoveries.zip) are from the virtual controller. The physical ring selector, completion source and idle indication still require board integration.
 
 ## RAM router
 
 The [router profile](../../openwrt/README.md#ram-router) produced `UF-WIFI-ROUTER-RAM.uImage` with CRC32 `bf5ef86f`, 4,548,423 bytes, a 9,867,808-byte Linux payload and 475 initramfs entries. A second build matched byte for byte. It exceeds the 4 MiB bank limit. The recorded image and the ONU-only candidate have separate outputs.
 
-The [network test](../../openwrt/test_router.py) ran in four isolated Linux network namespaces. The ONU used the packaged MIPS shell, IPoE supervisor, DHCP client, route checker and sharing script with synthetic O5 and handoff attributes. Host-native nftables and dnsmasq handled the firewall and LAN DHCP. The test used a virtual cable and an AP bridge port. No radio or optical hardware took part.
+The [network test](../../tests/image/test_router.py) ran in four isolated Linux network namespaces. The ONU used the packaged MIPS shell, IPoE supervisor, DHCP client, route checker and sharing script with synthetic O5 and handoff attributes. Host-native nftables and dnsmasq handled the firewall and LAN DHCP. The test used a virtual cable and an AP bridge port. No radio or optical hardware took part.
 
 | Test | Observed result |
 | --- | --- |
@@ -38,7 +38,27 @@ The [network test](../../openwrt/test_router.py) ran in four isolated Linux netw
 | Stalled supervisor | After an 11-second pause the permission had expired. Both clients lost access while the ONU still reached the same server. |
 | Withdrawal and reauthorization | Each handoff reverted to management DHCP and recovered after a newer grant. On VLAN 303, changing the LAN DHCP options outside the supervisor also stopped sharing. |
 
-The separate [MIPS VM](../../openwrt/test_router_vm.py) ran the image's `nftables` 1.1.6, `dnsmasq` 2.93, `uf-lease` and sharing script with a Linux 6.18.68 Malta kernel and dummy devices. It checked rule installation, refresh and removal on `pon0.600` and `pon0`, the global forwarding flag, per-device cleanup and five DHCP option reads. This guest used a synthetic lease. Its first run lacked a working log destination and restart driver. The test now uses stderr for daemon logs and the Malta system controller for shutdown.
+The separate [MIPS VM](../../tests/vm/test_router_vm.py) ran the image's `nftables` 1.1.6, `dnsmasq` 2.93, `uf-lease` and sharing script with a Linux 6.18.68 Malta kernel and dummy devices. It checked rule installation, refresh and removal on `pon0.600` and `pon0`, the global forwarding flag, per-device cleanup and five DHCP option reads. This guest used a synthetic lease. Its first run lacked a working log destination and restart driver. The test now uses stderr for daemon logs and the Malta system controller for shutdown.
+
+### PPPoE
+
+Router image `75c3986e`, 4,667,639 bytes with 480 initramfs entries, adds `pppd` 2.5.2 and kernel PPPoE. It passed the same DHCPv4 network and MIPS VM tests as `bf5ef86f`. The [PPPoE test](../../tests/vm/test_pppoe_vm.py) ran the packaged client, supervisor and firewall in five separate MIPS guests. A [small server](../../tests/vm/test_pppoe_peer.c) on a virtual link answered PPPoE discovery and played both the provider and one LAN client. The GPON grant was simulated.
+
+| Test | Observed result |
+| --- | --- |
+| Login file | Missing, readable by others, one line, three lines and a user name with a space. Each was refused before dialing. |
+| Wrong password | PAP and CHAP refusals ended the session with nothing left configured. |
+| Connection on VLAN 600 | Address, two DNS servers and the default route were installed. A LAN client completed a TCP handshake through NAT with a segment size of 1452 in both directions. The login did not appear in any process argument, environment or state file. |
+| Isolation | Echo requests and TCP connections from the provider to the panel, the LAN client and the public address got no reply. The same test failed as expected after removing the drop rules. |
+| Dropped session, untagged service | The supervisor withdrew the route, DNS and sharing, waited 15 seconds and reconnected. |
+| New grant | The session closed with the old grant and reconnected with CHAP on the new one. |
+| Login revoked during service | The supervisor redialed, reported the refusal and kept waiting. |
+
+The first version stopped when the server dropped a session, because `pppd` lowers the interface before it exits. The supervisor now treats that interval as a dropped session, and the test extends it to four seconds.
+
+No real provider, OLT or fiber took part. Throughput and IPv6 were not tested.
+
+### Panel
 
 The packaged LuCI form showed the router-specific start action. The test used a simulated service manager. BusyBox `ip` still emitted netlink length warnings under user-mode QEMU. The MIPS VM completed the same route and firewall operations without those warnings. The physical GPON link, OLT registration, real provider handoff and public internet remain unverified.
 
@@ -48,15 +68,15 @@ The separate [candidate build](../../openwrt/README.md#ram-candidate) produced a
 
 ### First GPON grant
 
-The [isolated provider test](../../openwrt/test_ipoe.py) started `await 600` with no binding and an idle guard. The DHCP client remained stopped while encryption was unknown and when the test supplied a valid authorization for just one reading. A stable authorization led to an IPv4 lease, a DNS response and an HTTP response from the isolated provider. Cancellation released the lock. A blocked guard, an ambiguous automatic selection, a missing VID and a conflicting resolver each ended the wait without starting DHCP.
+The [isolated provider test](../../tests/image/test_ipoe.py) started `await 600` with no binding and an idle guard. The DHCP client remained stopped while encryption was unknown and when the test supplied a valid authorization for just one reading. A stable authorization led to an IPv4 lease, a DNS response and an HTTP response from the isolated provider. Cancellation released the lock. A blocked guard, an ambiguous automatic selection, a missing VID and a conflicting resolver each ended the wait without starting DHCP.
 
-The [LuCI test](../../openwrt/test_luci.py) submitted all three selections before O5. It checked the pending and active states and cancellation. A stale submission, a blocked guard, a mismatched handoff list or an invalid VLAN could not start a new instance.
+The [LuCI test](../../tests/image/test_luci.py) submitted all three selections before O5. It checked the pending and active states and cancellation. A stale submission, a blocked guard, a mismatched handoff list or an invalid VLAN could not start a new instance.
 
 The diskless guest started `await untagged` before the virtual OLT authorized generation 9. During the wait, the peer received no DHCP discovery packet and the ONU had no route to the test gateway or resolver. After authorization the packaged MIPS client completed DHCP, routed DNS, TCP and cleanup on `pon0`. The next test repeated that exchange on temporary `pon0.303`.
 
 ### DHCP retry and route checks
 
-The [isolated provider test](../../openwrt/test_ipoe.py) withheld DHCP replies for an entire discovery cycle. The MIPS client in `run` mode stopped. In `watch` mode, it kept the same process and O5 grant, waited for another cycle and obtained an address when the provider returned. The test checked DNS and HTTP on untagged `pon0` and VLANs 303, 600 and 4083. These VLANs belong to the test fixture. The provider's actual handoff is unknown.
+The [isolated provider test](../../tests/image/test_ipoe.py) withheld DHCP replies for an entire discovery cycle. The MIPS client in `run` mode stopped. In `watch` mode, it kept the same process and O5 grant, waited for another cycle and obtained an address when the provider returned. The test checked DNS and HTTP on untagged `pon0` and VLANs 303, 600 and 4083. These VLANs belong to the test fixture. The provider's actual handoff is unknown.
 
 On VLAN 600 the test then paused the server again and withheld replies to renewal and rebinding. After the DHCP client issued `deconfig`, the supervisor removed the old IPv4 address, default route and DNS settings. The client reported `leasefail` and then `bound` after service returned. DNS and HTTP worked again on the same client and grant. No signal or clock change triggered the renewal.
 
@@ -64,7 +84,7 @@ The packaged [MIPS checker](../../openwrt/gpon/uf-lease.c) accepted direct and r
 
 BusyBox `ip` emitted netlink length warnings under user-mode QEMU. They also occurred on a dummy link without the ONU driver. The host checked Linux routes and addresses independently. In one run the virtual server sent a DHCP ACK but the test did not see the supervisor's confirmation within 20 seconds. Repeats passed with the original deadline.
 
-The [LuCI test](../../openwrt/test_luci.py) checked discovery, retry, configured and waiting states. It rejected stale generations, mismatched interface indices, modes and VLANs, and extra text in the state file. Loss of carrier, a stale address or a second IPv4 address suppressed the configured state. The test used the packaged CGI and ubus transport with a simulated service manager. A route check cannot establish that a public endpoint is reachable.
+The [LuCI test](../../tests/image/test_luci.py) checked discovery, retry, configured and waiting states. It rejected stale generations, mismatched interface indices, modes and VLANs, and extra text in the state file. Loss of carrier, a stale address or a second IPv4 address suppressed the configured state. The test used the packaged CGI and ubus transport with a simulated service manager. A route check cannot establish that a public endpoint is reachable.
 
 The separate bridge test passed 20 directed paths between four virtual LAN ports and the AP. After link recovery, no copies of those unicast frames reached the PON.
 
@@ -96,7 +116,7 @@ On the isolated provider network, the MIPS client obtained IPv4, resolved a loca
 
 On VLAN 303, the packaged VLAN worker retained a learned interface while the supervisor waited for a newer grant. The same interface index carried a fresh lease, DNS and HTTP after recovery. The worker removed the idle link after the supervisor exited. On VLAN 600, six single-grant sessions, renewal, automatic recovery and a direct grant change passed. BusyBox `ip` still emitted netlink length warnings under QEMU. The host independently checked the interface, source address and routes. An earlier run exited with status 137 before the last checks. The full repeat passed.
 
-The [LuCI test](../../openwrt/test_luci.py) ran the packaged MIPS CGI, dispatcher and ubus transport. A simulated service manager recorded the requested procd commands for VLANs 303 and 600 and untagged traffic. Login, request tokens, permitted form values, generation changes, duplicate starts, replacement of an exited client and stopping after withdrawal were checked. The panel left a simulated command-line session alone. Launch by the board's actual PID 1 remains untested. The virtual bridge passed all 20 directed paths and stayed separate from the PON.
+The [LuCI test](../../tests/image/test_luci.py) ran the packaged MIPS CGI, dispatcher and ubus transport. A simulated service manager recorded the requested procd commands for VLANs 303 and 600 and untagged traffic. Login, request tokens, permitted form values, generation changes, duplicate starts, replacement of an exited client and stopping after withdrawal were checked. The panel left a simulated command-line session alone. Launch by the board's actual PID 1 remains untested. The virtual bridge passed all 20 directed paths and stayed separate from the PON.
 
 The diskless guest ran `314fb1ab` with `--ipoe --native-tools`. The packaged MIPS shell and `udhcpc` used the virtual ONU driver's live handoff list. Direct DHCP on `pon0` and DHCP on a temporary `pon0.303` both passed routed DNS and bidirectional TCP checks. After each stop the parent stayed up, VLAN 600 stayed down, and the lease, default route and temporary DNS settings were gone. The temporary VLAN also disappeared.
 
@@ -118,7 +138,7 @@ Separate tests confirmed that a conflicting route or resolver, replacement inter
 
 MIPS BusyBox `ip` reported netlink attribute length warnings under QEMU. Independent host-side checks in the test namespace verified the route, source address and cleanup. No physical OLT, optical path or public internet service was tested.
 
-The [virtual ONU test](../../openwrt/gpon/vm/guest_ipoe.h) used the unmodified candidate supervisor, MIPS BusyBox and native guest `ip`. It refused an inactive VLAN. On grants 11, 254, 255 and 256 it installed a DHCP lease on `pon0.600` and used the default route for DNS and an off-subnet TCP endpoint. Each session exchanged 1,472-byte UDP and 32,768-byte TCP payloads in both directions. The Linux interfaces and virtual DMA counters agreed on 216 transmitted and 249 received frames across the four intervals before withdrawal. During the watchdog recovery measurement the accepted RX count held at 1,683 while the stale frame count rose from 63 to 64.
+The [virtual ONU test](../../tests/vm/guest_ipoe.h) used the unmodified candidate supervisor, MIPS BusyBox and native guest `ip`. It refused an inactive VLAN. On grants 11, 254, 255 and 256 it installed a DHCP lease on `pon0.600` and used the default route for DNS and an off-subnet TCP endpoint. Each session exchanged 1,472-byte UDP and 32,768-byte TCP payloads in both directions. The Linux interfaces and virtual DMA counters agreed on 216 transmitted and 249 received frames across the four intervals before withdrawal. During the watchdog recovery measurement the accepted RX count held at 1,683 while the stale frame count rose from 63 to 64.
 
 Signal loss, supply loss, a switch isolation fault and a watchdog timeout each closed the WAN. The supervisor removed its IPv4 address and restored the resolver. The peer and DNS routes disappeared while the LAN management route remained available. The first three trials used `run` and exited. The watchdog trial used `watch` and kept the supervisor running while the VLAN was closed.
 
@@ -138,7 +158,7 @@ The candidate's `uf-recover` restored a detached virtual AP port and the client'
 
 ## Earlier builds
 
-The [history index](../reports/history/README.md) groups reports by RAM CRC32 and includes earlier test summaries. For measurements on the board, see [hardware observations](#hardware-observations).
+The reports of earlier builds are not in the repository. For measurements on the board, see [hardware observations](#hardware-observations).
 
 ## Subsystem tests
 
@@ -146,7 +166,7 @@ The [history index](../reports/history/README.md) groups reports by RAM CRC32 an
 
 For `fc70664e`, the native reader and the Python checker agreed on both copies in each of two private backups. All four archived profiles were identical across the full 1,600 bytes. The host tests also injected failures at all 152 block reads. A diskless Linux guest exercised the kernel decompressor with matching and divergent synthetic copies. The LuCI tests ran on emulated MIPS.
 
-On December 21, 2026, U-Boot verified the header and RAM CRC after a YMODEM transfer to the UF-WIFI. Linux booted `fc70664e` with the fiber disconnected. The driver resolved the two factory files on the board, checked their integrity and compared their decompressed contents. The extracted kit's `sh onu-id optics` and the authenticated LuCI page both reported **Duas cópias conferidas em RAM**. The host pinned the HTTPS certificate using its SHA-256 digest read over UART and confirmed logout. The driver exposes only the result, so the live check compares the two on-board copies to each other. The separate PC check compares the archived copies.
+On December 21, 2026, U-Boot verified the header and RAM CRC after a YMODEM transfer to the UF-WIFI. Linux booted `fc70664e` with the fiber disconnected. The driver resolved the two factory files on the board, checked their integrity and compared their decompressed contents. The extracted kit's `sh onu-id optics` and the authenticated LuCI page both reported **Two copies verified in RAM**. The host pinned the HTTPS certificate using its SHA-256 digest read over UART and confirmed logout. The driver exposes only the result, so the live check compares the two on-board copies to each other. The separate PC check compares the archived copies.
 
 The saved profile loaded in Auto mode with VLAN 600. LAN3 negotiated 1 Gb/s full duplex and answered three of three local Ethernet pings. The switch test verified IRQ 28 and restored the mask. Both local loopback runs passed with three frames and 3,092 bytes in each direction per run. The in-memory O1–O5, loss, recovery and timeout test passed.
 
@@ -192,7 +212,7 @@ Build `75934572` includes the [management channel](../../openwrt/gpon/README.md#
 
 The December 21, 2026 USB transfer passed U-Boot CRC verification with `75934572`. Linux matched all 64 device tree nodes and two additional initrd properties. Both profile modes were read back through USB, first with the boot defaults and then with synthetic serial and MAC values. The interface retained the same identifiers across mode changes. Editing each field independently, interrupting an edit, simulation, restoration and local loopback all passed. The port, reset, clock, pin and transmitter readings matched before and after. The switch IRQ 28 count advanced twice. LAN3 returned to 1,000 Mb/s full duplex and three of three local IPv6 pings succeeded.
 
-The board CPU also ran the [protocol tests](../../openwrt/gpon/test_channel.c) from a temporary RAM file. The simulated controller passed OMCI discovery, snapshot, reset, retransmission, alternate ordering and MIB synchronization checks. The file was removed. These checks did not exercise optical signals or a physical OLT.
+The board CPU also ran the [protocol tests](../../tests/driver/test_channel.c) from a temporary RAM file. The simulated controller passed OMCI discovery, snapshot, reset, retransmission, alternate ordering and MIB synchronization checks. The file was removed. These checks did not exercise optical signals or a physical OLT.
 
 ### Persistent boot on this unit (e1dbd81f)
 
@@ -216,7 +236,7 @@ A separate MIPS executable ran from the board's tmpfs and passed the 82 RX and 3
 
 ### OMCI on the UF-WIFI processor
 
-On December 20, 2026 the board executed [test_channel.c](../../openwrt/gpon/test_channel.c) and [onu_activation.c](../../openwrt/gpon/onu_activation.c) as a static MIPS test binary under the existing RAM kernel. The PC checked SHA-256 after copying the executable to tmpfs over USB. The tests used memory-backed registers and synthetic frames. They verified the 48-byte Set, Create and Delete responses, every single-bit change in one 48-byte request, stale sessions, individual priority retries, both ways to clear the allocation and a changed upstream ONU-ID. The temporary executable and transfer files were removed. The board stayed in the same boot session with `pon0` down and no flash interface.
+On December 20, 2026 the board executed [test_channel.c](../../tests/driver/test_channel.c) and [onu_activation.c](../../openwrt/gpon/onu_activation.c) as a static MIPS test binary under the existing RAM kernel. The PC checked SHA-256 after copying the executable to tmpfs over USB. The tests used memory-backed registers and synthetic frames. They verified the 48-byte Set, Create and Delete responses, every single-bit change in one 48-byte request, stale sessions, individual priority retries, both ways to clear the allocation and a changed upstream ONU-ID. The temporary executable and transfer files were removed. The board stayed in the same boot session with `pon0` down and no flash interface.
 
 ### Controller build on the UF-WIFI
 
@@ -239,13 +259,13 @@ The source suite passed 120 tests and the full suite passed 140. A separate MIPS
 
 The [common profile](../../openwrt/gpon/README.md#common-baseline-profile) passed independent Get, Upload, Upload Next and Reset request/reply vectors, a snapshot across a service change, sequence expiry, unsupported attribute masks, sync wrap and failures during reset. The virtual kernel verified Auto at boot, refusal of session entry in bench mode, and refusal to change modes on a live mapping. Two simulated OLT sequences exercised reset-first and audit-first discovery. No physical OLT interoperability was measured.
 
-The [assignment tests](../../openwrt/gpon/test_core.c) checked all 256 ONU-ID values and bus errors at all 35 reads. The tests passed on the host, under address and undefined behavior sanitizers and on emulated big-endian MIPS. The local archives matched all 29 register groups, including both ONU-ID fields. The [profile check](../../openwrt/gpon/README.md#olt-profile-visibility) confirmed the stock menu condition on both firmware versions.
+The [assignment tests](../../tests/driver/test_core.c) checked all 256 ONU-ID values and bus errors at all 35 reads. The tests passed on the host, under address and undefined behavior sanitizers and on emulated big-endian MIPS. The local archives matched all 29 register groups, including both ONU-ID fields. The [profile check](../../openwrt/gpon/README.md#olt-profile-visibility) confirmed the stock menu condition on both firmware versions.
 
-The [GTC tests](../../openwrt/gpon/test_channel.c) injected a bus error and an all-ones value at each of 82 RX and 38 TX reads. The automatic receive path rejected 39 cases involving alarms, missing filters and unsafe clock or output settings. The simulated controller rejected expired and repeated grants, unrequested assignments, lost signal and uncertain completions. The suite passed on the host, with address and undefined behavior sanitizers and on emulated big-endian MIPS.
+The [GTC tests](../../tests/driver/test_channel.c) injected a bus error and an all-ones value at each of 82 RX and 38 TX reads. The automatic receive path rejected 39 cases involving alarms, missing filters and unsafe clock or output settings. The simulated controller rejected expired and repeated grants, unrequested assignments, lost signal and uncertain completions. The suite passed on the host, with address and undefined behavior sanitizers and on emulated big-endian MIPS.
 
-The [PC editor tests](../../openwrt/gpon/test_native_id.py) used a virtual serial port and synthetic identifiers. The image's MIPS shell also ran through a pseudoterminal. It echoed neither identifier and submitted no change when interrupted at the MAC prompt. The [RTL9607C codec](../../openwrt/gpon/rtl9607c_ploam.h) matched both archived kernels' message layout. It passed the host, sanitizer and big-endian MIPS tests.
+The [PC editor tests](../../tests/tools/test_native_id.py) used a virtual serial port and synthetic identifiers. The image's MIPS shell also ran through a pseudoterminal. It echoed neither identifier and submitted no change when interrupted at the MAC prompt. The [RTL9607C codec](../../openwrt/gpon/rtl9607c_ploam.h) matched both archived kernels' message layout. It passed the host, sanitizer and big-endian MIPS tests.
 
-The [activation tests](../../openwrt/gpon/test_activation.c) passed on the host, with address and undefined behavior sanitizers, and on emulated big-endian MIPS. They checked expected response bytes, each single-bit error in one assignment and one grant, foreign identifiers, timing boundaries, signal loss, recovery, deactivation and emergency stop. The preflight tests injected a read error at every step in the ready sequence.
+The [activation tests](../../tests/driver/test_activation.c) passed on the host, with address and undefined behavior sanitizers, and on emulated big-endian MIPS. They checked expected response bytes, each single-bit error in one assignment and one grant, foreign identifiers, timing boundaries, signal loss, recovery, deactivation and emergency stop. The preflight tests injected a read error at every step in the ready sequence.
 
 ### RX and TX in the virtual kernel
 
@@ -255,25 +275,25 @@ The driver queued seven independently checked O5 acknowledgements across two ses
 
 Two sessions used different serials entered through the console editor. The first consumed explicit grants, crossed the superframe counter wrap and rejected duplicate grants. The second used the [threaded interrupt handler](../../openwrt/gpon/rtl9607c_rxtx.c) with a simulated interrupt domain. It consumed the seventh FIFO slot, staged the serial in the automatic slot, verified the two ONU-ID registers and rejected all explicit grants. Both sessions received management and allocation assignments, then processed baseline OMCI messages to configure a T-CONT and create a bidirectional GEM network CTP.
 
-The switch IRQ test rejected an existing mask and inverted polarity. Each GPON interrupt cleared only its own status bit and preserved a link-change event. The [interrupt tests](../../openwrt/gpon/vm/fixture.c) ended 20 failed sessions without a second submission. Eight cases interrupted serial-slot writes. Five exercised signal loss, two upstream alarms, loss of the line interlock and activation timeout. Seven more tested failed or lost writes to either ONU-ID register, failure to resume, and missing or ambiguous request history. These tests check controller decisions using a synthetic bus. They provide no optical measurements.
+The switch IRQ test rejected an existing mask and inverted polarity. Each GPON interrupt cleared only its own status bit and preserved a link-change event. The [interrupt tests](../../tests/vm/fixture.c) ended 20 failed sessions without a second submission. Eight cases interrupted serial-slot writes. Five exercised signal loss, two upstream alarms, loss of the line interlock and activation timeout. Seven more tested failed or lost writes to either ONU-ID register, failure to resume, and missing or ambiguous request history. These tests check controller decisions using a synthetic bus. They provide no optical measurements.
 
-The [virtual kernel test](../../openwrt/gpon/test_vm.py) ran the image's MIPS shell against the native driver compiled for an x86-64 Linux 7.3.9 guest. Local loopback checked three frames totaling 3,092 bytes in each direction without queuing packets. The simulated registration test left the original preflight output unchanged. Even with the GPON selector, completed reset and state code 5, the driver refused link-up until a virtual controller supplied a valid service.
+The [virtual kernel test](../../tests/vm/test_vm.py) ran the image's MIPS shell against the native driver compiled for an x86-64 Linux 7.3.9 guest. Local loopback checked three frames totaling 3,092 bytes in each direction without queuing packets. The simulated registration test left the original preflight output unchanged. Even with the GPON selector, completed reset and state code 5, the driver refused link-up until a virtual controller supplied a valid service.
 
-In each round the [packet socket test](../../openwrt/gpon/vm/traffic.c) sent five frames. Three came back on `pon0` with the expected contents, including Ethernet frames of 60 and 1,514 bytes and a 1,518-byte frame with VLAN ID 37. The driver dropped a frame from a different stream and left a copper-port frame for the lower interface. The guest refused local loopback while active and counted a TX drop immediately after invalidation.
+In each round the [packet socket test](../../tests/vm/traffic.c) sent five frames. Three came back on `pon0` with the expected contents, including Ethernet frames of 60 and 1,514 bytes and a 1,518-byte frame with VLAN ID 37. The driver dropped a frame from a different stream and left a copper-port frame for the lower interface. The guest refused local loopback while active and counted a TX drop immediately after invalidation.
 
 The guest opened `pon0` on the native controller's event without a manual link-up. Repeated notifications kept the same mapping. After withdrawal, the guest rejected the retired mapping and recovered on new streams. Incorrect upstream assignment, an O6 transition, stream changes within one generation and loss of the lower Ethernet link all prevented continued use of the previous mapping. Restoring Ethernet carrier alone did not reopen the service.
 
-A direct replacement of a live service changed both streams in one event. The fourth round brought the counters to 20 TX and 12 RX packets. The [IP test](../../openwrt/gpon/vm/ip.c) then used independent network namespaces on opposite sides of the switch. Linux performed ARP resolution and transferred a 1,472-byte UDP payload and a 32,768-byte TCP payload in each direction. The receiver compared every byte. The test caught a receive offset error that packet sockets had missed. The driver resets the network and transport offsets after removing the switch tag.
+A direct replacement of a live service changed both streams in one event. The fourth round brought the counters to 20 TX and 12 RX packets. The [IP test](../../tests/vm/ip.c) then used independent network namespaces on opposite sides of the switch. Linux performed ARP resolution and transferred a 1,472-byte UDP payload and a 32,768-byte TCP payload in each direction. The receiver compared every byte. The test caught a receive offset error that packet sockets had missed. The driver resets the network and transport offsets after removing the switch tag.
 
 A low-priority OMCI Delete released the live GEM mapping and closed `pon0`. A duplicate Delete returned the original response. Retrying the earlier high-priority Create left the interface down. A fresh Create and new stream generation restored the service. The second IP test verified the same payloads in both directions.
 
-The [register bus in the guest](../../openwrt/gpon/vm/tables.h) exercised the same Linux regmap table code as the MIPS build. It injected an error at each transfer in an install and remove cycle, then checked stale reads, a timeout, conflicting entries, a changed allocation, out-of-range slots and preservation of the management allocation. Seven services reached publication. One additional transaction rolled back after an upstream ONU-ID change during setup. An allocation withdrawal in the downstream queue closed the interface without a separate Ethernet event. The guest finished with `UF_ONU_VM_OK`.
+The [register bus in the guest](../../tests/vm/tables.h) exercised the same Linux regmap table code as the MIPS build. It injected an error at each transfer in an install and remove cycle, then checked stale reads, a timeout, conflicting entries, a changed allocation, out-of-range slots and preservation of the management allocation. Seven services reached publication. One additional transaction rolled back after an upstream ONU-ID change during setup. An allocation withdrawal in the downstream queue closed the interface without a separate Ethernet event. The guest finished with `UF_ONU_VM_OK`.
 
 The guest confirmed combined and separate updates, MAC changes through Linux, synthetic serial messages, boot-default restoration and driver removal. A duplicate MAC, malformed requests, unexpected chip or controller revisions, an active lane, either set reset bit and an injected read error all left the previous pair unchanged. The guest used an in-memory register bus throughout.
 
 ### Other offline checks
 
-In a separate [bridge test](../../openwrt/test_bridge.py), the image's MIPS BusyBox changed the MAC twice on a running Linux bridge in an isolated network namespace. An independent kernel query confirmed each change and the restoration of the original address. This test simulated the board filesystem and LAN carrier readings. The physical identity test below covered only the GPON serial and `pon0` MAC.
+In a separate [bridge test](../../tests/image/test_bridge.py), the image's MIPS BusyBox changed the MAC twice on a running Linux bridge in an isolated network namespace. An independent kernel query confirmed each change and the restoration of the original address. This test simulated the board filesystem and LAN carrier readings. The physical identity test below covered only the GPON serial and `pon0` MAC.
 
 The packaged initialization test passed with all synthetic debugfs files absent. Its memory model verified lane selection, polling, one masked clock update and two masked reset updates. It rejected both values of a selected burst override before lane preparation. The tests injected 992 clock changes (32 bits at 31 positions) and 990 changes to transmitter settings (22 bits at 45 positions). The writer stopped on drift, including between assertion and release. A failed transaction never returned a downstream sample or retried a failed write.
 
@@ -331,7 +351,7 @@ The radio advertised HT20/HT40, MCS 0–15, AP/VLAN and up to four interfaces sh
 
 The OpenWrt [wpad package](https://git.openwrt.org/openwrt/openwrt/tree/package/network/services/hostapd/Makefile) supplies both hostapd and wpa_supplicant. The current image includes both symlinks at boot. The live inventory checks the wpad hash and client link without changing the filesystem. The earlier bench inventory reported SAE, 802.11r, automatic channel selection and OWE. WPS, EAP and mesh were not advertised.
 
-The [controller tests](../../openwrt/test_wifi.py) exercised wired and WDS setup, invalid input, cable detection, mismatched association details, interruption, key removal and a retry after failure. They ran on the host and under MIPS user-mode emulation with simulated network responses.
+The [controller tests](../../tests/image/test_wifi.py) exercised wired and WDS setup, invalid input, cable detection, mismatched association details, interruption, key removal and a retry after failure. They ran on the host and under MIPS user-mode emulation with simulated network responses.
 
 No hardware test has demonstrated wireless repeating, roaming, a DHCP lease over Wi-Fi or routed internet access. The image includes a DHCP client but omits dnsmasq, relayd, Netfilter, PPP, WireGuard, LuCI and SSH.
 
@@ -341,7 +361,7 @@ The earlier monitor image had 64 matching device tree nodes. Only the initrd sta
 
 On the monitor image (`184b264e`), all three startup readings during the Ethernet test reported `sds0_mode=0x1f rst_done=0 soft_rst=0`. The local ubus service agreed with the final MAC reading. The host returned status 2 and skipped downstream optical fields. The preceding builds (CRC32 `7fc2adf8`, `521a7926`, `82537814` and `c7b7030b`) returned the same selector and reset flags. Nine earlier readings confirmed the same MAC and reset flags but did not measure the selector.
 
-The [factory code check](../../openwrt/gpon/check_init.py) found an off selection (`0x1f`) followed by GPON (`0x08`) on lane 0 in both preparation paths on both firmware versions. This is a static comparison. The factory hardware session did not record the lane selector. The current observation identifies a missing prerequisite without proving why the lane is off or whether changing its mode would complete reset.
+The [factory code check](../../tests/factory/check_init.py) found an off selection (`0x1f`) followed by GPON (`0x08`) on lane 0 in both preparation paths on both firmware versions. This is a static comparison. The factory hardware session did not record the lane selector. The current observation identifies a missing prerequisite without proving why the lane is off or whether changing its mode would complete reset.
 
 On the preceding build (`7fc2adf8`), the initialization simulation ran on the board's MIPS processor. The physical reset bits and switch masks matched before and after the run. That build did not sample the separate burst force register. Only the model cleared the clock selector and performed the two MAC reset updates.
 
@@ -375,7 +395,7 @@ The [paired comparison](../../openwrt/gpon/README.md#compare-the-hardware-across
 
 **The 125 MHz override was selected in every saved sample.** Both factory versions contain a conditional step that clears this selector after a positive lane poll before the last attempt. The monitor found lane 0 off, so it could not observe that transition.
 
-The [factory startup check](../../openwrt/gpon/check_init.py) found three differences. In both releases, both preparation routines pass 0 for burst power-down enable, 2 for the TX disable delay code and 0 for burst force mode. The idle board read 1, 4 and 1 respectively. Those arguments occur at different stages of startup. The differences do not establish the cause of the incomplete reset or justify applying the factory arguments to an idle board.
+The [factory startup check](../../tests/factory/check_init.py) found three differences. In both releases, both preparation routines pass 0 for burst power-down enable, 2 for the TX disable delay code and 0 for burst force mode. The idle board read 1, 4 and 1 respectively. Those arguments occur at different stages of startup. The differences do not establish the cause of the incomplete reset or justify applying the factory arguments to an idle board.
 
 The [offline metadata check](../../openwrt/gpon/README.md#identify-the-driver-selected-by-the-factory-script) matched the RTL8290 module selection in the 4.11.1 startup script. This predicts the branch for the backup’s file names and leaves the physical chip revision unconfirmed.
 

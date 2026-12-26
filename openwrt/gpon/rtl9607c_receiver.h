@@ -18,6 +18,9 @@ struct uf_receiver_feedback {
  * bits during normal reception. It cannot be learned at startup. */
 struct uf_receiver_profile {
 	unsigned int qualified, los_online;
+	/* Raw inputs that this board does not use. Never an enable, polarity
+	 * or filter bit. */
+	unsigned int los_ignored;
 	struct uf_tx_settings tx;
 	unsigned long long interval_ns;
 	void *ctx;

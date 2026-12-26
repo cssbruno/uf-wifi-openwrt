@@ -1,0 +1,90 @@
+{#
+ SPDX-License-Identifier: GPL-2.0-only
+-#}
+{%
+const lan = require('luci.controller.uflan');
+const list = lan.forwards(), known = lan.devices().list, wan = lan.outside();
+const url = dispatcher.build_url('admin/network/forwards/apply');
+const page = dispatcher.build_url('admin/network/forwards');
+const one = edit ? filter(list ?? [], r => r.key === edit)[0] : null;
+const typed = (name, value) => entityencode('' + (again ? http.formvalue(name) ?? '' : value ?? ''), true);
+const chosen = again ? http.formvalue('protocol') : one?.protocol;
+const fixed = {}, current = {};
+for (let device in known) {
+    if (device.host) fixed[device.host] ??= device;
+    if (device.now) current[device.now] ??= device;
+}
+const named = (host) => {
+    let d = fixed[host] ?? current[host];
+    return d ? { name: d.name || d.says, fixed: d.host === host } : null;
+};
+include('header');
+%}
+<div class="uf" data-page-url="{{ page }}">
+<div class="uf-title"><h2>{{ _('Port forwarding') }}</h2></div>
+{% if (feedback): %}
+<div role="status" class="alert-message {{ feedback[0] ? 'success' : 'error' }}">{{ entityencode(feedback[1]) }}</div>
+{% endif %}
+{% if (wan.shared): %}
+<div role="status" class="alert-message warning">{{ sprintf(_('Port forwarding cannot work on this connection now. The provider gave the router %s, an address shared by many customers (CGNAT), so nobody outside can reach it. Ask the provider for a public IPv4 address.'), wan.address) }}</div>
+{% elif (wan.inner): %}
+<div role="status" class="alert-message warning">{{ sprintf(_('Port forwarding cannot work on this connection now. The router\'s outside address is %s, a private one, so another router or the provider stands between it and the internet. Ask the provider for a public IPv4 address.'), wan.address) }}</div>
+{% endif %}
+<section class="cbi-section" id="uf-ports" data-part>
+<h3>{{ _('Open ports') }}</h3>
+<p>{{ _('Lets people on the internet reach one device at home, for a game, a camera or a server.') }} {{ wan.address ? sprintf(_('Outside address: %s.'), wan.address) : _('The internet is not connected, so all ports are closed now.') }}</p>
+{% if (list == null): %}
+<p>{{ _('Router memory not responding.') }}</p>
+{% elif (!length(list)): %}
+<p>{{ _('No rules. Every port is closed.') }}</p>
+{% else %}
+<table class="table">
+<tr class="tr table-titles"><th class="th">{{ _('Name') }}</th><th class="th">{{ _('Outside port') }}</th><th class="th">{{ _('Goes to') }}</th><th class="th"></th></tr>
+{% for (let r in list): const d = named(r.host); %}
+<tr class="tr">
+<td class="td" data-title="{{ _('Name') }}"><strong>{{ entityencode(r.name || _('No name')) }}</strong></td>
+<td class="td" data-title="{{ _('Outside port') }}">{{ lan.span(r.from, r.to) }} · {{ lan.protocols()[r.protocol] }}</td>
+<td class="td" data-title="{{ _('Goes to') }}">{{ lan.home + r.host }}{{ r.from === r.to ? sprintf(_(', port %s'), r.inside) : '' }}{{ d?.name ? ' (' + entityencode(d.name) + ')' : '' }}{% if (!d?.fixed): %}<small>{{ _('Not a fixed address, so it can change.') }}</small>{% endif %}</td>
+<td class="td cbi-section-actions"><form action="{{ url }}" method="post"><input type="hidden" name="token" value="{{ ctx.authtoken }}"><input type="hidden" name="rule" value="{{ r.key }}">
+<button class="btn cbi-button-edit" name="action" value="edit">{{ _('Edit') }}</button>
+<button class="btn cbi-button-remove" name="action" value="remove">{{ _('Remove') }}</button></form></td>
+</tr>
+{% endfor %}
+</table>
+{% endif %}
+</section>
+{% if (list != null): %}
+<section class="cbi-section" id="uf-rule" data-part{{ one || again ? ' data-open' : '' }}>
+<h3>{{ one ? _('Change the rule') : _('New rule') }}</h3>
+<form action="{{ url }}#uf-ports" method="post" autocomplete="off">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}"><input type="hidden" name="old" value="{{ one?.key }}">
+<div class="uf-pair">
+<div><label for="name">{{ _('Name') }}</label>
+<input id="name" name="name" maxlength="20" autocomplete="off" placeholder="{{ _('E.g. Game server') }}" value="{{ typed('name', one?.name) }}"></div>
+<div><label for="protocol">{{ _('Protocol') }}</label><select id="protocol" name="protocol">
+{% for (let key, text in lan.protocols()): %}<option value="{{ key }}"{{ chosen === key ? ' selected' : '' }}>{{ text }}</option>{% endfor %}
+</select></div>
+</div>
+<div class="uf-pair">
+<div><label for="outside">{{ _('Outside port') }}</label>
+<input id="outside" name="outside" maxlength="13" autocomplete="off" placeholder="{{ _('8080 or 5000-5010') }}" value="{{ typed('outside', one ? lan.span(one.from, one.to) : '') }}" required></div>
+<div><label for="address">{{ _('Device address') }}</label>
+<input id="address" name="address" maxlength="14" autocomplete="off" list="known" placeholder="192.168.58.20" value="{{ typed('address', one ? lan.home + one.host : '') }}" required>
+<datalist id="known">{% for (let d in known): if (d.host || d.now): %}<option value="{{ lan.home + (d.host || d.now) }}">{{ entityencode(d.name || d.says || '') }}</option>{% endif; endfor %}</datalist>
+<small>{{ sprintf(_('Give the device a fixed address in <a href="%s">Network / Devices</a> first.'), dispatcher.build_url('admin/network/devices')) }}</small></div>
+</div>
+<div class="uf-pair">
+<div><label for="inside">{{ _('Inside port') }}</label>
+<input id="inside" name="inside" maxlength="13" autocomplete="off" inputmode="numeric" placeholder="{{ _('The same') }}" value="{{ typed('inside', one && one.from === one.to && one.inside !== one.from ? one.inside : '') }}">
+<small>{{ _('Only if the device uses another number. A range always keeps its numbers.') }}</small></div>
+</div>
+<div class="uf-buttons">
+<button class="btn cbi-button-apply important" name="action" value="forward">{{ _('Save') }}</button>
+{% if (one): %}<a class="btn" href="{{ page }}">{{ _('Cancel') }}</a>{% endif %}
+<small>{{ _('Up to 16 rules. Open only what you need: anyone on the internet can try an open port. Test it from outside, for example with a phone off the Wi-Fi. From home, use the device\'s own address.') }}</small></div>
+</form>
+</section>
+{% endif %}
+</div>
+<script src="{{ resource }}/uf-page.js?v={{ pkgs_update_time }}"></script>
+{% include('footer') %}

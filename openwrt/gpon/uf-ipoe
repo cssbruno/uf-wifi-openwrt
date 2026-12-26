@@ -8,6 +8,8 @@ pon=$net/pon0
 lock=/tmp/uf-ipoe
 resolver=/tmp/resolv.conf
 original=/tmp/resolv.conf.d/resolv.conf.auto
+newline='
+'
 
 fail() {
     echo "uf-ipoe: $1" >&2
@@ -74,36 +76,65 @@ case "$#:${1:-}" in
     *) fail 'Usage: uf-ipoe {run|watch|await} {auto|untagged|VID}' ;;
 esac
 
+# One line of a small file, without another program per check. The shell
+# reads byte by byte, and /proc/sys then gives only the first digit. That is
+# enough there to tell off from on.
+is() {
+    { read -r found || :; } 2>/dev/null < "$1" && [ "$found" = "$2" ]
+}
+
+# All the lines of a small file.
+holds() {
+    lines=
+    while IFS= read -r found; do lines="$lines$found
+"; done 2>/dev/null < "$1" && [ -z "$found" ] && [ "$lines" = "$2
+" ]
+}
+
 same_link() {
-    [ ! -e "$pon/master" ] && [ "$(cat "$pon/ifindex")" = "$parent" ] || return 1
+    [ ! -e "$pon/master" ] && is "$pon/ifindex" "$parent" || return 1
     if [ "$vid" = 0 ]; then [ "$idx" = "$parent" ]; return; fi
-    [ ! -e "$net/$dev/master" ] && [ "$(cat "$net/$dev/ifindex")" = "$idx" ] &&
-    [ "$(cat "$net/$dev/iflink")" = "$parent" ] &&
-    grep -Eq "^pon0\\.$vid[[:space:]]*\\|[[:space:]]*$vid[[:space:]]*\\|[[:space:]]*pon0[[:space:]]*$" /proc/net/vlan/config
+    [ ! -e "$net/$dev/master" ] && is "$net/$dev/ifindex" "$idx" &&
+    is "$net/$dev/iflink" "$parent" || return 1
+    # Linux gives a new index to a link with another VLAN ID.
+    [ "$tagged" != "$dev:$idx" ] || return 0
+    grep -Eq "^pon0\\.$vid[[:space:]]*\\|[[:space:]]*$vid[[:space:]]*\\|[[:space:]]*pon0[[:space:]]*$" /proc/net/vlan/config || return 1
+    tagged=$dev:$idx
 }
 
 # The helper confirms the same binding on both sides of the other reads.
 # Use a new set of records on each check, including while waiting for O5.
 read_status() {
-    records=$(uf-lease status) || return 1
-    {
-        IFS= read -r observed && IFS= read -r guard && IFS= read -r states &&
-        ! IFS= read -r extra
-    } <<EOF
-$records
-EOF
+    # The driver holds these records while it changes a link, for up to half
+    # a second when the laser starts. A busy moment is not a lost service.
+    # The 10 s permission of the router still bounds an unreadable one.
+    for try in 1 2 3 4; do
+        records=$(uf-lease status) && break
+        [ "$try" -lt 4 ] && sleep 1 || return 1
+    done
+    # Exactly three lines.
+    case "$records" in
+        *"$newline"*"$newline"*"$newline"*) return 1 ;;
+        *"$newline"*"$newline"?*) ;;
+        *) return 1 ;;
+    esac
+    observed=${records%%"$newline"*} states=${records##*"$newline"} guard=${records#*"$newline"}
+    guard=${guard%%"$newline"*}
 }
 
 # Match all granted VIDs in order, including the native service. A missing
 # interface has index zero and can only be used to authorize creation.
 snapshot() {
-    [ "$(cat /proc/sys/net/ipv4/ip_forward)" = 0 ] &&
-    read_status && [ "$observed" = "$binding" ] &&
+    is /proc/sys/net/ipv4/ip_forward 0 &&
+    read_status && [ "$observed" = "$binding" ] || return 1
+    # The answer depends only on these words. Most seconds repeat them.
+    question="$vid:$1:$2:$2:$3:0 $binding $guard $states"
+    [ "$question" != "$approved" ] || return 0
     printf '%s\n' "$states" | awk -v grant="$binding" -v guard="$guard" -v wanted="$vid:$1:$2:$2:$3:0" '
     NR==1 && $1=="handoffs=v1" && guard~/^guard=running last=[a-z0-9_]+ phase=[0-7] trips=[0-9]+$/ {
         split(grant, b, " ")
         if ($2!=b[4]) exit 1
-        if (b[15]=="sem_tag=1") ids[++n]=0
+        if (b[15]=="untagged=1") ids[++n]=0
         if (b[16]!="vlans=-") {
             count=split(substr(b[16],7), list, ",")
             for (i=1;i<=count;i++) ids[++n]=list[i]
@@ -116,7 +147,8 @@ snapshot() {
             if (row==wanted) found++
         }
     }
-    END { if (NR!=1 || found!=1) exit 1 }'
+    END { if (NR!=1 || found!=1) exit 1 }' || return 1
+    approved=$question
 }
 
 check_service() {
@@ -129,31 +161,18 @@ no_default() {
          END {exit !ok || found}' /proc/net/route
 }
 
-# The interface snapshot requires exactly one IPv4 address. Check its
-# prefix, the actual gateway/DNS paths and the default route separately.
+# The interface snapshot requires exactly one IPv4 address. The helper checks
+# its prefix, the actual gateway/DNS paths and the only default route.
 lease_config() {
     set -- "$dev" "$idx" "$address" "$gateway" "$dns1"
     if [ -n "$dns2" ]; then set -- "$@" "$dns2"; fi
-    uf-lease "$@" &&
-    { ip -4 route show && echo complete; } |
-    awk -v dev="$dev" -v gw="$gateway" -v end="$expires" \
-        -v first="$dns1" -v second="$dns2" -v file="$session/dns" '
-        $1=="default" {
-            routes++
-            if ($2=="via" && $3==gw && $4=="dev" && $5==dev)
-                for (i=6; i<NF; i++) if ($i=="metric" && $(i+1)==600) matchgw++
-        }
-        END {
-            if ($0!="complete" || routes!=1 || matchgw!=1) exit 1
-            if ((getline < "/proc/uptime")!=1 || $1>=end) exit 1
-            if ((getline < file)!=1 || $0!="nameserver " first) exit 1
-            if (second!="" && ((getline < file)!=1 || $0!="nameserver " second)) exit 1
-            if ((getline < file)!=0) exit 1
-        }'
+    uf-lease "$@" && read -r now _ < /proc/uptime && [ "${now%%.*}" -lt "$expires" ] &&
+    holds "$session/dns" "nameserver $dns1${dns2:+
+nameserver $dns2}"
 }
 
 lease_current() {
-    lease_config && [ "$(readlink "$resolver")" = "$session/dns" ]
+    lease_config && [ -L "$resolver" ] && [ "$resolver" -ef "$session/dns" ]
 }
 
 # Transient progress for the authenticated panel. No addresses or identifiers.
@@ -269,12 +288,12 @@ select_service() {
     }
     NF==16 && $1=="binding=v1" && field($2,"epoch","18446744073709551615") && $2!="epoch=0" &&
     field($3,"revision","4294967295") && $3!="revision=0" &&
-    field($4,"generation","4294967295") && $4!="generation=0" && $5=="estado=5" &&
+    field($4,"generation","4294967295") && $4!="generation=0" && $5=="state=5" &&
     field($6,"onu_id","253") && field($7,"omcc_gem","4095") && field($8,"alloc_id","4095") &&
-    field($9,"tcont","65535") && field($10,"gem","4095") && field($11,"fila_us","65535") &&
-    field($12,"fila_ds","65535") && $13~/^omci=(basico|estendido)$/ && $14~/^criptografado=[01?]$/ &&
-    $15~/^sem_tag=[01]$/ && $16~/^vlans=(-|[0-9,]+)$/ {
-        native=($15=="sem_tag=1")
+    field($9,"tcont","65535") && field($10,"gem","4095") && field($11,"queue_us","65535") &&
+    field($12,"queue_ds","65535") && $13~/^omci=(basic|extended)$/ && $14~/^encrypted=[01?]$/ &&
+    $15~/^untagged=[01]$/ && $16~/^vlans=(-|[0-9,]+)$/ {
+        native=($15=="untagged=1")
         n=($16=="vlans=-" ? 0 : split(substr($16,7),ids,","))
         if (n>17) exit 1
         for (i=1;i<=n;i++) {
@@ -284,7 +303,7 @@ select_service() {
         }
         if (request=="untagged" && native) selected="0"
         if (request=="auto" && n+native==1) selected=native ? "0" : ids[1]
-        if ($14=="criptografado=?") {
+        if ($14=="encrypted=?") {
             if (mode!="await") exit 1
             pending=1
         }
@@ -302,8 +321,8 @@ unused() {
 # Explicitly requested, RAM-only wait. No VLAN, DHCP process, IP address,
 # DNS change or forwarding until two matching eligible service observations.
 wait_ready() {
-    [ ! -e "$pon/master" ] && [ "$(cat "$pon/ifindex")" = "$parent" ] &&
-    [ "$(cat /proc/sys/net/ipv4/ip_forward)" = 0 ] && unused &&
+    [ ! -e "$pon/master" ] && is "$pon/ifindex" "$parent" &&
+    is /proc/sys/net/ipv4/ip_forward 0 && unused &&
     read_status &&
     printf '%s\n' "$guard" | grep -Eq '^guard=(idle|prepared|running) last=[a-z0-9_]+ phase=[0-7] trips=[0-9]+$'
 }
@@ -376,7 +395,9 @@ start_session() {
     # on the selected service, without respawning a failed process.
     if [ "$mode" = watch ]; then set -- -A 15; else set -- -n; fi
     progress discover
-    UF_IPOE_RUN="$session" udhcpc -f "$@" -B -t 4 -T 3 -i "$dev" -s /usr/bin/uf-ipoe >/dev/null 2>&1 &
+    # Do not ask for broadcast answers. An OLT can send those on a GEM port
+    # of their own, which the driver does not receive.
+    UF_IPOE_RUN="$session" udhcpc -f "$@" -t 4 -T 3 -i "$dev" -s /usr/bin/uf-ipoe >/dev/null 2>&1 &
     client=$!
 }
 
@@ -384,7 +405,7 @@ start_session() {
 parent=$(cat "$pon/ifindex")
 read_status || fail 'Expected an idle, readable GPON service.'
 binding=$observed
-opened=0 client= session= address= gateway= lease_data= stop=0 created=0 hold=
+opened=0 client= session= address= gateway= lease_data= stop=0 created=0 hold= tagged= approved=
 mkdir "$lock" 2>/dev/null || fail 'Another IPoE session owns the VLAN.'
 trap finish EXIT
 # Defer shutdown until the current change is recorded for cleanup.

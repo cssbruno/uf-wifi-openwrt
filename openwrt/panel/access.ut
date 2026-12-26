@@ -1,0 +1,42 @@
+{%
+const url = dispatcher.build_url('admin/system/admin/apply'), wrong = require('luci.controller.ufaccess').wrong();
+include('header');
+%}
+<div class="uf" data-page-url="{{ dispatcher.build_url('admin/system/admin') }}">
+<div class="uf-title"><h2>{{ _('Password and reset') }}</h2></div>
+{% if (feedback): %}
+<div role="status" class="alert-message {{ feedback[0] ? 'success' : 'error' }}">{{ entityencode(feedback[1]) }}</div>
+{% endif %}
+<div class="uf-halves cbi-section">
+<section>
+<h3>{{ _('Panel password') }}</h3>
+<form action="{{ url }}" method="post">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<input type="hidden" name="username" autocomplete="username" value="{{ entityencode(ctx.authuser, true) }}">
+<div class="uf-pair"><div><label for="current">{{ _('Current password') }}</label>
+<input id="current" name="current" type="password" maxlength="64" autocomplete="current-password" required></div></div>
+<div class="uf-pair">
+<div><label for="next">{{ _('New password') }}</label>
+<input id="next" name="next" type="password" minlength="8" maxlength="64" autocomplete="new-password" required></div>
+<div><label for="again">{{ _('Repeat the new password') }}</label>
+<input id="again" name="again" type="password" minlength="8" maxlength="64" autocomplete="new-password" required></div>
+</div>
+<div class="uf-buttons"><button class="btn cbi-button-apply important" name="action" value="password">{{ _('Change password') }}</button>
+<small>{{ sprintf(_('Applies to the user %s of this panel. The Wi-Fi password is in <a href="%s">Network / Wi-Fi</a>.'),
+	entityencode(ctx.authuser), dispatcher.build_url('admin/network/wifi')) }}</small></div>
+</form>
+{% if (wrong): %}<p>{{ sprintf(_('Wrong passwords since the router started: %d. The last one came from %s, %s ago.'), wrong.count, entityencode(wrong.from), wrong.ago) }}</p>{% endif %}
+</section>
+<section>
+<h3>{{ _('Return to the original settings') }}</h3>
+<p>{{ _('Erases what is saved on the router: provider details, serial number, MAC, Wi-Fi name and password, panel password, system settings, and the programs and files that you added. The fiber internet only comes back after you fill everything in again.') }}</p>
+<form action="{{ url }}" method="post" class="uf-action">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<label><input id="sure" name="sure" type="checkbox" value="yes" required> {{ _('I want to erase everything that is saved') }}</label>
+<button class="btn cbi-button-negative important" name="action" value="erase-all">{{ _('Erase everything') }}</button>
+</form>
+</section>
+</div>
+</div>
+<script src="{{ resource }}/uf-page.js?v={{ pkgs_update_time }}"></script>
+{% include('footer') %}

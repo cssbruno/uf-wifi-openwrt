@@ -1,0 +1,29 @@
+An OLT may move a GEM port to another T-CONT with a Set, as it may name any
+of them when it creates the port. The service then closes and opens again on
+the Alloc-ID of the new one. For the router images only. Applied after
+onu-offers.patch. Checked by tests/driver/test_fuzz.py.
+---
+--- a/rtl9607c_links.h
++++ b/rtl9607c_links.h
+@@ -141,8 +141,10 @@ static inline void uf_links_view(const struct uf_mib_profile *p, const struct uf
+ 		v->path = l->path[i];
+ 		if (v->path.created && !v->path.passive)
+ 			v->tcont = v->path.tcont;
+-		if (create && entity == 268 && !v->path.created) {
+-			id = uf_be16(m + 10);
++		/* A new port, or one that the OLT moves to another T-CONT. */
++		if (entity == 268 && (create ? !v->path.created : m[2] == 0x48 &&
++		    (m[8] & 0x40) && v->path.created && !v->path.passive)) {
++			id = uf_be16(m + (create || !(m[8] & 0x80) ? 10 : 12));
+ 			if (id >= tcont && id - tcont < p->tconts)
+ 				v->tcont = id;
+ 		}
+@@ -229,7 +231,7 @@ static inline int uf_links_request(const struct uf_mib_profile *p, const struct
+ 			v->path.gal_present = v->path.gal = 0;
+ 		break;
+ 	case 268:
+-		if (create && !passive)
++		if (v->path.created && !v->path.passive)
+ 			v->path.tcont = v->tcont;
+ 		if (!v->path.created)
+ 			memset(&v->path, 0, sizeof(v->path));

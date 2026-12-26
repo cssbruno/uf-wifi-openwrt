@@ -1,0 +1,40 @@
+{
+  "format": "v1",
+  "source": "simulation",
+  "autostart": true,
+  "no_new_load": true,
+  "profile_preserved": true,
+  "before": {
+    "crc32": "9c457380",
+    "profile_intact": true,
+    "mode": "auto",
+    "vlans": [
+      600
+    ],
+    "luci": true,
+    "port": "lan3",
+    "responses": 3
+  },
+  "ram": {
+    "crc32": "ad9a5e23",
+    "profile_intact": true,
+    "mode": "auto",
+    "vlans": [
+      600
+    ],
+    "luci": true,
+    "port": "lan3",
+    "responses": 3
+  },
+  "after": {
+    "crc32": "9c457380",
+    "profile_intact": true,
+    "mode": "auto",
+    "vlans": [
+      600
+    ],
+    "luci": true,
+    "port": "lan3",
+    "responses": 3
+  }
+}

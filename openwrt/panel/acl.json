@@ -1,0 +1,91 @@
+{
+  "unauthenticated": {
+    "description": "Sign in only",
+    "read": {"ubus": {"session": ["access"], "luci": ["getFeatures"]}}
+  },
+  "uf-base": {
+    "description": "What every page of the panel reads",
+    "read": {
+      "file": {"/": ["list"], "/*": ["list"]},
+      "ubus": {
+        "file": ["list", "read", "stat"],
+        "luci-rpc": ["getBoardJSON", "getDHCPLeases", "getHostHints", "getNetworkDevices", "getWirelessDevices"],
+        "network": ["get_proto_handlers"], "network.device": ["status"], "network.interface": ["dump"],
+        "uci": ["changes", "get"], "uf-panel": ["summary", "traffic"]
+      },
+      "uci": ["dhcp", "firewall", "luci", "network", "system"]
+    },
+    "write": {"ubus": {"uci": ["add", "apply", "confirm", "delete", "order", "rename", "revert", "set"]}}
+  },
+  "uf-status": {
+    "description": "Status pages",
+    "read": {
+      "cgi-io": ["exec"],
+      "file": {
+        "/bin/dmesg -r": ["exec"], "/usr/libexec/syslog-wrapper": ["exec"],
+        "/etc/board.json": ["read"], "/etc/services": ["read"],
+        "/proc/sys/net/netfilter/nf_conntrack_count": ["read"], "/proc/sys/net/netfilter/nf_conntrack_max": ["read"],
+        "/sbin/ip -[46] neigh show": ["exec"], "/sbin/ip -[46] route show table all": ["exec"],
+        "/sbin/ip -[46] rule show": ["exec"], "/usr/sbin/nft --terse --json list ruleset": ["exec"],
+        "/www/luci-static/resources/view/status/include": ["list"]
+      },
+      "ubus": {
+        "file": ["exec"], "iwinfo": ["assoclist"], "log": ["read"],
+        "luci": ["getBuiltinEthernetPorts", "getConntrackList", "getProcessList", "getRealtimeStats", "getUnixtime", "getVersion"],
+        "network.rrdns": ["lookup"], "system": ["board", "info"]
+      }
+    },
+    "write": {"file": {"/bin/kill": ["exec"]}}
+  },
+  "uf-wireless": {
+    "description": "Wi-Fi",
+    "read": {
+      "ubus": {"iwinfo": ["assoclist", "countrylist", "freqlist", "info", "scan", "txpowerlist"]},
+      "uci": ["wireless"]
+    },
+    "write": {
+      "file": {"/sbin/wifi": ["exec"]},
+      "ubus": {"file": ["exec"], "hostapd.*": ["del_client"]},
+      "uci": ["wireless"]
+    }
+  },
+  "uf-network": {
+    "description": "Interfaces, for reading only: the image owns the LAN address and the fiber",
+    "read": {
+      "file": {
+        "/etc/iproute2/rt_tables": ["read"], "/proc/sys/net/ipv[46]/conf/*": ["read"],
+        "/proc/sys/net/ipv6/conf/*/hop_limit": ["read"], "/proc/sys/net/ipv6/conf/*/mtu": ["read"],
+        "/sys/class/net/*/brport/*": ["read"]
+      }
+    }
+  },
+  "uf-diagnostics": {
+    "description": "Ping, route trace and name lookup",
+    "read": {
+      "cgi-io": ["exec"],
+      "file": {"/bin/ping": ["exec"], "/bin/traceroute": ["exec"], "/usr/bin/nslookup": ["exec"]},
+      "ubus": {"file": ["exec"]}
+    }
+  },
+  "uf-system": {
+    "description": "Name, clock and language",
+    "read": {"ubus": {"luci": ["getLEDs", "getTimezones", "getUnixtime"], "rc": ["list"]}},
+    "write": {"ubus": {"luci": ["setLocaltime"]}, "uci": ["luci", "system"]}
+  },
+  "uf-tasks": {
+    "description": "Scheduled tasks",
+    "read": {"file": {"/etc/crontabs/root": ["read"]}},
+    "write": {
+      "file": {"/etc/crontabs/root": ["write"], "/etc/init.d/cron reload": ["exec"]},
+      "ubus": {"file": ["exec", "write"]}
+    }
+  },
+  "uf-update": {
+    "description": "Send a new image. Only the page itself can write it to flash",
+    "write": {"cgi-io": ["upload"], "file": {"/tmp/uf-update/part[0-9][0-9]": ["write"]}}
+  },
+  "uf-startup": {
+    "description": "Services, for reading only",
+    "read": {"file": {"/etc/rc.local": ["read"]}, "ubus": {"rc": ["list"]}}
+  }
+}

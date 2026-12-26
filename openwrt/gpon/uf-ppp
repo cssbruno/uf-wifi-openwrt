@@ -1,0 +1,156 @@
+# Sourced only by the RAM router's WAN supervisor, for PPPoE sessions.
+# The credentials stay in RAM. They never reach a command line, a log,
+# the state file or the environment of another process.
+ppp_dev=ppp-wan
+ppp_login=${UF_PPPOE_LOGIN:-/tmp/uf-pppoe/login}
+ppp_guard=0
+ppp_due=0
+ppp_phase=
+ppp_since=
+ppp_from=
+ppp_said=
+# The page leaves this before it hangs up and turns the laser off. A quick call
+# would then leave a session behind that some servers hold against the next.
+ppp_farewell=${ppp_login%/*}/hangup
+
+# Two lines, user and password, in a private regular file. The limits
+# match the panel. Quote for pppd's option parser, not for a shell.
+ppp_options() {
+    [ -f "$ppp_login" ] && [ ! -L "$ppp_login" ] &&
+    [ "$(ls -ln "$ppp_login" | awk '{print $1, $3}')" = '-rw------- 0' ] || return 1
+    awk '
+    function word(s) {
+        if (s !~ /^[!-~]+$/ || length(s) > 63) exit 1
+        gsub(/[\\"]/, "\\\\&", s)
+        return "\"" s "\""
+    }
+    NR==1 { user=word($0) }
+    NR==2 { secret=word($0) }
+    END { if (NR!=2 || user=="" || secret=="") exit 1
+          print "user " user; print "password " secret }' "$ppp_login" > "$session/ppp"
+}
+
+# pppd runs this with its own environment after IPCP. As with DHCP, pass
+# data only. The callback cannot change routes, DNS or the firewall.
+ppp_offer() {
+    DNS1=${DNS1-} DNS2=${DNS2-} awk -v ip="$1" -v peer="$2" '
+    function addr(s,   a,i,v) {
+        if (split(s,a,"[.]") != 4) exit 1
+        for (i=1; i<=4; i++) {
+            if (a[i] !~ /^(0|[1-9][0-9]?[0-9]?)$/ || a[i]>255) exit 1
+            v = v*256 + a[i]
+        }
+        if (!a[1] || a[1]==127 || a[1]>=224 || (a[1]==169 && a[2]==254) ||
+            (a[1]==192 && a[2]==168 && a[3]==58)) exit 1
+        return v
+    }
+    BEGIN {
+        first=ENVIRON["DNS1"]; second=ENVIRON["DNS2"]
+        if (addr(ip)==addr(peer) || addr(first)==addr(ip)) exit 1
+        if (second==first) second=""
+        if (second!="" && addr(second)==addr(ip)) exit 1
+        # The session has no lease time. Its end stops the client.
+        print 4294967295, ip, peer, first, second
+    }'
+}
+
+# The GPON driver cannot inspect IPv4 inside PPPoE. Before dialing,
+# apply its wired management isolation to the PPP interface by name.
+ppp_guard_open() {
+    [ "$ppp_guard" = 0 ] && [ ! -e "$net/$ppp_dev" ] || return 1
+    nft -f - <<RULES || return 1
+create table ip uf_ppp
+add chain ip uf_ppp ingress { type filter hook input priority filter - 5; policy accept; }
+add rule ip uf_ppp ingress iifname "$ppp_dev" ip saddr 192.168.58.0/24 drop
+add rule ip uf_ppp ingress iifname "$ppp_dev" ip daddr 192.168.58.0/24 drop
+add rule ip uf_ppp ingress iifname "$ppp_dev" ct state established,related accept
+add rule ip uf_ppp ingress iifname "$ppp_dev" drop
+add chain ip uf_ppp egress { type filter hook output priority filter - 5; policy accept; }
+add rule ip uf_ppp egress oifname "$ppp_dev" ip saddr 192.168.58.0/24 drop
+add rule ip uf_ppp egress oifname "$ppp_dev" ip daddr 192.168.58.0/24 drop
+RULES
+    ppp_guard=1
+}
+
+# Keep the guard while the interface can still receive packets.
+ppp_guard_close() {
+    [ "$ppp_guard" = 1 ] || return 0
+    [ ! -e "$net/$ppp_dev" ] && nft delete table ip uf_ppp && ppp_guard=0
+}
+
+ppp_dial() {
+    ppp_options || fail 'Expected a private PPPoE login file with user and password.'
+    ppp_guard_open || fail 'Could not isolate the PPPoE interface.'
+    ppp_due=0 ppp_since= ppp_from=
+    [ ! -e "$ppp_farewell" ] || rm -f "$ppp_farewell"
+    ppp_phase=discover
+    # Only the fiber image can turn this on, see uf-six there.
+    ppp_six=noipv6
+    [ "${UF_IPOE_SIX:-}" != 1 ] || ppp_six=+ipv6
+    # The supervisor redials. One pppd process never outlives one session.
+    # Without an answer it gives up after 9 seconds instead of 35.
+    pppd plugin pppoe.so pppoe-padi-timeout 3 pppoe-padi-attempts 2 "nic-$dev" nodetach nopersist maxfail 1 \
+        ifname "$ppp_dev" ipparam "$session" ip-up-script /usr/bin/uf-ipoe \
+        noauth noipdefault ipcp-accept-local ipcp-accept-remote nodefaultroute usepeerdns \
+        novj noccp $ppp_six mtu 1492 mru 1492 lcp-echo-interval 10 lcp-echo-failure 3 \
+        file "$session/ppp" >/dev/null 2>&1 &
+    client=$!
+}
+
+# Call only after the client has stopped. A dropped PPP session on the
+# same grant is not a GPON fault. Call again at once after one that worked for
+# a minute, and wait longer after a refused login.
+ppp_ended() {
+    ppp_had=$address
+    router_reap "$client"
+    code=$router_code client=
+    rm -f "$session/ppp" "$session/event" || return 1
+    withdraw && ppp_guard_close || return 1
+    read -r ppp_now _ < /proc/uptime
+    ppp_phase=retry ppp_wait=15
+    if [ "$code" = 19 ]; then
+        ppp_phase=auth ppp_wait=60
+    elif [ -n "$ppp_had" ] && [ -n "$ppp_from" ] && [ "$((${ppp_now%%.*} - ppp_from))" -ge 60 ] &&
+        [ ! -e "$ppp_farewell" ]; then
+        ppp_wait=2
+    fi
+    ppp_due=$((${ppp_now%%.*} + ppp_wait))
+}
+
+# Without an answer from the server the same line comes again and again. Once
+# is enough for the log.
+ppp_report() {
+    [ -z "$ppp_had" ] && [ "$ppp_phase" = "$ppp_said" ] || echo "$1: PPPoE session ended ($ppp_phase). Redialing."
+    ppp_said=$ppp_phase
+}
+
+ppp_up() {
+    read -r ppp_flags 2>/dev/null < "$net/$ppp_dev/flags" && [ $((ppp_flags & 1)) = 1 ]
+}
+
+# The session is up, but the callback never said so, for example because the
+# kernel killed it. pppd would keep this call for days.
+ppp_mute() {
+    if [ -n "$address" ] || ! ppp_up; then ppp_since=; return 1; fi
+    read -r ppp_now _ < /proc/uptime
+    [ -n "$ppp_since" ] || ppp_since=${ppp_now%%.*}
+    [ "$((${ppp_now%%.*} - ppp_since))" -ge 10 ]
+}
+
+ppp_ready() {
+    read -r ppp_now _ < /proc/uptime
+    [ "${ppp_now%%.*}" -ge "$ppp_due" ]
+}
+
+ppp_link() {
+    is "$net/$ppp_dev/ifindex" "$wan_idx" && [ ! -e "$net/$ppp_dev/master" ]
+}
+
+# The helper checks the address pair, the default route and the effective path
+# to both resolvers in the kernel.
+ppp_config() {
+    [ -n "$ppp_from" ] || { read -r ppp_from _ < /proc/uptime && ppp_from=${ppp_from%%.*}; }
+    ppp_link && uf-lease "$ppp_dev" "$wan_idx" "$address" "$gateway" "$dns1" $dns2 &&
+    holds "$session/dns" "nameserver $dns1${dns2:+
+nameserver $dns2}"
+}

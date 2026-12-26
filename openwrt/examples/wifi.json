@@ -1,0 +1,176 @@
+{
+  "format": "v1",
+  "source": "simulation",
+  "crc32": "ad9a5e23",
+  "modes": [
+    "ap",
+    "wds"
+  ],
+  "waiver": null,
+  "trials": [
+    {
+      "mode": "ap",
+      "fiber_disconnected": true,
+      "radio_off_before": true,
+      "local_dhcp_off": true,
+      "local_https_off": true,
+      "management_isolated": true,
+      "same_client_without_other_route": true,
+      "radio_off_after": true,
+      "resume_limit_ms": 5000,
+      "phases": [
+        {
+          "phase": "initial",
+          "outage_ms": null,
+          "return_ms": null,
+          "association_ms": 200,
+          "dhcp_ms": 450,
+          "traffic_ms": 800,
+          "active_lans": 1,
+          "dhcp_sources": 1,
+          "external_dhcp": true,
+          "dns": true,
+          "wds": null,
+          "upstream": {
+            "sent": 64,
+            "received": 64
+          },
+          "downstream": {
+            "sent": 64,
+            "received": 64
+          }
+        },
+        {
+          "phase": "after_link",
+          "outage_ms": 10000,
+          "return_ms": 12000,
+          "association_ms": 12500,
+          "dhcp_ms": 12870,
+          "traffic_ms": 13500,
+          "active_lans": 1,
+          "dhcp_sources": 1,
+          "external_dhcp": true,
+          "dns": true,
+          "wds": null,
+          "upstream": {
+            "sent": 64,
+            "received": 64
+          },
+          "downstream": {
+            "sent": 64,
+            "received": 63
+          }
+        },
+        {
+          "phase": "after_ap",
+          "outage_ms": 33000,
+          "return_ms": 36000,
+          "association_ms": 36800,
+          "dhcp_ms": 37290,
+          "traffic_ms": 38200,
+          "active_lans": 1,
+          "dhcp_sources": 1,
+          "external_dhcp": true,
+          "dns": true,
+          "wds": null,
+          "upstream": {
+            "sent": 64,
+            "received": 64
+          },
+          "downstream": {
+            "sent": 64,
+            "received": 64
+          }
+        }
+      ]
+    },
+    {
+      "mode": "wds",
+      "fiber_disconnected": true,
+      "radio_off_before": true,
+      "local_dhcp_off": true,
+      "local_https_off": true,
+      "management_isolated": true,
+      "same_client_without_other_route": true,
+      "radio_off_after": true,
+      "resume_limit_ms": 5000,
+      "phases": [
+        {
+          "phase": "initial",
+          "outage_ms": null,
+          "return_ms": null,
+          "association_ms": 600,
+          "dhcp_ms": 850,
+          "traffic_ms": 1450,
+          "active_lans": 0,
+          "dhcp_sources": 1,
+          "external_dhcp": true,
+          "dns": true,
+          "wds": {
+            "pair_matched": true,
+            "four_addresses": true,
+            "client_on_bridge": true
+          },
+          "upstream": {
+            "sent": 64,
+            "received": 64
+          },
+          "downstream": {
+            "sent": 64,
+            "received": 64
+          }
+        },
+        {
+          "phase": "after_link",
+          "outage_ms": 10000,
+          "return_ms": 12000,
+          "association_ms": 12900,
+          "dhcp_ms": 13270,
+          "traffic_ms": 14150,
+          "active_lans": 0,
+          "dhcp_sources": 1,
+          "external_dhcp": true,
+          "dns": true,
+          "wds": {
+            "pair_matched": true,
+            "four_addresses": true,
+            "client_on_bridge": true
+          },
+          "upstream": {
+            "sent": 64,
+            "received": 63
+          },
+          "downstream": {
+            "sent": 64,
+            "received": 63
+          }
+        },
+        {
+          "phase": "after_ap",
+          "outage_ms": 33000,
+          "return_ms": 36000,
+          "association_ms": 37200,
+          "dhcp_ms": 37690,
+          "traffic_ms": 38850,
+          "active_lans": 0,
+          "dhcp_sources": 1,
+          "external_dhcp": true,
+          "dns": true,
+          "wds": {
+            "pair_matched": true,
+            "four_addresses": true,
+            "client_on_bridge": true
+          },
+          "upstream": {
+            "sent": 64,
+            "received": 62
+          },
+          "downstream": {
+            "sent": 64,
+            "received": 64
+          }
+        }
+      ]
+    }
+  ]
+}

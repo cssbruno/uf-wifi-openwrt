@@ -1,0 +1,194 @@
+Changes of the Alloc-IDs that touch only their own service. For the router
+images, whose inventory has several T-CONTs:
+- The withdrawal of the Alloc-ID of the service stops it, but keeps the MIB.
+  Otherwise the service stays down until the OLT finds that its MIB is gone.
+- Without a Set of the T-CONT, each keeps its Alloc-ID when another one is
+  withdrawn. The order of the assignments counts only for the first choice.
+- A new Alloc-ID of another service, and a Set of a value that the data path
+  does not use, do not make a new revision, which would close the service.
+Applied at the end, after priority-tx.patch. Checked by tests/driver/test_fuzz.py.
+---
+--- a/rtl9607c_channel.h
++++ b/rtl9607c_channel.h
+@@ -165,7 +165,7 @@ struct uf_channel {
+ 	int (*room)(void *ctx, unsigned long long epoch);
+ 	int (*map_path)(void *ctx, unsigned long long epoch, unsigned int revision,
+ 			const struct uf_path *next);
+-	struct uf_assignments assignments;
++	struct uf_assignments assignments, expected; /* The second is a draft. */
+ 	struct uf_path path;
+ 	struct uf_mib mib;
+ 	/* The draft of a bridge command and the reply under construction stay
+@@ -275,6 +275,11 @@ static inline int uf_channel_commit(stru
+ 		return uf_channel_fail(ch, err ? err : -ENOLINK);
+ 	if (uf_path_equal(next, &ch->path))
+ 		return 0;
++	/* A new revision closes the service. Not for values that it never uses. */
++	if (ch->profile.tconts && uf_path_same(next, &ch->path)) {
++		ch->path = *next;
++		return 0;
++	}
+ 	err = uf_channel_revise(ch);
+ 	if (err)
+ 		return err;
+@@ -316,7 +321,7 @@ static inline int uf_channel_links(struc
+ 		if (m[2] != 0x4f)
+ 			return -EOPNOTSUPP;
+ 		memset(&ch->spare, 0, sizeof(ch->spare));
+-		uf_links_bind(&ch->profile, &ch->assignments, &ch->spare);
++		uf_links_bind(&ch->profile, &ch->assignments, a->id, &ch->spare);
+ 		return uf_channel_select(ch, a, &none, changed);
+ 	}
+ 	memcpy(&ch->spare, &ch->links, sizeof(ch->spare));
+@@ -869,6 +874,22 @@ static inline int uf_channel_ignored(int
+ 	return err == -ENOENT || err == -EOPNOTSUPP || err == -EAGAIN || err == -EINVAL;
+ }
+ 
++/* Whether a new Alloc-ID leaves the service as it is, for example one that
++ * belongs to another service. The traffic goes on then. */
++static inline int uf_channel_unmoved(struct uf_channel *ch, const struct uf_activation *a,
++				     const struct uf_change *change, struct uf_path *next)
++{
++	if (!ch->profile.tconts || change->type != UF_ASSIGN_ALLOC || !change->enable)
++		return 0;
++	memcpy(&ch->expected, &ch->assignments, sizeof(ch->expected));
++	uf_o5_commit(&ch->expected, change);
++	memcpy(&ch->spare, &ch->links, sizeof(ch->spare));
++	uf_links_bind(&ch->profile, &ch->expected, a->id, &ch->spare);
++	memcpy(&ch->draft, &ch->bridge, sizeof(ch->draft));
++	uf_links_resolve(&ch->profile, &ch->spare, ch->tcont, &ch->path, &ch->draft, next);
++	return uf_path_same(next, &ch->path);
++}
++
+ static inline int uf_channel_rx(struct uf_channel *ch, struct uf_activation *a)
+ {
+ 	struct uf_channel_sample s, after;
+@@ -980,6 +1001,9 @@ static inline int uf_channel_rx(struct u
+ 			return parsed;
+ 	}
+ 	if (!parsed && change.type) {
++		struct uf_path bound;
++		int unmoved;
++
+ 		if (!ch->configure || !uf_tx_allowed(ch, &s) || !uf_tx_allowed(ch, &after))
+ 			return uf_channel_fail(ch, -ENOLINK);
+ 		/* A withdrawal must take effect at once. If its reply does not
+@@ -992,7 +1016,8 @@ static inline int uf_channel_rx(struct u
+ 			if (err)
+ 				return err;
+ 		}
+-		if (change.changed) {
++		unmoved = change.changed && uf_channel_unmoved(ch, a, &change, &bound);
++		if (change.changed && !unmoved) {
+ 			err = uf_channel_revise(ch);
+ 			if (err)
+ 				return err;
+@@ -1004,21 +1029,23 @@ static inline int uf_channel_rx(struct u
+ 		err = 0;
+ 		uf_o5_commit(&ch->assignments, &change);
+ 		if (change.changed && (change.type == UF_CONFIG_PORT ||
+-		    (!change.enable && ch->path.assigned && ch->path.alloc == change.id))) {
++		    (!ch->profile.tconts && !change.enable && ch->path.assigned &&
++		     ch->path.alloc == change.id))) {
+ 			uf_channel_clear_mib(ch);
+ 			memset(&ch->path, 0, sizeof(ch->path));
+ 		}
+ 		if (change.changed) {
+-			struct uf_path bound = ch->path;
+-
+-			if (ch->profile.tconts) {
+-				if (!change.enable && change.type == UF_ASSIGN_ALLOC)
+-					uf_links_withdraw(&ch->links, change.id);
+-				uf_links_bind(&ch->profile, &ch->assignments, &ch->links);
++			if (unmoved) {
++				/* The preview already resolved bound. Only T-CONT bindings
++				 * in the links table change on an additional grant. */
++				memcpy(ch->links.tcont, ch->spare.tcont, sizeof(ch->links.tcont));
++			} else if (ch->profile.tconts) {
++				uf_links_bind(&ch->profile, &ch->assignments, a->id, &ch->links);
+ 				memcpy(&ch->draft, &ch->bridge, sizeof(ch->draft));
+ 				uf_links_resolve(&ch->profile, &ch->links, ch->tcont, &ch->path,
+ 						 &ch->draft, &bound);
+ 			} else {
++				bound = ch->path;
+ 				uf_path_bind(&ch->assignments, &bound);
+ 			}
+ 			if (bound.created && memcmp(&bound, &ch->path, sizeof(bound)))
+--- a/rtl9607c_links.h
++++ b/rtl9607c_links.h
+@@ -40,31 +40,35 @@ struct uf_link_view {
+ 	unsigned int tcont, slot;
+ };
+ 
+-/* The n-th T-CONT takes the n-th PLOAM assignment until the OLT sets it.
+- * See uf_path_bind(). */
++/* A T-CONT that the OLT never sets takes the first assignment that no other
++ * has, see uf_path_bind(). It keeps that Alloc-ID until the withdrawal, so the
++ * others do not move then. A T-CONT that the OLT pointed at an Alloc-ID has
++ * none while that is withdrawn, and has it again with the next assignment. */
+ static inline void uf_links_bind(const struct uf_mib_profile *p, const struct uf_assignments *set,
+-				 struct uf_links *l)
++				 unsigned int onu_id, struct uf_links *l)
+ {
+-	unsigned int i;
++	unsigned int i, j = 0, k;
+ 
++	for (i = 0; i < p->tconts && i < UF_TCONT_LIMIT; i++)
++		l->tcont[i].assigned = l->tcont[i].alloc && uf_allocated(set, onu_id, l->tcont[i].alloc);
+ 	for (i = 0; i < p->tconts && i < UF_TCONT_LIMIT; i++) {
+-		if (l->tcont[i].chosen)
++		if (l->tcont[i].chosen || l->tcont[i].assigned)
+ 			continue;
+-		l->tcont[i].assigned = i < set->count;
+-		l->tcont[i].alloc = i < set->count ? set->order[i] : 0;
++		l->tcont[i].alloc = 0;
++		/* Earlier entries are all in use for the rest of this pass. */
++		for (; j < set->count; j++) {
++			for (k = 0; k < UF_TCONT_LIMIT; k++)
++				if (l->tcont[k].assigned && l->tcont[k].alloc == set->order[j])
++					break;
++			if (k < UF_TCONT_LIMIT)
++				continue;
++			l->tcont[i].assigned = 1;
++			l->tcont[i].alloc = set->order[j++];
++			break;
++		}
+ 	}
+ }
+ 
+-/* An Alloc-ID was withdrawn. A T-CONT the OLT pointed at it has none. */
+-static inline void uf_links_withdraw(struct uf_links *l, unsigned int alloc)
+-{
+-	unsigned int i;
+-
+-	for (i = 0; i < UF_TCONT_LIMIT; i++)
+-		if (l->tcont[i].chosen && l->tcont[i].assigned && l->tcont[i].alloc == alloc)
+-			l->tcont[i].assigned = l->tcont[i].alloc = 0;
+-}
+-
+ static inline unsigned int uf_links_path(const struct uf_links *l, unsigned int entity,
+ 					 unsigned int id)
+ {
+--- a/rtl9607c_service.h
++++ b/rtl9607c_service.h
+@@ -199,6 +199,20 @@ static inline int uf_path_equal(const struct uf_path *a, const struct uf_path *b
+ 	return !memcmp(a, b, offsetof(struct uf_path, grant)) && uf_vlans_equal(&a->grant, &b->grant);
+ }
+ 
++/* Equal in all that the data path uses. The rest is only stored for the OLT. */
++static inline int uf_path_same(const struct uf_path *a, const struct uf_path *b)
++{
++	struct uf_path stored = *a;
++
++	stored.chosen = b->chosen;
++	stored.battery = b->battery;
++	stored.expected_type = b->expected_type;
++	stored.block = b->block;
++	stored.sf = b->sf;
++	stored.sd = b->sd;
++	return uf_path_equal(&stored, b);
++}
++
+ static inline unsigned int uf_be16(const unsigned char *bytes)
+ {
+ 	return (bytes[0] << 8) | bytes[1];

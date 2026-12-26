@@ -1,0 +1,135 @@
+{%
+const state = require('luci.controller.ufgpon').status();
+const line = require('luci.uflaser').status();
+const id = require('luci.controller.ufnet').identity();
+const url = dispatcher.build_url('admin/network/gpon/apply');
+const kept = (v) => state.saved == null ? _('Router memory not responding') : v ? _('Saved on the router') : _('Nothing saved');
+const grant = state.service.grant;
+const net = require('luci.controller.ufnet'), extras = net.extras(), tag = net.internet(), priorities = net.uses();
+// What was typed and refused comes back.
+const typed = (name, value) => (form ? form(name) : null) ?? value, policy = typed('policy', null);
+// Three empty lines to fill in, up to eight in all.
+let rows = [ ...extras.list ];
+for (let i = 0; i < 3 && length(rows) < 8; i++) push(rows, { vid: '', name: '', priority: '0' });
+for (let i = 0; i < 8 && policy != null; i++)
+    if (form('vid' + i) != null) rows[i] = { vid: form('vid' + i), name: form('name' + i) ?? '', priority: form('priority' + i) ?? '0' };
+// A number from the driver or from the worker, with the name that the owner gave it.
+const named = (text) => join(', ', map(split(text, ', '), vid => {
+    let own = vid === state.saved?.vlan ? tag : filter(extras.list, item => item.vid === vid)[0];
+    return (vid === 'untagged' ? _('untagged') : vid) + (own?.name ? ' (' + own.name + ')' : '');
+}));
+include('header');
+%}
+<div class="uf" data-page-url="{{ dispatcher.build_url('admin/network/gpon') }}">
+<div class="uf-title"><h2>GPON</h2><span id="uf-state" data-live class="uf-pill {{ line?.phase == 5 && line.on ? 'good' : line?.phase == 7 && line.on ? 'bad' : line?.on ? 'busy' : 'idle' }}">{{ line?.text ?? _('No reading') }}</span></div>
+{% if (feedback): %}
+<div role="status" class="alert-message {{ feedback[0] ? 'success' : 'error' }}">{{ entityencode(feedback[1]) }}</div>
+{% endif %}
+<section class="cbi-section" id="uf-summary" data-live data-part>
+<h3>{{ _('Registration with the provider') }}</h3>
+<dl class="uf-tiles">
+<div><dt>{{ _('Registration stage') }}</dt><dd>{{ line?.on ? 'O' + line.phase : _('Laser off') }}</dd></div>
+<div><dt>{{ _('New attempts') }}</dt><dd>{{ line ? line.restarts : _('No reading') }}</dd></div>
+<div><dt>{{ _('Data service') }}</dt><dd>{{ state.service.data }}</dd></div>
+<div><dt>{{ _('Encryption') }}</dt><dd>{{ grant ? grant.encryption : _('No service') }}</dd></div>
+</dl>
+<dl>
+<dt>{{ _('Management by the provider') }}</dt><dd>{{ state.service.omcc }}</dd>
+<dt>{{ _('Authorized VLANs') }}</dt><dd>{{ grant ? entityencode(named(grant.vlans)) : _('None yet') }}</dd>
+<dt>{{ _('Last monitored fault') }}</dt><dd>{{ state.guard.last }}</dd>
+</dl>
+<small>{{ _('The laser turns on with the router.') }}</small>
+</section>
+<section class="cbi-section" id="uf-identity" data-part>
+<h3>{{ _('Identification') }}</h3>
+<p>{{ _('The ONU identifies itself to the provider with this data.') }}</p>
+<dl>
+<dt>{{ _('GPON serial number') }}</dt><dd>{{ entityencode(id.serial == null ? _('No reading') : id.serial || _('Not set')) }}</dd>
+<dt>{{ _('WAN MAC') }}</dt><dd>{{ id.mac ?? _('No reading') }}</dd>
+<dt>{{ _('GPON password (SLID)') }}</dt><dd>{{ entityencode(id.slid || _('Not set')) }}</dd>
+</dl>
+<form action="{{ url }}" method="post" autocomplete="off">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<div class="uf-pair">
+<div><label for="sn">{{ _('GPON serial number') }}</label><input id="sn" name="sn" maxlength="16" spellcheck="false" autocomplete="off" value="{{ entityencode(typed('sn', id.saved_serial), true) }}"><small>{{ _('4 characters and 8 hex digits, or 16 hex digits') }}</small><small>{{ kept(state.saved?.serial) }}</small></div>
+<div><label for="mac">{{ _('WAN MAC') }}</label><input id="mac" name="mac" maxlength="17" spellcheck="false" autocomplete="off" value="{{ entityencode(typed('mac', id.saved_mac), true) }}"><small>{{ _('6 pairs of hex digits') }}</small><small>{{ kept(state.saved?.mac) }}</small></div>
+</div>
+<div class="uf-buttons">
+<button class="btn cbi-button-apply important" name="action" value="identity">{{ _('Save') }}</button>
+{% if (state.saved?.serial): %}<button class="btn cbi-button-remove" name="action" value="forget-serial">{{ _('Erase serial') }}</button>{% endif %}
+{% if (state.saved?.mac): %}<button class="btn cbi-button-remove" name="action" value="forget-mac">{{ _('Erase MAC') }}</button>{% endif %}
+<small>{{ _('Leave blank any field you want to keep.') }}</small></div>
+{% if (!state.ready): %}
+<small>{{ _('The fiber is in use. What you save here takes effect after a restart.') }}</small>
+{% endif %}
+</form>
+</section>
+<section class="cbi-section" id="uf-advanced" data-part{{ policy != null ? ' data-open' : '' }}>
+<h3>{{ _('Advanced options') }}</h3>
+<h4>{{ _('Extra WAN VLANs') }}</h4>
+<p>{{ _('Verified interfaces') }} · <strong>{{ entityencode(named(state.devices)) }}</strong></p>
+<form action="{{ url }}" method="post" autocomplete="off">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}"><input type="hidden" name="action" value="vlans">
+<div class="uf-pair"><div><label for="policy">{{ _('Interface creation') }}</label><select id="policy" name="policy">
+<option value="auto">{{ _('Automatic, and this list') }}</option>
+<option value="manual"{{ (policy != null ? policy == 'manual' : extras.manual) ? ' selected' : '' }}>{{ _('Only this list') }}</option></select></div></div>
+<table class="table">
+<tr class="tr table-titles"><th class="th">VLAN</th><th class="th">{{ _('Name') }}</th><th class="th">{{ _('Priority (802.1p)') }}</th></tr>
+{% for (let i, row in rows): %}
+<tr class="tr">
+<td class="td"><input aria-label="{{ _('VLAN number') }}" placeholder="VLAN" name="vid{{ i }}" type="number" min="1" max="4083" step="1" value="{{ entityencode(row.vid, true) }}"></td>
+<td class="td"><input aria-label="{{ _('VLAN name') }}" placeholder="{{ _('Name') }}" name="name{{ i }}" maxlength="20" autocomplete="off" value="{{ entityencode(row.name, true) }}"></td>
+<td class="td"><select aria-label="{{ _('VLAN priority') }}" name="priority{{ i }}">
+{% for (let n, use in priorities): %}<option value="{{ n }}"{{ +row.priority == n ? ' selected' : '' }}>{{ n }} · {{ use }}</option>{% endfor %}
+</select></td>
+</tr>
+{% endfor %}
+</table>
+<div class="uf-buttons"><button class="btn cbi-button-apply">{{ _('Save VLANs') }}</button>
+<small>{{ _('Up to 8. Empty the number to remove a line. The router keeps the list without power. These interfaces stay isolated from the local network.') }}</small></div>
+</form>
+<h4>{{ _('OLT mode') }}</h4>
+<form action="{{ url }}" method="post">
+<input type="hidden" name="token" value="{{ ctx.authtoken }}"><input type="hidden" name="action" value="mode">
+<div class="uf-pair"><div><select aria-label="{{ _('OLT mode') }}" name="mode">
+<option value="auto" {{ state.mode == 'auto' ? 'selected' : '' }}>{{ _('Automatic') }}</option>
+<option value="bench" {{ state.mode == 'bench' ? 'selected' : '' }}>{{ _('Bench only') }}</option>
+</select></div></div>
+<div class="uf-buttons"><button class="btn cbi-button-apply" {{ state.ready ? '' : 'disabled' }}>{{ _('Apply mode') }}</button>
+<small>{{ _('Lasts until the router is turned off.') }}</small></div>
+</form>
+</section>
+<section class="cbi-section" id="uf-all" data-part>
+<h3>{{ _('Full diagnostics') }}</h3>
+<dl id="uf-details" data-live>
+<dt>{{ _('Factory optical profile') }}</dt><dd>{{ state.optics }}</dd>
+<dt>{{ _('Startup profile') }}</dt><dd>{{ state.profile ? _('Loaded from flash') : _('No confirmed profile') }}</dd>
+<dt>{{ _('Transceiver protection') }}</dt><dd>{{ state.guard.state }}</dd>
+<dt>{{ _('TX by the driver') }}</dt><dd>{{ state.tx }}</dd>
+<dt>{{ _('Optical power') }}</dt><dd>{{ _('Not measured') }}</dd>
+<dt>{{ _('Optical lane') }}</dt><dd>{{ state.startup.lane }}</dd>
+<dt>{{ _('GPON MAC reset') }}</dt><dd>{{ state.startup.reset }}</dd>
+<dt>{{ _('Digital controls') }}</dt><dd>{{ state.startup.controls }}</dd>
+<dt>{{ _('Activation since startup') }}</dt><dd>{{ state.gtc.phases }}</dd>
+<dt>{{ _('GPON events') }}</dt><dd>{{ state.gtc.events }}</dd>
+<dt>{{ _('Controller receive') }}</dt><dd>{{ state.rx }}</dd>
+<dt>{{ _('OMCI queues') }}</dt><dd>{{ state.service.queues }}</dd>
+<dt>{{ _('OMCI since startup') }}</dt><dd>{{ state.dma.totals }}</dd>
+<dt>{{ _('Receive DMA events') }}</dt><dd>{{ state.dma.events }}</dd>
+<dt>{{ _('Frames received from the PON') }}</dt><dd>{{ state.ingress.totals }}</dd>
+<dt>{{ _('Drops from service change or loss') }}</dt><dd>{{ state.ingress.drops }}</dd>
+<dt>{{ _('PON transmit DMA descriptors') }}</dt><dd>{{ state.data_tx.totals }}</dd>
+<dt>{{ _('Transmit DMA events') }}</dt><dd>{{ state.data_tx.events }}</dd>
+<dt>{{ _('WAN on VLAN 600') }}</dt><dd>{{ state.wan }}</dd>
+<dt>{{ _('Automatic VLAN detection') }}</dt><dd>{{ state.observed }}</dd>
+{% if (grant): %}
+<dt>{{ _('Identifiers') }}</dt><dd>{{ grant.ids }}</dd>
+<dt>{{ _('Allocation') }}</dt><dd>{{ grant.path }}</dd>
+<dt>{{ _('Data queues') }}</dt><dd>{{ grant.queues }}</dd>
+<dt>{{ _('Last service change') }}</dt><dd>{{ grant.format }}</dd>
+{% endif %}
+</dl>
+</section>
+</div>
+<script src="{{ resource }}/uf-page.js?v={{ pkgs_update_time }}"></script>
+{% include('footer') %}

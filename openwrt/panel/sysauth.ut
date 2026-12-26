@@ -1,0 +1,63 @@
+{#
+ Copyright 2022 Jo-Philipp Wich <jo@mein.io>
+ Licensed to the public under the Apache License 2.0.
+ Changed for the UF-WIFI: its own user name.
+-#}
+
+{% include('header', { blank_page: true }) %}
+
+<section id="uf-signin">
+	{# A form sent after the session ended comes here. Its own address takes no reading, so go back to its page. #}
+	<form method="post" class="cbi-map" id="uf-login"{% if (ctx.request_path[-1] == 'apply'): %} action="{{ dispatcher.build_url(...slice(ctx.request_path, 0, -1)) }}"{% endif %}>
+		<div class="cbi-section">
+			<div class="cbi-section-node">
+				<div class="cbi-value">
+					<label class="cbi-value-title" for="luci_username">{{ _('Username') }}</label>
+					<div class="cbi-value-field">
+						<input name="luci_username" id="luci_username" type="text" autocomplete="username" value="{{ entityencode(fuser ?? 'admin', true) }}">
+					</div>
+				</div>
+				<div class="cbi-value">
+					<label class="cbi-value-title" for="luci_password">{{ _('Password') }}</label>
+					<div class="cbi-value-field">
+						<input name="luci_password" id="luci_password" type="password" autocomplete="current-password">
+					</div>
+				</div>
+			</div>
+		</div>
+	</form>
+
+	<hr>
+
+	{% if (fuser != null): %}
+	<div class="alert-message error">
+		{{ require('luci.ufgate').refused() ?? _('Invalid username and/or password! Please try again.') }}
+	</div>
+	{% endif %}
+
+	<button form="uf-login" type="submit" class="btn cbi-button-positive important">{{ _('Log in') }}</button>
+</section>
+
+<div id="view" hidden>
+	<div class="spinning">{{ _('Loading view…') }}</div>
+	<script>
+		(function() {
+			const section = document.getElementById('uf-signin'), view = document.getElementById('view');
+			const button = section.querySelector('button');
+			const plain = () => {
+				button.type = 'submit';
+				view.hidden = true;
+				section.hidden = false;
+			};
+			// LuCI moves the form into a dialog and handles its own submit.
+			section.hidden = true;
+			view.hidden = false;
+			button.type = 'button';
+			Promise.resolve().then(() => L.require('ui'))
+				.then(ui => ui.instantiateView('bootstrap.sysauth'))
+				.then(loaded => { if (!loaded) plain(); }, plain);
+		})();
+	</script>
+</div>
+
+{% include('footer', { blank_page: true }) %}

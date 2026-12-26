@@ -3,77 +3,94 @@
  const url = dispatcher.build_url('admin/network/ipoe/apply');
  include('themes/bootstrap/header');
 %}
+{% function access_fields(): if (!state.pppoe) return; %}
+<div class="uf-pair">
+<div><label for="access">Connection type</label><select name="access" id="access">
+<option value="dhcp">DHCP · no username or password</option>
+<option value="pppoe">PPPoE · with username and password</option>
+</select></div>
+</div>
+<div class="uf-pair">
+<div><label for="user">PPPoE username</label>
+<input id="user" name="user" maxlength="63" autocomplete="off" autocapitalize="none" spellcheck="false"></div>
+<div><label for="secret">PPPoE password</label>
+<input id="secret" name="secret" type="password" maxlength="63" autocomplete="new-password"></div>
+</div>
+<p class="uf-note">Fill in the username and password only for PPPoE. They stay in memory until you stop the connection or reboot the ONU.</p>
+{% endfunction %}
 <main id="maincontent" class="container uf">
-<div class="uf-title"><h2>Internet na ONU</h2><a class="btn" href="/cgi-bin/luci/admin/network/ipoe">Atualizar</a></div>
+<div class="uf-title"><h2>Internet on the ONU</h2><a class="btn" href="/cgi-bin/luci/admin/network/ipoe">Refresh</a></div>
 {% if (feedback): %}
 <div role="status" class="alert-message {{ feedback[0] ? 'success' : 'error' }}">{{ entityencode(feedback[1]) }}</div>
 {% endif %}
-<div class="alert-message warning">Imagem de bancada em RAM. Mantenha a fibra desconectada.</div>
+<div class="alert-message warning">Bench image in RAM. Keep the fiber disconnected.</div>
 <section class="cbi-section">
-<h3>IPoE por DHCPv4</h3>
+<h3>{{ state.pppoe ? 'IPv4 connection' : 'IPoE over DHCPv4' }}</h3>
 <dl>
-<dt>Cliente DHCP</dt><dd>{{ !state.service ? 'Gerenciador indisponível' :
- state.service.running ? (state.service.mode == 'run' ? 'Sessão única' : 'Com reconexão') :
- state.busy ? 'Interface em uso' : 'Parado' }}</dd>
+<dt>{{ state.service?.access == 'pppoe' ? 'PPPoE client' : 'DHCP client' }}</dt><dd>{{ !state.service ? 'Service manager unavailable' :
+ state.service.running ? (state.service.mode == 'run' ? 'Single session' : 'With reconnection') :
+ state.busy ? 'Interface in use' : 'Stopped' }}</dd>
 {% if (state.phase): %}
-<dt>Estado da conexão</dt><dd>{{ state.phase }}</dd>
+<dt>Connection status</dt><dd>{{ state.phase }}</dd>
 {% endif %}
 {% if (state.service?.running): %}
-<dt>Serviço selecionado</dt><dd>{{ state.service.selected == 'untagged' ? 'Sem tag' :
- state.service.selected == 'auto' ? 'Automático · serviço único' : 'VLAN ' + state.service.selected }}</dd>
+<dt>Selected service</dt><dd>{{ state.service.selected == 'untagged' ? 'Untagged' :
+ state.service.selected == 'auto' ? 'Automatic · single service' : 'VLAN ' + state.service.selected }}</dd>
 {% endif %}
 {% if (state.grant): %}
 {% for (let item in state.grant.services): %}
 <dt>{{ item.title }}</dt><dd>{{ item.status }}</dd>
 {% endfor %}
 {% else %}
-<dt>Serviço GPON</dt><dd>{{ state.idle ? 'Aguardando autorização em O5' : 'Sem serviço confirmado' }}</dd>
+<dt>GPON service</dt><dd>{{ state.idle ? 'Waiting for authorization in O5' : 'No confirmed service' }}</dd>
 {% endif %}
 </dl>
-<p class="uf-note">O IPv4 pertence à ONU. A LAN e o Wi-Fi continuam isolados da PON.</p>
+<p class="uf-note">The IPv4 address belongs to the ONU. The LAN and Wi-Fi stay isolated from the PON.</p>
 {% if (state.service?.running): %}
 <form action="{{ url }}" method="post">
 <input type="hidden" name="token" value="{{ ctx.authtoken }}">
-<button class="btn cbi-button-remove" name="action" value="stop">Parar DHCP e cancelar espera</button>
+<button class="btn cbi-button-remove" name="action" value="stop">{{ state.service.access == 'pppoe' ? 'Stop PPPoE and cancel the wait' : 'Stop DHCP and cancel the wait' }}</button>
 </form>
 {% elif (state.service && !state.busy && state.idle): %}
 <form action="{{ url }}" method="post">
 <input type="hidden" name="token" value="{{ ctx.authtoken }}">
 <input type="hidden" name="generation" value="0">
 <div class="uf-pair">
-<div><label for="service">Entrega da operadora</label><select name="service" id="service" required>
-<option value="">Selecione a entrega de internet</option>
-<option value="auto">Automática se houver um único serviço</option>
-<option value="untagged">Sem tag · pon0</option>
-<option value="vlan">VLAN informada pela operadora</option>
+<div><label for="service">Provider delivery</label><select name="service" id="service" required>
+<option value="">Select how internet is delivered</option>
+<option value="auto">Automatic if there is only one service</option>
+<option value="untagged">Untagged · pon0</option>
+<option value="vlan">VLAN given by the provider</option>
 </select></div>
-<div><label for="vid">Número da VLAN, se aplicável</label>
+<div><label for="vid">VLAN number, if any</label>
 <input id="vid" name="vid" type="number" min="1" max="4083" step="1"></div>
 </div>
-<p class="uf-note">A espera dura até você cancelar ou reiniciar a ONU. O DHCP inicia após a autorização e tenta reconectar no mesmo serviço. A opção automática encerra a espera se houver vários serviços.</p>
-<p class="uf-note">Esta opção não ativa a fibra nem registra a ONU na OLT.</p>
-<button class="btn cbi-button-apply" name="action" value="await">Aguardar O5 e iniciar DHCP</button>
+{% access_fields(); %}
+<p class="uf-note">The wait lasts until you cancel it or reboot the ONU. {{ state.pppoe ? 'The connection' : 'DHCP' }} starts after authorization and tries to reconnect on the same service. The automatic option ends the wait if there are several services.</p>
+<p class="uf-note">This option does not activate the fiber or register the ONU with the OLT.</p>
+<button class="btn cbi-button-apply" name="action" value="await">Wait for O5 and start DHCP</button>
 </form>
 {% elif (state.service && !state.busy && state.grant): %}
 <form action="{{ url }}" method="post">
 <input type="hidden" name="token" value="{{ ctx.authtoken }}">
 <input type="hidden" name="generation" value="{{ state.grant.generation }}">
 <div class="uf-pair">
-<div><label for="service">Serviço de internet</label><select name="service" id="service" required>
-<option value="">Selecione o serviço da operadora</option>
+<div><label for="service">Internet service</label><select name="service" id="service" required>
+<option value="">Select the provider service</option>
 {% for (let item in state.grant.services): %}
 {% if (item.ready): %}<option value="{{ item.key }}">{{ item.title }}</option>{% endif %}
 {% endfor %}
 </select></div>
-<div><label for="mode">Após uma interrupção</label><select name="mode" id="mode">
-<option value="run">Encerrar a sessão</option>
-<option value="watch">Repetir DHCP e reconectar após nova autorização</option>
+<div><label for="mode">After an interruption</label><select name="mode" id="mode">
+<option value="run">End the session</option>
+<option value="watch">{{ state.pppoe ? 'Reconnect automatically' : 'Repeat DHCP and reconnect after a new authorization' }}</option>
 </select></div>
 </div>
-<p class="uf-note">Com reconexão, o cliente aguarda 15 segundos entre ciclos de tentativas se o DHCP não responder.</p>
-<button class="btn cbi-button-apply" name="action" value="start">Iniciar DHCP</button>
+{% access_fields(); %}
+<p class="uf-note">With reconnection, the client waits 15 seconds between rounds of attempts if {{ state.pppoe ? 'the provider' : 'DHCP' }} does not reply.</p>
+<button class="btn cbi-button-apply" name="action" value="start">Start DHCP</button>
 </form>
 {% endif %}
 </section>
-<a href="/cgi-bin/luci/admin/network/gpon">Ver diagnóstico e configurações GPON</a>
+<a href="/cgi-bin/luci/admin/network/gpon">View GPON diagnostics and settings</a>
 </main></body></html>

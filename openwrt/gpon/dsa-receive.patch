@@ -1,0 +1,21 @@
+Pass a frame from the switch straight on when its port does not merge. DSA
+hands every frame to per-port queues made for merging. With merging off they
+only put it in the backlog of the same CPU, which takes it out again: a lock,
+two interrupt switches and a second pass. For the router images only.
+---
+--- a/net/dsa/tag.c
++++ b/net/dsa/tag.c
+@@ -120,6 +120,13 @@
+ 	if (dsa_skb_defer_rx_timestamp(p, skb))
+ 		return 0;
+ 
++	/* Without merging, the cells would only queue the frame for a second
++	 * pass of the backlog. They still count it if the port is down. */
++	if (netif_elide_gro(skb->dev) && likely(skb->dev->flags & IFF_UP)) {
++		skb_unset_transport_header(skb);
++		netif_receive_skb(skb);
++		return 0;
++	}
+ 	gro_cells_receive(&p->gcells, skb);
+ 
+ 	return 0;

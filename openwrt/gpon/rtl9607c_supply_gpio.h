@@ -21,10 +21,21 @@ enum uf_gpio_role {
 
 enum uf_gpio_polarity { UF_GPIO_UNKNOWN, UF_GPIO_HIGH, UF_GPIO_LOW };
 
+/* A board without feedback pins may have a laser driver that reports its
+ * own transmitter. OFF: blocked, and not enabled. BLOCKED: its block input
+ * is active and there is no light. OPEN: enabled, and free of faults. */
+enum uf_gpio_state { UF_GPIO_IS_OFF, UF_GPIO_IS_BLOCKED, UF_GPIO_IS_OPEN };
+
 struct uf_supply_config {
 	struct gpio_desc *pin[UF_GPIO_COUNT];
 	enum uf_gpio_polarity active[UF_GPIO_COUNT];
 	unsigned int rise_us, fall_us, poll_us;
+	/* Replaces both feedback pins, which must then be absent. The fast
+	 * checks read the level at the two command pads. The witness uses a
+	 * bus and may sleep, so it is asked only in process context: before
+	 * power, after power, after the cutoff and when the block changes. */
+	int (*witness)(void *ctx, enum uf_gpio_state want);
+	void *witness_ctx;
 };
 
 struct uf_supply_gpio {
@@ -51,6 +62,11 @@ static inline int uf_gpio_validate(const struct uf_supply_config *cfg)
 		struct gpio_desc *pin = cfg->pin[i];
 		int rc;
 
+		if (cfg->witness && i >= UF_GPIO_INHIBITED) {
+			if (pin || cfg->active[i] != UF_GPIO_UNKNOWN)
+				return -EINVAL;
+			continue;
+		}
 		if (IS_ERR_OR_NULL(pin) || (cfg->active[i] != UF_GPIO_HIGH &&
 					     cfg->active[i] != UF_GPIO_LOW))
 			return -EINVAL;
@@ -71,14 +87,23 @@ static inline int uf_gpio_validate(const struct uf_supply_config *cfg)
 }
 
 /* Logical levels. The GPIO subsystem applies the declared polarity once.
- * Check the status inputs only, never the value of an output latch. */
+ * With feedback pins only these count, never the value of an output latch.
+ * With a witness this is the pad of the command, still driven as output. */
 static inline int uf_gpio_read(const struct uf_supply_config *cfg, enum uf_gpio_role input)
 {
+	struct gpio_desc *pin;
 	int value;
 
 	if (input != UF_GPIO_INHIBITED && input != UF_GPIO_POWERED)
 		return -EINVAL;
-	value = gpiod_get_value(cfg->pin[input]);
+	pin = cfg->pin[input];
+	if (cfg->witness) {
+		pin = cfg->pin[input == UF_GPIO_INHIBITED ? UF_GPIO_INHIBIT : UF_GPIO_POWER];
+		value = gpiod_get_direction(pin);
+		if (value)
+			return value < 0 ? value : -EPERM;
+	}
+	value = gpiod_get_value(pin);
 	if (value < 0)
 		return value;
 	if (value > 1)
@@ -94,12 +119,21 @@ static inline int uf_gpio_sample(const struct uf_supply_config *cfg,
 	return value < 0 ? value : value == expected ? 0 : -ENOLINK;
 }
 
+/* Process context only. Without a witness the pins have said it all. */
+static inline int uf_gpio_witness(const struct uf_supply_config *cfg, enum uf_gpio_state want)
+{
+	return cfg->witness ? uf_gpio_result(cfg->witness(cfg->witness_ctx, want)) : 0;
+}
+
+/* Process context. */
 static inline int uf_gpio_idle(const struct uf_supply_config *cfg)
 {
 	int err = uf_gpio_sample(cfg, UF_GPIO_INHIBITED, true);
 
 	if (!err)
 		err = uf_gpio_sample(cfg, UF_GPIO_POWERED, false);
+	if (!err)
+		err = uf_gpio_witness(cfg, UF_GPIO_IS_OFF);
 	return err ?: uf_gpio_sample(cfg, UF_GPIO_INHIBITED, true);
 }
 
@@ -185,6 +219,14 @@ static inline int uf_gpio_assert_inhibit(struct uf_supply_gpio *s)
 	return s->inhibit_error;
 }
 
+/* Without RTNL, while the owner may be inside another operation. A single
+ * write towards the safe side. The latched errors belong to that owner. */
+static inline void uf_gpio_cut(struct uf_supply_gpio *s)
+{
+	if (s && s->bound)
+		gpiod_set_value(s->wiring.pin[UF_GPIO_INHIBIT], 1);
+}
+
 /* Sleepable power callback only. The controller invokes shutdown on any
  * failed start, including a lost write acknowledgement. On shutdown the
  * supply command precedes all feedback checks, even with a failed hold.
@@ -233,7 +275,9 @@ static inline int uf_gpio_power(struct uf_supply_gpio *s, bool on, u64 startup_e
 		if (err < 0)
 			return err;
 		if (err == on) {
-			err = on ? uf_gpio_inhibited(s) : 0;
+			err = uf_gpio_witness(cfg, UF_GPIO_IS_OFF);
+			if (!err && on)
+				err = uf_gpio_inhibited(s);
 			if (err)
 				return err;
 			now = ktime_get_boottime_ns();
