@@ -14,8 +14,8 @@ only. Applied after alloc-ids.patch. Checked by tests/driver/test_fuzz.py.
 + * and only the filter from the OLT. Do the same, for that one VLAN.
 + *
 + * Without a VLAN from the owner, untagged frames count as granted, or else
-+ * the only VLAN that the OLT names. That one also returns 1, so that
-+ * uf_links_resolve() prefers untagged frames and takes no VLAN out of two. */
++ * each tagged connection returns 1 even if it names several VLANs.
++ * uf_links_resolve() requires one such connection with just one VLAN. */
  static inline int uf_links_judge(const struct uf_mib_profile *p, const struct uf_links *l,
  				 const struct uf_me *uni, const struct uf_me *ani,
  				 struct uf_bridge_mib *view, struct uf_path *path)
@@ -30,7 +30,7 @@ only. Applied after alloc-ids.patch. Checked by tests/driver/test_fuzz.py.
 +					break;
 +				/* No VLAN from the owner: the only one that the OLT names. */
 +				if (!vid && path->handoff == UF_HANDOFF_EXACT &&
-+				    !path->grant.native && path->grant.count == 1)
++				    !path->grant.native && path->grant.count)
 +					return 1;
 +			}
  		}
@@ -50,3 +50,7 @@ only. Applied after alloc-ids.patch. Checked by tests/driver/test_fuzz.py.
  		return 0;
  	priority = uf_vlan_priority(&path->grant, vid);
  	memset(&path->grant, 0, sizeof(path->grant));
+@@ -457 +468,2 @@ static inline void uf_links_resolve(const struct uf_mib_profile *p, const struct uf_links *l,
+-	if (hits[2] ? hits[2] == 1 : hits[1] == 1) {
++	if (hits[2] ? hits[2] == 1 :
++	    hits[1] == 1 && (p->service_vid || best.grant.count == 1)) {

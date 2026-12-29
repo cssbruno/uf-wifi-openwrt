@@ -37,6 +37,8 @@ class Wifi(Panel):
     def setUp(self):
         self.flash = self.store()
         self.config(CONFIG)
+        # Each test starts with a new settings store and matching local notes.
+        self.addCleanup(shutil.rmtree, GUEST/'etc/uf-keep', True)
         self.addCleanup(shutil.rmtree, GUEST/'tmp/uf-keep')
         self.assertEqual(self.keep('mark')[0], 0)
 
@@ -124,6 +126,10 @@ class Wifi(Panel):
 
     def test_after_an_undo(self):
         """The flash has the Wi-Fi of before and the radio still has the other one. No save says that it worked, and none is lost."""
+        # Simulate a fresh overlay. With a persistent one CONFIG itself is
+        # recoverable even before it reaches the settings store.
+        write('etc/uf-files', 'none\n')
+        self.addCleanup(write, 'etc/uf-files', 'flash\n')
         old = "config wifi-device 'radio0'\n\toption old '1'\n"
         self.assertEqual((self.keep('wireless')[0], self.keep('mark')[0]), (1, 0))
         self.assertTrue(self.post(PAGE, action='home', name='Oops', password='')[0])
@@ -245,6 +251,29 @@ class Wifi(Panel):
         self.assertEqual([self.option('ufiber', name) for name in ('device', 'mode', 'network', 'ssid', 'encryption', 'key')],
                          ['radio0', 'ap', 'lan', 'Again', 'psk2+ccmp', '12345678'])
 
+    def test_guest_timer_failure(self):
+        logs = self.capture_service_log()
+        guest = dict(action='guest', name='Visitors', password='guest pass 1', hours='1')
+        before = self.config()
+        until = GUEST/'tmp/uf-wifi/until'
+        until.mkdir(parents=True, exist_ok=True)
+        self.addCleanup(shutil.rmtree, until.parent, True)
+        ok, message, _ = self.post(PAGE, **guest)
+        self.assertFalse(ok)
+        self.assertIn('Could not set the guest network time limit', message)
+        self.assertEqual((self.config(), (self.flash/'wireless').exists()), (before, False))
+        # A delayed network reload from the previous form can also log here.
+        # There is no netifd in this guest. Count every timer diagnostic.
+        self.assertEqual([line for line in logs() if 'guest_timer' in line],
+                         ['-t uf-wifi event=guest_timer_failed stage=write'])
+        until.rmdir()
+        self.assertTrue(self.post(PAGE, **guest)[0])
+        saved = self.config()
+        self.assertEqual(until.read_text(), '3700\n')
+        (self.flash/'refuse').touch()
+        self.assertFalse(self.post(PAGE, **{**guest, 'hours': '4'})[0])
+        self.assertEqual((until.read_text(), self.config(), self.kept()), ('3700\n', saved, saved))
+
     def test_guest_network(self):
         """What the page writes is what uf-wifi needs to let the network start."""
         guest = dict(action='guest', name='Visitors', password='guest pass 1', hours='')
@@ -265,6 +294,7 @@ class Wifi(Panel):
         self.assertEqual(self.kept(), self.config())
         body = self.page(PAGE)
         self.assertIn('Guest network<span class="label success">Starting<', body)
+        self.assertIn('id="uf-guest-state" data-live>', body)
         self.assertNotIn('guest pass 1', body)
         self.assertIn('WIFI:T:WPA;S:Visitors;P:guest pass 1;;', html.unescape(self.post(PAGE, action='show', which='guest')[2]))
         (GUEST/'sys/class/net/br-guest').mkdir()
@@ -279,9 +309,19 @@ class Wifi(Panel):
         body = self.page(PAGE)
         self.assertIn('label success">On for another 4 h 0 min<', body)
         self.assertIn('<option value="4" selected>', body)
-        write('proc/uptime', f'{100+4*3600}.50 1.00\n')
+        write('proc/uptime', f'{100+4*3600-42}.50 1.00\n')
         try:
-            self.assertIn('label">Off<', self.page(PAGE))
+            body = self.page(PAGE)
+            controls = ['uf-guest-state', 'uf-guest-save', 'uf-guest-actions']
+            for name in controls:
+                self.assertIn(f'id="{name}" data-live="42"', body)
+            write('proc/uptime', f'{100+4*3600}.50 1.00\n')
+            body = self.page(PAGE)
+            self.assertIn('label">Off<', body)
+            self.assertIn('value="guest">Turn on<', body)
+            self.assertNotIn('value="guest-off"', body)
+            for name in controls:
+                self.assertNotIn(f'id="{name}" data-live', body)
         finally:
             write('proc/uptime', '100.00 100.00\n')
         (GUEST/'tmp/uf-wifi/until').unlink()
@@ -316,6 +356,18 @@ class Wifi(Panel):
         self.assertTrue(self.post(PAGE, action='off')[0])
         self.assertIn('label">Off<', self.page(PAGE))
         self.assertEqual(self.post(PAGE, **guest)[1], 'Turn the Wi-Fi on first.')
+
+    def test_accepted_wake_with_pending_rename(self):
+        self.addCleanup(shutil.rmtree, GUEST/'tmp/uf-wifi', True)
+        self.addCleanup(shutil.rmtree, GUEST/'sys/class/net/phy0-ap0', True)
+        write('tmp/uf-wifi/hours', 'off 7f22000600\n')
+        write('tmp/uf-wifi/hours.new', 'out 7f22000600\n')
+        self.assertIn('Off by hours', self.page(PAGE))
+        (GUEST/'tmp/uf-wifi/accepted').mkdir()
+        write('sys/class/net/phy0-ap0/operstate', 'up\n')
+        self.assertIn('class="uf-pill good">On<', self.page(PAGE))
+        (GUEST/'tmp/uf-wifi/hours.new').replace(GUEST/'tmp/uf-wifi/hours')
+        self.assertIn('class="uf-pill good">On<', self.page(PAGE))
 
     def test_hours(self):
         hours = {'action': 'hours', 'from': '23:00', 'to': '06:30', 'day0': '1', 'day6': '1'}

@@ -11,10 +11,8 @@ engines off. For the router images only. tests/driver/test_rings.py finds it.
 +	regmap_write(priv->map16, GMAC_ISR, 0xffff);
 +	regmap_write(priv->map32, GMAC_ISR1, 0xffffffff);
  	/* Enable the datapath. */
-@@ -328,5 +331,3 @@
- 
+@@ -329,3 +332,1 @@
 -	/* Clear and unmask RX + TX-completion interrupts. */
 -	regmap_write(priv->map16, GMAC_ISR, 0xffff);
 -	regmap_write(priv->map32, GMAC_ISR1, 0xffffffff);
 +	/* Unmask RX + TX-completion interrupts. */
- 	regmap_write(priv->map16, GMAC_IMR, INTR_NAPI);

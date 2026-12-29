@@ -65,6 +65,7 @@ struct sk_buff {
 	struct net_device *dev;
 	u8 *head, *data;
 	unsigned int len, protocol;
+	unsigned int ring_frame;
 };
 struct uf_gmac_rx { u32 opts1; };
 struct uf_gmac_ingress { u32 count; };
@@ -76,7 +77,31 @@ struct rtl960x_gmac {
 	dma_addr_t rx_buf_dma[RX_RING_SIZE];
 	u32 rx_head;
 	struct uf_gmac_tx_port management;
+#ifdef UF_RX_LOSS
+	u32 rx_lost, rx_map_failed, rx_skb_failed;
+	unsigned long rx_last_report;
+	bool rx_reported, tx_watching;
+	int rx_cpu;
+#endif
 };
+
+#ifdef UF_RX_LOSS
+static unsigned long jiffies;
+static unsigned int warnings;
+static char message[128];
+static unsigned int *refuse;
+#define netdev_err(dev, ...) do { \
+	assert((dev) == &netdev); \
+	warnings++; \
+	snprintf(message, sizeof(message), __VA_ARGS__); \
+} while (0)
+#define msecs_to_jiffies(ms) (ms)
+#define WRITE_ONCE(x, value) ((x) = (value))
+#define smp_processor_id() 0
+#define NET_IP_ALIGN RX_SHIFT
+#define rtl960x_gmac_rx_hash(priv, skb) ((void)0)
+#define uf_gmac_data_flush(port) ((void)0)
+#endif
 
 /* Buffers. The address of buffer n on the bus is (n + 1) << 12. */
 #define BUFFERS 256
@@ -96,6 +121,14 @@ static u32 next_random(void)
 
 static bool fails(unsigned int *counter)
 {
+#ifdef UF_RX_LOSS
+	if (refuse) {
+		if (refuse != counter)
+			return false;
+		++*counter;
+		return true;
+	}
+#endif
 	if (quiet || !fail_rate || next_random() % fail_rate)
 		return false;
 	++*counter;
@@ -353,6 +386,46 @@ static void check_ring(void)
 	}
 }
 
+#ifdef UF_RX_LOSS
+static void burst(unsigned int *cause, unsigned int count)
+{
+	refuse = cause;
+	while (count--) {
+		produce_frames(1, true);
+		assert(poll(1) == 1);
+		check_ring();
+	}
+	refuse = NULL;
+}
+
+static u32 sustained_losses(void)
+{
+	u32 before = sent[GOOD];
+
+	/* The previous sweep may already have produced a warning. */
+	burst(NULL, 1);
+	jiffies += 60000;
+	warnings = 0;
+	burst(&refused_buffer, 63);
+	burst(NULL, 1);
+	burst(&refused_buffer, 20);
+	burst(&refused_map, 30);
+	burst(&refused_skb, 13);
+	assert(!warnings);
+	burst(&refused_skb, 1);
+	assert(warnings == 1 && strstr(message, "buffer=20 dma=30 skb=14"));
+	jiffies += 59999;
+	burst(&refused_map, 128);
+	assert(warnings == 1);
+	jiffies++;
+	burst(&refused_map, 64);
+	assert(warnings == 2 && strstr(message, "buffer=0 dma=64 skb=0"));
+	burst(NULL, 1);
+	puts("GMAC RX: buffer, DMA and skb losses distinguished, warnings rate limited");
+	return sent[GOOD] - before;
+}
+#endif
+
 int main(void)
 {
 	int device, i, done, polls = 0;
@@ -414,6 +487,9 @@ int main(void)
 		total += done;
 	check_ring();
 	assert(refused_buffer && refused_map && refused_skb && widest == RX_BATCH);
+#ifdef UF_RX_LOSS
+	total += sustained_losses();
+#endif
 	assert(total == sent[GOOD] + sent[PON] + sent[SHORT] + sent[BROKEN]);
 	assert(netdev.stats.rx_errors == sent[SHORT] + sent[BROKEN]);
 	assert(netdev.stats.rx_dropped == refused_buffer + refused_map + refused_skb);

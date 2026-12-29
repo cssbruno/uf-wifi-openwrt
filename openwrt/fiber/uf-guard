@@ -25,11 +25,26 @@ umask 022
 export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
 state=/tmp/uf-router/guard
 
-choices=$(uf-settings get guard 2>/dev/null) || choices=fgilps
+# An empty field ends like a failure. Rules from fields that were not read would
+# drop what the owner chose, or shut out known devices. So the last ones stay.
+field() {
+    text=$(uf-settings get "$1" 2>/dev/null) && return
+    text=
+    uf-settings status > /dev/null 2>&1 || ! nft list table ip uf_guard > /dev/null 2>&1 || {
+        logger -t uf-guard -p daemon.err 'The flash did not answer. The last protections stay.'
+        exit 1
+    }
+}
+
+field guard
+choices=${text:-fgilps}
 wanted() { case "$choices" in *"$1"*) ;; *) return 1 ;; esac; }
 
 # Whoever has a name on the Devices page is allowed too.
-known=$({ uf-settings get known; uf-settings get devices; } 2>/dev/null | awk -F, '{
+field known
+allowed=$text
+field devices
+known=$(printf '%s\n' "$allowed" "$text" | awk -F, '{
     for (i=1; i<=NF; i++) {
         split($i, d, ":"); mac=d[1]
         if (length(mac)!=12 || mac in seen) continue
@@ -37,7 +52,8 @@ known=$({ uf-settings get known; uf-settings get devices; } 2>/dev/null | awk -F
         printf "%s%s", n++ ? ", " : "", mac
     }
 }')
-servers=$(uf-settings get dns 2>/dev/null) || servers=
+field dns
+servers=$text
 # While this router answers for names, see uf-extra, the LAN comes here.
 own=
 ! grep -qs '^names ' /tmp/uf-router/lan || own=192.168.58.1
@@ -116,6 +132,9 @@ tables() {
         echo "add chain $family uf_guard route { type filter hook forward priority filter - 5; policy accept; }"
         echo "flush table $family uf_guard"
         echo "flush set $family uf_guard known"
+        # From one network of the home to another nothing leaves. The tables of
+        # those networks decide about that.
+        [ "$family" = ip6 ] || echo "add rule ip uf_guard route iifname { br-lan, br-guest, br-smart } oifname { br-lan, br-smart, wg-home } accept"
         echo "add rule $family uf_guard route iifname { br-lan, br-guest, br-smart } goto leaving"
         echo "add rule $family uf_guard entry iifname { br-lan, br-guest, br-smart } goto inside"
         # And nobody from there gets to an open port.
@@ -216,6 +235,7 @@ if wanted b; then
         logger -t uf-guard -p daemon.err 'The list of dangerous networks could not be used.'
 fi
 # A connection in the fast path does not meet these rules. Who owns the path
-# looks at this line, and empties it when the line changes.
-line=$(echo "$known/$servers/$own" | md5sum)
+# looks at this line, and empties it when the line changes. "mix" comes from
+# uf-extra, and is all that uf-six hears of its rules.
+line=$(echo "$known/$servers/$own/$(grep -s '^mix ' /tmp/uf-router/lan)" | md5sum)
 printf '%s\n' "$choices-${line%% *}" > "$state.new" && chmod 644 "$state.new" && mv -f "$state.new" "$state"

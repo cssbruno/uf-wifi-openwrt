@@ -43,7 +43,7 @@ function change(work) {
     let lock = fs.open(place + '.lock', 'w', 0600);
     if (!lock?.lock('x')) return null;
     let kept = load(), answer = work(kept, uptime()), text = sprintf('%J', kept);
-    let good = fs.writefile(place + '.new', text) === length(text) && fs.rename(place + '.new', place);
+    let good = fs.writefile(place + '.new', text) === length(text) && fs.stat(place + '.new')?.size === length(text) && fs.rename(place + '.new', place);
     lock.close();
     return good ? answer : null;
 }

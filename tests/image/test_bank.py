@@ -27,7 +27,7 @@ ENV = {'sw_active': '0', 'sw_commit': '0', 'sw_tryactive': '2', 'bootdelay': '1'
 
 
 def uimage(name, body):
-    raw = image.HEADER.pack(0x27051956, 0, 0, len(body), 0, 0, zlib.crc32(body), 5, 5, 2, 0, name)
+    raw = image.HEADER.pack(0x27051956, 0, 0, len(body), 0x81000000, 0x81000000, zlib.crc32(body), 5, 5, 2, 0, name)
     return raw[:4] + zlib.crc32(raw).to_bytes(4, 'big') + raw[8:] + body
 
 
@@ -99,9 +99,12 @@ class Board:
                 size = int.from_bytes(head[12:16], 'big')
                 if head[:4] != b'\x27\x05\x19\x56':
                     out = b'Bad Magic Number\r\n'
+                elif zlib.crc32(head[:4] + bytes(4) + head[8:]) != int.from_bytes(head[4:8], 'big'):
+                    out = b'Bad Header Checksum\r\n'
                 else:
-                    good = size < 0x900000 and zlib.crc32(self.view(at + 64, size)) == int.from_bytes(head[24:28], 'big')
-                    out = b'Image Name:   ' + head[32:].rstrip(b'\0') + b'\r\nVerifying Checksum ... ' + \
+                    good = size <= bank.SIZE - 64 and zlib.crc32(self.view(at + 64, size)) == int.from_bytes(head[24:28], 'big')
+                    out = b'Image Name:   ' + head[32:].rstrip(b'\0') + f'\r\nData Size:    {size} Bytes\r\n'.encode() + \
+                          b'Verifying Checksum ... ' + \
                           (b'OK' if good else b'Bad Data CRC') + b'\r\n'
         elif name == 'help':
             out = b'sf update addr offset len\r\nsaveenv - save environment variables to persistent storage\r\n'
@@ -181,6 +184,113 @@ class Installer(unittest.TestCase):
         self.installed(board, blob)
         self.assertEqual(board.ram[bank.BLOCK:2*bank.BLOCK], b'\x5a' * bank.BLOCK)
 
+    def test_restored_original(self):
+        original = uimage(b'UF-WIFI GPON MONITOR V3 RAM', b'original' * 513844)
+        with mock.patch(__name__ + '.BANK0', original), mock.patch.object(
+                bank, 'INSTALLED', (len(original), zlib.crc32(original))):
+            for action in (self.install, lambda b: bank.remove(b, KNOWN)):
+                for at in (len(original), bank.SIZE - 1, 512, None):
+                    board = Board(original, SAVED)
+                    before = self.outside(board)
+                    if at is not None:
+                        board.flash[bank.K1 + at] ^= 1
+                        with self.assertRaises(ValueError):
+                            action(board)
+                        self.assertEqual(board.writes, 0)
+                    else:
+                        action(board)
+                        self.assertGreater(board.writes, 0)
+                        self.assertEqual(self.outside(board)[0], before[0])
+
+    def test_luci_sector_marker_without_old_build(self):
+        known = bank.wanted(FIBER)
+        for sectors in range(1, 4):
+            end = sectors * bank.SLOT
+            for action in (lambda b: self.install(b, FIBER, known), lambda b: bank.remove(b, known)):
+                board = Board(bank.MARK[:end] + OLDER[end:], SAVED)
+                action(board)
+                self.assertEqual(board.booting, {'0'})
+        # A prefix without the erased padding is not enough to claim a bank.
+        board = Board(bank.MARK[:16] + OLDER[16:], SAVED)
+        with self.assertRaisesRegex(ValueError, 'unknown content'):
+            bank.remove(board, known)
+        self.assertEqual(board.writes, 0)
+
+    def test_luci_last_sector_of_restored_original(self):
+        original = uimage(b'UF-WIFI GPON MONITOR V3 RAM', b'original' * 513844)
+        with mock.patch(__name__ + '.BANK0', original), mock.patch.object(
+                bank, 'INSTALLED', (len(original), zlib.crc32(original))):
+            for first in (bank.MARK[:bank.SLOT], b'\xff' * bank.SLOT):
+                for action in (lambda b: self.install(b, FIBER, []), lambda b: bank.remove(b)):
+                    board = Board(first + original[bank.SLOT:], SAVED)
+                    before = self.outside(board)[0]
+                    action(board)
+                    self.assertEqual(self.outside(board)[0], before)
+                    self.assertEqual(board.booting, {'0'})
+            for offset in (bank.SLOT, len(original), bank.SIZE - 1):
+                board = Board(b'\xff' * bank.SLOT + original[bank.SLOT:], SAVED)
+                board.flash[bank.K1 + offset] ^= 1
+                with self.assertRaisesRegex(ValueError, 'unknown content'):
+                    bank.remove(board)
+                self.assertEqual(board.writes, 0)
+
+    def test_luci_cut_before_first_marker_without_history(self):
+        last = bank.K1 + bank.SIZE - bank.SLOT
+        old = uimage(bank.FIBER, b'prior version' * 400000)
+        for start in (old[:bank.SLOT], b'\xff' + old[1:bank.SLOT], b'\xff' * bank.SLOT,
+                      bank.MARK[:7].ljust(bank.SLOT, b'\xff'), bank.MARK[:16] + old[16:bank.SLOT]):
+            for install in (True, False):
+                board = Board(start + old[bank.SLOT:], SAVED)
+                board.flash[last:last+bank.SLOT] = bank.PREPARE
+                before = self.outside(board)
+                if install:
+                    self.install(board, FIBER, [])
+                    self.installed(board, FIBER)
+                    self.assertEqual(self.outside(board), before)
+                else:
+                    bank.remove(board)
+                    self.assertEqual(self.outside(board)[0], before[0])
+                    self.assertEqual(bank.blocks(board), bank.wanted(b''))
+                self.assertEqual(board.booting, {'0'})
+        for bad in (0, 15, 16, bank.SLOT - 1):
+            board = Board(b'\xff' * bank.SLOT + old[bank.SLOT:], SAVED)
+            board.flash[last:last+bank.SLOT] = bank.PREPARE
+            board.flash[last+bad] ^= 1
+            with self.assertRaisesRegex(ValueError, 'unknown content'):
+                bank.remove(board)
+            self.assertEqual((board.saved, board.writes), ([], 0))
+
+    def test_luci_second_marker_cannot_claim_another_image(self):
+        foreign = uimage(b'OTHER FIRMWARE', b'other' * 20000)
+        start = foreign.ljust(bank.SIZE - bank.SLOT, b'\xff') + bank.PREPARE
+        known = bank.wanted(start)[1:]
+        for action in (lambda b: self.install(b, FIBER, known), lambda b: bank.remove(b, known)):
+            board = Board(start, SAVED)
+            with self.assertRaisesRegex(ValueError, 'unknown content'):
+                action(board)
+            self.assertEqual((board.saved, board.writes), ([], 0))
+
+    def test_luci_power_cut_while_preparing_last_sector(self):
+        last = bank.SIZE - bank.SLOT
+        for size in (last, last + 1, bank.SIZE):
+            old = uimage(bank.FIBER, b'P' * (size - 64))
+            for tail in (b'\xff' * bank.SLOT, bank.PREPARE[:5].ljust(bank.SLOT, b'\xff')):
+                board = Board(old[:last] + tail, SAVED)
+                self.install(board, FIBER, [])
+                self.installed(board, FIBER)
+        # A failed body check alone is insufficient for this exception.
+        for size, change in ((last, None), (bank.SIZE, 5), (bank.SIZE, 16), (bank.SIZE, 29), (bank.SIZE, 59)):
+            old = bytearray(uimage(bank.FIBER, b'Q' * (size - 64)))
+            old[-1] ^= 1
+            if change is not None:
+                old[change] ^= 1
+                if change != 5:
+                    old[4:8] = zlib.crc32(old[:4] + bytes(4) + old[8:64]).to_bytes(4, 'big')
+            board = Board(old, SAVED)
+            with self.assertRaisesRegex(ValueError, 'unknown content'):
+                bank.remove(board)
+            self.assertEqual((board.saved, board.writes), ([], 0))
+
     def test_power_cut_at_every_write(self):
         for start, blob in ((b'', BLOB), (FIELD, BLOB), (OLDER, FIBER)):
             total = Board(start)
@@ -215,6 +325,11 @@ class Installer(unittest.TestCase):
                         change(board, note)
                     board.fault = None
                     if step == 1:
+                        # The simulated cut wrote a third of a block, enough
+                        # for the first sector marker. The serial installer
+                        # records the old blocks on the PC before this write.
+                        self.assertEqual(bank.recognize(board, bank.blocks(board), known), 'interrupted')
+                        board.flash[bank.K1+16:bank.K1+bank.SLOT] = OLDER[16:bank.SLOT]
                         with self.assertRaises(ValueError):
                             self.install(board, FIBER, known)
                     # The next run must not replace the note by the damaged state.
@@ -233,7 +348,7 @@ class Installer(unittest.TestCase):
             before = self.outside(board)
             with self.assertRaises((ValueError, SystemExit)):
                 self.install(board)
-            self.assertEqual((board.env['sw_commit'], board.saved), ('0', []), fault)
+            self.assertEqual((board.env['sw_commit'], board.saved), ('0', [] if fault == 'transfer' else ['00']), fault)
             # It stops at the first bad block instead of writing on.
             self.assertEqual(board.writes, {'transfer': 0, 'spill': 1}.get(fault) if isinstance(fault, str) else fault[1])
             if fault != 'spill':
@@ -285,6 +400,27 @@ class Installer(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.install(Board(fault='save'))
 
+    def test_failed_save_then_retry_at_same_prompt(self):
+        for action in (self.install, lambda b: bank.remove(b, KNOWN)):
+            board = Board(FIBER, SAVED, fault='save')
+            for _ in range(2):
+                with self.assertRaises(ValueError):
+                    action(board)
+                self.assertEqual((board.env['sw_commit'], board.persistent['sw_commit'], board.writes), ('0', '1', 0))
+            board.fault = None
+            action(board)
+            self.assertEqual(board.booting, {'0'})
+            self.assertEqual(board.env, board.persistent)
+
+    def test_failed_save_of_current_image(self):
+        board = Board(FIBER, SAVED, fault='save')
+        board.persistent.update(sw_active='0', sw_commit='0')
+        with self.assertRaises(ValueError):
+            self.install(board, FIBER)
+        board.fault = None
+        self.install(board, FIBER)
+        self.assertEqual((board.persistent['sw_commit'], board.writes), ('1', 0))
+
     def test_wrong_images(self):
         for blob in (FIELD, BLOB[:4000][:32] + b'X' * 32, uimage(bank.NAME, bytes(9 << 20))):
             board = Board()
@@ -302,6 +438,8 @@ class Installer(unittest.TestCase):
         self.assertLess(bank.K1 + bank.SIZE, bank.SLOTS[0])
         build = (HERE/'build.sh').read_text()
         self.assertEqual(re.search(r'-DUF_IMAGE_NAME=.*"(UF-.*?)\\?"', build)[1].encode(), bank.FIBER)
+        writer = (HERE/'fiber/uf-image.c').read_text()
+        self.assertIn('#define PREPARE "' + bank.PREPARE.rstrip(b'\xff\0').decode() + '"', writer)
 
 
 class Line:

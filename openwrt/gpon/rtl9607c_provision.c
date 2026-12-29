@@ -178,9 +178,14 @@ static int uf_provision_offer(struct uf_provision *p)
 		return err;
 	if (c->stream.generation == U32_MAX)
 		return -EOVERFLOW;
-	if (p->reader)
-		s.encryption = uf_port_encrypted(&ch->oam.ports, ch->path.gem) ?
-			       UF_ENCRYPTION_ACTIVE : UF_ENCRYPTION_CLEAR;
+	if (p->reader) {
+		/* Match the decoder selected by uf_ctl_queues(), including the
+		 * owner's default before the first Encrypted_Port-ID. The ONU
+		 * still requires independent observations of this generation. */
+		unsigned int traffic = uf_port_traffic(&ch->oam.ports, ch->path.gem, route.layout.traffic);
+
+		s.encryption = traffic & UF_DECRYPT ? UF_ENCRYPTION_ACTIVE : UF_ENCRYPTION_CLEAR;
+	}
 	uf_provision_lost(p);
 	s.generation = c->stream.generation + 1;
 	route.vlans = s.vlans;

@@ -83,7 +83,7 @@ case ${1:-} in
         ;;
     --full)
         for file in tools/test_{offline,onu_id}.py image/test_{vlans,ap,wifi,wifi_hours,idle,flows,lists,guests}.py \
-                    driver/test_{europa,monitor,startup,memcmp,fiber_pins,fiber_isolation,settle,outage,ready,conntrack,gmac_rx,gmac_hash,gmac_tx,pon_tx,pon_slow,onu_receive,memmove,dsa_receive,fastpath,passing,cache_lines,rings,joined,fuzz}.py; do
+                    driver/test_{europa,monitor,ber,startup,memcmp,fiber_pins,fiber_isolation,settle,outage,ready,conntrack,gmac_rx,gmac_hash,gmac_tx,pon_tx,pon_slow,onu_receive,memmove,dsa_receive,fastpath,passing,cache_lines,rings,joined,fuzz}.py; do
             python3 -B "tests/$file"
         done
         ;;
@@ -92,8 +92,8 @@ case ${1:-} in
         python3 -B -m unittest test_offline.OfflineTests.{test_rx_only,test_soc_window,test_gmac_route} test_offline.ServiceTests test_offline.ProtectionTests test_vlans test_idle.{Seconds,Worker}
         python3 -B -m unittest test_wifi.WifiModes test_ap
         python3 -B -m unittest \
-            test_europa test_onu_id test_monitor.TestImage.{test_core,test_wake,test_pins,test_chip,test_held_startup,test_activation,test_channel,test_keys,test_oam,test_storage,test_no_write_methods,test_cli,test_guard_history,test_gtc_history,test_dma_history,test_data_history,test_ingress_history,test_recovery_export,test_dhcp_history,test_guest_status_contention,test_gmac_irq,test_gmac_owner,test_gmac_ring2,test_omcc_gate,test_queue_map,test_gem_status,test_supply_gpio,test_calibration,test_laser_chip,test_laser_switch,test_stop_causes,test_board,test_session_owner,test_provisioning,test_ufwifi_pins,test_burst_timing,test_line_owner,test_packet_buffer,test_lane_guard,test_receiver,test_wan_read_contention,test_lease_timer_history,test_queue_trace,test_cutover_history,test_endpoint_snapshot,test_management,test_tcp_stats,test_ipv4_route,test_virtual_paths} \
-            test_startup test_fuzz.TestFuzz.test_provider_input test_fiber_isolation test_settle test_outage test_ready test_joined test_television
+            test_europa test_onu_id test_monitor.TestImage.{test_core,test_wake,test_pins,test_chip,test_held_startup,test_activation,test_channel,test_keys,test_oam,test_storage,test_no_write_methods,test_cli,test_guard_history,test_gtc_history,test_dma_history,test_data_history,test_ingress_history,test_recovery_export,test_dhcp_history,test_guest_status_contention,test_gmac_irq,test_gmac_owner,test_gmac_ring2,test_omcc_ring,test_omcc_duplex,test_omcc_gate,test_queue_map,test_gem_status,test_supply_gpio,test_calibration,test_laser_chip,test_laser_switch,test_stop_causes,test_board,test_session_owner,test_provisioning,test_ufwifi_pins,test_burst_timing,test_line_owner,test_packet_buffer,test_lane_guard,test_receiver,test_wan_read_contention,test_lease_timer_history,test_queue_trace,test_cutover_history,test_endpoint_snapshot,test_management,test_tcp_stats,test_ipv4_route,test_virtual_paths} \
+            test_startup test_ber.Ber.test_native test_fuzz.TestFuzz.test_provider_input test_fiber_isolation test_settle test_outage test_ready test_joined test_television
         ;;
     *) echo 'Usage: bash tests/run.sh [--full|--mips|--bridge|--ipoe|--router|--pppoe|--panel|--perf [FOLDER]]' >&2; exit 2 ;;
 esac

@@ -35,12 +35,44 @@ static void fresh(unsigned int fill)
 	calls = fail_at = 0;
 }
 
+/* All 4096 patterns, including slow and fast at the same time. The bus
+ * should only see the steady levels. A steady pattern needs no more work. */
+static void check_cycles(void)
+{
+	char order[UF_LIGHTS_LINE] = "000000\n", frame[UF_LIGHTS_LINE];
+	unsigned int bits, tick, i, step, next;
+
+	assert(UF_LIGHTS_TICK_MS == 250);
+	fresh(~0U);
+	for (bits = 0; bits < 4096; bits++) {
+		for (i = 0; i < UF_LIGHTS; i++)
+			order[i] = '0' + ((bits >> (2 * i)) & 3);
+		assert(!uf_lights_parse(order));
+		step = strchr(order, '3') ? 1 : strchr(order, '2') ? 4 : 0;
+		for (tick = 0; tick < 8; tick += step ? step : 8) {
+			next = uf_lights_frame(order, tick, frame);
+			assert(next == step && !uf_lights_parse(frame));
+			assert(!uf_lights_set(words, update, true, frame));
+			for (i = 0; i < UF_LIGHTS; i++) {
+				unsigned int word = words[uf_lights_place[i].reg / 4];
+				bool on = order[i] == '1' || (order[i] == '2' && tick < 4) ||
+					  (order[i] == '3' && tick % 2 == 0);
+
+				assert(((word >> uf_lights_place[i].shift) & 3) == on);
+			}
+		}
+	}
+	assert(!(touched[0x38 / 4] | touched[0x3c / 4]));
+	assert(touched[UF_LIGHTS_LOW / 4] == UF_LIGHTS_LOW_MASK);
+	assert(touched[UF_LIGHTS_HIGH / 4] == UF_LIGHTS_HIGH_MASK);
+}
+
 int main(void)
 {
-	static const char * const wrong[] = { "", "\n", "off\n", "010020", "010020\n\n", "01002\n", "0100200\n", "010030\n", "01002/\n", " 10020\n" };
-	unsigned int i, n = ARRAY_SIZE(uf_lights_setup), seen[2] = { 0, 0 };
+	static const char * const wrong[] = { "", "\n", "off\n", "010020", "010020\n\n", "01002\n", "0100200\n", "010040\n", "01002/\n", " 10020\n" };
+	unsigned int i, n = ARRAY_SIZE(uf_lights_setup);
 
-	assert(!uf_lights_parse("000000\n") && !uf_lights_parse("012012\n"));
+	assert(!uf_lights_parse("000000\n") && !uf_lights_parse("012013\n"));
 	for (i = 0; i < ARRAY_SIZE(wrong); i++)
 		assert(uf_lights_parse(wrong[i]) == -EINVAL);
 
@@ -57,29 +89,28 @@ int main(void)
 		calls = 0;
 		assert(!uf_lights_set(words, update, true, "000000\n") && calls == 2);
 		assert(!(words[UF_LIGHTS_LOW / 4] & UF_LIGHTS_LOW_MASK));
-		/* Each light has two bits of its own, and all of them fill the masks. */
+		/* Confirm the exact location of every light, independently of the driver table. */
 		for (i = 0; i < UF_LIGHTS; i++) {
+			static const unsigned int shift[] = { 6, 8, 10, 26, 28, 2 };
 			char line[] = "000000\n";
 
 			line[i] = '1';
 			assert(!uf_lights_set(words, update, true, line));
-			seen[0] += words[UF_LIGHTS_LOW / 4] & UF_LIGHTS_LOW_MASK;
-			seen[1] += words[UF_LIGHTS_HIGH / 4] & UF_LIGHTS_HIGH_MASK;
-			line[i] = '2';
-			assert(!uf_lights_set(words, update, true, line));
-			seen[0] += words[UF_LIGHTS_LOW / 4] & UF_LIGHTS_LOW_MASK;
-			seen[1] += words[UF_LIGHTS_HIGH / 4] & UF_LIGHTS_HIGH_MASK;
+			assert((words[UF_LIGHTS_LOW / 4] & UF_LIGHTS_LOW_MASK) == (i < 5 ? 1U << shift[i] : 0));
+			assert((words[UF_LIGHTS_HIGH / 4] & UF_LIGHTS_HIGH_MASK) == (i == 5 ? 4U : 0));
 		}
-		assert(seen[0] == UF_LIGHTS_LOW_MASK && seen[1] == UF_LIGHTS_HIGH_MASK);
-		seen[0] = seen[1] = 0;
 		if (fill)
 			break;
 	}
+	check_cycles();
+	fresh(0);
+	assert(uf_lights_set(words, update, false, "020020\n") == -EINVAL && !calls);
+	assert(uf_lights_set(words, update, true, "030030\n") == -EINVAL && !calls);
 	/* An error ends the order at once, and the next one starts over. */
 	for (i = 1; i <= n + 2; i++) {
 		fresh(0);
 		fail_at = i;
-		assert(uf_lights_set(words, update, false, "020020\n") == -EIO && calls == i);
+		assert(uf_lights_set(words, update, false, "010010\n") == -EIO && calls == i);
 	}
 	puts("PASS lights");
 	return 0;

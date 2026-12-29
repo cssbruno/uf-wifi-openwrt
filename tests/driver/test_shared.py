@@ -90,8 +90,56 @@ def provision_code(folder, source=HERE):
         + (source/'rtl9607c_provision.c').read_text().split('#include "rtl9607c_provision.h"', 1)[1])
 
 
+def omcc_rx_code(folder, source=HERE):
+    dma = (source/'rtl9607c_dma.h').read_text()
+    controller = (source/'rtl9607c_controller.c').read_text()
+    header = (source/'rtl9607c_controller.h').read_text()
+    (folder/'rx2_clean_body.h').write_text(
+        section((source/'rtl9607c_rx2.c').read_text(), 'static inline bool uf_rx2_storage(',
+                'static inline bool uf_rx2_attached('))
+    (folder/'omcc_rx_types.h').write_text(
+        section(header, 'struct uf_rx_layout {', 'struct uf_omcc_ops {')
+        + section(dma, 'struct uf_gmac_rx_desc {', '/* Caller owns')
+        + section(dma, 'struct uf_gmac_omcc_rx {', 'static inline bool uf_gmac_rx_dimensions('))
+    (folder/'omcc_rx_code.h').write_text(
+        section(dma, 'static inline void uf_gmac_rx_arm(', '/* Snapshot only')
+        + section(dma, 'static inline bool uf_gmac_rx_dimensions(',
+                  'static inline struct uf_gmac_omcc_rx *')
+        + section(dma, 'static inline void uf_gmac_omcc_rx_wipe(', '/* The GMAC owns this slot')
+        + section(controller, 'enum uf_rx_phase {', '/* The descriptor carries no service revision.'))
+
+
+def omcc_duplex_code(folder):
+    """Run the controller's real RX, MIB, reply and completion paths on a RAM ring."""
+    dma = (HERE/'rtl9607c_dma.h').read_text()
+    data = (HERE/'rtl9607c_data.h').read_text()
+    src = (HERE/'rtl9607c_controller.c').read_text()
+    header = (HERE/'rtl9607c_controller.h').read_text()
+    (folder/'duplex_types.h').write_text(
+        section(header, 'struct uf_omcc_packet {', 'struct uf_rx_layout {')
+        + section(data, 'struct uf_gmac_omcc_tx {', 'int uf_read_saved_profile(')
+        + section(dma, 'struct uf_gmac_rx_desc {', 'static inline void uf_gmac_count('))
+    (folder/'duplex_code.h').write_text(
+        section(src, 'void uf_omcc_flush(', '/* A successful command is not proof')
+        + section(src, 'static void uf_omcc_mark_stale_locked(', '/* IRQ, NAPI completion')
+        + section(src, 'int uf_omcc_drain_one(', 'static void uf_omcc_kick(')
+        + section(src, 'int uf_omcc_health(', '/* Configure_Port-ID is the sole')
+        + section(src, 'static int uf_omcc_rx(', '/* Consume a bounded batch'))
+    (folder/'duplex_cutover.h').write_text(
+        section(src, 'c->omcc.active = true;', 'err = uf_omcc_health(c);'))
+
+
 def service_types(folder):
     data = (HERE/'rtl9607c_data.h').read_text()
+    dma = (HERE/'rtl9607c_dma.h').read_text()
+    (folder/'rx_snapshot.h').write_text(
+        section(dma, 'struct uf_gmac_rx_desc {', '/* Caller owns')
+        + section(dma, 'static inline int uf_gmac_rx_check(', '/* Ring 2 also routes'))
+    (folder/'rx_activity.h').write_text(
+        section((HERE/'rtl9607c_rx2.h').read_text(), 'struct uf_rx2_sample {', '/* One binding per exclusive')
+        + section((HERE/'rtl9607c_rx2.c').read_text(), 'static void uf_rx2_sample(', '/* RX only.'))
+    (folder/'rx_duplex.h').write_text(
+        section((HERE/'rtl9607c_rx2.c').read_text(), 'static int uf_rx2_duplex(', 'static inline int uf_rx2_sync('))
     (folder/'queue_observation.h').write_text(
         section(data, 'struct uf_queue_sample {', '/* The controller owns the lower device'))
     (folder/'release_types.h').write_text(
@@ -120,6 +168,25 @@ def line_tests(folder, source=HERE):
         (source/'rtl9607c_receiver.c').read_text().split('#include "rtl9607c_receiver.h"', 1)[1])
 
 
+def shared_code(folder, registers, driver, dma):
+    # Provide just the kernel declarations and functions under test. Keep
+    # addresses, size constants and the regmap adapter from the MIPS build.
+    source = [
+        section(registers, '#define GMAC_IDR0', '/* RX descriptors'),
+        section(driver, '#define RX_RING_SIZE', '#define RX_BUF_SIZE'),
+        section(dma, 'struct uf_gmac_rx_desc {', '/* Caller owns'),
+        section(dma, 'struct uf_gmac_tx_desc {', '/* Only the descriptor array'),
+        section(dma, 'struct uf_gmac_omcc_rx {', '/* Only while the management stream'),
+        section(dma, '#define UF_GMAC_INGRESS_MAX', 'struct uf_gmac_rx_counts'),
+        section(dma, 'enum uf_gmac_field {', '/* Built into the conduit'),
+    ]
+    (folder/'shared_types.h').write_text(''.join(source))
+    (folder/'shared_code.h').write_text(
+        section(dma, 'static inline struct uf_gmac_omcc_rx *\nuf_gmac_port_prepare_rx(',
+                '/* NAPI owns the current index')
+        + section(driver, 'static int rtl960x_gmac_read_ring(', 'static ssize_t uf_gmac_rings_show('))
+
+
 def prepare(folder):
     stamp = hashlib.sha256()
     for path in (HERE.parent/'sources.sha256', HERE/'dsa.patch', HERE/'linux.patch'):
@@ -136,33 +203,18 @@ def prepare(folder):
         raise ValueError('Rebuild the GMAC IRQ and DMA owner before running its test')
     owned = (target/'test_gmac_owner.c').read_text()
     opening = section(owned, 'static int rtl960x_gmac_open(', 'static int rtl960x_gmac_stop(')
-    stopping = section(owned, 'static int rtl960x_gmac_stop(', 'static int rtl960x_gmac_set_mac_address(')
+    stopping = section(owned, 'static int rtl960x_gmac_stop(struct net_device *dev)\n{', 'static int rtl960x_gmac_set_mac_address(')
     if ('uf_gmac_irq_' in driver or 'uf_gmac_rx_prepare(' in driver or
             owned.count('uf_gmac_rx_prepare(') != 1 or 'uf_gmac_port_prepare_rx(' in owned or
             owned.count('uf_gmac_irq_opened(') != 1 or
             owned.count('uf_gmac_irq_stopping(') != 1 or
-            not opening.index('request_irq(') < opening.index('goto err_free_rx;') <
+            not opening.index('request_irq(') < opening.rindex('goto err_free_rx;') <
             opening.index('uf_gmac_irq_opened(') < opening.index('napi_enable(') or
             not stopping.index('uf_gmac_irq_stopping(') < stopping.index('rtl960x_gmac_stop_hw(') <
             stopping.index('free_irq(')):
         raise ValueError('Unexpected GMAC IRQ lifetime in the MIPS driver')
     registers = (target/'rtl960x_gmac.h').read_text()
-    # Provide just the kernel declarations and functions under test. Keep
-    # addresses, size constants and the regmap adapter from the MIPS build.
-    source = [
-        section(registers, '#define GMAC_IDR0', '/* RX descriptors'),
-        section(driver, '#define RX_RING_SIZE', '#define RX_BUF_SIZE'),
-        section(dma, 'struct uf_gmac_rx_desc {', '/* Caller owns'),
-        section(dma, 'struct uf_gmac_tx_desc {', '/* Only the descriptor array'),
-        section(dma, 'struct uf_gmac_omcc_rx {', '/* Only while the management stream'),
-        section(dma, '#define UF_GMAC_INGRESS_MAX', 'struct uf_gmac_rx_counts'),
-        section(dma, 'enum uf_gmac_field {', '/* Built into the conduit'),
-    ]
-    (folder/'shared_types.h').write_text(''.join(source))
-    (folder/'shared_code.h').write_text(
-        section(dma, 'static inline struct uf_gmac_omcc_rx *\nuf_gmac_port_prepare_rx(',
-                'static inline ssize_t uf_gmac_ring_report(')
-        + section(driver, 'static int rtl960x_gmac_read_ring(', 'static ssize_t uf_gmac_rings_show('))
+    shared_code(folder, registers, driver, dma)
     onu = (HERE/'rtl9607c_onu.c').read_text()
     if onu != (target.parents[2]/'net/dsa/rtl960x/rtl9607c_onu.c').read_text():
         raise ValueError('Rebuild the ONU driver before testing service teardown')
@@ -196,9 +248,6 @@ def prepare(folder):
                         'rtl9607c_omcc_gate.h', 'rtl9607c_drain.h', 'rtl9607c_queues.h', 'rtl9607c_rx2.h',
                         'rtl9607c_rx2.c', 'rtl9607c_data_feedback.h', 'test_rx_ring.c')):
         raise ValueError('Rebuild the ring 2 adapter before running its test')
-    (folder/'rx2_clean_body.h').write_text(
-        section((dsa/'rtl9607c_rx2.c').read_text(), 'static inline bool uf_rx2_storage(',
-                'static inline bool uf_rx2_attached('))
     if (controller != (dsa/'rtl9607c_controller.c').read_text() or
             header != (dsa/'rtl9607c_controller.h').read_text()):
         raise ValueError('Rebuild the controller before testing ring ownership')
@@ -209,23 +258,14 @@ def prepare(folder):
     (folder/'omcc_tx_code.h').write_text(
         section(dma, 'static inline bool uf_gmac_pon_tx_returned(', '/* Never skip a busy')
         + section(controller, 'static int uf_omcc_tx_pending(', '/* Recheck the GMAC reservation'))
-    (folder/'omcc_rx_types.h').write_text(
-        section(header, 'struct uf_rx_layout {', 'struct uf_omcc_ops {')
-        + section(dma, 'struct uf_gmac_rx_desc {', '/* Caller owns')
-        + section(dma, 'struct uf_gmac_omcc_rx {', 'static inline bool uf_gmac_rx_dimensions('))
-    (folder/'omcc_rx_code.h').write_text(
-        section(dma, 'static inline void uf_gmac_rx_arm(', '/* Snapshot only')
-        + section(dma, 'static inline bool uf_gmac_rx_dimensions(',
-                  'static inline struct uf_gmac_omcc_rx *')
-        + section(dma, 'static inline void uf_gmac_omcc_rx_wipe(', '/* The GMAC owns this slot')
-        + section(controller, 'enum uf_rx_phase {', '/* The descriptor carries no service revision.'))
+    omcc_rx_code(folder)
     if any(ours(name).read_bytes() != (dsa/name).read_bytes()
            for name in ('rtl9607c_qmap.h', 'test_qmap.c', 'test_qmap_bus.h',
                         'rtl9607c_gem.h', 'test_gem.c')):
         raise ValueError('Rebuild the GPON scheduler and GEM adapters before testing them')
     service_types(folder)
     (folder/'release_code.h').write_text(
-        section(onu, 'enum uf_queue_phase {', 'static int uf_service_tables(')
+        section(onu, 'static int uf_service_encryption(', 'int uf_onu_check_service(')
         + section(onu, 'enum uf_table_state {', 'static int uf_confirm_grant('))
     rxtx = (HERE/'rtl9607c_rxtx.c').read_text()
     if rxtx != (dsa/'rtl9607c_rxtx.c').read_text():

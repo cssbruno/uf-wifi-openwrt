@@ -34,7 +34,7 @@ struct uf_grant_window;
 struct uf_onu_serial;
 #include "release_types.h"
 struct uf_switch_path { bool owned; };
-enum { UF_STANDBY = 2, UF_OPERATION = 5 };
+enum { UF_STANDBY = 2, UF_OPERATION = 5, UF_POPUP = 6 };
 
 #define SPACE 0xf10000U
 struct regmap { u32 word[SPACE / 4]; };
@@ -66,6 +66,13 @@ static struct {
 static u64 ktime_get_boottime_ns(void) { return sim.now += 1000; }
 static void usleep_range(unsigned int lo, unsigned int hi) { assert(lo <= hi); sim.now += lo * NSEC_PER_USEC; }
 static bool netif_running(const struct net_device *dev) { return dev && sim.up; }
+static bool uf_rxtx_popup_wait(struct uf_controller *c, u64 poll_ns)
+{
+	(void)c;
+	(void)poll_ns;
+	assert(0); /* The detached line cannot be recovering. */
+	return false;
+}
 
 /* Every transfer from the first to the last one fails. A write may land. */
 static bool lost(void)

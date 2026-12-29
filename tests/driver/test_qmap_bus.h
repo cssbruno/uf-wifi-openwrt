@@ -28,7 +28,7 @@ struct uf_onu_serial;
 static u64 now;
 static inline u64 ktime_get_boottime_ns(void) { return now; }
 static inline void usleep_range(unsigned int min, unsigned int max);
-enum { UF_STANDBY = 2, UF_OPERATION = 5 };
+enum { UF_STANDBY = 2, UF_OPERATION = 5, UF_POPUP = 6 };
 struct net_device { int id; };
 struct regmap { u32 us[32], ds[8], valid[4], slots[32], enable, decoder, gem; };
 struct uf_controller {
@@ -43,9 +43,17 @@ struct uf_controller {
 		bool power_fault, running, hold_required;
 		struct { bool inhibited; } monitor;
 		s64 supervision_end_ns;
+		u64 popup_end, check_ns;
 	} io;
 	struct { struct { unsigned int sid, tcont_slot; } ops; } omcc;
 };
+static bool uf_rxtx_popup_wait(struct uf_controller *c, u64 poll_ns)
+{
+	assert(c->state.phase == UF_POPUP && c->io.running);
+	now += c->io.check_ns;
+	return c->io.hold_required && c->io.monitor.inhibited &&
+	       now < c->io.popup_end && poll_ns < c->io.popup_end - now;
+}
 static int regmap_read(struct regmap *, unsigned int, unsigned int *);
 static int regmap_update_bits(struct regmap *, unsigned int, unsigned int, unsigned int);
 #define regmap_write_bits regmap_update_bits
@@ -82,6 +90,7 @@ static inline void usleep_range(unsigned int min, unsigned int max)
 	case 4: ctl.io.power_fault = true; break;
 	case 5: ctl.io.supervision_end_ns = -1; break;
 	case 6: scheduler.held.generation++; break;
+	case 7: ctl.io.monitor.inhibited = false; break;
 	}
 }
 

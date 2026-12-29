@@ -36,7 +36,11 @@
 			to.timeout = 30000;
 			to.send(body);
 		});
-		pick.addEventListener('change', () => pick.setCustomValidity(pick.files[0]?.size > form.dataset.most ? _('This file is too large.') : ''));
+		pick.addEventListener('change', () => {
+			const size = pick.files[0]?.size;
+			pick.setCustomValidity(size === 0 ? _('The file is incomplete or damaged. Copy it again and try once more.') :
+				size > form.dataset.most ? _('This file is too large.') : '');
+		});
 		form.addEventListener('submit', async ev => {
 			ev.preventDefault();
 			const file = pick.files[0], bar = sent.firstElementChild, parts = Math.ceil(file.size / step);
@@ -70,8 +74,9 @@
 	if (!work) return;
 	const url = document.querySelector('.uf[data-page-url]').dataset.pageUrl;
 	let silent = 0;
-	// The restart begins right after the last block, so the end can also be that
-	// the router says nothing anymore.
+	const lost = document.getElementById('uf-status-lost');
+	// A lost connection can happen at any block, even before verification.
+	// Start the restart countdown only when the writer has confirmed readback.
 	function leave() {
 		work.hidden = true;
 		const away = document.querySelector('[data-restart]');
@@ -87,11 +92,12 @@
 			if (!next) { location.assign(url); return; }
 			fill(work.querySelector('.cbi-progressbar'), parseInt(next.querySelector('.cbi-progressbar').title, 10));
 			silent = 0;
+			lost.hidden = true;
 			if (next.dataset.state === 'done') { leave(); return; }
 		} catch (e) {
-			if (++silent === 3) { leave(); return; }
+			if (++silent >= 3) lost.hidden = false;
 		}
-		setTimeout(look, 2000);
+		setTimeout(look, silent >= 3 ? 5000 : 2000);
 	}
 	if (work.dataset.state === 'done') leave();
 	else setTimeout(look, 2000);

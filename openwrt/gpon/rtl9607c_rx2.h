@@ -39,6 +39,12 @@ struct uf_rx2_profile {
 	u64 interval_ns;
 };
 
+struct uf_rx2_sample {
+	u32 omci[3], offset;
+	struct uf_gmac_rx_counts lan;
+	unsigned long errors;
+};
+
 /* One binding per exclusive RX2 reservation. The GMAC owns the shared
  * IRQ, the poller and the DMA allocations. Pin their lifetime under
  * RTNL from bind until unbind, before the conduit is stopped. The gate
@@ -66,6 +72,10 @@ struct uf_rx2 {
 	struct irq_data *irq_data;
 	/* Successful controller operations, serialized by RTNL. */
 	u32 readbacks, fences;
+	/* Passive comparisons on periodic readback while RX2 is quiet. */
+	struct uf_rx2_sample initial;
+	u64 sample_due;
+	bool sampled;
 };
 
 /* The first successful preparation pins both board methods until

@@ -6,6 +6,7 @@ register words compared with what the C headers would write. No target access.
 """
 import argparse
 import ctypes
+import errno
 from pathlib import Path
 import random
 import subprocess
@@ -35,7 +36,12 @@ SETUP = (
     ('dsGemPortMacForceMode', 1, 0), ('rdi', 0), ('forceLaser', 0), ('extraSnTxTimes', 0),
     ('usPloamCrcGenState', 1), ('usPloamOnuIdFilterState', 1), ('aesKeySwitch', 0))
 # Port settings and the frame rate belong to the lane routine, not to these.
-LANE_WORDS = {0x20504, 0x1103c, 0x23288, 0x2d4}
+LANE_WORDS = {0x20504, 0x1103c, 0x23288}
+# The SDK installs its switch flow-control profile here. The UF-WIFI
+# retains the LAN thresholds and their selector for the lifetime of the LAN.
+FACTORY_FLOW = {0x2d4: (0x4, 0)}
+# The SDK leaves both fields untouched. Channel activation requires zero.
+STARTUP_CLEAR = {0x701014: 1 << 5, 0x705014: 1 << 11}
 WRAPPER = '''
 #include <errno.h>
 #include <stddef.h>
@@ -99,7 +105,8 @@ unsigned header(int phase, int extended, int before, int after, const unsigned c
 	struct uf_mac_burst b;
 
 	memcpy(a.overhead, overhead, 7);
-	uf_mac_header(&a, &b);
+	if (uf_mac_header(&a, &b))
+		return 0;
 	memcpy(byte, b.byte, 12);
 	return b.setup;
 }
@@ -254,7 +261,13 @@ def check_settings(f, c):
     factory = {reg: (~(low ^ seen[1][reg]) & MASK, low) for reg, low in seen[0].items()}
     del factory[0x70000c], factory[0x705018]
     ours = {reg: (mask, value) for reg, mask, value in rows(c.word_at, 3)}
+    require(not ours.keys() & FACTORY_FLOW.keys(), 'MAC startup changed the LAN flow profile')
     lane = {reg: ours.pop(reg) for reg in LANE_WORDS}
+    for reg, extra in STARTUP_CLEAR.items():
+        mask, value = factory[reg]
+        require(not mask & extra, f'Factory now sets activation field at {reg:#x}')
+        require(ours[reg] == (mask | extra, value), f'Unexpected activation setting at {reg:#x}')
+        ours[reg] = mask, value
     differ = {hex(reg): (factory.get(reg), ours.get(reg)) for reg in factory.keys() | ours.keys()
               if factory.get(reg) != ours.get(reg)}
     require(not differ, f'MAC settings differ: {differ}')
@@ -331,14 +344,33 @@ def check_lane(f, c, lane):
             words[ports[l[1]]] = ((1 << width)-1 << low, value << low)
         elif l[0] == 'field':
             words[l[1]] = ((1 << l[3])-1 << l[2], l[4] << l[2])
-    require(words == {**lane, 0x40090: (0x1000, 0x1000), 0x400e4: (1, 0), 0x40030: (0x10, 0)},
+    require(words == {**lane, **FACTORY_FLOW, 0x40090: (0x1000, 0x1000), 0x400e4: (1, 0), 0x40030: (0x10, 0)},
             f'Lane hand-over differs: {words}')
-    return len(analog)+len(final)-1+len(words)
+    return len(analog)+len(final)-1+len(words)-len(FACTORY_FLOW)
 
 
-def check_bursts(f, c, count):
-    """Header and delay for random orders of the OLT."""
-    image, rng = f.image, random.Random(1)
+def burst_profiles(overhead, extra):
+    """None means no extension. An explicit (0, 0) omits type 3 in both headers."""
+    guard, ones, zeros, pattern = overhead[:4]
+    prefix = ('10' * 16)[:guard] + '1' * ones + '0' * zeros
+    profiles = []
+    for size in extra if extra is not None else (None, None):
+        n = 72 - len(prefix) if size is None else 8 * size
+        if guard > 32 or n < 0 or not ones + zeros + n:
+            return None
+        wire = prefix + (f'{pattern:08b}' * 125)[:n]
+        if n > 1000 or len(wire) % 8 or len(wire) > 1000:
+            return None
+        octets = int(wire, 2).to_bytes(len(wire) // 8, 'big')
+        if len(set(octets[8:])) > 1:
+            return None
+        literal = octets[:9] + overhead[4:]
+        profiles.append((((len(literal) - 4) << 8) | (len(octets) + 3), literal))
+    return profiles
+
+
+def burst_builders(f):
+    image = f.image
     # Only the two builders, for O3 and for later states, call the setter.
     sites = list(references(image, call(f.api('gpon_burstOverhead_set'))))
     builders = []
@@ -354,47 +386,110 @@ def check_bursts(f, c, count):
     # The routine before them unpacks the PLOAM message.
     unpack = min(builders)-0x150
     require(word(image, unpack) >> 8 == 0x27bdff, 'Unpack routine')
-    clamped = 0
-    for _ in range(count):
+    return unpack, sorted(builders)
+
+
+def burst_orders(count):
+    # No extension, explicit zero(s), and either side of the 128-byte limit.
+    base = bytes.fromhex('20080896b6ab31')
+    for extra in (None, (0, 0), (0, 16), (14, 0), (14, 16), (119, 1), (1, 119), (120, 1), (1, 120)):
+        yield base, extra
+    # The ninth byte must repeat. An extension must start on a byte boundary.
+    for pattern in (0, 0x96):
+        yield bytes([32, 32, 8, pattern]) + base[4:], (1, 2)
+    for guard in (31, 33):
+        yield bytes([guard]) + base[1:], None
+        yield bytes([guard]) + base[1:], (1, 1)
+    rng = random.Random(1)
+    for index in range(count):
         overhead = bytes([rng.choice([0, 7, 8, 16, 24, 31, 32, 33, 40, 255]),
                           rng.choice([0, 8, 16, rng.randrange(256)]),
                           rng.choice([0, 8, rng.randrange(256)]),
                           *(rng.randrange(256) for _ in range(4))])
         extra = rng.choice([0, 1, 2, 5, 50, 100, 240, 255]), rng.choice([0, 1, 3, 18, 60, 255])
+        # Preserve direct factory comparisons for the common supported profile.
+        if index % 2 == 0:
+            overhead = bytes([8 * (index % 5), 0, 0]) + overhead[3:]
+            extra = (50, 18) if index % 4 else None
+        elif index % 16 == 1:
+            overhead = bytes([32, 8, 8]) + overhead[3:]
+            extra = (0, 0)
+        yield overhead, extra
+
+
+def check_bursts(f, c, count):
+    """Check all three phases against the wire model and comparable SDK outputs separately."""
+    if f is not None:
+        unpack, builders = burst_builders(f)
+    refused = checked = matched = 0
+    for overhead, extra in burst_orders(count):
+        lengths = extra if extra is not None else (0, 0)
+        profiles = burst_profiles(overhead, extra)
+        for phase in (3, 4, 5):
+            byte = (ctypes.c_ubyte*12)()
+            setup = c.header(phase, extra is not None, *lengths, overhead, byte)
+            case = f'O{phase} burst {overhead.hex()} {extra}'
+            if profiles is None:
+                require(setup == 0, f'Unrepresentable {case} accepted')
+                refused += 1
+                continue
+            expected, literal = profiles[phase == 5]
+            require(setup == expected and bytes(byte) == literal.ljust(12, b'\0'), f'{case} differs')
+            checked += 1
+        # The SDK drops type 1/2, rounds guard bits and treats zero as absent.
+        if f is None or profiles is None or overhead[0] % 8 or any(overhead[1:3]):
+            continue
         for i in range(1500):
             f.store(SESSION+i, 0, 1)
         f.store(SESSION+1464, 1, 4)
-        for i, value in enumerate((*overhead[:4], *extra, *overhead[4:])):
+        for i, value in enumerate((*overhead[:4], *lengths, *overhead[4:])):
             f.store(SESSION+245+i, value, 1)
         f.call(unpack, SESSION)
-        for after, start in enumerate(sorted(builders)):
+        for after, start in enumerate(builders):
+            if extra is not None and not extra[after]:
+                continue
             f.log, f.regs = [], {}
             f.call(start, SESSION)
             sent = {l[3]: l[4] for l in f.log if l[0] == 'array' and l[1] == 0x705080}
-            byte = (ctypes.c_ubyte*12)()
-            setup = c.header(5 if after else 3, extra != (0, 0), *extra, overhead, byte)
-            if extra[after] and (min(overhead[0], 32) >> 3)+3+(overhead[1]+overhead[2] >> 3)+extra[after] > 252:
-                # The factory wraps here. Ours stops at the longest burst.
-                require(setup == 0x8fc, 'Length above the limit')
-                clamped += 1
+            setup, literal = profiles[after]
+            require(f.regs.get(0x705054) == setup and
+                    all(i in sent and (sent[i][1] if isinstance(sent[i], tuple) else sent[i]) == b
+                        for i, b in enumerate(literal)), f'Factory burst differs for {overhead.hex()} {extra}')
+            matched += 1
+    return matched, checked, refused
+
+
+def check_delays(f, c, count):
+    """Check register fields and refusals, comparing valid words to the SDK when supplied."""
+    if f is not None:
+        setter = f.slot('gpon_eqd_set')
+    rng = random.Random(2)
+    matched = refused = 0
+    # The register holds seven whole frames plus a fraction of the eighth.
+    limit = 8 * 155520 - 37120
+    eqd = [0, 1, 71652, 118399, 118400, 227172, 1206000, limit - 1, limit, 0xffffffff]
+    pre = [0, 7, 4710, 4711, 4712, 4713, 4714, 4715, 65535, 1 << 24, (1 << 24) + 4714]
+    eqd.extend(rng.randrange(limit) for _ in range(4 * count))
+    pre.extend(rng.randrange(1 << 16) for _ in range(4 * count))
+    for phase, samples in ((3, pre), (4, pre), (5, eqd)):
+        for sample in samples:
+            value = sample if phase == 5 else sample << 8
+            out = ctypes.c_uint(0xffffffff)
+            err = c.delay(phase, sample if phase == 5 else 0, sample if phase != 5 else 0,
+                          ctypes.byref(out))
+            if value >= limit:
+                require(err == -errno.ERANGE and out.value == 0xffffffff,
+                        f'O{phase} out-of-range delay {value} was not refused cleanly')
+                refused += 1
                 continue
-            used = min(setup & 255, 12)
-            require(f.regs[0x705054] == setup and
-                    [sent[i][1] if isinstance(sent[i], tuple) else sent[i] for i in range(used)] ==
-                    list(byte)[:used], f'Burst header differs for {overhead.hex()} {extra}')
-    setter = f.slot('gpon_eqd_set')
-    out = ctypes.c_uint()
-    for _ in range(4*count):
-        bits = rng.choice([0, 1, 71652, 118399, 118400, 227172, rng.randrange(1206000)])
-        pre = rng.randrange(1 << 16)
-        for phase, value in ((5, bits), (3, pre << 8)):
-            f.regs = {0x705040: 0x9132}
-            result, err = f.call(setter, value, 0), c.delay(phase, bits, pre, ctypes.byref(out))
-            if err:
-                require(value > 1206000 or result, f'Delay {value} refused')
-            else:
-                require(not result and f.regs[0x705044] == out.value, f'Delay {value} differs')
-    return clamped
+            frames, bits = divmod(value + 37120, 155520)
+            require(not err and out.value == (frames << 24 | bits), f'O{phase} delay {value} misencoded')
+            if f is not None:
+                f.regs = {0x705040: 0x9132}
+                require(not f.call(setter, value, 0) and f.regs.get(0x705044) == out.value,
+                        f'O{phase} factory delay {value} differs')
+            matched += 1
+    return matched, refused
 
 
 def check_kernel(image, c, count):
@@ -402,26 +497,42 @@ def check_kernel(image, c, count):
     settings, lane = check_settings(f, c)
     fields = check_lane(f, c, lane)
     messages = check_messages(f, c)
-    clamped = check_bursts(f, c, count)
-    return (f'{settings} MAC words, {messages} message words, {fields} lane fields, {2*count} burst headers '
-            f'({clamped} above the limit) and {8*count} delays agree')
+    matched, checked, refused = check_bursts(f, c, count)
+    delays, out_of_range = check_delays(f, c, count)
+    return (f'{settings} MAC words, {messages} message words, {fields} lane fields, {matched} factory burst '
+            f'headers and {delays} delays agree. {out_of_range} out-of-range delays refused. '
+            f'{checked} wire headers checked, {refused} refused')
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--archive-root', type=Path, help='Local workspace with the work/ and private/ archives')
     parser.add_argument('--stock', action='store_true', help='Check the kernel of the local backup too')
+    parser.add_argument('--timing-only', action='store_true',
+                        help='Check burst headers and delays against the wire model without any kernel image')
     parser.add_argument('--count', type=int, default=20, help='Random orders of the OLT per kernel')
     opts = parser.parse_args()
     root = opts.archive_root
+    if opts.count < 0:
+        parser.error('--count must be nonnegative')
+    if opts.timing_only and (root or opts.stock):
+        parser.error('--timing-only cannot be combined with archive options')
+    public = root/'work/uf-wifi-build/public-kernel.bin' if root else PUBLIC
+    if not opts.timing_only and not public.is_file():
+        parser.error(f'Missing public v4.11.1 kernel at {public}. Use --timing-only for the wire model alone.')
     with tempfile.TemporaryDirectory() as tmp:
         source, library = Path(tmp)/'mac.c', Path(tmp)/'mac.so'
         source.write_text(WRAPPER)
         subprocess.run(['cc', *INCLUDES, '-shared', '-fPIC', '-O2', '-Wall', '-Wextra', '-Werror',
-                        *INCLUDES, source, '-o', library], check=True)
+                        source, '-o', library], check=True)
         c = ctypes.CDLL(str(library))
-        public = root/'work/uf-wifi-build/public-kernel.bin' if root else PUBLIC
-        print('Public v4.11.1:', check_kernel(public.read_bytes(), c, opts.count))
+        if opts.timing_only:
+            _, checked, refused = check_bursts(None, c, opts.count)
+            delays, out_of_range = check_delays(None, c, opts.count)
+            print(f'Wire model only: {checked} headers and {delays} delays agree. '
+                  f'{refused} headers and {out_of_range} delays refused.')
+        else:
+            print('Public v4.11.1:', check_kernel(public.read_bytes(), c, opts.count))
         if opts.stock:
             backup = root/'private/stock-v4.0.4/UF-WIFI-32MiB-nor.bin' if root else BACKUP
             with backup.open('rb') as f:

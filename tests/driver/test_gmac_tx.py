@@ -23,7 +23,8 @@ def generate(folder):
     (folder/'gmac_tx_code.h').write_text(
         section(dma, 'static inline int uf_gmac_tx_ring_doorbell(', 'static inline int uf_gmac_port_reserve(')
         + section(driver, 'static void rtl960x_gmac_tx_reclaim(', 'static irqreturn_t rtl960x_gmac_isr(')
-        + section(driver, 'static void rtl960x_gmac_tx_timer(', 'static int rtl960x_gmac_open('))
+        + section(driver, 'static void rtl960x_gmac_tx_timer(', 'static int rtl960x_gmac_finish_stop('
+                  if 'static int rtl960x_gmac_finish_stop(' in driver else 'static int rtl960x_gmac_open('))
 
 
 class GmacTx(unittest.TestCase):
@@ -73,6 +74,7 @@ class GmacTx(unittest.TestCase):
         self.assertEqual(work[0]['timers'], 2*frames)
         self.assertLessEqual(work[1]['timers'], 1)
         print(self.run_model(*emulator, after, 'backstop').strip())
+        print(self.run_model(*emulator, after, 'stall').strip())
 
     def test_same_frames(self):
         options = ['-fsanitize=undefined', '-fsanitize-undefined-trap-on-error']

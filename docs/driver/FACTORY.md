@@ -16,6 +16,16 @@ The [PLOAM codec](../../openwrt/gpon/rtl9607c_ploam.h) runs in the driver's loca
 
 A separate exploratory reader once lost the serial console before returning any sample. The last register reached was unknown. That reader is excluded from this project. The current monitor uses only the fixed queries described above.
 
+### Burst timing on the RTL9607C
+
+The [MAC checker](../../tests/factory/check_mac.py) builds a host library from the driver headers. Its independent Python model checks the header length, all twelve literal bytes and the equalization delay in O3, O4 and O5. Run the fixed boundary cases alone with `--count 0`, or add reproducible samples with the following command.
+
+```sh
+python3 -B tests/factory/check_mac.py --timing-only --count 20000
+```
+
+This mode needs no kernel image. The driver test `test_burst_timing` runs a shorter sample. With the uncompressed public 4.11.1 kernel at `work/uf-wifi-build/public-kernel.bin`, omit `--timing-only` to compare register writes with the interpreted SDK. The checker counts SDK matches separately from model checks and rejected inputs. It skips direct SDK header comparisons where the SDK rounds guard bits, omits type 1 or 2, or interprets a zero extension as absent.
+
 ### Identify the driver selected by the factory script
 
 The optional [metadata check](../../openwrt/gpon/optics_metadata.py) reads a local backup and the factory startup script on the PC. Run the following command only if these three local files are available under the repository root.

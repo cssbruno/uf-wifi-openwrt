@@ -91,6 +91,9 @@ struct uf_gmac_omcc_rx {
 	u32 gem;
 	/* The enable bit may be set. Cleared only after a full stop. */
 	bool running;
+	/* The first RX2 command read back zero twice on a confirmed RX1.
+	 * This pins the storage. Each opening still needs a DMA completion. */
+	bool no_echo;
 	u32 dropped;
 	struct device *dev;
 	struct delayed_work sweep;
@@ -320,6 +323,7 @@ static inline int uf_gmac_omcc_rx_stopped(struct uf_gmac_omcc_rx *r)
 	ASSERT_RTNL();
 	cancel_delayed_work_sync(&r->sweep);
 	r->running = false;
+	r->no_echo = false;
 	/* A controller that did not let go keeps the ring out of service. It
 	 * can now confirm its closed gate and retire the ring itself. */
 	if (r->owner || r->epoch)
@@ -392,6 +396,8 @@ struct uf_gmac_omcc_binding {
 	struct uf_controller *owner;
 	int (*complete)(struct uf_controller *, u64, bool);
 	int (*health)(struct uf_controller *);
+	int (*inband)(struct uf_controller *, u64, u32, u32, u32, const u8 *, size_t);
+	u32 rx_revision;
 	u64 epoch, last_cookie;
 	u32 sid, gem;
 	bool extended;
@@ -760,6 +766,7 @@ struct uf_gmac_tx_port {
 	struct uf_gmac_omcc_rx *rx;
 	struct uf_omcc_poller poller;
 	bool dedicated_pon;
+	enum uf_rx1_mode rx1;
 	/* Only an owner with a verified variable-length TX mode may set this. */
 	bool extended;
 	spinlock_t *lock;
@@ -815,8 +822,6 @@ static inline bool uf_gmac_ingress_valid(const struct uf_gmac_tx_port *p)
  * conduit. Ignore the moving current offset, thresholds and TX poll.
  * No software register cache, IRQ acknowledgements or queue writes. */
 #define UF_GMAC_IO_REQUIRED (BIT(30) | BIT(5) | BIT(4))
-#define UF_GMAC_IO1_MASK (GENMASK(30, 28) | BIT(16))
-#define UF_GMAC_IO1_REQUIRED (3U << 28 | BIT(16))
 #define UF_GMAC_SIZE_MASK (GENMASK(15, 8) | GENMASK(3, 0))
 #define UF_GMAC_NUM_MASK (GENMASK(31, 24) | GENMASK(7, 4))
 
@@ -836,13 +841,21 @@ static inline bool uf_gmac_rings_disjoint(dma_addr_t a, u32 bytes, dma_addr_t b,
  * Ethernet driver holds the only body, so it never depends on the switch. */
 int uf_gmac_check_shared(struct uf_gmac_tx_port *p);
 #ifdef UF_GMAC_SHARED_BODY
-int uf_gmac_check_shared(struct uf_gmac_tx_port *p)
+/* Only the explicit sysfs reading asks for the first mismatch. Never take
+ * another sample to explain a failure, as the field may have changed. */
+struct uf_gmac_difference {
+	enum uf_gmac_field field;
+	u32 seen, expected;
+};
+
+static int uf_gmac_compare_shared(struct uf_gmac_tx_port *p, struct uf_gmac_difference *diff)
 {
 	const struct uf_gmac_tx_ring *tx;
 	const struct uf_gmac_ingress *rx;
 	const struct uf_gmac_omcc_rx *m;
 	u32 rb, tb, n, pass, i;
-	static const u32 masks[UF_GMAC_FIELDS] = {
+	enum uf_rx1_mode mode;
+	u32 masks[UF_GMAC_FIELDS] = {
 		UF_GMAC_IO_REQUIRED, UF_GMAC_IO1_MASK, BIT(2), BIT(31),
 		U32_MAX, UF_GMAC_SIZE_MASK, UF_GMAC_NUM_MASK, U32_MAX,
 	};
@@ -855,6 +868,11 @@ int uf_gmac_check_shared(struct uf_gmac_tx_port *p)
 		return -ENODEV;
 	if (!uf_gmac_port_live(p))
 		return -ENETDOWN;
+	mode = READ_ONCE(p->rx1);
+	if (mode != UF_RX1_NORMAL && mode != UF_RX1_WAIT_FRAME && mode != UF_RX1_CONFIRMED)
+		return -EIO;
+	masks[UF_GMAC_IO1] = uf_rx1_mask(mode);
+	expected[UF_GMAC_IO1] = uf_rx1_expected(mode);
 	tx = p->ring;
 	rx = &p->ingress;
 	m = p->rx;
@@ -890,16 +908,34 @@ int uf_gmac_check_shared(struct uf_gmac_tx_port *p)
 
 			if (err)
 				return err < 0 ? err : -EIO;
-			if ((value & masks[i]) != expected[i])
+			if ((value & masks[i]) != expected[i]) {
+				if (diff) {
+					diff->field = i;
+					if (i != UF_GMAC_RX_BASE && i != UF_GMAC_TX_BASE) {
+						diff->seen = value & masks[i];
+						diff->expected = expected[i];
+					}
+				}
 				return -ESTALE;
+			}
 		}
 	}
-	return uf_gmac_port_live(p) ? 0 : -ENETDOWN;
+	if (!uf_gmac_port_live(p))
+		return -ENETDOWN;
+	return mode == UF_RX1_WAIT_FRAME ? -EAGAIN : 0;
 }
-#endif
+
+int uf_gmac_check_shared(struct uf_gmac_tx_port *p)
+{
+	return uf_gmac_compare_shared(p, NULL);
+}
 
 static inline ssize_t uf_gmac_ring_report(struct uf_gmac_tx_port *p, char *buf)
 {
+	static const char * const fields[UF_GMAC_FIELDS] = {
+		"io_cmd", "io_cmd1", "cmd", "cputagcr", "rx_base", "rx_size", "rx_num", "tx_base",
+	};
+	struct uf_gmac_difference diff = { .field = UF_GMAC_FIELDS };
 	const char *state;
 	int err;
 
@@ -908,10 +944,18 @@ static inline ssize_t uf_gmac_ring_report(struct uf_gmac_tx_port *p, char *buf)
 	if (!rtnl_trylock())
 		return -EBUSY;
 	err = p && p->ndev && p->ndev->reg_state == NETREG_REGISTERED ?
-		uf_gmac_check_shared(p) : -ENODEV;
+		uf_gmac_compare_shared(p, &diff) : -ENODEV;
 	rtnl_unlock();
+	if (err == -ESTALE && diff.field < UF_GMAC_FIELDS) {
+		/* Neither the hardware nor the allocation address may leave the driver. */
+		if (diff.field == UF_GMAC_RX_BASE || diff.field == UF_GMAC_TX_BASE)
+			return sysfs_emit(buf, "gmac=v1 shared=mismatch field=%s\n", fields[diff.field]);
+		return sysfs_emit(buf, "gmac=v1 shared=mismatch field=%s seen=%08x expected=%08x\n",
+				  fields[diff.field], diff.seen, diff.expected);
+	}
 	switch (err) {
 	case 0: state = "matched"; break;
+	case -EAGAIN: state = "waiting_rx"; break;
 	case -ENETDOWN: state = "down"; break;
 	case -ESTALE: state = "mismatch"; break;
 	case -ERANGE: state = "layout"; break;
@@ -919,6 +963,7 @@ static inline ssize_t uf_gmac_ring_report(struct uf_gmac_tx_port *p, char *buf)
 	}
 	return sysfs_emit(buf, "gmac=v1 shared=%s\n", state);
 }
+#endif
 
 /* NAPI owns the current index until rearm. Check the end marker before
  * reading a buffer or using its contents to classify the source port. */
@@ -980,6 +1025,7 @@ static inline bool uf_gmac_ingress_receive(struct uf_gmac_tx_port *p, u32 i,
 {
 	struct uf_gmac_ingress *rx = &p->ingress;
 	struct uf_gmac_data_binding *b = &p->ring->data;
+	struct uf_gmac_omcc_binding *m = &p->ring->omcc;
 	bool accepted = false;
 
 	if (!p->dedicated_pon || skb_headlen(skb) < 2 * ETH_ALEN ||
@@ -991,6 +1037,20 @@ static inline bool uf_gmac_ingress_receive(struct uf_gmac_tx_port *p, u32 i,
 		uf_gmac_count(&rx->counts.rejected);
 	} else if (test_bit(i, rx->stale)) {
 		uf_gmac_count(&rx->counts.stale);
+	} else if (m->inband && m->owner && m->rx_revision && uf_gmac_port_live(p) &&
+		   (skb->data[15] == UF_OMCC_REASON || (!b->pon && skb->len <= 68))) {
+		/* The regular NAPI loop checked the DMA address and EOR before
+		 * unmapping. Keep this slot CPU-owned until the copy is complete.
+		 * A trap must never be handed to the Ethernet service. */
+		u32 opts = READ_ONCE(rx->desc[i].opts1);
+
+		if (skb_headlen(skb) != skb->len || skb_shared(skb) || skb_pfmemalloc(skb) ||
+		    skb_vlan_tag_present(skb) || READ_ONCE(p->rx1) != UF_RX1_CONFIRMED ||
+		    (opts & 0xb9203fffU) != (0x30000000U | (skb->len + 4)) ||
+		    !!(opts & BIT(30)) != (i == rx->count - 1) ||
+		    m->inband(m->owner, m->epoch, m->rx_revision, m->sid, m->gem,
+			      skb->data, skb->len))
+			uf_gmac_count(&rx->counts.rejected);
 	} else if (rx->closed || !b->pon || !rcu_dereference(p->ndev->rx_handler) ||
 		   rcu_dereference(p->ndev->rx_handler_data) != b->pon ||
 		   !uf_gmac_port_live(p) || !b->live(b->pon, ktime_get_boottime_ns())) {

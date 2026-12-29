@@ -51,6 +51,8 @@ static struct {
 		unsigned int message[8][6], valid;
 		unsigned int slow;	/* reads before the lane reports ready */
 		bool flicker;		/* ready at the first look only */
+		unsigned int drop_reads, drop_change;
+		unsigned int stuck;	/* configuration word that ignores one clear */
 	} mac;
 } lab;
 
@@ -106,6 +108,8 @@ int regmap_read(struct regmap *map, unsigned int reg, unsigned int *value)
 		if (reg == UF_MAC_LANE && lab.mac.slow && !--lab.mac.slow)
 			*cell(reg) = UF_MAC_LANE_UP;
 		*value = *cell(reg);
+		if (reg == 0x2d4 && ++lab.mac.drop_reads == 2)
+			*value ^= lab.mac.drop_change;
 		if (reg == UF_MAC_LANE && lab.mac.flicker)
 			*cell(reg) = 0;
 		if (reg == UF_DS_STATUS)
@@ -143,7 +147,10 @@ int regmap_update_bits_check(struct regmap *map, unsigned int reg, unsigned int 
 	    reg == UF_UPSTREAM_ID)
 		mac_ordered(reg);
 	*changed = (*word & mask) != value;
+	assert(reg != 0x2d4);
 	*word = (*word & ~mask) | value;
+	if (reg == lab.mac.stuck)
+		*word |= reg == UF_DS_CONFIG ? 0x20 : 0x800;
 	return 0;
 }
 
@@ -156,7 +163,7 @@ static int regmap_write(struct regmap *map, unsigned int reg, unsigned int value
 	if (reg >= UF_TX_SELECT && reg <= UF_TX_WORD(5)) {
 		unsigned int slot = *cell(UF_TX_SELECT) >> 8 & 7;
 
-		assert(!lab.feedback && lab.mac.closed && *cell(0x0002d4) == 0xa5a5a5a1);
+		assert(!lab.feedback && lab.mac.closed && lab.mac.drop_reads == 2);
 		assert(reg != UF_TX_SELECT || (value & ~1U) == 0x500 || (value & ~1U) == 0x700);
 		err = mac_step();
 		if (err)
@@ -305,13 +312,53 @@ static int run(void)
 	return uf_lane_prepare(&lab.c, &lab.map, &lab.tx, &lab.guard, &ops);
 }
 
+/* Feed the lane's actual configuration words into the activation checks.
+ * The panel on 71fdf705 reported ds=020 us=0800 with no loss alarms. */
+static void check_activation_settings(void)
+{
+	struct uf_lane_bus bus = { .map = &lab.map };
+	struct uf_channel_sample s;
+	struct uf_start_check why;
+	unsigned int i;
+
+	for (i = 0; i < 4; i++) {
+		setup();
+		*cell(UF_DS_CONFIG) = i & 1 ? 0x20 : 0;
+		*cell(UF_US_CONFIG) = i & 2 ? 0x800 : 0;
+		assert(!run());
+		*cell(UF_MODEL) = lab.map.model;
+		*cell(UF_VERSION) = lab.map.version;
+		*cell(UF_RESET) = UF_RST_DONE;
+		*cell(UF_SDS0) = UF_MODE_GPON;
+		*cell(UF_DIG1D) = 0;
+		assert(!uf_channel_read(&bus, uf_lane_bus_read, &s, &why));
+		assert(why.state == UF_STANDBY && why.unassigned && !why.alarms);
+		assert(!why.ds_config && !why.us_config && s.auto_ready && !s.tx_ready);
+		/* Both checks must still veto a later change. */
+		*cell(UF_DS_CONFIG) |= i & 1 ? 0x20 : 0;
+		*cell(UF_US_CONFIG) |= i & 2 ? 0x800 : 0;
+		assert(!uf_channel_read(&bus, uf_lane_bus_read, &s, &why));
+		assert(why.ds_config == (i & 1 ? 0x20 : 0) && why.us_config == (i & 2 ? 0x800 : 0));
+		assert(s.auto_ready == !i && !s.tx_ready);
+	}
+	for (i = 0; i < 2; i++) {
+		setup();
+		*cell(UF_DS_CONFIG) = 0x20;
+		*cell(UF_US_CONFIG) = 0x800;
+		lab.mac.stuck = i ? UF_DS_CONFIG : UF_US_CONFIG;
+		assert(run() == -EIO && lab.mac.closed && !lab.mac.open && !lab.mac.valid);
+		assert(*cell(UF_STATE) == 0xff01 && *cell(UF_DIG00) == lab.map.clock_word);
+		assert(*cell(UF_FORCE_BEN) == lab.map.tx_force && !(*cell(UF_DIG18) & UF_BEN_OUTPUT));
+	}
+}
+
 /* The exact words of the board after a start, then one fault at every access. */
 static void check_settings(void)
 {
 	static const unsigned int final[][2] = {
 		{ UF_DIG00, 0xd20 }, { UF_FORCE_BEN, 0 }, { UF_DIG18, 0x1000 },
 		{ UF_STATE, 0xff02 }, { 0x705010, 0xa5a5ffa5 }, { 0x705040, 0xa5a59132 },
-		{ 0x705014, 0xa5a524a4 | 8 }, { 0x705200, 0xa5a5a5a5 }, { 0x701014, 0xa5a5a620 },
+		{ 0x705014, 0xa5a524a4 | 8 }, { 0x705200, 0xa5a5a5a5 }, { 0x701014, 0xa5a5a600 },
 		{ 0x70101c, 0xa5a5a70b }, { 0x705100, 0xa5a5a5a7 }, { 0x70504c, 0x1820 },
 		{ 0x01103c, 0xa5a587ef }, { 0x02d990, 0xa5acffff },
 	};
@@ -344,6 +391,24 @@ static void check_settings(void)
 			assert(!lab.mac.open);
 			assert(err || *cell(UF_STATE) == 0xff02);
 		}
+	/* Retain both LAN profiles, including the actual 503fc938 reading.
+	 * A change in any bit must stop before messages or clock handoff. */
+	for (i = 0; i < 2; i++) {
+		setup();
+		*cell(0x2d4) = 0x55555555 ^ (i << 2);
+		assert(!run() && lab.mac.drop_reads == 2);
+		assert(*cell(0x2d4) == (0x55555555 ^ (i << 2)));
+	}
+	for (i = 0; i < 32; i++) {
+		setup();
+		*cell(0x2d4) = 0x55555555;
+		lab.mac.drop_change = 1U << i;
+		assert(run() == -EIO && lab.mac.closed && !lab.mac.valid);
+		assert(*cell(UF_DIG00) == lab.map.clock_word && *cell(UF_FORCE_BEN) == lab.map.tx_force);
+	}
+	setup();
+	*cell(0x2d4) = ~0U;
+	assert(run() == -EIO && lab.mac.closed && !lab.mac.valid);
 	/* A lane that gets ready late, and one that never does. The second one
 	 * keeps the forced clock and the silent burst signal. */
 	setup();
@@ -425,6 +490,7 @@ static void check_sequence(void)
 		assert(run() == (i == UF_INITIAL || i == UF_STANDBY ? 0 : -ENOLINK));
 		assert(lab.tx.effect == UF_COMPLETION_SEEN);
 	}
+	check_activation_settings();
 	check_settings();
 	printf("Lane reset%s: %u refusals at %u observations and %u callbacks, 16 MAC states\n",
 	       lab.held ? " with bursts held" : "", rejected, observations, callbacks);

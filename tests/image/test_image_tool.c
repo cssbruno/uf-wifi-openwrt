@@ -102,7 +102,7 @@ static int flash_open(const char *name, int mode, ...)
 static int flash_lock(int fd, int how)
 {
 	RULE(fd >= 0 && fd == device[1] && (how == LOCK_EX || how == LOCK_UN));
-	if (board->no_lock) {
+	if (board->no_lock == 1 || (board->no_lock == 2 && how == LOCK_EX && board->changes)) {
 		errno = ENOLCK;
 		return -1;
 	}
@@ -116,12 +116,29 @@ static int cut(void)
 	return board->kill >= 0 && !board->kill--;
 }
 
-/* The start of the old image goes first, and that of the new one comes last. */
+static int prepared(void)
+{
+	const unsigned char *tail = board->bank + ROOM - UF_BLOCK;
+
+	if (memcmp(tail, PREPARE, sizeof(PREPARE)))
+		return 0;
+	for (unsigned int n = sizeof(PREPARE); n < UF_BLOCK; n++)
+		if (tail[n] != 0xff)
+			return 0;
+	return 1;
+}
+
+/* The end may hold a temporary marker while the original header is intact. */
 static void order(unsigned int at)
 {
-	/* Exactly with the first block, so that nobody waits for long. */
+	if (locked && at >= ROOM - UF_BLOCK) {
+		RULE(writable && header(board->bank) && !memcmp(board->bank + 32, UF_IMAGE_NAME, sizeof(UF_IMAGE_NAME)));
+		return;
+	}
 	RULE(writable && locked == (at < UF_BLOCK));
 	RULE(board->changes || at < UF_BLOCK || memcmp(board->bank, old, 4));
+	if (!at && header(board->bank) && !memcmp(board->bank + 32, UF_IMAGE_NAME, sizeof(UF_IMAGE_NAME)))
+		RULE(prepared());
 }
 
 static int flash_ioctl(int fd, unsigned long what, ...)
@@ -141,13 +158,13 @@ static int flash_ioctl(int fd, unsigned long what, ...)
 	RULE(what == MEMERASE && fd == device[0]);
 	RULE(block->length == UF_BLOCK && !(block->start % UF_BLOCK) && block->start < ROOM);
 	order(block->start);
-	dies = cut();
 	board->erases++;
 	if (board->dull) {
 		board->dull--;
 		errno = EIO;
 		return -1;
 	}
+	dies = cut();
 	memset(board->bank + block->start, 0xff, dies ? roll(UF_BLOCK) : UF_BLOCK);
 	if (board->stuck >= 0)
 		board->bank[board->stuck] = 0;
@@ -172,7 +189,10 @@ static ssize_t flash_read(int fd, void *to, size_t n, off_t at)
 	if (fd != device[0])
 		return pread(fd, to, n, at);
 	RULE(at >= 0 && at + n <= ROOM);
-	if (board->no_read) {
+	if (board->no_read == 1 || (board->no_read == 3 && !at && n == UF_BLOCK) ||
+	    (board->no_read == 4 && at >= ROOM - UF_BLOCK && board->changes) ||
+	    (board->no_read == 2 && !at && n == HEAD &&
+				    board->changes && !memcmp(board->bank, fresh, HEAD))) {
 		errno = EIO;
 		return -1;
 	}
@@ -241,7 +261,8 @@ static int run(int count, ...)
 		abort();
 	status = WIFSIGNALED(status) ? 1000 + WTERMSIG(status) : WEXITSTATUS(status);
 	CHECK(status == 0 || status == 1 || status == 3 || status == 1000 + SIGKILL);
-	CHECK(status != 1 || (!board->changes && *err));
+	CHECK(status != 1 || (*err && (!board->changes || (strstr(err, "previous image is intact") &&
+		!memcmp(board->bank, old, old_size)))));
 	return status;
 }
 
@@ -329,6 +350,12 @@ static void answers(void)
 	CHECK(!strcmp(out, text) && same(old));
 	board->bank[70000] ^= 1;
 	CHECK(!run(1, "running") && !strcmp(out, "image=v1 flash=broken\n"));
+	CHECK(!run(2, "check", path) && strstr(out, " flash=broken\n"));
+	CHECK(run(3, "write", path, sum(fresh, fresh_size)) == 1 && !board->changes);
+	CHECK(!run(4, "write", path, sum(fresh, fresh_size), "again") && same(fresh));
+	board->bank[0] ^= 1;
+	CHECK(!run(1, "running") && !strcmp(out, "image=v1 flash=unknown\n"));
+	CHECK(!run(2, "check", path) && strstr(out, " flash=unknown\n"));
 	reset();
 	unlink(path);
 	CHECK(run(2, "check", path) == 1 && strstr(err, "no file"));
@@ -454,7 +481,7 @@ static void boards(void)
  */
 static void power(void)
 {
-	int code = 1, whole_new = 0, none = 0, mark = 0;
+	int code = 1, whole_new = 0, none = 0, mark = 0, backup = 0;
 
 	for (step_now = 0; code; step_now++) {
 		reset();
@@ -463,19 +490,24 @@ static void power(void)
 		CHECK(!code || code == 1000 + SIGKILL);
 		board->kill = -1;
 		if (starts()) {
-			CHECK(same(fresh) || (step_now < 2 && !memcmp(board->bank, old, 64)));
+			CHECK(same(fresh) || !memcmp(board->bank, old, old_size));
 			whole_new++;
 		} else {
 			none++;
 			mark += !memcmp(board->bank, MARK, sizeof(MARK));
+			if (prepared())
+				backup++;
+			else if (memcmp(board->bank, MARK, sizeof(MARK)))
+				CHECK((old_size > ROOM - UF_BLOCK && !memcmp(board->bank, old, HEAD)) ||
+				      !memcmp(board->bank + UF_BLOCK, fresh + UF_BLOCK, ROOM - UF_BLOCK));
 			CHECK(run(3, "write", path, sum(fresh, fresh_size)) == 1 && strstr(err, "started from"));
 		}
 		if (code) {
-			CHECK(!run(4, "write", path, sum(fresh, fresh_size), "again") || strstr(err, "already holds"));
+			CHECK(!run(4, "write", path, sum(fresh, fresh_size), "again"));
 			CHECK(same(fresh));
 		}
 	}
-	CHECK(whole_new && none > 30 && mark > 20);
+	CHECK(whole_new && none > 30 && mark > 20 && backup);
 	step_now = 0;
 }
 
@@ -493,9 +525,37 @@ static void faults(void)
 	*at = 0;
 	at = strrchr(out, '\n');
 	CHECK(at && sscanf(at, "%u %u", &done, &all) == 2 && done == all && all == BLOCKS + 4);
+	/* Only the final read of the header fails. A retry must check the
+	 * complete image and finish without touching another flash cell. */
+	reset();
+	board->no_read = 2;
+	CHECK(run(3, "write", path, sum(fresh, fresh_size)) == 3 && same(fresh));
+	board->no_read = 0;
+	CHECK(!run(4, "write", path, sum(fresh, fresh_size), "again"));
+	CHECK(!board->changes && !board->erases && same(fresh));
 	reset();
 	board->dull = 1000;
-	CHECK(run(3, "write", path, sum(fresh, fresh_size)) == 3 && strstr(err, "did not take") && board->erases < 10);
+	CHECK(run(3, "write", path, sum(fresh, fresh_size)) == 1 && strstr(err, "previous image is intact"));
+	CHECK(!*out && board->erases == TRIES && prepared() && !memcmp(board->bank, old, old_size));
+	reset();
+	board->no_read = 3;
+	CHECK(run(3, "write", path, sum(fresh, fresh_size)) == 1 && !*out && !board->erases && prepared());
+	/* Losing the readback of the second marker must leave the header alone. */
+	reset();
+	board->no_read = 4;
+	CHECK(run(3, "write", path, sum(fresh, fresh_size)) == 1 && !*out && !board->erases && prepared());
+	board->no_read = 0;
+	CHECK(!run(3, "write", path, sum(fresh, fresh_size)) && same(fresh));
+	reset();
+	board->no_lock = 2;
+	CHECK(run(3, "write", path, sum(fresh, fresh_size)) == 3 && !memcmp(board->bank, MARK, sizeof(MARK)));
+	at = strrchr(out, '\n');
+	CHECK(at);
+	*at = 0;
+	at = strrchr(out, '\n');
+	CHECK(at && sscanf(at, "%u %u", &done, &all) == 2 && done + 1 == all && all == BLOCKS + 4);
+	board->no_lock = 0;
+	CHECK(!run(4, "write", path, sum(fresh, fresh_size), "again") && same(fresh));
 	for (unsigned int i = 0; i < 3; i++) {
 		static const unsigned int cell[] = { 100, 3 * UF_BLOCK + 9, 5 * UF_BLOCK + 77 };
 
@@ -505,6 +565,8 @@ static void faults(void)
 		seal(fresh, fresh_size);
 		put_file(fresh, fresh_size);
 		CHECK(run(3, "write", path, sum(fresh, fresh_size)) == 3 && !starts());
+		if (!i)
+			CHECK(!*out);
 		/* The old one can go back too, once the cell works. */
 		board->stuck = -1;
 		put_file(old, old_size);
@@ -550,6 +612,9 @@ int main(int argc, char **argv)
 	boards();
 	power();
 	faults();
+	old_size = ROOM;
+	make(old, old_size);
+	power();
 	unlink(path);
 	puts("image tool: files, boards, power cuts in every change and bad cells");
 	return 0;

@@ -4,6 +4,7 @@
 #define UF_TEST_PANEL_MODEL_H
 
 #include <stdarg.h>
+#include <stddef.h>
 #include <stdint.h>
 #define __user
 #define loff_t long long
@@ -14,6 +15,11 @@
 #define UF_DSA_FIRST_VID 4084
 
 #define READ_ONCE(x) (x)
+#define container_of(p, type, field) ((type *)((char *)(p) - offsetof(type, field)))
+enum { NOTIFY_DONE = 0, SYS_RESTART, SYS_HALT, SYS_POWER_OFF };
+struct notifier_block {
+	int (*notifier_call)(struct notifier_block *, unsigned long, void *);
+};
 #include "session_trips.h"
 enum { UF_S_IDLE, UF_S_WAIT, UF_S_ATTACHED, UF_S_RUN };
 enum { UF_UP_CLOSED, UF_UP_CLAIMED, UF_UP_PINS, UF_UP_OPEN = 10 };
@@ -57,10 +63,27 @@ int uf_ctl_profile(struct uf_europa *);
 static struct {
 	void *panel, *file;
 	void (*remove)(void *);
+	struct notifier_block *reboot;
+	bool no_notifier;
 	bool allowed, mutex, rtnl, freed, no_file;
 	bool starting;	/* a start of the line holds RTNL, for seconds */
 	bool ordering;	/* somebody else gives an order */
 } sim;
+
+static inline int register_reboot_notifier(struct notifier_block *nb)
+{
+	assert(!sim.reboot && !sim.file && nb->notifier_call);
+	if (sim.no_notifier)
+		return -ENOMEM;
+	sim.reboot = nb;
+	return 0;
+}
+static inline int unregister_reboot_notifier(struct notifier_block *nb)
+{
+	assert(sim.reboot == nb && !sim.mutex && !sim.rtnl);
+	sim.reboot = NULL;
+	return 0;
+}
 
 #define dsa_switch_for_each_cpu_port(port, ds) for ((port) = (ds)->cpu; (port); (port) = NULL)
 #define dev_info(...) ((void)0)
@@ -108,7 +131,7 @@ static inline void seq_printf(struct seq_file *s, const char *format, ...)
 static inline struct dentry *debugfs_create_file(const char *name, int mode, void *parent, void *p,
 						 const struct file_operations *ops)
 {
-	assert(!strcmp(name, "uf_fiber") && mode == 0600 && !parent && ops->write);
+	assert(sim.reboot && !strcmp(name, "uf_fiber") && mode == 0600 && !parent && ops->write);
 	sim.panel = p;
 	if (sim.no_file)
 		return (void *)(intptr_t)-ENOMEM;

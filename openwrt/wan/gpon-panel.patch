@@ -28,7 +28,7 @@
          optics: optical_profile(),
          guard: guard(),
 @@ -257,7 +262,7 @@
-         tx: match(raw, / driver_tx=disabled /) ? 'Disabled' : 'Not confirmed',
+         tx: sample_status ? (sample_status[6] == 'enabled' ? 'Enabled' : 'Disabled') : 'No reading',
          vlan: !!match(fs.readfile('/proc/net/vlan/config') ?? '', /(^|\n)pon0\.600\s*\|\s*600\s*\|\s*pon0(\n|$)/),
          observed: observed_vlans(sample),
 -        slid: fs.stat(secret)?.size == 10

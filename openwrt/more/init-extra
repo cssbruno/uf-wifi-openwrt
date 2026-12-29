@@ -11,20 +11,36 @@ shutdown() {
     /usr/libexec/uf-extra keep
 }
 
-start_service() {
+reload_service() {
+    # A failed reload must leave the current instances alone. Report the
+    # failure even when a previous services file is still readable.
+    local uf_extra_prepared=1
     /usr/libexec/uf-extra prepare || return 1
-    # Now the owner of the session learns of it, and the names of the home are known.
-    /usr/libexec/uf-lan || :
+    start
+}
+
+start_service() {
+    local failed=0 config
+    # On a direct start, avoid an empty list: to procd it means "stop everything".
+    if [ "${uf_extra_prepared:-}" != 1 ] && ! /usr/libexec/uf-extra prepare; then
+        [ -s /tmp/uf-extra/services ] || return 1
+        failed=1
+    else
+        /usr/libexec/uf-lan || :
+    fi
     while read -r name one two; do
         case "$name" in
             watch) set -- /usr/libexec/uf-extra watch ;;
-            names) set -- /usr/sbin/dnsmasq -k -C /tmp/uf-extra/dns.conf ;;
+            names)
+                config=/tmp/uf-extra/dns.conf
+                [ "$two" != alt ] || config=$config.alt
+                set -- /usr/sbin/dnsmasq -k -C "$config" ;;
             dot) set -- /usr/libexec/uf-dot "$one" "$two" ;;
             smart)
                 set -- /usr/sbin/dnsmasq -k -C /dev/null --port=0 --bind-dynamic --interface=br-smart --except-interface=lo \
                     --dhcp-range=192.168.56.100,192.168.56.249,255.255.255.0,1h --dhcp-option=3,192.168.56.1 --dhcp-option=6,"$one" \
                     --dhcp-authoritative --quiet-dhcp --dhcp-leasefile=/tmp/uf-extra/smart.leases ;;
-            spare) set -- /sbin/udhcpc -f -R -i "$one" -s /usr/libexec/uf-spare -t 5 -T 3 -A 20 ;;
+            spare) set -- /sbin/udhcpc -f -R -p /tmp/uf-extra/spare.pid -i "$one" -s /usr/libexec/uf-spare -t 5 -T 3 -A 20 ;;
             portal)
                 set -- /usr/sbin/uhttpd -f -h /tmp/uf-extra/door -r UF-WIFI -x /cgi -t 10 -T 10 -n 2 -N 16 -E /index.html \
                     -p 192.168.59.1:80 ;;
@@ -40,4 +56,5 @@ start_service() {
         [ "$name" != watch ] || procd_set_param term_timeout 15
         procd_close_instance
     done < /tmp/uf-extra/services
+    return "$failed"
 }

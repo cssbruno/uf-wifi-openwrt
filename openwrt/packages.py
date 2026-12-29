@@ -25,6 +25,8 @@ OWN = {
         'targets/malta/be/packages', *(f'packages/mips_24kc/{feed}' for feed in (
             'base', 'luci', 'packages', 'routing', 'telephony', 'video')))).encode(),
     'lib/apk/db/triggers': b'',
+    # What a link goes back to when a program that replaced it is removed. The others are BusyBox's.
+    'lib/apk/packages/uf-wifi.alternatives': b'200:/usr/bin/wget:/bin/uclient-fetch\n',
 }
 PLACES = 'lib/apk/', 'etc/apk/'
 # The names and versions, without the paths. They change with the pinned programs only.

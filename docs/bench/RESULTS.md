@@ -2,7 +2,316 @@
 
 The measurements of this project, newest images first in each part. They are a record: each one holds for the build that it names, not for the image of today. For what works now, see [project status](../STATUS.md).
 
-Until December 2026 the test builds were sent over the serial console and ran for one start only, so the tables speak of RAM images. That way of starting is gone from the project. The router is [installed in bank 1](../INSTALL.md#first-installation). GPON events, optical power and OLT registration are still unverified on hardware.
+The router is [installed in bank 1](../INSTALL.md#first-installation). Older results and the isolated GMAC checks below refer to one-time RAM images sent over the serial console. Build `5854ce38` stayed in O5 for at least 213 seconds on a live line. Optical power, longer operation and internet access remain unverified.
+
+## LuCI update to a7db3d12
+
+On 28 December 2026 the ninth wired LuCI update wrote `a7db3d12` (6,189,127 bytes, label `cf83741a22c1`). Two builds matched byte for byte. The [RX1 management checks](../driver/RX-RING.md#rx1-management-frames) passed on the host and emulated MIPS. LuCI received all 12 parts, verified both CRCs and reported completion of the bank 1 write at 19:26:24 local time, after starting at 19:25:30.
+
+The owner reported that the LEDs were lit and the direct Ethernet cable was still connected when the panel first failed to return. The last observed DHCP renewal was at 19:26:21. At 19:27:38 the PC had no ARP or HTTPS reply. There was no serial capture of this first restart and the volatile logs did not survive. Its cause is unknown.
+
+The owner disconnected the cable later. At the cold start recorded from 19:35:33 without fiber, U-Boot checked the image at `95030000`, started Linux and opened the bridge. All four LAN ports were then down. After reconnection, `lan4` came up at 1 Gb/s full duplex and entered forwarding. HTTPS responded at 19:37:22 and LuCI confirmed `a7db3d12` at 19:37:27. No other image was written.
+
+With the LAN initially disconnected, the first three orders failed with `-11`. By 113.95 seconds, the shared GMAC check passed. At 135.10 seconds the driver reported two failed signal checks with `-67` while the fiber was disconnected. The LAN had no reported errors or drops.
+
+At 19:40:00 the same image was restarted once through LuCI, with LAN4 connected throughout and the fiber still disconnected. The serial console recorded the restart at 19:40:11, U-Boot at :13, checksum at :15, kernel at :17 and LAN4 at :33. DHCP completed at 19:40:40.964 and HTTPS answered at 19:40:41. The 41 seconds include the delay before restarting. At 29.57 seconds of kernel uptime the last order still showed `-11` even though a fresh Ethernet reading already showed `shared=matched`. The later signal check failed as expected without fiber. The earlier active-line measurements used LAN2. This run cannot distinguish an effect of the port, a transient boot failure or an interaction with GPON.
+
+## LuCI update to 5854ce38
+
+On 28 December 2026 the eighth wired LuCI update installed `5854ce38` (6,190,423 bytes, label `f9039ad196e1`). Two builds matched byte for byte. LuCI checked 12 parts and both CRCs. The bank 1 write ran from 19:14:03 to 19:14:58 local time. HTTPS returned at 19:15:25 and the Update page confirmed the new CRC at 19:15:30.
+
+At 455.66 seconds the previous image had recorded 34 entries into O5 and 34 deactivations. This build corrects the [Encrypted_Port-ID decoder](../features/INTERNET.md#o5-session-report) and records a summary on deactivation. At 33.81 and 247.02 seconds it reported the same single O5 entry, zero restarts and zero guard trips. The previous logs lack the message fields needed to attribute those stops to the decoder.
+
+At 40.82 seconds both the OMCI receive counter and the ring 1 PON counter had advanced. Neither RX2 cursor movement nor an OMCI drop or CRC error appeared in the sample. The number of PON frames counted as inactive rose from 2 at 33.81 seconds to 24 at 247.02 seconds. The counters alone cannot identify the contents of those frames. No management requests or replies reached the DMA counters. Ethernet ran at 1 Gb/s full duplex with zero reported errors or drops. The WAN had no address.
+
+## LuCI update to 0738625d
+
+On 28 December 2026 the seventh wired LuCI update installed `0738625d` (6,187,031 bytes, label `69e944664720`). Two builds matched byte for byte. LuCI checked all 12 parts and both CRCs. The bank 1 write ran from 18:58:17 to 18:59:11 local time. HTTPS returned at 18:59:39 and the Update page confirmed `0738625d` at 18:59:43.
+
+The previous image reached O5 12 times in 695.48 seconds. All 12 attempts stopped at the 250 ms RX2 check. The [new driver](../driver/RX-RING.md#rx2-readback) opens the empty management transmit queue immediately after checking the receive path. A valid incoming management request is still required for a reply. In the [host and emulated MIPS tests](../../tests/driver/test_omcc_duplex.c), the first valid request at 0, 249, 250, 251, 1,000 or 12,500 ms produced one reply in each case. All 15 invalid cases produced none.
+
+At 20.06 seconds the board reported O5 with `tx_checks=1` and no LOS, LOF or LOM. The first stop occurred at 22.00 seconds. At 187.61 seconds there had been 14 entries into O5, 14 verified management TX openings and 13 stops with `last=deactivated phase=5`. The board was in O5 again. Each opening produced this pair of messages.
+
+```text
+GPON OMCC TX armed, RX2 supervised
+GPON RX activity omci=0 drop=0 crc=0 pon1=0 err1=0 pos2=0 swept=0
+```
+
+No RX2 timeout or DMA fault appeared. The [activation handler](../../openwrt/gpon/onu_activation.c) decodes a matching or broadcast Deactivate_ONU-ID before the [controller](../../openwrt/gpon/rtl9607c_rxtx.c) reports this stop. The log gives no reason for the command. No OMCI request or reply was observed. The WAN had no address and `pon0` had no traffic. Ethernet negotiated 1 Gb/s full duplex. The `lan2` counters showed zero errors and zero drops at both 74.33 and 187.61 seconds.
+
+## LuCI update to 2fa72b32
+
+On 28 December 2026 the sixth wired update installed `2fa72b32` (6,188,071 bytes, label `b55c386702c6`). Two builds matched byte for byte. LuCI verified the file and both CRCs. The bank 1 write ran from 18:44:58 to 18:45:53 local time. HTTPS returned at 18:46:21 and the Update page confirmed `2fa72b32` at 18:46:26.
+
+At 20.93 seconds the driver sampled O2 without loss alarms. At 27.87 seconds it reported O5 before the first stop at 29.26 seconds. At 198.23 seconds the report showed five entries into O5 and five stops, the last at 142.90 seconds. Each stop logged the same pair of lines.
+
+```text
+GPON DMA open check rx2-silent failed: -145
+GPON RX activity omci=0 drop=0 crc=0 pon1=0 err1=0 pos2=0 swept=0
+```
+
+During each 250 ms observation the [OMCI counter samples](../features/INTERNET.md#rx-activity) did not increase. There was no corresponding change in PON-tagged traffic on ring 1, shared receive errors or the RX2 cursor. No completion had been swept between attempts. No WAN address or traffic on `pon0` appeared. Ethernet negotiated 1 Gb/s full duplex. The `lan2` receive drop count stayed at one from the 77.80-second sample to the 198.23-second sample. Both error counts stayed at zero.
+
+On the host and emulated MIPS the [timing test](../../tests/driver/test_rx_ring.c) opened on a completion after 249 ms, reported a pending event at 250 ms and reproduced the silent timeout for a completion at 251 ms. A late completion could not satisfy the next session. These synthetic times do not measure the provider's response time. To distinguish a delayed message from a local routing problem, compare the OLT's receipt of the Configure_Port-ID acknowledgement and the timing of its first downstream OMCI request with the observation window.
+
+## LuCI update to a80cd586
+
+The fifth wired update installed `a80cd586` (6,187,463 bytes, label `43b8a381bef6`) on 28 December 2026. LuCI accepted 12 parts and confirmed both checksums. The write ran from 18:37:20 to 18:38:14 local time. HTTPS returned at 18:38:45 and LuCI confirmed the new checksum at 18:38:49.
+
+The [RX2 gate](../driver/RX-RING.md#rx2-readback) now requires a fresh DMA completion before admission on this board when two readbacks agree on zero. The [host and MIPS tests](../../tests/driver/test_rx_ring.c) verified the successful path, rejected stale data and pending events as evidence of a new packet, and refused 15 injected faults. The [retirement tests](../../tests/driver/test_omcc_ring.c) checked the lifetime of the mode through a full stop.
+
+The board reported O2 at 22.76 seconds, then O5 and a management stop at 25.06 seconds. At 357.13 seconds all eight O5 entries had ended with `GPON DMA open check rx2-silent failed: -145`. In each case the 250 ms observation ended without the selected descriptor returning and without an RX2 event pending at the final sample. A quiet queue within that window cannot distinguish an upstream delay from a local routing or DMA problem. The link remained at 1 Gb/s full duplex with zero reported errors and drops. There was no WAN address or traffic on `pon0`.
+
+## LuCI update to 044c34b6
+
+On 28 December 2026 the fourth wired LuCI update installed the diagnostic build `044c34b6` (6,186,583 bytes, report label `997f02f95037`). The write started at 18:27:22 local time and ended at 18:28:16. HTTPS returned at 18:28:43 and LuCI confirmed the checksum at 18:28:48.
+
+This build records the first failed management DMA check before cleanup and logs it after the stop. The [fiber download](../features/INTERNET.md#fiber-logs) exports only known stage and check names with a numeric error. At 102.54 seconds all four entries into O5 had ended with `GPON DMA open check rx2-clear failed: -5`. At 509.61 seconds there were ten entries and ten identical stops. The post-ACK checks had passed and the enable write reported success. At the following check the driver expected IO_CMD1 bit 17 set and read it clear. This identifies the check that ended each session. It does not establish whether RX2 received anything.
+
+The PC reported a 1 Gb/s full-duplex link. The wired interface with traffic was `lan2`, with no reported errors or drops. The counters on `pon0` stayed at zero and the connection report showed no WAN address.
+
+## LuCI update to 74565027
+
+On 28 December 2026 the final report from [71fdf705](#luci-update-to-71fdf705) at 584.06 seconds showed 56 activation stops with the same two differences, no releases and no O5. The [MAC setup](../../openwrt/gpon/rtl9607c_mac.h) now explicitly clears and reads back both fields under the existing transmit hold. The [lane test](../../tests/driver/test_lane.c) reproduced the failure with the earlier setup. It passed on the host and in MIPS emulation for all four initial bit combinations. Either stuck bit prevented clock handoff. Reasserting either bit after setup still blocked activation.
+
+Two builds matched byte for byte. The wired LuCI update accepted 12 parts (6,185,655 bytes), confirmed both checksums and started writing at 18:18:20 local time. It reported completion at 18:18:58. HTTPS returned at 18:19:25. The Update page confirmed `74565027` at 18:19:30. Both builds have the same file system label `16392a230ce3` because only the kernel changed. Use the Update page CRC32 to distinguish them.
+
+At 19.72 seconds the driver was in O2 with `los=0 lof=0 lom=0 tx_checks=1`. At 26.79 seconds it reported the first O5 entry and the first stop with `last=dma phase=5`. At 85.45 seconds the channel sampled state 5 with no loss alarms and the O5 counter reached four. The reports read the driver attributes in sequence, so the phase printed earlier in the same report can lag the channel. At 208.69 seconds the driver reported six O5 entries, six DMA stops in phase 5 and 24 releases. No startup rejection or interrupt fault appeared. The connection report showed no WAN address and no traffic on `pon0`.
+
+The [controller](../../openwrt/gpon/rtl9607c_controller.c) records this cause while checking the management channel before, during or after opening it. The [startup DMA checks](../../openwrt/gpon/rtl9607c_rxtx.c) run before O5. The reports do not name the specific failed check. The zero DMA counters after shutdown do not identify a failed ring.
+
+## LuCI update to 71fdf705
+
+The second wired update on 28 December 2026 installed `71fdf705` (6,185,687 bytes) over [9fd78408](#luci-update-to-9fd78408). LuCI accepted 12 parts and confirmed the checksums. The write began at 18:06:55 local time. The site reported `done` at 18:07:48 and answered HTTPS with a new certificate at 18:08:19. The Update page returned `71fdf705` and the GPON page exported `UF-WIFI FIBER BANK 1 16392a230ce3`. The previous panel login worked. The general report showed the same provider protocol, VLAN and presence of a GPON password.
+
+The owner confirmed that the fiber was disconnected. At 60.32 seconds the driver reported a matching GMAC, O1, five lane stops, no activation stop, no TX release and no O5. The download included all five kernel messages and sampled state 1, superframe 0 and all three loss alarms. The earlier reports during startup included the history even when the channel was unavailable.
+
+After the owner connected the fiber, four LuCI reports at 215.48–230.35 seconds showed the transition from lane stops to activation stops. The last report contained 13 earlier lane stops and ten activation stops with `-ENOLINK`. All ten samples at the decision point had `state=2 unassigned=1 alarms=0`, `ds=020` and `us=0800`. All other control differences were zero. The sampled superframe advanced from 323276865 to 323401457. The driver recorded zero releases and zero entries into O5. The loss alarms sampled after shutdown describe a different instant.
+
+The [downstream register](https://jameywine.github.io/realtek-registers/RTL9607C/register/GPON_GTC_DS_CFG/) names bit 5 `DIS_NORMALIZE`. The [upstream register](https://jameywine.github.io/realtek-registers/RTL9607C/register/GPON_GTC_US_CFG/) names bit 11 `LESS_RANDOM`. The catalogue gives no operational description of either field. With just these two bits set initially, the archived 4.0.4 setup produced `0x620` and `0xc08` in the [offline comparison](../../tests/factory/check_mac.py). Starting from zero yielded `0x600` and `0x408`. The installed build also preserved both bits, but the activation check required both clear.
+
+The [activation checks](../features/INTERNET.md#activation-checks) use the existing sample and leave the decision to the same controller checks. The [channel tests](../../tests/driver/test_channel.c) exercised the new reporting path on the host and in MIPS emulation, including inconsistent reads, and checked that it made no extra bus reads. Two local builds matched byte for byte.
+
+## LuCI update to 9fd78408
+
+On 28 December 2026 the Update page accepted 12 parts over wired HTTPS. It verified the current CRC32 `5b16b46a` and the new CRC32 `9fd78408`. Writing began at 17:53:12 local time, reached 100% at 17:54:02 and reported `done` at 17:54:05. HTTPS was available again at 17:54:42. After restart the panel reported `9fd78408` in flash and the downloaded report identified the running image as `1cc95147d0df`. The panel login worked and the report still indicated the same provider protocol, VLAN and presence of a GPON password.
+
+At 193.60 seconds the kernel section of the owner's report contained two stops during lane preparation and 21 at activation, all with `-ENOLINK` (−67). The system log repeated those messages. The controller sampled state 2 and superframe 316522640, while the driver still reported O1, zero releases and zero entries to O5. At 389.47 seconds the fiber download contained 25 stops at activation and 17 during lane preparation. The owner subsequently confirmed the fiber was disconnected.
+
+The [startup path](../../openwrt/gpon/rtl9607c_rxtx.c) reached `uf_ctl_begin` only after the receiver and DMA checks. [Channel activation](../../openwrt/gpon/rtl9607c_channel.h) can reject a reset or stopped clock, downstream loss, an unexpected state or assigned ID, or disabled automatic controls. This build identifies the stage but cannot distinguish those reasons at the time of the stop.
+
+## Fiber readings from bank 1 build 5b16b46a
+
+On 28 December 2026 the owner reported a connected fiber that works with the provider's ONU. The first report at 85.40 seconds had three refused requests, `state=off error=-16` and zero guard trips. The subsequent history has its first two guard trips at 20–23 seconds and an accepted request recorded at 26.76 seconds. These histories describe different boots.
+
+The LuCI downloads over Ethernet and the owner's general report all identified the image as `35eb824e0bd9`. The completed samples below had `error=0`, `registration=1`, `last=signal`, `los=1 lof=1`, `releases=0` and `o5=0`. Four more downloads during startup had no channel reading.
+
+| Uptime in seconds | Guard trips | MAC state | Superframe |
+| --- | --- | --- | --- |
+| 700.63 | 68 | 1 | 0 |
+| 745.92 | 72 | 1 | 0 |
+| 956.56 | 97 | 2 | 308063324 |
+| 1334.94 | 137 | 1 | 0 |
+| 1345.38 | 138 | 1 | 0 |
+| 1355.83 | 139 | 1 | 0 |
+
+The [MAC setup](../../openwrt/gpon/rtl9607c_mac.h) requests state 2 after the initial [frame check](../../openwrt/gpon/rtl9607c_lane.c). The single nonzero counter does not establish sustained synchronization. The controller stops the optics on failure, so a reading between attempts cannot identify the original failed check. Neither optical power nor the exact cause of the stop was available.
+
+The general report showed `Light input` messages without kernel timestamps. The installed fiber download required a timestamp and omitted them. The installed driver also read LOM from the two-bit LOS/LOF field, so its reported `lom=0` was inconclusive.
+
+The diagnostic build [9fd78408](#luci-update-to-9fd78408) (`1cc95147d0df`, 6,185,623 bytes) reproduced byte for byte. It exports the separate LOM field and accepts both kernel formats. It records the step that returned busy during uplink opening and the failed signal check during receiver startup. The existing stop path runs before the signal message is printed.
+
+## Bank 1 build 5b16b46a
+
+On 28 December 2026 the serial installer replaced [7e7d18da](#bank-1-build-7e7d18da) with the 6,184,743-byte image that adds the [fiber log download](../features/INTERNET.md#fiber-logs). The two builds of the new image matched byte for byte. Compared with the previous file system, four entries changed out of 742. These were the GPON page, the connection controller, the Brazilian Portuguese catalogue and the image ID.
+
+The installer wrote and checked the 14 blocks that differed, verified the entire bank, bank 0 and saved settings, and committed bank 1. The board booted from `95030000`. The running system reported `UF-WIFI FIBER BANK 1 35eb824e0bd9` and `uf-image running` returned `flash=5b16b46a`. Wi-Fi, HTTPS and the settings check passed. No MAC refusal or chip comparison error was logged.
+
+The board ran the installed LuCI export function over the serial console. During a retry some fields reported `no reading` while the fiber history remained available. At 91.87 seconds the 1,204-byte report showed `shared=matched`, `state=waiting error=0`, `restarts=6`, `last=signal`, `los=1 lof=1`, `reset=complete`, `releases=0` and `o5=0`. The history had two groups totaling six signal stops. No kernel messages matched the export filter in this sample. The fiber remained disconnected throughout. Optical power, registration and internet access remain untested.
+
+The authenticated form, download headers, filtering and repeated downloads were tested in the emulated MIPS LuCI environment. All 47 connection tests, 53 bank tests, 9 event tests and 4 translation tests passed.
+
+## Bank 1 build 7e7d18da
+
+On 28 December 2026 the serial installer verified the transfer, all 24 written blocks and the final CRC32 `7e7d18da` over 6,185,079 bytes. It checked bank 0, the settings area and the boot selection. U-Boot started bank 1 at `95030000` with the new 6,185,015-byte payload. The userspace ID `91c26f140535` is shared with [cd59dc50](#bank-1-build-cd59dc50). The image CRC and boot header distinguish these kernels.
+
+The fiber remained disconnected. The first order at 15.93 seconds waited for a wired Ethernet frame. The log then reported an accepted order, and the service recorded the line down at 46.37 seconds. The first sample during startup showed `state=receiving error=0`. Some status files were unavailable during that sample. The next sample showed `last=signal` with three retries.
+
+| Uptime | LAN1 received | Restarts | Last stop | Registration | TX releases |
+| --- | --- | --- | --- | --- | --- |
+| 69.39 s | 63 | 4 | signal | O1 | 0 |
+| 94.37 s | 68 | 6 | signal | O1 | 0 |
+| 126.66 s | 72 | 9 | signal | O1 | 0 |
+
+All three later samples showed `shared=matched`, `state=waiting error=0`, `lane=gpon mode=0x08 reset=complete`, `driver_tx=disabled` and `o5=0`. The kernel recorded zero PON MAC setting refusals and zero chip comparison failures. Wi-Fi was up, HTTPS was listening, saved settings were readable and both `uf-laser` and `uf-ipoe` were running.
+
+The [retry path](../../openwrt/gpon/rtl9607c_session.c) now reaches the signal check with no fiber. An accepted order does not establish optical emission or provider authorization. The [optics status](../../openwrt/gpon/rtl9607c_onu.c) reports a matching stored profile and always labels optical calibration unverified. No power measurement, O5 registration or internet test took place.
+
+## PON MAC and retry validation c8465488
+
+On 28 December 2026 the UF-WIFI ran one serial RAM image (3,032,298 bytes, CRC32 `c8465488`). The fiber remained disconnected. LAN1 received two frames by second 3. The test kept the flash bus disabled, blocked laser enable writes, checked the laser-off indication and withheld automatic PLOAM messages. Both attempts applied and rechecked the factory profile, including `54.63 = 0x07`.
+
+| Attempt | Initial mode and reset | Observations |
+| --- | --- | --- |
+| First | `0x1f`, `0x00000000` | Lane OFF, laser-off check, analog setup and MAC reset all returned 0. The reset reached a fresh completion. |
+| Retry | `0x08`, `0x00000100` | The driver confirmed the lane was quiet with RST_DONE still set. Asserting reset cleared the previous completion. The driver saw a new completion after release. |
+
+The [MAC setup](../../openwrt/gpon/rtl9607c_mac.h) left the switch flow-control policy unchanged. Register `0x2d4` held `0x55555555` before and after the port settings and in three additional reads on each attempt. Both attempts reached the deliberate stop (`-ECANCELED`, −158 on MIPS) before handing over the burst and clock controls. The test recorded `releases=0`. The final quiet check passed, the owner closed the line and the board rebooted automatically. The [previous trace](#pon-mac-and-retry-trace-503fc938) had stopped during close.
+
+The board returned to [bank 1 cd59dc50](#bank-1-build-cd59dc50) without a flash write. At 192.63 seconds the prior firmware reported `state=off error=-16`, `last=none`, `trips=0`, `releases=0 registration=0` and `shared=matched`. Both services were up. The order had been refused before an active session. The status alone does not identify the busy resource.
+
+The [lane](../../tests/driver/test_lane.c), [owner](../../tests/driver/test_uplink.c) and [held reset](../../tests/driver/test_held.c) tests passed on the host and under MIPS emulation. The owner refused each injected read error during the new quiet check. The [factory comparison](../../tests/factory/check_mac.py) against the archived 4.0.4 kernel checked 24 MAC words, 16 message words, 38 lane fields, 200 burst headers and 800 delays. It checked the factory-only write to `0x2d4` separately. The standard suite passed all 657 tests counted by the unit test runner. The firmware rebuild matched the 6,185,079-byte bank 1 image byte for byte (CRC32 `7e7d18da`).
+
+## PON MAC and retry trace 503fc938
+
+On 28 December 2026 the UF-WIFI ran a single serial RAM boot (3,032,026 bytes, CRC32 `503fc938`). The serial sender retried some blocks. The boot loader verified the image checksum and the full transfer CRC before boot. The flash bus was disabled. The diagnostic rejected laser enable writes, required the chip to report its laser off, kept TX inhibited, omitted automatic PLOAM messages and stopped before handing over the burst and clock controls. The fiber remained disconnected. LAN1 received two frames by second 6.
+
+Both attempts in this boot applied and rechecked the factory profile successfully. Both had `releases=0`.
+
+| Attempt | Observations | Stop |
+| --- | --- | --- |
+| First | Started with mode `0x1f`, reset `0x00000000`. The chip confirmed laser off. The MAC reset completed. Register `0x2d4` read `0x55555555` before the reset and immediately before the update. The bus reported `changed=1 rc=0` for mask `0x4`, value 0. The readback and all three extra reads returned `0x55555555`. | `-EIO` (−5), before the wait for downstream frames |
+| Retry | Started with mode `0x08`, reset `0x00000100`. Mode OFF read back successfully but the reset word still held `0x100` at the end of the 20-poll wait. | `-ETIMEDOUT` (−145 on MIPS), before reaching the optical startup callback or the switch setting |
+
+The [switch field definitions](https://github.com/jf-xf/BPI-RT2/blob/74fcf31586353515e1f41eaa1dadc6d0b6405af6/rtk_openwrt/target/linux/realtek_bb/files-5.10/drivers/net/ethernet/realtek/rtl86900/sdk/src/hal/chipdef/rtl9607c/rtk_rtl9607c_regField_list.c#L52342-L52364) place FC_DROP_SEL at bit 2. The [reset fields](https://github.com/jf-xf/BPI-RT2/blob/74fcf31586353515e1f41eaa1dadc6d0b6405af6/rtk_openwrt/target/linux/realtek_bb/files-5.10/drivers/net/ethernet/realtek/rtl86900/sdk/src/hal/chipdef/rtl9607c/rtk_rtl9607c_regField_list.c#L41989-L42018) put RST_DONE at bit 8 and SOFT_RST at bit 0. The trace shows that returning to mode OFF alone did not clear RST_DONE in this interval. The normal [lane check](../../openwrt/gpon/rtl9607c_uplink.c) requires both reset bits clear. Its two close attempts also timed out. The diagnostic stopped with `shutdown unconfirmed` and did not reboot automatically.
+
+After a manual power cycle the console confirmed [bank 1 cd59dc50](#bank-1-build-cd59dc50). At 40.27 seconds, LAN1, Wi-Fi, HTTPS, saved settings and both services were available. The driver reported `shared=matched`, `last=lane phase=0 trips=3`, `releases=0 registration=1` and `o5=0`. The MAC refusal recurred without a chip comparison fault. The [lane](../../tests/driver/test_lane.c) and [retry](../../tests/driver/test_uplink.c) tests reproduced the stops in memory on the host and under MIPS emulation. Neither stop establishes a safe alternate setting or reset sequence.
+
+## Bank 1 build cd59dc50
+
+On 28 December 2026 the serial installer verified all 24 blocks of the 6,184,839-byte bank 1 image, the final CRC32 `cd59dc50`, bank 0, saved settings and boot selection. The running image identified itself as `UF-WIFI FIBER BANK 1 91c26f140535`. LAN1 was connected and the fiber remained disconnected. Wi-Fi and HTTPS were up, the settings were readable and both `uf-laser` and `uf-ipoe` were running.
+
+The first two samples recorded zero chip comparison errors. The driver passed the corrected calibration checks and reported `shared=matched`, `registration=1` and `releases=0`. The failure then moved to `last=lane phase=0`. Unlike the [RAM stop](#rtl8290-profile-validation-26d91a80), this was a real refusal. At 68.16 and 173.01 seconds, the guard showed three and five trips respectively. At the second reading the kernel had no laser chip error and one message reading `PON MAC setting refused at 0002d4, reads 55555555: -5`. One message cannot explain all five trips. The line never reached O5.
+
+The [RTL9607C register list](https://jameywine.github.io/realtek-registers/RTL9607C/#temp_register) identifies offset `0x2d4` as `FC_PON_DROP_CTRL`. The [SDK flow control code](https://github.com/jf-xf/BPI-RT2/blob/74fcf31586353515e1f41eaa1dadc6d0b6405af6/rtk_openwrt/target/linux/realtek_bb/files-5.10/drivers/net/ethernet/realtek/rtl86900/sdk/src/dal/rtl9607c/dal_rtl9607c_flowctrl.c#L3257-L3274) selects separate thresholds for pausing and dropping frames. The [factory comparison](../../tests/factory/check_mac.py) traced a request to clear bit 2 on the archived 4.0.4 kernel. The [MAC driver](../../openwrt/gpon/rtl9607c_mac.h) requires that bit to read zero. The logged word has it set. This check precedes the wait for downstream frames.
+
+## RTL8290 profile validation 26d91a80
+
+On 28 December 2026 a single RAM boot (3,032,202 bytes, CRC32 `26d91a80`) tested the [settings readback](../driver/LASER.md#rtl8290-settings-readback) and [readiness comparison](../driver/TRANSCEIVER.md#rtl8290-power-on-checks) together. The fiber was disconnected and the [diagnostic restrictions](#rtl8290-profile-check-87b55c4c) remained in place. LAN1 received two packets by second 3. The driver made two attempts in the same boot.
+
+| Attempt | Stage | Status before | Status after | Part reads | Result |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Apply | `d8 ea ea d8` | `d8 ea ea dc` | 8 | 0 |
+| 1 | Recheck | `d8 ea ea dc` | `dc ea ea d8` | 8 | 0 |
+| 2 | Apply | `d8 ea ea d8` | `dc ea ea d8` | 8 | 0 |
+| 2 | Recheck | `dc ea ea dc` | `dc ea ea dc` | 8 | 0 |
+
+Each group reads `55.83 55.01 55.01 55.83` in that order. TX_DIS stayed asserted and RX_LOS changed in both directions. In each attempt `54.63` read `0x07` immediately after the `0xff` write and in all four scans. Both attempts reached the deliberate stop before optical startup. The diagnostic returned `-ECANCELED` (−158), recorded `last=lane releases=0 registration=1` and closed the line. This stop was part of the test. No provider registration or power measurement took place.
+
+The board rebooted into [build 1fbcfd67](#bank-1-build-1fbcfd67) without a flash write. The previous firmware again reported `shared=matched`, `last=profile phase=0 trips=2` and `releases=0 registration=0`.
+
+At 181.77 seconds of uptime the previous firmware had logged six failed comparisons at `54.63`. LAN1 had carrier and 87 received packets. Both services were running, Wi-Fi and HTTPS were up and the settings were readable. The guard showed six trips, with `releases=0 registration=0` and `o5=0`.
+
+On the PC, the [readiness](../../tests/driver/test_ready.c) and [settings](../../tests/driver/test_start.c) tests passed on the host and under MIPS emulation. The standard `bash tests/run.sh` run completed with 657 tests counted by the unit test runner. `bash openwrt/build.sh --recheck` reproduced the 6,184,839-byte bank 1 candidate (CRC32 `cd59dc50`) byte for byte.
+
+## RTL8290 readiness trace cf8d590d
+
+On 28 December 2026 the UF-WIFI used another temporary serial image (3,032,394 bytes, CRC32 `cf8d590d`). The fiber remained disconnected and LAN1 was active. This image retained the [previous diagnostic restrictions](#rtl8290-profile-check-87b55c4c) and logged the status reads after releasing the bus lock.
+
+| Stage | Read order on device `0x55` | Observed bytes | Result |
+| --- | --- | --- | --- |
+| Before loading the profile | `83 01 01 83` | `d8 ea ea d8` | 0 |
+| After both scans of all four parts | `83 01 01 83` | `d8 ea ea dc` | −11 |
+
+The immediate read and both scans of `54.63` agreed on `0x07`. All eight profile reads completed. Only bit 2 of STATUS_2 changed in the last group. The [register definition](https://github.com/cubieb/2PORTONT/blob/60dcf39dcc630eb72d2652ccdfebdbcff8a97f05/sdk/linux-2.6.x/drivers/net/rtl86900/sdk/include/module/europa/europa_reg_definition.h#L781-L797) assigns that bit to loss of received light. TX_DIS stayed high. The driver recorded `last=profile releases=0 registration=0` and closed the line. The board returned to the previous bank 1 image. See [readiness checks](../driver/TRANSCEIVER.md#rtl8290-power-on-checks) for the updated comparison.
+
+## RTL8290 settings readback db6459f2
+
+On 28 December 2026 the board ran a one-time RAM image (3,032,218 bytes, CRC32 `db6459f2`) with the same transmission and flash restrictions as [the original profile test](#rtl8290-profile-check-87b55c4c). LAN1 delivered three packets by second 3. The immediate read after writing `0xff` to `54.63` returned `0x07`. Both independent scans then read `0x07` and matched the new expectation. All three bus results were zero.
+
+The driver still reported `last=profile releases=0 registration=0` before the diagnostic stop at optical startup. The test closed the line and returned to bank 1. There was no evidence of a second byte comparison failure in this trace.
+
+On the PC, the same profile parser accepted both copies from each of two NOR backups of this unit. All four profiles agreed, including the source byte `0xff`. Separate simulated runs of the [startup comparison](../../tests/factory/check_start.py) with that byte and a modeled `0x07` response matched all 5,117 register changes for each factory driver version, 4.0.4 and 4.11.1.
+
+## RTL8290 profile check 87b55c4c
+
+On 28 December 2026 a one-time serial RAM image (3,032,362 bytes, CRC32 `87b55c4c`) checked the first failing setting on the same board. LAN1 was connected, the fiber was disconnected and the SPI flash bus was disabled. The diagnostic used the board's own profile, kept TX inhibited, rejected writes that enable the laser and stopped before optical startup. It provided no WAN client, shell or command to release the transmitter.
+
+The GMAC reported `waiting_rx` during seconds 1–5 and `matched` with two LAN1 packets at second 6. The profile comparison read the RTL8290 settings device at I²C address `0x54`, register `0x63` (A4 offset 99). The expected byte was `0xff`. The original read and two immediate repeat reads all returned `0x07` with bus result 0. The comparison returned `-5` with `started=0`. The driver reported `last=profile releases=0 registration=0`. The diagnostic closed the line and rebooted into [bank 1](#bank-1-build-1fbcfd67) without writing flash.
+
+At 138.57 seconds after that boot both services were running, Wi-Fi and HTTPS were up and the settings were readable. The GMAC reported `matched` again. The guard reported `last=profile phase=0 trips=5` with no transmitter release or registration. The fault occurs before the line can test for a provider signal.
+
+The [factory model](../../tests/factory/check_start.py) matched 5,117 register changes across eight simulated starts for each of 4.0.4 and 4.11.1. In a separate trace with A4 offset 99 set to `0xff`, both wrote that byte once without reading it back during the modeled startup. This diagnostic required the full byte to equal the write. The [later readback check](../driver/LASER.md#rtl8290-settings-readback) uses the documented fields and the physical reading.
+
+The later PC build `b7fcd3ce` changes the panel wording for this fault. It passed a byte-for-byte rebuild and was not installed on the board.
+
+## Bank 1 build 1fbcfd67
+
+On 28 December 2026 the UF-WIFI rev 1.0 was updated over the serial console with the fiber disconnected and LAN1 connected. The installer verified the previous bank 1 image, the transfer and all 24 written blocks. The final CRC32 of the 6,182,935-byte image was `1fbcfd67`. The bank 0 and settings checksums stayed unchanged. The console subsequently identified the running bank 1 image as `UF-WIFI FIBER BANK 1 be1c41ffec77`. The panel was listening on HTTPS, Wi-Fi reported on, saved settings were readable and both `uf-laser` and `uf-ipoe` were running.
+
+| Seconds of uptime | GMAC | Fiber driver | Protection |
+| --- | --- | --- | --- |
+| 34.57 | `shared=matched` | `state=waiting error=0` | `last=profile phase=0 trips=3` |
+| 58.48 | `shared=matched` | `state=waiting error=0` | `last=profile phase=0 trips=4` |
+| 258.69 | `shared=matched` | `state=waiting error=0` | `last=profile phase=0 trips=7` |
+
+The original error 151 disappeared. The driver accepted the startup request, but the next step failed. At the second sample the kernel had reported `Laser chip: comparison failed at 54.63: -5` four times. This is an RTL8290 profile check at I²C address `0x54`, offset `0x63`. The installed log reports the same error for a failed bus read and a successful read with an unexpected value.
+
+All three samples showed `releases=0 registration=0`, `o5=0` and `calibration=unverified`. The service event `laser on` records an accepted request and does not establish transmission. The provider had no opportunity to authorize this ONU.
+
+## GMAC ring 1 reception 6c38ae90
+
+On 28 December 2026 the UF-WIFI rev 1.0 ran a third serial RAM image (2,989,815 bytes, CRC32 `6c38ae90`). The fiber was disconnected and an Ethernet cable was connected to LAN1. The image used the revised GMAC driver with extra trace points, no laser owner and no flash writes. The management queue stayed closed.
+
+The driver requested `32010000`. IO_CMD1 read `32000000` under mask `723f0000` both before and after starting RX and TX. The first sample at second 0 was unavailable. Subsequent samples measured the ring 1 head, LAN delivery and the shared comparison in the same boot. IO_CMD1 continued to read `32000000` throughout.
+
+| Seconds | LAN1 carrier | RX packets on each of eth0 and lan1 | Ring 1 head | Shared comparison |
+| --- | --- | --- | --- | --- |
+| 1–11 | Down | 0 | 0 | `waiting_rx` |
+| 12 | Up | 4 | 3 then 4 | `matched` |
+| 13–17 | Up | 4, 10, 11, 13, 13 | 4, 10, 11, 13, 13 | `matched` |
+
+On this board ring 1 received frames while bit 16 read zero. The [revised check](../driver/RX-RING.md) waited for a valid LAN frame and then passed six times in a row. This test did not exercise optical startup, ring 2 or GPON registration.
+
+The board automatically returned to [build 58b43179](#bank-1-build-58b43179) in bank 1. Its unchanged driver again reported `shared=mismatch`, `state=off error=-151 registration=0` and zero guard trips. The corrected bank 1 image (6,182,935 bytes, CRC32 `1fbcfd67`) passed a separate build and reproducibility check on the PC.
+
+## GMAC startup trace 626c8dc3
+
+On 28 December 2026 the UF-WIFI rev 1.0 ran a second Ethernet test with the fiber disconnected. After an interrupted transfer, the boot loader verified the installed bank 1 CRC and the complete replacement transfer before starting the RAM image (2,975,175 bytes, CRC32 `626c8dc3`). It used the same passive setup as [the first test](#gmac-ram-diagnostic-0ddbf304). The trace added reads around the normal GMAC writes. Both writes and all four reads returned success.
+
+| Stage | IO_CMD1 under mask `723f0000` |
+| --- | --- |
+| Before the command | `00000000` |
+| Requested value | `32010000` |
+| Immediately after the IO_CMD1 write | `32000000` |
+| After starting RX and TX through IO_CMD | `32000000` |
+| After enabling the LAN interrupts | `32000000` |
+
+Bit 16 already read zero before starting RX and TX. Bit 25 remained set. All 12 live checks showed the same IO_CMD1 value, CONFIG bit 24 set, IMR0 bits 1 and 0 equal to `01`, and all seven route words equal to `21111111`. With the narrower shared-ring mask `70010000`, the result was again `seen=30000000 expected=30010000`. The other seven shared fields matched. This test never opened ring 2.
+
+The board returned to [bank 1](#bank-1-build-58b43179) without a flash update. With the original driver still reporting `shared=mismatch`, two samples showed the receive count rising from 26 to 40 on `eth0` and from 44 to 58 on `lan1`. Both services were running. The log recorded refusals at 16.73 and 37.33 seconds. The driver reported `state=off error=-151 registration=0` and the guard recorded zero trips.
+
+The bank 1 driver reports only the overall comparison. The bit readings and the LAN counts came from separate boots. The [third test](#gmac-ring-1-reception-6c38ae90) measured both during one boot.
+
+## GMAC RAM diagnostic 0ddbf304
+
+On 28 December 2026 the UF-WIFI rev 1.0 ran a one-time Ethernet test over the serial console with the fiber disconnected. The RAM image (2,974,855 bytes, CRC32 `0ddbf304`) used the base device tree, the passive monitor and a minimal init that brought up `eth0`. The SPI and I²C buses were disabled and the laser owner was absent. The boot loader verified the transfer and the installed bank 1 CRC before the test.
+
+| Field | Masked reading | Expected |
+| --- | --- | --- |
+| IO_CMD | `40000030` | `40000030` |
+| IO_CMD1 | `30000000` | `30010000` |
+| CMD, CPUTAGCR | Both zero | Both zero |
+| RXFDP, TXFDP1 | Both matched | Allocated addresses |
+| RXCDO_AND_SIZE | `0000ff03` | `0000ff03` |
+| RXCPU_DES_NUM | `ff000030` | `ff000030` |
+
+One survey read all eight fields. All 12 subsequent comparisons, one per second, stopped at IO_CMD1 bit 16 (`IO_CMD1_RX_RING1`). The mask was `70010000`. These samples do not establish the state of the multi-ring bit or when the first ring bit cleared. No check was relaxed.
+
+The board restarted into the original bank 1 build. Both `uf-laser` and `uf-ipoe` reported running. The event log recorded refused starts at 16.82 and 37.42 seconds of uptime. The driver again reported error 151 and registration 0.
+
+## Bank 1 build 58b43179
+
+On 28 December 2026 the UF-WIFI rev 1.0 ran the installed image with CRC32 `58b43179` (6,182,231 bytes). The serial console identified the build as `UF-WIFI FIBER BANK 1 29d647893988`. No restart or change to the configuration was needed for these readings.
+
+| Check | Observed on the board |
+| --- | --- |
+| Fiber driver | `state=off error=-151 ended=0 restarts=0 releases=0 registration=0 last=none` |
+| Shared GMAC rings | `gmac=v1 shared=mismatch` on three reads. This image does not identify the field. |
+| Laser chip | `state=matched calibration=unverified` |
+| Guard | `guard=idle last=none phase=0 trips=0` |
+
+The driver requires the [shared ring check](../driver/RX-RING.md#shared-gmac-rings) to pass before it can reserve the management queue. Registration had yet to start. The readings establish no result for the provider, calibration or optical power.
 
 ## Monitor build ad9a5e23
 

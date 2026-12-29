@@ -35,16 +35,43 @@ pause() {
 }
 
 # Write down what changed since the last look, for the history on the page.
-seen= causes='last=none phase=0 trips=0'
+seen= causes='last=none phase=0 trips=0' missed=0 missed_guard=0
+guard_format='^guard=(idle|prepared|running|blocked) last=(none phase=0 trips=0|(timeout|supply|inhibit|profile|lane|qualify|signal|frame|isolation|dma|omcc|data|shutdown|activation|irq|watchdog|burst|deactivated|disabled) phase=[0-7] trips=[1-9][0-9]{0,9})$'
 changed() {
-    cause=
-    { read -r cause < "$guard"; } 2>/dev/null
-    case "$cause" in
-        ''|*" $causes") ;;
-        *) causes=${cause#* } seen=; note stop $causes ;;
-    esac
+    if cause=$(grep -sE "$guard_format" "$guard"); then
+        if [ "$missed_guard" -eq 3 ]; then
+            echo 'event=onu_guard_restored'
+            note laser guardback
+        fi
+        missed_guard=0
+        case "$cause" in
+            *" $causes") ;;
+            *) causes=${cause#* } seen=; note stop $causes ;;
+        esac
+    elif [ "$missed_guard" -lt 3 ]; then
+        missed_guard=$((missed_guard + 1))
+        if [ "$missed_guard" -eq 3 ]; then
+            echo 'event=onu_guard_unavailable checks=3'
+            note laser noguard
+        fi
+    fi
+    # A busy driver can miss a check. Keep the last known state and still
+    # collect the independent guard above. Report each prolonged gap once.
+    if [ -z "$state" ]; then
+        [ "$missed" -lt 3 ] || return 0
+        missed=$((missed + 1))
+        [ "$missed" -eq 3 ] || return 0
+        echo 'event=fiber_status_unavailable checks=3'
+        note laser unreadable
+        return 0
+    fi
+    if [ "$missed" -eq 3 ]; then
+        echo 'event=fiber_status_restored'
+        note laser readable
+    fi
+    missed=0
     case "$state" in
-        *' registration=5'|*' registration=5 '*) is=up ;;
+        *' state=running '*' registration=5'|*' state=running '*' registration=5 '*) is=up ;;
         *' state='[wr]*) is=down ;;
         *' state=ended '*) is=ended ;;
         *' state=stuck '*) is=stuck ;;
@@ -60,10 +87,11 @@ changed() {
 
 # The pause between orders grows until a line has worked for some time.
 wait=10 good=0
+# Match the driver's status line, including older drivers without "last".
+format='^fiber=v1 state=(off|waiting|receiving|running|ended|stuck) error=-?[0-9]{1,4} ended=-?[0-9]{1,4} restarts=[0-9]{1,10} releases=[0-9]{1,10} registration=[0-7]( last=[a-z0-9_]+)?$'
 while :; do
-    state=
-    { read -r state < "$line"; } 2>/dev/null
-    [ -z "$state" ] || changed
+    state=$(grep -sE "$format" "$line") || state=
+    changed
     case "$state" in
         '') ;;      # Busy with an order. Ask again later.
         *' state=running '*)
@@ -78,7 +106,7 @@ while :; do
             starting=1
             ucode -L '/usr/share/ucode/*.uc' -e '
                 global.ubus = require("ubus").connect();
-                exit(require("luci.controller.ufnet").power_on() ? 0 : 1);' > "$answer" 2>&1 &
+                exit(require("luci.controller.ufnet").power_on());' > "$answer" 2>&1 &
             child=$!
             join
             result=$?
@@ -88,7 +116,11 @@ while :; do
             said=$(cat "$answer")
             [ "$said" = "$last" ] || echo "$said"
             last=$said
-            [ "$result" = 0 ] || note laser refused
+            case "$result" in
+                0|43) ;;    # Success, or the driver was busy on the second look.
+                42) note laser stopfailed ;;
+                *) note laser refused ;;
+            esac
             # An accepted order after a line that ended can end the same way.
             case "$result$state" in
                 0*' state=off '*) ;;

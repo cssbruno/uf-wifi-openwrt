@@ -318,7 +318,7 @@ def main():
         assert out(tv, 22)
 
         # The service: once a day, not twice in an hour, and nothing before the clock is right.
-        for name, body in (('wget', f'echo "$*" >> {lab.lab}/asked; for last; do :; done; cat {lab.lab}/net/${{last##*_}}'), ('sleep', 'exec /bin/sleep .1')):
+        for name, body in (('uclient-fetch', f'echo "$*" >> {lab.lab}/asked; for last; do :; done; cat {lab.lab}/net/${{last##*_}}'), ('sleep', 'exec /bin/sleep .1'), ('logger', f'echo "$*" >> {lab.lab}/said')):
             (lab.lab/'net'/name).write_text(f'#!/bin/sh\n{body}\n')
             (lab.lab/'net'/name).chmod(0o755)
         (lab.lab/'net/v4.json').write_text(networks('203.0.113.0/24'))
@@ -348,6 +348,17 @@ def main():
         (lab.lab/'drop-home/at').write_text(f'{int(time.time())-90000}\n')
         served()
         assert asked() == 5 and not out(tv, 22) and int((lab.lab/'drop.next').read_text()) < time.time()+310
+        # No room for it in flash: no rest of it stays there, and the next try is tomorrow.
+        for file, text in (('v4.json', networks('203.0.113.0/24')), ('v6.json', networks('2a00:1234::/32'))):
+            (lab.lab/'net'/file).write_text(text)
+        (lab.lab/'net/cat').write_text('#!/bin/sh\ncase "$1" in */drop.[46]) echo half; exit 1 ;; esac\nexec /bin/cat "$@"\n')
+        (lab.lab/'net/cat').chmod(0o755)
+        (lab.lab/'drop.next').unlink()
+        served()
+        assert asked() == 7 and not (lab.lab/'drop-home/new').exists() and not out(tv, 22)
+        assert int((lab.lab/'drop.next').read_text()) > time.time()+80000 and 'No space' in (lab.lab/'said').read_text()
+        served()
+        assert asked() == 7
         # Nobody could renew it for a month.
         (lab.lab/'drop-home/at').write_text(f'{int(time.time())-31*86400}\n')
         sp.run(['sh', lab.lab/'uf-drop', 'load'], check=True)
@@ -405,6 +416,20 @@ def main():
         lab.refresh()
         assert out(tv, 7000) and not out(tv, 445)
         print('Rules that do not load change nothing, and say so.')
+
+        # A flash that stops to answer in the middle takes no protection away.
+        lab.apply(guard='abdfgilps', dns='1.1.1.1', known=MACS['tv'].replace(':', ''))
+        rules = lambda: sp.check_output(['nft', '-s', 'list', 'table', 'ip', 'uf_guard'], text=True)
+        state, whole = (lab.lab/'guard').read_text(), rules()
+        assert 'strangers' in whole and out(tv, 7000)
+        for name in ('guard', 'known', 'devices', 'dns'):
+            (lab.lab/'mute').write_text(name)
+            assert sp.run(['sh', lab.lab/'uf-lan']).returncode == 1, name
+            for file in ('mute', 'deaf'):
+                (lab.lab/file).unlink()
+            assert ((lab.lab/'guard').read_text(), rules()) == (state, whole), name
+        assert out(tv, 7000)
+        print('A flash that does not answer leaves the protections as they were.')
 
 
 if __name__ == '__main__':

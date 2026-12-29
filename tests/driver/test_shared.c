@@ -7,6 +7,8 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
+#include <sys/types.h>
 #include "rtl9607c_data.h"
 
 typedef uint32_t u32;
@@ -24,12 +26,18 @@ typedef uint64_t u64;
 #define ERR_PTR(n) ((struct uf_gmac_omcc_rx *)(intptr_t)(n))
 #define IS_ERR(p) ((uintptr_t)(p) >= (uintptr_t)-4095)
 #define ASSERT_RTNL() ((void)0)
+#define READ_ONCE(x) (x)
 #define container_of(ptr, T, f) ((T *)((char *)(ptr) - offsetof(T, f)))
 
 struct delayed_work { int unused; };
 #include "shared_types.h"
 
-struct net_device { bool up; };
+struct net_device { bool up; int reg_state; };
+#define NETREG_REGISTERED 1
+#define capable(x) true
+#define rtnl_trylock() true
+#define rtnl_unlock() ((void)0)
+#define sysfs_emit sprintf
 static bool netif_running(struct net_device *p) { return p->up; }
 #define netif_carrier_ok netif_running
 #define netif_device_present netif_running
@@ -53,6 +61,7 @@ struct uf_gmac_tx_port {
 	struct uf_gmac_ingress ingress;
 	struct uf_gmac_omcc_rx *rx;
 	bool dedicated_pon;
+	enum uf_rx1_mode rx1;
 	bool extended;
 	int (*read_ring)(struct uf_gmac_tx_port *, enum uf_gmac_field, u32 *);
 };
@@ -91,6 +100,18 @@ uf_gmac_omcc_rx_alloc(struct device *dev, u32 count, u32 stride, u32 shift)
 #define UF_GMAC_SHARED_BODY
 #include "shared_code.h"
 #include "rtl9607c_gmac_rx.h"
+
+/* Model the UF-WIFI reading, but only on the second pass. A third read
+ * would already match again and would conceal the failed sample. */
+static unsigned int io1_reads;
+static int late_mismatch(struct uf_gmac_tx_port *port, enum uf_gmac_field field, u32 *value)
+{
+	int err = rtl960x_gmac_read_ring(port, field, value);
+
+	if (!err && field == UF_GMAC_IO1 && ++io1_reads == 2)
+		*value &= ~BIT(16);
+	return err;
+}
 
 static void check_allocation(void)
 {
@@ -148,7 +169,7 @@ static void check_allocation(void)
 int main(void)
 {
 	struct rtl960x_gmac gm = {0};
-	struct net_device dev = { .up = true };
+	struct net_device dev = { .up = true, .reg_state = NETREG_REGISTERED };
 	static struct uf_gmac_tx_desc t[2048];
 	static struct uf_gmac_rx_desc r[1024];
 	struct uf_gmac_tx_ring tx = {
@@ -156,6 +177,10 @@ int main(void)
 	};
 	struct uf_gmac_tx_port *p = &gm.management;
 	unsigned int i, bit, checked = 0, ignored = 0;
+	char report[128], expected[128];
+	static const char * const fields[] = {
+		"io_cmd", "io_cmd1", "cmd", "cputagcr", "rx_base", "rx_size", "rx_num", "tx_base",
+	};
 
 	/* Last TX descriptor ends at 0xffffffff. RX uses both count fields.
 	 * Offsets and expected masks are independent of the driver macros. */
@@ -175,6 +200,7 @@ int main(void)
 	for (i = 0; i < ARRAY_SIZE(cases); i++)
 		gm.map32[cases[i].offset / 4] = cases[i].word;
 	assert(!uf_gmac_check_shared(p));
+	assert(uf_gmac_ring_report(p, report) > 0 && !strcmp(report, "gmac=v1 shared=matched\n"));
 	for (i = 0; i < ARRAY_SIZE(cases); i++) {
 		u32 *word = gm.map32 + cases[i].offset / 4;
 
@@ -183,16 +209,59 @@ int main(void)
 
 			*word ^= BIT(bit);
 			rc = uf_gmac_check_shared(p);
+			assert(uf_gmac_ring_report(p, report) > 0);
 			if (cases[i].mask & BIT(bit)) {
 				assert(rc == -ESTALE);
+				if (cases[i].mask == UINT32_MAX)
+					sprintf(expected, "gmac=v1 shared=mismatch field=%s\n", fields[i]);
+				else
+					sprintf(expected, "gmac=v1 shared=mismatch field=%s seen=%08x expected=%08x\n",
+						fields[i], *word & cases[i].mask, cases[i].word & cases[i].mask);
+				assert(!strcmp(report, expected));
 				checked++;
 			} else {
 				assert(!rc);
+				assert(!strcmp(report, "gmac=v1 shared=matched\n"));
 				ignored++;
 			}
 			*word ^= BIT(bit);
 		}
 	}
+	/* IO_CMD1 was written with multi-ring mode set on the board. */
+	gm.map32[0x1438 / 4] = 0x32010000;
+	p->read_ring = late_mismatch;
+	assert(uf_gmac_check_shared(p) == -ESTALE && io1_reads == 2);
+	io1_reads = 0;
+	assert(uf_gmac_ring_report(p, report) > 0 && io1_reads == 2);
+	assert(!strcmp(report, "gmac=v1 shared=mismatch field=io_cmd1 seen=30000000 expected=30010000\n"));
+	p->read_ring = rtl960x_gmac_read_ring;
+	/* The measured board startup must still get the other seven fields
+	 * right. No automatic switch to a different mode on a late fault. */
+	assert(uf_rx1_start(0x32010000, 0x32010000) == UF_RX1_NORMAL);
+	assert(uf_rx1_start(0x32000000, 0x32000000) == UF_RX1_FAULT);
+	assert(uf_rx1_start(0x32010000, 0x30000000) == UF_RX1_FAULT);
+	assert(uf_rx1_start(0x32010000, 0x32020000) == UF_RX1_FAULT);
+	gm.map32[0x1438 / 4] = 0x32000000;
+	assert(uf_gmac_check_shared(p) == -ESTALE);
+	p->rx1 = uf_rx1_start(0x32010000, 0x32000000);
+	assert(p->rx1 == UF_RX1_WAIT_FRAME && uf_gmac_check_shared(p) == -EAGAIN);
+	assert(uf_gmac_ring_report(p, report) > 0 && !strcmp(report, "gmac=v1 shared=waiting_rx\n"));
+	p->rx1 = UF_RX1_CONFIRMED;
+	assert(!uf_gmac_check_shared(p));
+	for (i = 0; i < ARRAY_SIZE(cases); i++) {
+		u32 *word = gm.map32 + cases[i].offset / 4;
+		u32 mask = i == UF_GMAC_IO1 ? 0x723d0000 : cases[i].mask;
+
+		for (bit = 0; bit < 32; bit++) {
+			*word ^= BIT(bit);
+			assert(uf_gmac_check_shared(p) == ((mask & BIT(bit)) ? -ESTALE : 0));
+			*word ^= BIT(bit);
+		}
+	}
+	p->rx1 = UF_RX1_FAULT;
+	assert(uf_gmac_check_shared(p) == -EIO);
+	p->rx1 = UF_RX1_NORMAL;
+	gm.map32[0x1438 / 4] = 0x32010000;
 	tx.base += 4;
 	assert(uf_gmac_check_shared(p) == -ERANGE);
 	tx.base -= 4;

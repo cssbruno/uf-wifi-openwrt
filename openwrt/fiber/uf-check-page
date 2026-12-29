@@ -1,0 +1,28 @@
+#!/usr/bin/ucode
+// SPDX-License-Identifier: GPL-2.0-only
+// A signed-out GET must reach the dispatcher and render the login form.
+// The local server generates its certificate each boot. No credentials,
+// proxies or redirects are used, and the LAN address is checked by uf-root.
+'use strict';
+
+const loop = require('uloop'), web = require('uclient');
+let conn, status, body = '', complete = false;
+loop.init();
+conn = web.new('https://192.168.58.1/cgi-bin/luci/admin/network/wan', null, {
+    header_done: () => { status = conn.status()?.status; },
+    data_read: () => {
+        let part;
+        while (length(part = conn.read())) {
+            if (length(body) + length(part) > 65536) exit(1);
+            body += part;
+        }
+    },
+    data_eof: () => { complete = true; loop.end(); },
+    error: () => loop.end()
+});
+if (!conn?.ssl_init({ verify: false }) || !conn.set_timeout(5000) ||
+    !conn.connect() || !conn.request('GET', {})) exit(1);
+const deadline = loop.timer(6000, () => loop.end());
+loop.run();
+exit(complete && status === 403 && index(body, 'id="uf-login"') >= 0 &&
+    index(body, 'name="luci_password"') >= 0 && substr(rtrim(body), -7) === '</html>' ? 0 : 1);

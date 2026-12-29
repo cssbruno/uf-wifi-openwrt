@@ -30,6 +30,11 @@ struct uf_fiber_board {
 	struct fwnode_handle *channel;
 	const struct uf_europa *reference;
 	struct uf_ponip *packet;	/* reserved, see rtl9607c_ponip.h */
+	/* Optional, supplied together by the board owner through close.
+	 * Sample the independent data engine under RTNL with the controller
+	 * as context. Leave both zero until the source and bound are known. */
+	int (*gem)(void *, struct uf_encryption_sample *, u64 *);
+	u64 gem_interval_ns;
 };
 
 struct uf_fiber_service {

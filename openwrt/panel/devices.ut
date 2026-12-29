@@ -12,7 +12,8 @@ if (edit) for (let d in state.list) if (d.mac === edit) { one = d; break; }
 // After a refused form the fields keep what was typed.
 const again = feedback && !feedback[0] && http.formvalue('action') === 'device';
 const typed = (name, value) => entityencode('' + (again ? http.formvalue(name) ?? '' : value ?? ''), true);
-const daily = lan.hours(one?.times), limit = one ? require('luci.controller.ufmore').limits()[one.mac] ?? [ 0, 0 ] : null;
+const daily = lan.hours(one?.times), limit = one ? state.limits?.[one.mac] ?? [ 0, 0 ] : null;
+const speed = (name, value) => again && http.formvalue('limits') === '1' ? typed(name, value) : value || '';
 const ticked = (i) => again ? http.formvalue('day' + i) === '1' : !daily || daily.bits & (1 << i);
 include('header');
 %}
@@ -44,11 +45,15 @@ include('header');
 </select><small>{{ _('Only for the icon. Automatic goes by the name of the device.') }}</small></div>
 </div>
 <h4>{{ _('Speed limit') }}</h4>
+{% if (state.limits == null): %}
+<div role="status" class="alert-message error">{{ _('Speed limits could not be read. Saving other changes will keep the current limits.') }}</div>
+{% else %}
 <input type="hidden" name="limits" value="1">
 <div class="uf-pair">
-<div><label for="down">{{ _('Download') }} (Mbit/s)</label><input id="down" name="down" inputmode="numeric" maxlength="4" placeholder="{{ _('None') }}" value="{{ typed('down', limit[0] || '') }}"></div>
-<div><label for="up">{{ _('Upload') }} (Mbit/s)</label><input id="up" name="up" inputmode="numeric" maxlength="4" placeholder="{{ _('None') }}" value="{{ typed('up', limit[1] || '') }}"></div>
+<div><label for="down">{{ _('Download') }} (Mbit/s)</label><input id="down" name="down" inputmode="numeric" maxlength="4" placeholder="{{ _('None') }}" value="{{ speed('down', limit[0]) }}"></div>
+<div><label for="up">{{ _('Upload') }} (Mbit/s)</label><input id="up" name="up" inputmode="numeric" maxlength="4" placeholder="{{ _('None') }}" value="{{ speed('up', limit[1]) }}"></div>
 </div>
+{% endif %}
 <h4>{{ _('Daily hours without internet') }}</h4>
 <div class="uf-pair">
 <div><label for="from">{{ _('From') }}</label><input id="from" name="from" type="time" value="{{ typed('from', daily?.from) }}"></div>

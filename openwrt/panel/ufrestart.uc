@@ -28,7 +28,9 @@ function save_plan() {
         if (!bits || !at) return [false, _('Choose at least one day and the time.')];
         text = sprintf('%02x', bits) + at[1] + at[2];
     }
-    if (!saved.save({ restart: text })) return [false, _('Could not save. The previous plan was kept.')];
+    let done = saved.save({ restart: text });
+    if (done === null) return [false, _('The router could not confirm the save. Check the settings before trying again.')];
+    if (!done) return [false, _('Could not save. The previous plan was kept.')];
     if (system([service, 'restart'])) return [true, later(_('Plan saved. It counts after a restart.'))];
     return [true, text ? _('Plan saved.') : _('The router does not restart by itself anymore.')];
 }
@@ -36,7 +38,7 @@ function save_plan() {
 function update() {
     let action = http.formvalue('action');
     if (action === 'restart' && require('luci.controller.ufupdate').held())
-        return { feedback: [false, _('Not now. The update has not ended, and the flash holds no whole image. Open the Update page.')] };
+        return { feedback: [false, _('Restart is blocked until the router confirms the image in flash. Open the Update page.')] };
     if (action === 'plan') return { feedback: save_plan() };
     if (action !== 'restart') return { feedback: [false, _('Invalid option.')] };
     // It waits for this page to leave, and for the flash.

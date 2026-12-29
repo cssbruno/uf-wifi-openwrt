@@ -22,7 +22,7 @@ Use the serial console at 115200 8N1, without flow control, and the original pow
    python3 -B openwrt/fiber_bank.py --install
    ```
 
-   It also continues after an installation or an update that lost power. The saved settings stay.
+   It can resume an interrupted installation or update. The saved settings stay.
 2. **Or go back to bank 0.** This also erases bank 1 and the saved settings:
 
    ```sh
@@ -30,6 +30,12 @@ Use the serial console at 115200 8N1, without flow control, and the original pow
    ```
 
 Both read the boot loader, its options and bank 0 first, and stop without writing if something differs. Then the unit needs a diagnosis before any write.
+
+LuCI now writes and verifies a second marker in the last 64 KiB of bank 1 before erasing the first sector. The installer recognizes either complete marker, including its erased padding. If power fails while the last sector is being prepared, the original header is still present. For an image that extends into that sector, the installer requires U-Boot to validate the header and checks the image length, addresses, type and exact fiber name before accepting a failed data check.
+
+At the end of a restoration the installer can compare the remaining copy directly with bank 0. An older LuCI writer has only the first marker. If power failed before that marker was complete, recovery may still need the previous build in `work/uf-wifi-build/older/` or the installer's saved block list. Unrecognized contents stop the operation.
+
+The installer saves the boot choice before writing, even if the U-Boot prompt already shows that choice. A failed save can leave the prompt showing a value that will disappear at the next power cycle.
 
 To look without writing, stop the U-Boot countdown and compare:
 

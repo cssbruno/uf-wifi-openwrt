@@ -1,0 +1,18 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# procd owns this process from the first file operation through dnsmasq.
+# A respawn keeps the current session's offer and the owner's reservations.
+set -eu
+umask 022
+dir=/tmp/uf-router
+mkdir -p "$dir"
+[ ! -L "$dir" ]
+chmod 755 "$dir"
+if [ ! -s "$dir/options" ]; then
+    printf '3\n6\n58,15\n' > "$dir/options.boot"
+    mv -f "$dir/options.boot" "$dir/options"
+fi
+[ -f "$dir/hosts" ] || : >> "$dir/hosts"
+[ -f "$dir/options" ] && [ -f "$dir/hosts" ] || exit 1
+chmod 644 "$dir/options" "$dir/hosts"
+exec /usr/sbin/dnsmasq "$@"

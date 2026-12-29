@@ -90,16 +90,67 @@ static void check_header(void)
 		{ { .phase = UF_OPERATION, .overhead = { 32, 0, 0, 0xaa, 0xab, 0x59, 0x83 },
 		    .extended = 1, .preamble_before = 50, .preamble_after = 18 }, 0x819,
 		  { 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xab, 0x59, 0x83 } },
+		/* Default overhead. The type 1 and type 2 octets precede type 3. */
+		{ { .phase = UF_SERIAL, .overhead = { 32, 8, 8, 0x96, 1, 2, 3 } }, 0x80c,
+		  { 0xaa, 0xaa, 0xaa, 0xaa, 0xff, 0, 0x96, 0x96, 0x96, 1, 2, 3 } },
+		/* Six ones, three zeros, then the first 35 bits of repeated 0xd2. */
+		{ { .phase = UF_RANGING, .overhead = { 28, 6, 3, 0xd2, 1, 2, 3 } }, 0x80c,
+		  { 0xaa, 0xaa, 0xaa, 0xaf, 0xc6, 0x96, 0x96, 0x96, 0x96, 1, 2, 3 } },
+		/* An explicit zero type 3 length is different from no extension. */
+		{ { .phase = UF_SERIAL, .overhead = { 32, 8, 8, 0x96, 1, 2, 3 },
+		    .extended = 1 }, 0x509,
+		  { 0xaa, 0xaa, 0xaa, 0xaa, 0xff, 0, 1, 2, 3 } },
+		{ { .phase = UF_OPERATION, .overhead = { 32, 10, 6, 0x81, 1, 2, 3 },
+		    .extended = 1, .preamble_before = 50, .preamble_after = 0 }, 0x509,
+		  { 0xaa, 0xaa, 0xaa, 0xaa, 0xff, 0xc0, 1, 2, 3 } },
+		/* The non-repeating part fills all eight available bytes. */
+		{ { .phase = UF_SERIAL, .overhead = { 32, 15, 17, 0x81, 1, 2, 3 },
+		    .extended = 1, .preamble_before = 117, .preamble_after = 0 }, 0x880,
+		  { 0xaa, 0xaa, 0xaa, 0xaa, 0xff, 0xfe, 0, 0, 0x81, 1, 2, 3 } },
+		/* A longer prefix fits if the repeated bytes really are identical. */
+		{ { .phase = UF_RANGING, .overhead = { 32, 40, 0, 0xff, 1, 2, 3 },
+		    .extended = 1, .preamble_before = 5 }, 0x811,
+		  { 0xaa, 0xaa, 0xaa, 0xaa, 0xff, 0xff, 0xff, 0xff, 0xff, 1, 2, 3 } },
 	};
 	struct uf_mac_burst b;
 	unsigned int i;
 
 	for (i = 0; i < sizeof(c) / sizeof(c[0]); i++) {
-		uf_mac_header(&c[i].a, &b);
-		if (b.setup != c[i].setup || b.bytes != 12 || memcmp(b.byte, c[i].byte, 12)) {
+		assert(!uf_mac_header(&c[i].a, &b));
+		if (b.setup != c[i].setup || b.bytes != (c[i].setup >> 8) + 4 ||
+		    memcmp(b.byte, c[i].byte, 12)) {
 			printf("header %u: setup 0x%x, %u bytes\n", i, b.setup, b.bytes);
 			assert(0);
 		}
+	}
+}
+
+static void check_refused_headers(void)
+{
+	static const struct uf_activation invalid[] = {
+		{ .phase = UF_SERIAL, .overhead = { 33 } },
+		{ .phase = UF_SERIAL, .overhead = { 32, 0, 41 } },
+		{ .phase = UF_OPERATION, .overhead = { 32, 0, 7 }, .extended = 1,
+		  .preamble_before = 1, .preamble_after = 1 },
+		{ .phase = UF_SERIAL, .overhead = { 32 }, .extended = 1, .preamble_before = 5 },
+		{ .phase = UF_SERIAL, .overhead = { 32, 15, 17 }, .extended = 1,
+		  .preamble_before = 118, .preamble_after = 1 },
+		{ .phase = UF_RANGING, .overhead = { 32 }, .extended = 1,
+		  .preamble_before = 50, .preamble_after = 255 },
+		/* Only O5 would need the impossible change after the ninth byte. */
+		{ .phase = UF_SERIAL, .overhead = { 32, 40, 0, 0x55 }, .extended = 1,
+		  .preamble_before = 0, .preamble_after = 1 },
+	};
+	struct uf_mac_burst b, empty = {0};
+	unsigned int i;
+
+	for (i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+		fresh();
+		memset(&b, 0xff, sizeof(b));
+		assert(uf_mac_header(&invalid[i], &b) == -ERANGE && !memcmp(&b, &empty, sizeof(b)));
+		assert(uf_mac_timing(&lab, &ops, &standby, &invalid[i]) == -ERANGE);
+		assert(uf_mac_timing(&lab, &ops, &invalid[i], &serial) == -ERANGE);
+		assert(!lab.ops && !lab.used && !lab.first);
 	}
 }
 
@@ -109,10 +160,23 @@ static void check_delay(void)
 		{ { .phase = UF_SERIAL, .pre_delay = 7 }, 0x00009800 },
 		{ { .phase = UF_RANGING, .pre_delay = 7, .eqd_bits = 99 }, 0x00009800 },
 		{ { .phase = UF_OPERATION, .pre_delay = 7, .eqd_bits = 0x12345 }, 0x0001b445 },
+		{ { .phase = UF_OPERATION, .pre_delay = ~0U, .eqd_bits = 0x12345 }, 0x0001b445 },
 		{ { .phase = UF_OPERATION, .eqd_bits = 0 }, 0x00009100 },
 		/* One frame of 155520 bits is carried over, less the 37120. */
 		{ { .phase = UF_OPERATION, .eqd_bits = 118399 }, 0x00025f7f },
 		{ { .phase = UF_OPERATION, .eqd_bits = 118400 }, 0x01000000 },
+		{ { .phase = UF_SERIAL, .pre_delay = 4714 }, 0x07025e80 },
+		{ { .phase = UF_RANGING, .pre_delay = 4714 }, 0x07025e80 },
+		{ { .phase = UF_OPERATION, .eqd_bits = 1207039 }, 0x07025f7f },
+	};
+	static const struct uf_activation invalid[] = {
+		{ .phase = UF_SERIAL, .pre_delay = 4715 },
+		{ .phase = UF_RANGING, .pre_delay = 65535 },
+		{ .phase = UF_SERIAL, .pre_delay = 1U << 24 },
+		{ .phase = UF_RANGING, .pre_delay = (1U << 24) + 4714 },
+		{ .phase = UF_OPERATION, .eqd_bits = 1207040 },
+		{ .phase = UF_OPERATION, .eqd_bits = ~0U - 37119 },
+		{ .phase = UF_OPERATION, .eqd_bits = ~0U },
 	};
 	unsigned int i, word;
 
@@ -122,6 +186,12 @@ static void check_delay(void)
 			printf("delay %u: 0x%08x\n", i, word);
 			assert(0);
 		}
+	}
+	for (i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+		fresh();
+		word = 77;
+		assert(uf_mac_delay(&invalid[i], &word) == -ERANGE && word == 77);
+		assert(uf_mac_timing(&lab, &ops, &standby, &invalid[i]) == -ERANGE && !lab.ops);
 	}
 }
 
@@ -177,6 +247,7 @@ static void check_order(void)
 int main(void)
 {
 	check_header();
+	check_refused_headers();
 	check_delay();
 	check_order();
 	return 0;

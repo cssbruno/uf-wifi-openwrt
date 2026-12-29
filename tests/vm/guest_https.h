@@ -43,7 +43,7 @@ static unsigned long long lan_https(struct in_addr server, struct in_addr client
 	CHECK(!connect(fd, (struct sockaddr *)&address, sizeof(address)));
 	tls = SSL_new(ctx);
 	CHECK(tls && SSL_set_fd(tls, fd) && SSL_set_tlsext_host_name(tls, "uf-wifi-ram") &&
-	      SSL_set1_host(tls, "uf-wifi-ram"));
+	      X509_VERIFY_PARAM_set1_host(SSL_get0_param(tls), "uf-wifi-ram", 0));
 	if (SSL_connect(tls) != 1) {
 		fprintf(stderr, "LAN certificate: %s\n", X509_verify_cert_error_string(SSL_get_verify_result(tls)));
 		ERR_print_errors_fp(stderr);

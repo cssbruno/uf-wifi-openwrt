@@ -67,6 +67,8 @@ static mbedtls_ssl_session ticket;
 static int have_ticket, line = -1, waiting;
 static time_t used, heard, failed;
 static unsigned int faults;
+static unsigned int timeouts;
+static time_t replied;
 static unsigned char answer[2 + 65535];
 static unsigned int filled;
 
@@ -156,6 +158,8 @@ static int call(const char *address, const char *name)
 	if (err) {
 		uint32_t wrong = mbedtls_ssl_get_verify_result(&tls);
 
+		/* It may be the ticket that the server does not like. */
+		have_ticket = 0;
 		if (wrong && wrong != (uint32_t)-1 && !faults)
 			syslog(LOG_WARNING, "%s did not prove its name (%x). No question was sent.", name, (unsigned int)wrong);
 		return -1;
@@ -231,7 +235,7 @@ static int question(unsigned char *text, unsigned int n, const struct sockaddr_i
 		if (line < 0 && call(address, name)) {
 			hang_up();
 			failed = seconds();
-			if (++faults == 4)
+			if (++faults == 4 && timeouts < 4)
 				syslog(LOG_WARNING, "%s does not answer. Names do not work until it does.", name);
 			return -1;
 		}
@@ -308,6 +312,32 @@ static void listen_to(int guest, const char *address, const char *name)
 		leave(guest);
 }
 
+/* A connection can accept every question and still give no answers.
+ * Keep these reports separate from connection retry timing. */
+static void expire_questions(time_t now)
+{
+	for (int i = 0; waiting && i < WAITING; i++) {
+		if (!asked[i].since || now - asked[i].since <= PATIENCE)
+			continue;
+		if (asked[i].since >= replied && timeouts < 4 && ++timeouts == 4 && faults < 4)
+			syslog(LOG_WARNING, "The encrypted name server timed out repeatedly.");
+		if (line >= 0 && heard <= asked[i].since)
+			hang_up();
+		asked[i].since = 0;
+		waiting--;
+		if (asked[i].guest >= 0)
+			leave(asked[i].guest);
+	}
+}
+
+static void note_answer(void)
+{
+	if (faults > 3 || timeouts >= 4)
+		syslog(LOG_NOTICE, "The encrypted name server answers again.");
+	replied = heard;
+	faults = timeouts = 0;
+}
+
 static void deliver(int local, unsigned int n)
 {
 	unsigned int place = answer[2] << 8 | answer[3];
@@ -324,9 +354,7 @@ static void deliver(int local, unsigned int n)
 		leave(asked[place].guest);
 	else
 		guests[asked[place].guest].since = seconds();
-	if (faults > 3)
-		syslog(LOG_NOTICE, "The encrypted name server answers again.");
-	faults = 0;
+	note_answer();
 }
 
 /* Everything that has arrived. */
@@ -434,18 +462,7 @@ int main(int argc, char **argv)
 		for (int i = 0; i < GUESTS; i++)
 			if (guests[i].fd >= 0 && now - guests[i].since > QUIET)
 				leave(i);
-		for (int i = 0; waiting && i < WAITING; i++)
-			if (asked[i].since && now - asked[i].since > PATIENCE) {
-				/* A connection that said nothing since then is dead, however
-				 * many new questions it swallows.
-				 */
-				if (line >= 0 && heard <= asked[i].since)
-					hang_up();
-				asked[i].since = 0;
-				waiting--;
-				if (asked[i].guest >= 0)
-					leave(asked[i].guest);
-			}
+		expire_questions(now);
 		if (line >= 0 && !waiting && now - used > QUIET)
 			hang_up();
 	}

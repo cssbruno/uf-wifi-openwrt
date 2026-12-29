@@ -18,7 +18,8 @@ STEPS = ('1024 connections, each with a public port of its own',
          'no frame of 1024 connections beside the fast path',
          'a full connection table spared 512 TCP connections, and 512 datagram flows returned',
          'an expired permission stopped 1024 connections',
-         'a withdrawn route stopped 1024 connections')
+         'a withdrawn route stopped 1024 connections',
+         '1024 new connections of a lone address through a gateway outside its network')
 INIT = r'''#!/bin/sh
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 step=boot
@@ -82,7 +83,7 @@ check_service() { same_link; }
 pause=0
 lease_current() {
     sleep "$pause"
-    uf-lease "$dev" "$idx" 198.51.100.20/24 198.51.100.1 "$dns1" "$dns2"
+    uf-lease "$dev" "$idx" "$address" "$gateway" "$dns1" "$dns2"
 }
 lease() {
     read -r now _ </proc/uptime
@@ -96,8 +97,9 @@ dns1=203.0.113.53 dns2=203.0.113.54
 dev=pon0.600
 idx=$(cat "$net/$dev/ifindex")
 wan=$dev wan_idx=$idx held=1
-ip addr add 198.51.100.20/24 dev "$dev"
-ip route add default via 198.51.100.1 dev "$dev" metric 600
+address=198.51.100.20/24 gateway=198.51.100.1
+ip addr add "$address" dev "$dev"
+ip route add default via "$gateway" dev "$dev" metric 600 onlink
 nft -f - <<EOF
 table ip probe {
     counter slow { }
@@ -170,6 +172,24 @@ router_close
 ask blocked $all
 [ "$(nft list tables)" = 'table ip probe' ]
 echo "Verified: @STEP4@"
+step='lone address'
+ip route del default via "$gateway" dev "$dev" metric 600
+ip addr del "$address" dev "$dev"
+address=198.51.100.20/32 gateway=100.64.0.1
+ip addr add "$address" dev "$dev"
+ip route add default via "$gateway" dev "$dev" metric 600 onlink
+pause=0
+lease 900
+router_open
+hold
+# The old connections ended with the old address.
+ask fresh $all
+ask talk $all
+before=$(slow)
+ask talk $all
+[ "$(slow)" = "$before" ]
+router_close
+echo "Verified: @STEP5@"
 trap - EXIT
 echo FLOWS_VM_OK
 reboot -f

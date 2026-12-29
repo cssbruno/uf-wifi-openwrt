@@ -68,82 +68,260 @@ function uploadReady() {
 	assert.match(source('update.ut'), /<button [^>]*disabled>.*Send and check/);
 	for (const supported of [false, true]) {
 		const events = {}, button = { disabled: true }, warning = { hidden: false };
-		const form = { querySelector: () => button, addEventListener: (name, fn) => { events[name] = fn; } };
-		const ids = { 'uf-image': form, 'uf-upload-needed': warning, image: { addEventListener() {} } };
+		const form = { dataset: { most: '10223727' }, querySelector: () => button, addEventListener: (name, fn) => { events[name] = fn; } };
+		const image = { addEventListener: (name, fn) => { events[name] = fn; }, setCustomValidity: text => { image.error = text; } };
+		const ids = { 'uf-image': form, 'uf-upload-needed': warning, image };
 		const document = { getElementById: id => ids[id] };
 		new Script(source('uf-update.js')).runInNewContext({ document, FormData: class {},
-			XMLHttpRequest: supported ? class {} : undefined });
+			XMLHttpRequest: supported ? class {} : undefined, _: x => x });
 		assert.equal(button.disabled, !supported);
 		assert.equal(warning.hidden, supported);
 		assert.equal(!!events.submit, supported);
+		if (supported) for (const size of [0, 10223727, 10223728, 524288]) {
+			image.files = [{ size }];
+			events.change();
+			assert.equal(!!image.error, size === 0 || size > 10223727);
+		}
 	}
 }
 
 async function updateFailures() {
-	const work = { dataset: {} };
-	let next, left = 0, calls = 0;
+	const bar = { title: '38%', firstElementChild: { style: {} } }, lost = { hidden: true };
+	const work = { hidden: false, dataset: { state: 'writing' }, querySelector: () => bar };
+	let next, left = 0, calls = 0, reply = 'error';
 	const away = { hidden: true, dispatchEvent: event => {
 		assert.equal(event.type, 'uf-away');
 		left++;
 	} };
-	const document = { getElementById: id => id === 'uf-writing' ? work : null,
+	const document = { getElementById: id => ({ 'uf-writing': work, 'uf-status-lost': lost })[id],
 		querySelector: selector => selector === '[data-restart]' ? away : { dataset: { pageUrl: '/' } } };
 	new Script(source('uf-update.js')).runInNewContext({ document,
 		Event: class { constructor(type) { this.type = type; } },
 		setTimeout: fn => { next = fn; },
 		fetch: async () => {
 			calls++;
-			return { status: 500, ok: false, text: async () => 'error' };
+			if (reply === 'timeout') throw Error('timeout');
+			return { status: reply === 'error' ? 500 : 200, ok: reply !== 'error', text: async () => reply };
 		},
-		DOMParser: class { parseFromString() { return { getElementById: () => null }; } }
+		DOMParser: class { parseFromString(state) {
+			return { getElementById: () => ({ dataset: { state },
+				querySelector: () => ({ title: state === 'done' ? '100%' : '78%' }) }) };
+		} }
 	});
-	for (let i = 1; i <= 3; i++) {
+	for (let i = 1; i <= 4; i++) {
+		if (i > 2) reply = 'timeout';
 		const poll = next;
 		next = null;
 		await poll();
 		assert.equal(calls, i);
-		assert.equal(left, i === 3 ? 1 : 0);
+		assert.equal(left, 0);
+		assert.equal(work.hidden, false);
+		assert.equal(lost.hidden, i < 3);
+		assert.equal(bar.title, '38%');
 	}
+	reply = 'writing';
+	await next();
+	assert.equal(lost.hidden, true);
+	assert.equal(bar.title, '78%');
+	assert.equal(away.hidden, true);
+	reply = 'done';
+	const finish = next;
+	next = null;
+	await finish();
+	assert.equal(left, 1);
+	assert.equal(bar.title, '100%');
 	assert.equal(next, null);
 	assert.equal(work.hidden, true);
 	assert.equal(away.hidden, false);
 }
 
-function panel(ids, dataset = {}, { legacy, traffic, away, online } = {}) {
+function panel(ids, dataset = {}, { legacy, traffic, away, online, delay = '' } = {}) {
 	const tiles = traffic ? Array.from({ length: 4 }, () => ({ hidden: true, lastElementChild: {} })) : [];
+	const sections = [], tabs = [];
 	const events = {}, parts = {}, page = { dataset: { pageUrl: '/', ...dataset },
 		querySelector: selector => selector === '[data-restart]' ? away : null,
-		querySelectorAll: selector => selector === '[data-traffic] > div' ? tiles : [] };
+		querySelectorAll: selector => selector === '[data-traffic] > div' ? tiles : selector === 'section[data-part]' ? sections : [] };
 	for (const id of ids)
-		parts[id] = { id, contains: () => false, querySelector: () => null };
+		parts[id] = { id, dataset: { live: delay }, contains: () => false, querySelector: () => null };
+	const guest = parts['uf-guest-state'];
+	if (guest) {
+		guest.firstChild = { textContent: 'Guest network' };
+		guest.innerHTML = 'Starting';
+		guest.querySelector = name => name === '.label' ? { cloneNode: () => ({ textContent: guest.innerHTML }) } : null;
+		for (const id of ['uf-home', 'uf-guests'])
+			sections.push({ id, dataset: {}, before() {}, addEventListener() {}, setAttribute() {},
+				querySelector: () => id === 'uf-guests' ? guest : { textContent: 'Home', querySelector: () => null } });
+	}
 	const document = {
-		querySelector: () => page, getElementById: () => null,
+		querySelector: () => page, getElementById: id => parts[id] ?? null,
 		querySelectorAll: selector => selector === '[data-live][id]' ? Object.values(parts) : [],
+		createElement: tag => {
+			const node = { setAttribute() {}, addEventListener() {}, append(item) { this.badge = item; } };
+			if (tag === 'button') tabs.push(node);
+			return node;
+		},
 		addEventListener: (name, fn) => { events[name] = fn; }
 	};
-	const state = { parts, events, document, tiles, calls: 0, live: true, text: 'Starting' };
+	const state = { parts, events, document, tabs, tiles, calls: 0, live: true, text: 'Starting' };
 	script.runInNewContext({
 		document, window: document, navigator: { onLine: online },
 		location: { pathname: '/', assign: href => { state.destination = href; } },
-		setInterval: fn => (state.poll = fn),
+		setInterval: (fn, ms) => { state.ms = ms; return state.poll = fn; },
 		clearInterval: fn => { if (state.poll === fn) state.poll = null; },
 		setTimeout: fn => (state.resume = fn),
 		clearTimeout: fn => { if (state.resume === fn) state.resume = null; },
 		AbortSignal: legacy ? undefined : { timeout: ms => ({ ms }) },
-		L: { require: async () => ({ declare: ({ method }) => method === 'traffic' ? traffic : () => state.text }) },
+		L: { require: async () => ({ declare: ({ method }) => method === 'traffic' ? traffic : () => state.summary ?? state.text }) },
 		fetch: async (url, options) => {
 			state.calls++;
 			state.signal = options.signal;
 			if (state.pause) await state.pause;
-			return { ok: true, text: async () => state.text };
+			return { ok: !state.failed, text: async () => state.text };
 		},
 		DOMParser: class {
 			parseFromString(text) {
-				return { getElementById: () => ({ innerHTML: text, dataset: state.live ? { live: '' } : {} }) };
+				return { getElementById: id => state.incomplete ? null : state.next?.[id] ??
+					({ innerHTML: text, className: 'uf-pill good', dataset: state.live ? { live: '' } : {} }) };
 			}
 		}
 	});
 	return state;
+}
+
+async function liveDetails() {
+	const wan = source('net.ut');
+	assert.match(wan, /<dd id="uf-six" data-live>{{ six\.text }}/);
+	assert.doesNotMatch(wan, /<section [^>]*id="uf-provider"[^>]*data-live/);
+	const internet = panel(['uf-six'], { summary: '' });
+	for (const six of ['asking', 'active', 'failed']) {
+		internet.summary = { headline: 'Connected', six };
+		internet.text = six;
+		await internet.poll();
+		await internet.poll();
+		assert.equal(internet.parts['uf-six'].innerHTML, six);
+	}
+	assert.equal(internet.calls, 3);
+
+	const networks = source('networks.ut');
+	assert.match(networks, /if \(now\.backup\).*<p id="uf-backup" data-live="15">/);
+	assert.doesNotMatch(networks, /<(?:form|select|section) [^>]*data-live/);
+	const spare = panel(['uf-spare-link', 'uf-backup'], {}, { delay: '15' });
+	assert.equal(spare.ms, 15000);
+	for (const label of ['Ready', 'In use', 'No signal']) {
+		spare.next = { 'uf-backup': { innerHTML: label, dataset: { live: '15' } },
+			'uf-spare-link': { innerHTML: label === 'No signal' ? 'LAN4' : 'LAN4 · in use', dataset: { live: '15' } } };
+		await spare.poll();
+		assert.equal(spare.parts['uf-backup'].innerHTML, label);
+	}
+	assert.equal(spare.parts['uf-spare-link'].innerHTML, 'LAN4');
+
+	assert.match(source('usage.ut'), /id="uf-quota" data-live>\s*{% if \(now\.part >= 0\.8\).*\n.*now\.part >= 1.*\n{% endif %}\s*<\/div>/);
+	const usage = panel(['uf-data', 'uf-quota']);
+	for (const [total, alert] of [['79%', ''], ['81%', 'warning'], ['101%', 'error'], ['0%', '']]) {
+		usage.text = total;
+		usage.next = { 'uf-quota': { innerHTML: alert, dataset: { live: '' } } };
+		await usage.poll();
+		assert.equal(usage.parts['uf-data'].innerHTML, total);
+		assert.equal(usage.parts['uf-quota'].innerHTML, alert);
+	}
+}
+
+async function guestTimer() {
+	const wifi = source('wifi.ut');
+	assert.doesNotMatch(wifi, /<(?:form|input|select|section) [^>]*(?:guestLive|data-live)/);
+	const ids = ['uf-guest-state', 'uf-guest-save', 'uf-guest-actions'];
+	for (const id of ids) assert.ok(wifi.includes('id="' + id + '"{{ guestLive }}'));
+	const guests = panel(['uf-state', ...ids]);
+	assert.equal(guests.tabs[1].badge.textContent, 'Starting');
+	assert.equal(guests.ms, 5000);
+	const reply = (text, seconds) => {
+		const dataset = seconds ? { live: String(seconds) } : {};
+		guests.next = {
+			'uf-state': { innerHTML: 'On', dataset: {} },
+			'uf-guest-state': { innerHTML: text, dataset },
+			'uf-guest-save': { innerHTML: seconds ? 'Save' : 'Turn on', dataset },
+			'uf-guest-actions': { innerHTML: seconds ? 'Turn off' : '', dataset }
+		};
+	};
+	reply('On for another 1 min', 40);
+	await guests.poll();
+	assert.equal(guests.ms, 40000);
+	assert.equal(guests.tabs[1].badge.textContent, 'On for another 1 min');
+	guests.document.hidden = true;
+	await guests.poll();
+	assert.equal(guests.calls, 1);
+	guests.document.hidden = false;
+	reply('Off', 0);
+	guests.events.visibilitychange();
+	await new Promise(setImmediate);
+	assert.equal(guests.tabs[1].badge.textContent, 'Off');
+	assert.equal(guests.parts['uf-guest-state'].innerHTML, 'Off');
+	assert.equal(guests.parts['uf-guest-save'].innerHTML, 'Turn on');
+	assert.equal(guests.parts['uf-guest-actions'].innerHTML, '');
+	assert.equal(guests.poll, null);
+}
+
+async function trafficRecovery() {
+	const wan = source('net.ut');
+	assert.doesNotMatch(wan, /if \(sum\):/);
+	assert.match(wan, /data-traffic>[\s\S]*?sum \? conn\.amount\(sum.rx\) : '–'/);
+	const data = [null, [3600, 0], [3603, 3000], [3, 1], [6, 2], [9, 3]];
+	const rates = panel([], {}, { traffic: () => {
+		const row = data.shift();
+		return row && { time: row[0], rx: row[1], tx: row[1] };
+	} });
+	await new Promise(setImmediate);
+	const values = () => rates.tiles.map(tile => tile.lastElementChild.textContent);
+	assert.deepEqual(values(), ['–', '–', '–', '–']);
+	await rates.poll();
+	assert.deepEqual(values(), ['–', '–', '0 B', '0 B']);
+	await rates.poll();
+	assert.deepEqual(values(), ['8.0 kbit/s', '8.0 kbit/s', '3.0 kB', '3.0 kB']);
+	await rates.poll();
+	assert.deepEqual(values(), ['–', '–', '1 B', '1 B']);
+	await rates.poll();
+	assert.deepEqual(values(), ['3 bit/s', '3 bit/s', '2 B', '2 B']);
+}
+
+async function fiberReadings() {
+	// The first render defines both the tabs and the set of live elements.
+	const connection = source('connection.ut');
+	const alarms = connection.match(/<section [^>]*id="uf-alarms"[^>]*>[\s\S]*?<\/section>/)[0];
+	assert.match(alarms, /data-live data-part>[\s\S]*?if \(length\(line\)\)[\s\S]*?else[\s\S]*?Reading unavailable/);
+	const summary = connection.match(/data-summary="(\d+)"/)[1];
+	const page = panel(['uf-alarms'], { summary });
+	page.summary = 'Connected';
+	for (const text of ['Reading unavailable', 'Active now', 'Reading unavailable', 'Not active']) {
+		page.text = text;
+		for (let i = 0; i < Number(summary); i++) await page.poll();
+		assert.equal(page.parts['uf-alarms'].innerHTML, text);
+	}
+
+	// Refresh the verified interfaces independently of unsaved VLAN edits.
+	const gpon = source('gpon.ut');
+	for (const template of [connection, gpon]) {
+		assert.match(template, /data-stale=".*Readings may be out of date/);
+		const readings = panel(['uf-state'], { stale: 'Old readings', summary: '2' });
+		const badge = readings.parts['uf-state'];
+		Object.defineProperty(badge, 'textContent', { set(text) { this.innerHTML = text; } });
+		readings.text = 'Registered';
+		await readings.poll();
+		for (const problem of ['failed', 'incomplete', 'timeout']) {
+			await readings.poll(); // cached summary
+			if (problem === 'timeout') readings.pause = Promise.reject(Error('timed out'));
+			else readings[problem] = true;
+			await readings.poll();
+			assert.equal(badge.className, 'uf-pill busy');
+			assert.equal(badge.innerHTML, 'Old readings');
+			readings.pause = readings[problem] = null;
+			await readings.poll();
+			assert.equal(badge.innerHTML, 'Registered');
+			assert.equal(badge.className, 'uf-pill good');
+		}
+	}
+	const verified = gpon.split('\n').find(line => line.includes('Verified interfaces'));
+	assert.match(verified, /<p [^>]*id="[^"]+"[^>]*data-live>.*named\(state\.devices\).*<\/p>/);
+	assert.doesNotMatch(gpon, /<section [^>]*id="uf-advanced"[^>]*data-live/);
 }
 
 async function backupFile() {
@@ -213,6 +391,10 @@ async function copyPassword() {
 
 async function test() {
 	automaticDarkMode();
+	await fiberReadings();
+	await liveDetails();
+	await guestTimer();
+	await trafficRecovery();
 	await copyPassword();
 	await backupFile();
 	await login();

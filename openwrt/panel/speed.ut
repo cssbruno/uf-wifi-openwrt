@@ -21,7 +21,9 @@ include('header');
 <p>{{ _('Measures from the router itself, so the Wi-Fi does not count. Uses the servers of Cloudflare and up to some hundred megabytes.') }}</p>
 <div id="uf-result" data-live>
 {% if (now.running): %}<p><span class="uf-pill busy">{{ now.now.state === 'down' ? _('Measuring the download') : _('Measuring the upload') }}</span></p>
-{% elif (now.failed): %}<p><span class="uf-pill bad">{{ _('The last test did not work. Try again in a minute.') }}</span></p>{% endif %}
+{% elif (now.failed): %}<p><span class="uf-pill bad">{{ _('The last test did not work. Try again in a minute.') }}</span></p>
+{% elif (now.unsaved): %}<p role="status">{{ _('The test finished, but the result could not be saved.') }}</p>
+<p><span>{{ _('Download') }} {{ now.now.down }} Mbit/s</span> · <span>{{ _('Upload') }} {{ now.now.up }} Mbit/s</span></p>{% endif %}
 {% if (length(now.list)): %}
 <table class="table"><tr class="tr table-titles"><th class="th">{{ _('When') }}</th><th class="th">{{ _('Download') }}</th><th class="th">{{ _('Upload') }}</th></tr>
 {% for (let x in now.list): %}<tr class="tr"><td class="td" data-title="{{ _('When') }}">{{ x.when }}</td><td class="td" data-title="{{ _('Download') }}">{{ x.down }} Mbit/s</td><td class="td" data-title="{{ _('Upload') }}">{{ x.up }} Mbit/s</td></tr>
@@ -36,7 +38,7 @@ include('header');
 </form>
 </section>
 <section class="cbi-section" id="uf-queue" data-part>
-<h3>{{ _('Smart queue') }}<span class="label{{ now.o.queue.on ? ' success' : '' }}">{{ now.o.queue.on ? _('On') : _('Off') }}</span></h3>
+<h3>{{ _('Smart queue') }}<span class="label{{ now.o.queue.on && !now.queue_failed ? ' success' : '' }}">{{ now.queue_failed ? _('Not confirmed') : now.o.queue.on ? _('On') : _('Off') }}</span></h3>
 <p>{{ _('Keeps calls and games smooth while someone downloads or uploads. Each device gets its fair part, and nothing waits in a long line (CAKE).') }}</p>
 <form action="{{ url }}" method="post">
 <input type="hidden" name="token" value="{{ ctx.authtoken }}">

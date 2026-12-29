@@ -33,6 +33,11 @@ DDNS = '''#!/bin/sh
 echo "$QUERY_STRING${HTTP_AUTHORIZATION:+ $HTTP_AUTHORIZATION}" >> /tmp/asked
 printf 'Status: 200 OK\\r\\nContent-Type: text/plain\\r\\n\\r\\nOK\\n'
 '''
+# The answer for one name only comes when the test wants it.
+LOOKUP = '''#!/bin/sh
+[ "$1" = vpn.example ] || exec nslookup -type=a "$1"
+[ -e /tmp/known ] && printf 'Name:\\tvpn.example\\nAddress: 192.168.58.50\\n'
+'''
 SINK = '''#!/bin/sh
 cat > /dev/null
 printf 'Status: 200 OK\\r\\nContent-Type: text/plain\\r\\n\\r\\nok\\n'
@@ -51,14 +56,14 @@ def contents():
     edit('init', (b'ip link add lan3 type dummy', b'pair lan3 home3'), (b'ip link add lan4 type dummy', b'pair lan4 home4'))
     # The services are far away. The server of the first scene answers for them, on the cable of the home.
     server = b'http://192.168.58.50'
-    edit('usr/libexec/uf-extra', (b'https://small.oisd.nl/dnsmasq2', server + b'/list'), (b'https://www.duckdns.org/update', server + b'/cgi/update'),
+    edit('usr/libexec/uf-extra', (b'nslookup -type=a ${name}', b'test-lookup ${name}'), (b'https://small.oisd.nl/dnsmasq2', server + b'/list'), (b'https://www.duckdns.org/update', server + b'/cgi/update'),
          (b'https://dynupdate.no-ip.com/nic/update', server + b'/cgi/update'),
          (b'http://speed.cloudflare.com/__up', server + b'/cgi/sink'), (b'http://speed.cloudflare.com/__down', server + b'/blob'),
          # Its line is the home's own cable.
          (b"net + 'pon0/statistics/' + count_of[way]", b"net + 'br-lan/statistics/' + count_of[way]"))
     for name in 'apart', 'station':
         files['usr/bin/' + name] = script, (board.VM/name).read_bytes(), None
-    for name, text in {'test-dhcp': DHCP, 'test-ddns': DDNS, 'test-sink': SINK}.items():
+    for name, text in {'test-dhcp': DHCP, 'test-ddns': DDNS, 'test-sink': SINK, 'test-lookup': LOOKUP}.items():
         files['usr/bin/' + name] = script, text.encode(), None
     return files
 
@@ -150,7 +155,7 @@ def tunnels(folder):
         assert 'Endpoint = 100.64.7.20:51820' in text and 'Address = 192.168.57.2/32' in text, text
         guest.until("nft list set ip uf_ipoe doors | grep -q 51820", 15)
         guest.at('phone', 'uf-link add wg1 wireguard')
-        guest.ok(f"printf 'key {secret}\\nmark 5\\npeer {public}\\nendpoint 100.64.7.20 51820\\nkeepalive 5\\nallow 192.168.57.0 24\\nallow 192.168.58.1 32\\n' | apart $(cat /tmp/phone.pid) uf-link set wg1")
+        guest.ok(f"printf 'key {secret}\\nmark 5\\npeer {public}\\nendpoint 100.64.7.20 51820\\nkeepalive 5\\nallow 192.168.57.0 24\\nallow 192.168.58.1 32\\nallow 192.168.58.50 32\\n' | apart $(cat /tmp/phone.pid) uf-link set wg1")
         guest.at('phone', 'ip addr add 192.168.57.2/24 dev wg1')
         guest.at('phone', 'ip link set wg1 up')
         guest.until('apart $(cat /tmp/phone.pid) ping -c 1 -W 2 192.168.57.1 > /dev/null', 30)
@@ -179,7 +184,10 @@ def tunnels(folder):
         config = f'[Interface]\nPrivateKey = {near[0]}\nAddress = 10.2.0.2/32\nDNS = 10.2.0.1\n[Peer]\nPublicKey = {far[1]}\nAllowedIPs = 0.0.0.0/0\nEndpoint = 192.168.58.50:51821\n'
         guest.ok("nft 'table ip seen { chain out { type filter hook postrouting priority 0; oifname \"ppp-wan\" ip saddr %s counter; }; }'" % at)
         leaked = lambda: int(re.search('packets ([0-9]+)', guest.ok('nft list table ip seen'))[1])
+        path = guest.ok('cat /tmp/uf-router/guard')
         guest.set(VPN, 'tunnel', on='1', file=config, device0=phone)
+        # By this line uf-six empties its fast path. Open connections over IPv6 end there.
+        guest.until(f"[ \"$(cat /tmp/uf-router/guard)\" != '{path.strip()}' ]", 15)
         guest.until(f'apart $(cat /tmp/phone.pid) wget -q -T 3 -O /dev/null http://{OUT}/hello', 40)
         assert '10.9.9.9' in guest.at('phone', 'nslookup -type=a where.example 192.168.58.1')
         ask(guest, 'forward', 'peer: forward ok')
@@ -188,15 +196,40 @@ def tunnels(folder):
         assert 'udp dport 53 dnat to 1.1.1.1' in guest.ok('nft list table ip uf_tunnel')
         guest.set(VPN, 'tunnel', on='1', file=config, device0=phone)
         guest.until(f'apart $(cat /tmp/phone.pid) wget -q -T 3 -O /dev/null http://{OUT}/hello', 40)
+        # A VPN server with a name that nobody knows at first.
+        guest.set(VPN, 'tunnel', on='1', file=config.replace('192.168.58.50:51821', 'vpn.example:51821'), device0=phone)
+        assert not guest.fetch('phone', 3)
+        guest.ok('touch /tmp/known')
+        guest.until(f'apart $(cat /tmp/phone.pid) wget -q -T 3 -O /dev/null http://{OUT}/hello', 40)
+        guest.set(VPN, 'tunnel', on='1', file=config, device0=phone)
+        guest.until(f'apart $(cat /tmp/phone.pid) wget -q -T 3 -O /dev/null http://{OUT}/hello', 40)
         before = leaked()
         guest.ok('ip link set wg-out down')
         assert not guest.fetch('phone', 3) and not guest.can('phone', 'ping -c 2 -W 1 203.0.113.7')
         assert leaked() == before, 'Around the tunnel'
         ask(guest, 'forward', 'peer: forward ok', 2)
+        seen = lambda: [int(n) for n in guest.ok('uf-link show wg-home').split()[1:]]
+        ago, came, _ = seen()
         guest.ok('/etc/init.d/uf-extra reload; sleep 1')
+        after = seen()
+        assert ago >= 0 and after[0] >= 0 and after[1] >= came, ('The phone outside has to begin again', ago, came, after)
         guest.until(f'apart $(cat /tmp/phone.pid) wget -q -T 3 -O /dev/null http://{OUT}/hello', 40)
         assert leaked() == before and guest.ok('pidof pppd') == calls
         say('a chosen device uses the internet and the names of the VPN, and without the VPN it has none')
+
+        # Pausing the server takes the internet away, not the way from outside.
+        guest.at('server', 'ip route add 192.168.57.0/24 via 192.168.58.1')
+        guest.at('phone', 'ip route add 192.168.58.50 dev wg1')
+        visit = lambda: guest.can('phone', 'wget -q -T 5 -O /dev/null http://192.168.58.50/hello')
+        mac = re.search('link/ether ([0-9a-f:]+)', guest.at('server', 'ip link show home4'))[1]
+        assert visit()
+        assert guest.press('devices', 'pause', mac=mac.replace(':', ''))[0]
+        guest.until(f'nft list set ip uf_ipoe quiet | grep -q {mac}', 15)
+        assert visit()
+        assert not guest.can('server', 'ping -c 2 -W 1 -I home4 203.0.113.7')
+        assert guest.press('devices', 'resume', mac=mac.replace(':', ''))[0]
+        guest.at('phone', 'ip route del 192.168.58.50 dev wg1')
+        say('a paused computer still answers the phone outside')
 
         # Counting, and a limit on what this device loads.
         guest.set(USAGE, 'measure', meter='1', quality='1')
@@ -207,6 +240,7 @@ def tunnels(folder):
         free = load(1500000)
         count = lambda way: dict((mac, int(n)) for mac, n in re.findall('([0-9a-f:]{17}) counter packets [0-9]+ bytes ([0-9]+)', guest.ok(f'nft list set netdev uf_meter {way}')))
         name = ':'.join(phone[i:i+2] for i in range(0, 12, 2))
+        assert all('timeout 1d' in guest.ok(f'nft list set netdev uf_meter {way}') for way in ('up', 'down'))
         assert count('down').get(name, 0) > 1500000 and 0 < count('up').get(name, 0) < 1500000, (count('down'), count('up'))
         assert guest.press('devices', 'device', mac=phone, name='Fast ç', address='', type='', limits='1', down='2', up='')[0]
         guest.until('nft list table netdev uf_meter | grep -q "limit rate over"', 15)
@@ -232,7 +266,7 @@ def tunnels(folder):
         guest.until('/usr/libexec/uf-extra list; [ -s /tmp/uf-extra/list ]', 60)
         assert guest.ok("grep -c '^local=/ad' /tmp/uf-extra/list; grep -vc '^local=/' /tmp/uf-extra/list || :; grep -c fine /tmp/uf-extra/list || :") == '12000\n0\n0\n'
         # A download that breaks off leaves the last list alone, however long it got.
-        guest.ok('mkdir /tmp/cut; printf \'#!/bin/sh\\n/usr/bin/wget "$@"\\nexit 1\\n\' > /tmp/cut/wget; chmod 755 /tmp/cut/wget')
+        guest.ok('mkdir /tmp/cut; printf \'#!/bin/sh\\n/bin/uclient-fetch "$@"\\nexit 1\\n\' > /tmp/cut/uclient-fetch; chmod 755 /tmp/cut/uclient-fetch')
         guest.until("PATH=/tmp/cut:$PATH /usr/libexec/uf-extra list; grep -q '\"good\": *false' /tmp/uf-extra/list.state", 60)
         assert guest.ok("grep -c '^local=/ad' /tmp/uf-extra/list; ls /tmp/uf-extra | grep -c 'list[.][nrw]' || :") == '12000\n0\n'
         guest.until('pidof dnsmasq > /dev/null; ps w | grep -q "[/]tmp/uf-extra/dns.conf"', 10)
@@ -245,6 +279,15 @@ def tunnels(folder):
         guest.at('server', 'mv /tmp/www/list /tmp/www/other')
         guest.ok('rm -f /tmp/uf-extra/list.state; /usr/libexec/uf-extra list; wc -l < /tmp/uf-extra/list | grep -q 12000', 60)
         say('names of the home, own exceptions and a list of 12000 names, which a missing answer does not replace')
+
+        # Without an answer from the flash a reload changes nothing, and nothing stops.
+        going = guest.ok('ps w | grep -E "[/]tmp/uf-extra/dns.conf|[u]f-extra watch" | sort')
+        guest.ok("printf '#!/bin/sh\\nexit 1\\n' > /tmp/deaf; chmod 755 /tmp/deaf; mount -o bind /tmp/deaf /usr/bin/uf-settings")
+        guest.ok('/etc/init.d/uf-extra reload; sleep 2', 60)
+        assert guest.ok('ps w | grep -E "[/]tmp/uf-extra/dns.conf|[u]f-extra watch" | sort') == going and len(going.splitlines()) >= 2, going
+        assert guest.ok("grep -cE '^(names|door|mix) ' /tmp/uf-router/lan") == '3\n'
+        guest.ok('umount /usr/bin/uf-settings; /etc/init.d/uf-extra reload', 60)
+        say('a flash that does not answer stops none of the services')
 
         # A name on the internet, with the service's own kind of answer.
         guest.set(VPN, 'ddns', servers='duckdns', host='myhome', word='made-up-token')
@@ -261,7 +304,7 @@ def tunnels(folder):
         state = json.loads(guest.ok('cat /tmp/uf-extra/speed'))
         assert state['state'] == 'done' and float(state['down']) > 1 and float(state['up']) > 1, state
         # It ends by itself and leaves room for everything else.
-        guest.until('! pidof wget > /dev/null', 15)
+        guest.until('! pidof uclient-fetch > /dev/null', 15)
         assert guest.run("logread | grep -i 'out of memory'")[0] == 1
         say(f"the service hears of the address, and the speed test says {state['down']} and {state['up']} Mbit/s")
 
@@ -341,9 +384,21 @@ def sockets(folder):
         for target in pc, '192.168.58.1':
             assert not guest.can('lamp', f'ping -c 2 -W 1 {target}'), target
         assert guest.can('lamp', 'ping -c 1 -W 1 192.168.56.1')
+        # The port of shared folders is closed towards the internet only.
+        guest.at('lamp', 'uhttpd -S -h /tmp/www -p 0.0.0.0:445')
+        assert guest.can('pc', f'wget -q -T 5 -O /dev/null http://{lamp[0]}:445/hello')
         for port in 443, 80, 22:
             assert not guest.can('lamp', f'wget -q -T 2 --no-check-certificate -O /dev/null http{"s" if port == 443 else ""}://192.168.56.1:{port}/'), port
         assert '192.168.58.1' in guest.at('lamp', 'nslookup -type=a router.lan 192.168.56.1').split('Name:')[1]
+        # An address on the fiber before the rules of a session are there, or after they went.
+        guest.ok('ip link add name pon0x type veth; ip link set veth0 name gap0; ip link set pon0x up; ip addr add 10.77.0.1/24 dev pon0x; uhttpd -S -h /tmp/www -p 0.0.0.0:8099')
+        guest.apart('stranger', 'gap0')
+        guest.at('stranger', 'ip addr add 10.77.0.2/24 dev gap0')
+        enters = lambda: guest.can('stranger', 'wget -q -T 3 -O /dev/null http://10.77.0.1:8099/hello')
+        assert not guest.ok('nft list tables').count('uf_ipoe') and not enters()
+        guest.ok('nft delete table ip uf_extra')
+        assert enters(), 'The check above proved nothing'
+        guest.ok('/etc/init.d/uf-extra reload; ip link del pon0x; kill $(pgrep -f 0.0.0.0:8099)', 60)
         say('without any internet the home reaches a lamp, and the lamp reaches nobody')
 
         guest.until(away, 60)
@@ -370,6 +425,21 @@ def sockets(folder):
         guest.ok("sed -i '$d' /tmp/uf-router/lan")
         guest.until(f'! nft list table ip uf_spare | grep -q {mac}', 15)
         assert guest.fetch('pc')
+        lamp_mac = re.search('link/ether ([0-9a-f:]+)', guest.at('lamp', 'ip link show home3'))[1]
+        guest.ok(f"echo 'quiet {lamp_mac}' >> /tmp/uf-router/lan")
+        guest.until(f'nft list table ip uf_spare | grep -q {lamp_mac}', 15)
+        assert not guest.fetch('lamp', 3) and guest.fetch('pc')
+        assert guest.can('pc', f'wget -q -T 5 -O /dev/null http://{lamp[0]}:445/hello')
+        guest.ok("sed -i '$d' /tmp/uf-router/lan")
+        guest.until(f'! nft list table ip uf_spare | grep -q {lamp_mac}', 15)
+        assert guest.fetch('lamp')
+        # Another modem at the same cable, with another network. The old address lasts for an hour.
+        guest.at('other', "sh -c 'kill $(cat /tmp/other.pid); ip link set home4 down; ip addr del 10.9.0.1/24 dev home4; sleep 4; "
+                 "ip addr add 10.8.0.1/24 dev home4; ip link set home4 up; "
+                 "dnsmasq -C /dev/null -p 0 -i home4 -z --pid-file=/tmp/other.pid --dhcp-leasefile=/tmp/other.leases --dhcp-range=10.8.0.50,10.8.0.60,1h'")
+        guest.until('grep -q "^lan4 10.8.0.5[0-9]* 10.8.0.1 " /tmp/uf-extra/spare', 40)
+        guest.until(away, 40)
+        assert guest.fetch('lamp')
         say('the other connection takes over for everyone, and nobody comes in through it')
 
         # The fiber comes back, and every rule of the other connection goes first.
@@ -475,6 +545,13 @@ def sockets(folder):
         assert later()-before < 200000, (before, total())
         guest.at('tv', 'ip addr add 192.168.58.77/24 dev home4')
         assert not guest.can('tv', 'ping -c 2 -W 1 192.168.58.1')
+        # Nor the router itself, if a frame carries the address of the bridge between them.
+        guest.ok("nft 'table ip came { chain in { type filter hook input priority 5; iifname \"br-tv\" counter; }; chain first { type filter hook input priority -50; iifname \"br-tv\" counter; }; }'")
+        ears = ' '.join(f'/proc/sys/net/ipv4/conf/{name}/arp_ignore' for name in ('all', 'br-tv'))
+        guest.ok(f'for ear in {ears}; do echo 0 > $ear; done')
+        guest.can('tv', 'ping -c 2 -W 1 192.168.58.1')
+        last, first = (int(n) for n in re.findall('packets ([0-9]+)', guest.ok('nft list chain ip came in; nft list chain ip came first')))
+        assert first and not last, (first, last)
         ask(guest, 'forward', 'peer: forward ok')
         say('the television and its VLAN see each other, and nothing of the home')
         guest.ok('[ -e /etc/uf/codes ]')

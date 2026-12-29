@@ -37,8 +37,8 @@ struct uf_oam_request {
 
 /* Optional, all or none. Every callback revalidates the epoch and never
  * retains a pointer. decrypt() changes the live management stream only.
- * watch() clears the error counter and reports it once per interval, or
- * stops at zero. send() returns -ENOSPC if nothing was queued. */
+ * watch() starts or retimes reporting without losing unreported errors.
+ * Zero stops it. send() returns -ENOSPC if nothing was queued. */
 struct uf_oam_ops {
 	int (*decrypt)(void *ctx, unsigned long long epoch, unsigned int port, unsigned int on);
 	int (*watch)(void *ctx, unsigned long long epoch, unsigned int interval);
@@ -97,9 +97,11 @@ static inline int uf_oam_decode(const struct uf_activation *a, const struct uf_p
 	if (m[0] != a->id && (m[1] != UF_BER_INTERVAL || m[0] != UF_UNASSIGNED))
 		return -ENOENT;
 	if (m[1] == UF_ENCRYPTED_PORT) {
-		if (!(m[2] & 1) || (m[4] & 15))
+		/* G.984.3 9.2.3.8 octet 3 is xxxxxxba. Bit b validates
+		 * the command. Only bit a specifies the port's mode. */
+		if (!(m[2] & 0x02) || (m[4] & 15))
 			return -EINVAL;
-		out->encrypted = !!(m[2] & 2);
+		out->encrypted = !!(m[2] & 0x01);
 		out->port = (m[3] << 4) | (m[4] >> 4);
 	} else {
 		out->interval = ((unsigned int)m[2] << 24) | (m[3] << 16) | (m[4] << 8) | m[5];
@@ -107,6 +109,11 @@ static inline int uf_oam_decode(const struct uf_activation *a, const struct uf_p
 	out->type = m[1];
 	uf_ploam_ack(m, a->id, &out->ack);
 	return 0;
+}
+
+static inline int uf_ber_ack(const struct uf_ploam_words *msg)
+{
+	return (msg->data[0] & 255) == 9 && (msg->data[1] >> 8) == UF_BER_INTERVAL;
 }
 
 static inline void uf_remote_error(unsigned int id, unsigned int errors, unsigned int sequence,

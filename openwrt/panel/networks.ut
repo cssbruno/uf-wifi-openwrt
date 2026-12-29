@@ -25,7 +25,7 @@ include('header');
 <input type="hidden" name="token" value="{{ ctx.authtoken }}">
 <div class="uf-pair">
 {% for (let s in now.sockets): %}
-<div><label for="{{ s.name }}">{{ uc(s.name) }}{{ s.live ? ' · ' + _('in use') : '' }}</label><select id="{{ s.name }}" name="{{ s.name }}">
+<div><label for="{{ s.name }}"{{ s.role == 'spare' ? ' id="uf-spare-link" data-live="15"' : '' }}>{{ uc(s.name) }}{{ s.live ? ' · ' + _('in use') : '' }}</label><select id="{{ s.name }}" name="{{ s.name }}">
 {% for (let key, text in now.roles): %}<option value="{{ key }}"{{ typed('sockets', s.name, s.role) === key ? ' selected' : '' }}>{{ text }}</option>{% endfor %}
 </select></div>
 {% endfor %}
@@ -35,7 +35,7 @@ include('header');
 <div class="uf-pair"><div><label for="tv">{{ _('VLAN of the television') }}</label><input id="tv" name="tv" inputmode="numeric" maxlength="4" placeholder="{{ _('Only for a socket with television') }}" value="{{ typed('sockets', 'tv', now.tv || '') }}">
 <small>{{ _('The set-top box of the provider gets a direct way to the fiber on this VLAN. It works if the provider sends the television in the same connection as the internet. Channels by multicast do not pass.') }}</small></div></div>
 {% if (now.screen): %}<p>{{ _('Television') }}: <span class="uf-pill {{ now.screen[0] }}">{{ now.screen[1] }}</span></p>{% endif %}
-{% if (now.backup): %}<p>{{ _('Second internet connection') }}: <span class="uf-pill {{ now.backup[0] }}">{{ now.backup[1] }}</span></p>{% endif %}
+{% if (now.backup): %}<p id="uf-backup" data-live="15">{{ _('Second internet connection') }}: <span class="uf-pill {{ now.backup[0] }}">{{ now.backup[1] }}</span></p>{% endif %}
 <div class="uf-buttons"><button class="btn cbi-button-apply important" name="action" value="sockets">{{ _('Save') }}</button>
 <small>{{ _('“Another internet connection” is for a second modem or a 4G router. It takes over by itself when the fiber has no internet, and goes back when the fiber returns.') }}</small></div>
 </form>

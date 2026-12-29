@@ -13,14 +13,20 @@
 	// pile. The address names the open one, also after a form was sent. A part
 	// that waits for the owner comes first. Without this all of them are there.
 	const parts = [...page.querySelectorAll('section[data-part]')];
+	const tabFor = new Map();
+	function nameTab(tab, title) {
+		const state = title.querySelector('.label');
+		tab.textContent = state ? title.firstChild.textContent : title.textContent;
+		if (state) tab.append(state.cloneNode(true));
+	}
 	if (parts.length > 1) {
 		const bar = document.createElement('div');
 		const tabs = parts.map(part => {
-			const tab = document.createElement('button'), title = part.querySelector('h3'), state = title.querySelector('.label');
+			const tab = document.createElement('button'), title = part.querySelector('h3');
 			tab.type = 'button';
 			tab.id = part.id + '-tab';
-			tab.textContent = state ? title.firstChild.textContent : title.textContent;
-			if (state) tab.append(state.cloneNode(true));
+			tabFor.set(title, tab);
+			nameTab(tab, title);
 			tab.setAttribute('role', 'tab');
 			tab.setAttribute('aria-controls', part.id);
 			part.setAttribute('role', 'tabpanel');
@@ -136,6 +142,15 @@
 
 	// A form can be sent while a refresh is still waiting for an answer.
 	const paused = () => busy || document.hidden;
+	const indicator = page.dataset.stale && document.getElementById('uf-state');
+	function stale() {
+		if (!indicator || paused()) return;
+		// Keep the last samples for comparison. Retry even if the summary
+		// did not change, so a successful response restores the indicator.
+		seen = null;
+		indicator.className = 'uf-pill busy';
+		indicator.textContent = page.dataset.stale;
+	}
 	async function refresh() {
 		if (refreshing || paused()) return;
 		refreshing = true;
@@ -147,25 +162,43 @@
 			const reply = await fetch(url, { credentials: 'same-origin', cache: 'no-store', signal: globalThis.AbortSignal?.timeout?.(30000) });
 			if (paused()) return;
 			if (reply.status === 403) { location.assign(url); return; }
-			if (!reply.ok) return;
+			if (!reply.ok) return stale();
 			const body = await reply.text();
 			if (paused()) return;
 			const next = new DOMParser().parseFromString(body, 'text/html');
+			if (indicator && !next.getElementById(indicator.id)) return stale();
 			let all = true;
 			live.forEach(part => {
 				const fresh = next.getElementById(part.id);
 				if (!fresh || inUse(part)) { all = false; return; }
 				part.className = fresh.className;
-				if (part.innerHTML !== fresh.innerHTML) part.innerHTML = fresh.innerHTML;
-				// Wi-Fi asks for updates only until it finishes starting.
+				if (part.innerHTML !== fresh.innerHTML) {
+					part.innerHTML = fresh.innerHTML;
+					if (tabFor.has(part)) nameTab(tabFor.get(part), part);
+				}
+				// A guest timer may outlast Wi-Fi startup.
 				if (!('live' in fresh.dataset)) live.delete(part);
+				else part.dataset.live = fresh.dataset.live;
 			});
-			if (!live.size) clearInterval(timer);
+			schedule();
 			seen = all ? now : null;
-		} catch (e) { /* The router may be restarting. Try again later. */ }
+		} catch (e) { stale(); }
 		finally { refreshing = false; }
 	}
-	const timer = live.size ? setInterval(refresh, 5000) : null;
+	// A numeric data-live asks for a slower check. Use a single timer even
+	// when several labels on a page have to change together.
+	let timer, seconds = 0;
+	function schedule() {
+		const next = live.size ? Math.min(...Array.from(live, part => Math.max(5, +part.dataset.live || 5))) : 0;
+		if (next === seconds) return;
+		if (seconds) clearInterval(timer);
+		seconds = next;
+		if (seconds) timer = setInterval(refresh, seconds * 1000);
+	}
+	schedule();
+	document.addEventListener('visibilitychange', () => {
+		if (!document.hidden && seconds > 5) refresh();
+	});
 
 	// The speed is the difference of two sums. Nothing is asked while the page
 	// is not in view, and the router keeps no list.
@@ -187,7 +220,12 @@
 		try {
 			const now = await traffic();
 			if (paused()) { old = null; return; }
+			if (!now || ![now.rx, now.tx, now.time].every(Number.isFinite)) throw Error();
 			const time = old ? now.time - old.time : 0;
+			// Two successful replies may be on opposite sides of a restart.
+			if (!old || time < 0) {
+				tiles[0].lastElementChild.textContent = tiles[1].lastElementChild.textContent = '–';
+			}
 			if (time >= 1) [ 'rx', 'tx' ].forEach((way, i) => {
 				const bytes = more(now[way], old[way]);
 				tiles[i].hidden = false;
@@ -196,7 +234,7 @@
 			[ 'rx', 'tx' ].forEach((way, i) => {
 				tiles[i + 2].lastElementChild.textContent = scale(now[way], [ 'B', 'kB', 'MB', 'GB', 'TB' ], 1000);
 			});
-			if (!old || time >= 1) old = now;
+			if (!old || time < 0 || time >= 1) old = now.time > 0 ? now : null;
 		} catch (e) {
 			old = null;
 			if (!paused()) for (const tile of tiles) tile.lastElementChild.textContent = '–';

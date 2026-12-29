@@ -367,6 +367,49 @@ int uf_rx2_readback(struct uf_rx2 *b, struct uf_controller *c, struct uf_rx_layo
 	return uf_ring2_readback(b->ring, out);
 }
 
+/* RTL9607C statistics block, relative to the switch, not the GMAC.
+ * Observe changes only. No latch, clear, table request or payload access.
+ * The counters are diagnostic and cannot grant or revoke admission. */
+static void uf_rx2_sample(const struct uf_ring2 *q, struct regmap *map, struct uf_rx2_sample *s)
+{
+	static const unsigned int regs[] = { 0x32f40, 0x32f38, 0x32f4c }; /* RX, drop, CRC */
+	struct uf_gmac_tx_port *p = q->port;
+	unsigned long flags;
+	unsigned int i;
+
+	ASSERT_RTNL();
+	for (i = 0; i < ARRAY_SIZE(regs); i++) {
+		s->omci[i] = ~0U;
+		if (regmap_read(map, regs[i], &s->omci[i]))
+			s->omci[i] = ~0U;
+	}
+	spin_lock_bh(p->lock);
+	s->lan = p->ingress.counts;
+	spin_unlock_bh(p->lock);
+	s->errors = READ_ONCE(p->ndev->stats.rx_errors);
+	spin_lock_irqsave(q->source->lock, flags);
+	s->offset = ~0U;
+	if (uf_ring2_read(q, UF_RING2_SIZE, &s->offset))
+		s->offset = ~0U;
+	spin_unlock_irqrestore(q->source->lock, flags);
+}
+
+static void uf_rx2_changes(char *out, const struct uf_rx2_sample *a,
+			   const struct uf_rx2_sample *b, bool swept)
+{
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(a->omci); i++)
+		out[i] = a->omci[i] == ~0U || b->omci[i] == ~0U || a->omci[i] > b->omci[i] ?
+			 'x' : a->omci[i] < b->omci[i] ? '1' : '0';
+	out[3] = a->lan.accepted != b->lan.accepted || a->lan.stale != b->lan.stale ||
+		 a->lan.inactive != b->lan.inactive || a->lan.rejected != b->lan.rejected ? '1' : '0';
+	out[4] = a->errors != b->errors ? '1' : '0';
+	out[5] = a->offset == ~0U || b->offset == ~0U ? 'x' :
+		 (a->offset ^ b->offset) & UF_RING2_OFFSET_MASK ? '1' : '0';
+	out[6] = swept ? '1' : '0';
+}
+
 /* RX only. The caller still gates TX and controls the physical inhibit.
  * A broken route, missing IRQ or lost carrier must not prevent closing
  * the original ring. Never redirect a close onto replacement hardware. */
@@ -389,7 +432,17 @@ int uf_rx2_gate(struct uf_rx2 *b, struct uf_controller *c, bool open)
 	    c->omcc.service.revision != c->gtc.revision ||
 	    c->omcc.service.epoch != c->gtc.epoch || !uf_supervision_current(c))
 		return -ENOLINK;
-	return uf_gate_open(b->gate, c, c->gtc.epoch);
+	b->sample_due = 0;
+	if (READ_ONCE(b->port->rx1) == UF_RX1_CONFIRMED)
+		uf_rx2_sample(b->ring, c->map, &b->initial);
+	rc = uf_gate_open(b->gate, c, c->gtc.epoch);
+	if (!rc && b->port->rx->no_echo) {
+		b->sampled = false;
+		b->sample_due = ktime_get_boottime_ns() + NSEC_PER_SEC;
+	}
+	if (rc && b->gate->open_step)
+		c->io.dma_step = b->gate->open_step;
+	return rc;
 }
 
 /* The ring and its lock are pinned by the original reservation. Inspect
@@ -414,7 +467,7 @@ static int uf_rx2_tx_check(struct uf_rx2 *b, struct uf_controller *c, bool openi
 	else if (opening && (!uf_gmac_port_live(b->port) || m->owner != c ||
 			      m->epoch != c->gtc.epoch || m->sid != c->omcc.ops.sid ||
 			      m->gem != c->omcc.service.gem || m->last_cookie != c->queues.last_cookie ||
-			      m->complete != c->complete_omcc || m->health != uf_omcc_health ||
+			      m->complete != c->complete_omcc || m->health != uf_omcc_tx_health ||
 			      m->extended != !!c->gtc.profile.extended))
 		rc = -ESTALE;
 	spin_unlock_bh(b->tx_lock);
@@ -481,17 +534,26 @@ static int uf_rx2_duplex(struct uf_controller *c, bool enable)
 		return uf_rx2_halt(b, c);
 	if (b->tx.open || b->tx.closing)
 		return -EBUSY;
+	c->io.dma_step = "tx-reserve";
 	rc = uf_rx2_tx_check(b, c, true);
-	if (!rc)
+	if (!rc) {
+		c->io.dma_step = "tx-idle";
 		rc = uf_omcc_tx_sample(&b->tx, c, false);
-	if (!rc)
+	}
+	if (!rc) {
+		c->io.dma_step = "rx-owner";
 		rc = uf_rx2_gate(b, c, true);
+	}
 	if (rc)
 		return rc;
+	c->io.dma_step = "tx-recheck";
 	rc = uf_rx2_tx_check(b, c, true);
-	if (!rc)
-		rc = uf_omcc_tx_open(&b->tx, c);
 	if (!rc) {
+		c->io.dma_step = "tx-open";
+		rc = uf_omcc_tx_open(&b->tx, c);
+	}
+	if (!rc) {
+		c->io.dma_step = "tx-verify";
 		rc = uf_rx2_tx_check(b, c, true);
 		if (rc && uf_rx2_identity(b, c))
 			uf_omcc_tx_close(&b->tx, c);
@@ -563,6 +625,25 @@ static int uf_rx2_ops_publish(struct uf_controller *c, const struct uf_rx_layout
 	return uf_rx2_publish(uf_rx2_claim(c), c, layout);
 }
 
+/* Compare with the opening sample at one and ten seconds on a quiet
+ * channel. This never waits for traffic or changes the gate decision. */
+static void uf_rx2_report_wait(struct uf_rx2 *b, struct uf_controller *c)
+{
+	struct uf_rx2_sample current_rx;
+	char a[7];
+
+	if (!b->sample_due || !c->omcc.active || !READ_ONCE(c->queues.awaiting_rx) ||
+	    ktime_get_boottime_ns() < b->sample_due)
+		return;
+	uf_rx2_sample(b->ring, c->map, &current_rx);
+	uf_rx2_changes(a, &b->initial, &current_rx, !!b->port->rx->dropped);
+	b->sample_due = b->sampled ? 0 : b->sample_due + 9ULL * NSEC_PER_SEC;
+	b->sampled = true;
+	if (READ_ONCE(c->queues.awaiting_rx) && net_ratelimit())
+		netdev_info(c->net.pon, "GPON RX activity omci=%c drop=%c crc=%c pon1=%c err1=%c pos2=%c swept=%c\n",
+			    a[0], a[1], a[2], a[3], a[4], a[5], a[6]);
+}
+
 static int uf_rx2_ops_readback(struct uf_controller *c, struct uf_rx_layout *out)
 {
 	struct uf_rx2 *b;
@@ -581,8 +662,10 @@ static int uf_rx2_ops_readback(struct uf_controller *c, struct uf_rx_layout *out
 		if (!rc && !uf_rx2_attached(b, c))
 			return -ESTALE;
 	}
-	if (!rc)
+	if (!rc) {
+		uf_rx2_report_wait(b, c);
 		*out = observed;
+	}
 	if (!rc && b->readbacks != U32_MAX)
 		b->readbacks++;
 	return rc;

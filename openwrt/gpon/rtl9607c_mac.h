@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /* MAC settings, burst header and equalization delay of the RTL9607C.
  *
- * The values are those the archived factory kernel writes on chip revision
- * 2, which is the one its own routine derives from UF_9607C_A. check_mac.py
- * runs that kernel's code on the PC and compares every word with this file.
+ * check_mac.py compares the settings with the archived factory kernel on
+ * chip revision 2. We retain the LAN drop selector and explicitly clear
+ * the two fields below that activation requires but the SDK preserves.
  *
  * Nothing here can allow light. Each write first asks the owner to confirm
  * that the transmitter is blocked, and each value is read back.
@@ -21,7 +21,7 @@
 #define UF_BURST_SETUP	0x705054
 #define UF_BURST_BYTE(i) (0x705080 + 4U * (i))
 #define UF_BURST_BYTES	12U
-#define UF_BURST_MAX	252U
+#define UF_BURST_MAX	128U	/* G.984.3 9.2.3.20, note 2, including guard and delimiter */
 #define UF_BEN_OUTPUT	(1U << 12)	/* UF_DIG18: burst signal to the laser driver */
 #define UF_MAC_LANE	0x040e54
 #define UF_MAC_LANE_UP	(1U << 13)
@@ -68,6 +68,8 @@ static inline int uf_mac_delay(const struct uf_activation *a, unsigned int *word
 	unsigned int bits, frames;
 
 	/* The ranged delay replaces the pre-assigned one. It never adds to it. */
+	if (a->phase != UF_OPERATION && a->pre_delay > 0xffffU)
+		return -ERANGE; /* Validate the 16-bit field before scaling it. */
 	bits = a->phase == UF_OPERATION ? a->eqd_bits : a->pre_delay * 256U;
 	if (bits > ~0U - UF_RESPONSE_BITS)
 		return -ERANGE;
@@ -79,26 +81,61 @@ static inline int uf_mac_delay(const struct uf_activation *a, unsigned int *word
 	return 0;
 }
 
-/* Guard bits, preamble and delimiter as the OLT ordered them. The MAC holds
- * up to twelve bytes and repeats the one before the last four until the
- * header has its length. The factory code lets a length above 255 wrap into
- * a burst without preamble. Here it stops at the longest one. */
-static inline void uf_mac_header(const struct uf_activation *a, struct uf_mac_burst *out)
+/* G.984.3 9.2.3.1. At 1.24416 Gbit/s the default overhead is 96 bits.
+ * Type 3 starts with its MSB even when the previous field ends mid-byte.
+ * The RTL stores up to nine bytes before the three delimiter bytes and
+ * repeats the last preamble byte. Never truncate a field to make it fit. */
+static inline int uf_mac_header(const struct uf_activation *a, struct uf_mac_burst *out)
 {
-	unsigned int guard = a->overhead[0] > 32 ? 4 : a->overhead[0] >> 3, i, length;
-	unsigned int type3 = a->extended ? a->phase == UF_OPERATION ? a->preamble_after :
-			     a->preamble_before : 0;
+	const unsigned int guard = a->overhead[0], ones_end = guard + a->overhead[1];
+	const unsigned int prefix = ones_end + a->overhead[2];
+	struct uf_mac_burst h = {0};
+	const unsigned int stored = (UF_BURST_BYTES - 3) * 8;
+	unsigned int bits = 96 - 24, check = bits, i, length;
 
-	length = UF_BURST_BYTES;
-	if (type3)
-		length = guard + 3 + ((a->overhead[1] + a->overhead[2]) >> 3) + type3;
-	if (length > UF_BURST_MAX)
-		length = UF_BURST_MAX;
-	*out = (struct uf_mac_burst){ .bytes = length < UF_BURST_BYTES ? length : UF_BURST_BYTES };
-	for (i = 0; i < out->bytes; i++)
-		out->byte[i] = i + 3 >= out->bytes ? a->overhead[i + 7 - out->bytes] :
-			       i < guard ? 0xaa : a->overhead[3];
-	out->setup = (out->bytes - 4) << 8 | length;
+	*out = (struct uf_mac_burst){0};
+	/* The board's guard setting was capped at 32 bits. Refuse a larger
+	 * guard instead of silently shortening the quiet interval. */
+	if (guard > 32)
+		return -ERANGE;
+	if (a->extended) {
+		unsigned int before = prefix + 8U * a->preamble_before;
+		unsigned int after = prefix + 8U * a->preamble_after;
+
+		/* An explicit zero replaces the implicit type 3 length too. */
+		if ((prefix & 7) || before <= guard || after <= guard ||
+		    before + 24 > UF_BURST_MAX * 8 || after + 24 > UF_BURST_MAX * 8)
+			return -ERANGE;
+		bits = a->phase == UF_OPERATION ? after : before;
+		/* Check both profiles now. Beyond the literal bytes only the
+		 * first complete type 3 pattern needs to be checked. */
+		check = before > after ? before : after;
+		if (check > stored && check > prefix + 8)
+			check = prefix + 8 > stored ? prefix + 8 : stored;
+	} else if (prefix > bits) {
+		return -ERANGE;
+	}
+	length = bits / 8 + 3;
+	h.bytes = length < UF_BURST_BYTES ? length : UF_BURST_BYTES;
+	for (i = 0; i < check; i++) {
+		unsigned int bit;
+
+		if (i < guard)
+			bit = !(i & 1); /* 0xaa guard fill */
+		else if (i < prefix)
+			bit = i < ones_end;
+		else
+			bit = (a->overhead[3] >> (7 - ((i - prefix) & 7))) & 1;
+		if (i < stored)
+			h.byte[i / 8] |= bit << (7 - (i & 7));
+		else if (bit != ((h.byte[UF_BURST_BYTES - 4] >> (7 - (i & 7))) & 1U))
+			return -ERANGE;
+	}
+	memcpy(h.byte + h.bytes - 3, a->overhead + 4, 3);
+	memset(h.byte + h.bytes, 0, UF_BURST_BYTES - h.bytes);
+	h.setup = (h.bytes - 4) << 8 | length;
+	*out = h;
+	return 0;
 }
 
 /* Under the confirmed hold of a state change. Only what differs from the
@@ -117,9 +154,13 @@ static inline int uf_mac_timing(void *ctx, const struct uf_mac_ops *ops,
 	err = uf_mac_delay(next, &word);
 	if (err)
 		return err;
-	uf_mac_header(next, &burst);
+	err = uf_mac_header(next, &burst);
+	if (err)
+		return err;
 	if (old->phase >= UF_SERIAL && old->phase <= UF_OPERATION) {
-		uf_mac_header(old, &live);
+		err = uf_mac_header(old, &live);
+		if (err)
+			return err;
 		if (uf_mac_delay(old, &last))
 			last = ~0U;
 	}
@@ -137,20 +178,26 @@ static inline int uf_mac_timing(void *ctx, const struct uf_mac_ops *ops,
 #ifdef UF_MAC_STARTUP
 #define UF_DS_DELTA	0x701000	/* Read to clear */
 #define UF_US_DELTA	0x705000	/* Read to clear */
+#define UF_FC_PON_DROP_CTRL 0x0002d4	/* Owned with the switch flow thresholds */
 #define UF_TX_SELECT	0x7050c0	/* bits 10-8: message slot, bit 0: valid */
 #define UF_TX_WORD(i)	(0x7050e0 + 4U * (i))
+
+/* Both were set at standby on the UF-WIFI. Include them in the existing
+ * masked writes and readbacks under TX hold. The channel checks them again. */
+#define UF_DS_DIS_NORMALIZE	(1U << 5)
+#define UF_US_LESS_RANDOM	(1U << 11)
 
 /* These three open only with the key. */
 static const struct uf_mac_word uf_mac_protected[] = {
 	{ UF_MIN_DELAY, 0xffff, UF_RESPONSE_HI << 7 | 50 },
 	/* Scrambler, burst polarity, laser not forced, no unsolicited report. */
-	{ 0x705014, 0xc709, 0x408 },
+	{ 0x705014, 0xc709 | UF_US_LESS_RANDOM, 0x408 },
 	{ 0x705200, 0x3, 0x1 },
 };
 
 static const struct uf_mac_word uf_mac_open[] = {
 	{ UF_LOS, 0x1f, 0x3 },		/* Loss of signal, from the optical input */
-	{ 0x701014, 0x7df, 0x600 },	/* BWmap CRC and ONU-ID filter, FEC as signalled */
+	{ 0x701014, 0x7df | UF_DS_DIS_NORMALIZE, 0x600 }, /* BWmap CRC, ONU-ID filter and FEC */
 	/* PLOAM CRC, own ONU-ID and broadcast, and No_message (11) dropped */
 	{ 0x70101c, 0x7ff, 0x70b },
 	{ 0x701204, 0xffffffff, 0x11 }, { 0x701208, 0xffffffff, 0x11 },
@@ -167,7 +214,6 @@ static const struct uf_mac_word uf_mac_open[] = {
 	/* Switch side of the PON port: tag space, longest frame, rate, levels. */
 	{ 0x020504, 0x4, 0x4 }, { 0x01103c, 0x3fff, 0x7ef }, { 0x023288, 0xffffff, 0xfda000 },
 	{ 0x02d990, 0xfffff, 0xcffff }, { 0xf0293c, 0xff00, 0x3000 },
-	{ 0x0002d4, 0x4, 0 },
 };
 
 /* The MAC sends these by itself: No_message in every grant that finds no
@@ -204,7 +250,7 @@ static inline int uf_mac_messages(void *ctx, const struct uf_mac_ops *ops)
 /* After a confirmed MAC reset. The key is withdrawn even after an error. */
 static inline int uf_mac_setup(void *ctx, const struct uf_mac_ops *ops)
 {
-	unsigned int i;
+	unsigned int i, drop, seen;
 	int err, closed;
 
 	err = ops->hold(ctx);
@@ -216,9 +262,22 @@ static inline int uf_mac_setup(void *ctx, const struct uf_mac_ops *ops)
 				 uf_mac_protected[i].value);
 	closed = ops->write(ctx, UF_US_PROTECT, 0);
 	err = err ? err : closed;
+	/* FC_DROP_SEL belongs to the switch's pause/drop threshold profile.
+	 * We keep the LAN thresholds. Preserve their selector as well, and
+	 * check that the port setup below did not disturb the switch word. */
+	if (!err)
+		err = ops->hold(ctx);
+	if (!err)
+		err = uf_word(ctx, ops->read, UF_FC_PON_DROP_CTRL, &drop);
 	for (i = 0; !err && i < sizeof(uf_mac_open) / sizeof(uf_mac_open[0]); i++)
 		err = uf_mac_put(ctx, ops, uf_mac_open[i].reg, uf_mac_open[i].mask,
 				 uf_mac_open[i].value);
+	if (!err)
+		err = ops->hold(ctx);
+	if (!err)
+		err = uf_word(ctx, ops->read, UF_FC_PON_DROP_CTRL, &seen);
+	if (!err && seen != drop)
+		err = -EIO;
 	if (!err)
 		err = uf_mac_messages(ctx, ops);
 	return err > 0 ? -EIO : err;

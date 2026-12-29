@@ -571,6 +571,35 @@ static void check_offers(void)
 	assert(!sim.offers && p.last == -ENOENT && c.stream.generation == generation);
 }
 
+/* Test the plan default, both OLT overrides and a new generation
+ * retaining the last override. A policy alone proves nothing. */
+static void check_encryption_offers(void)
+{
+	unsigned int reader, initial, mode;
+
+	for (reader = 0; reader < 2; reader++) {
+		for (initial = 0; initial < 2; initial++) {
+			fresh();
+			assert(!assign(1025, true));
+			p.reader = reader;
+			if (initial)
+				p.plan.traffic |= UF_DECRYPT;
+			for (mode = 0; mode < 4; mode++) {
+				bool active = mode ? mode >= 2 : initial;
+
+				if (mode == 1 || mode == 2)
+					uf_port_state(&c.gtc.oam.ports, c.gtc.path.gem, mode == 2);
+				sim.expected = !reader ? UF_ENCRYPTION_UNKNOWN :
+					       active ? UF_ENCRYPTION_ACTIVE : UF_ENCRYPTION_CLEAR;
+				c.gtc.revision++;
+				revised();
+				run();
+				assert(!p.last && c.stream.generation == mode + 1);
+			}
+		}
+	}
+}
+
 static void check_reservation(void)
 {
 	struct uf_pon_service s = { .epoch = 7, .revision = 3, .generation = 9,
@@ -628,6 +657,7 @@ int main(void)
 	check_plan();
 	check_allocs();
 	check_offers();
+	check_encryption_offers();
 	check_reservation();
 	check_owner();
 	puts("Provisioning: fixed slots per Alloc-ID, one row per offer and bounded generations");

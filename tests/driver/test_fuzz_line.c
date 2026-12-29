@@ -25,6 +25,10 @@ typedef struct { s64 v; } atomic64_t;
 #define min(a, b) ((a) < (b) ? (a) : (b))
 #define IS_ERR_OR_NULL(p) (!(p))
 #define ASSERT_RTNL() ((void)0)
+#define READ_ONCE(v) (v)
+#define lockdep_assert_held(p) assert(*(p))
+#define spin_lock_irqsave(p, f) do { assert(!*(p)); *(p) = true; (f) = 1; } while (0)
+#define spin_unlock_irqrestore(p, f) do { assert(*(p) && (f)); *(p) = false; } while (0)
 
 struct net_device { int id; };
 struct delayed_work { int id; };
@@ -42,13 +46,36 @@ struct regmap {
 };
 static struct regmap chip;
 
+struct uf_omcc_queues {
+	bool lock, accepting, awaiting_rx;
+	int failure;
+	u64 epoch;
+	unsigned int gem, sid, rx_revision;
+};
+
 struct uf_controller {
 	struct regmap *map;
-	struct { struct net_device *conduit, *pon; int (*begin)(struct net_device *, struct uf_onu_serial *); } net;
+	struct {
+		struct net_device *conduit, *pon;
+		int (*begin)(struct net_device *, struct uf_onu_serial *);
+		struct { bool blocked; } bank;
+	} net;
 	struct uf_activation state;
 	struct uf_channel gtc;
 	struct uf_rxtx io;
-	struct { bool active; struct { unsigned int tcont_slot; } ops; } omcc;
+	struct {
+		bool active;
+		struct { unsigned int tcont_slot, sid; } ops;
+		struct uf_pon_service service;
+	} omcc;
+	struct uf_omcc_queues queues;
+	struct { bool owned; } fabric;
+	struct uf_stream stream;
+	struct uf_queue_route routes[1];
+	struct uf_queue_layout queues_bound;
+	struct uf_pon_service installed;
+	unsigned int route_count, online;
+	void (*revised)(struct uf_controller *);
 	int (*drain)(struct uf_controller *, unsigned int);
 	bool dequeue_low;
 };
@@ -58,6 +85,7 @@ static struct {
 	unsigned int queue[64][6], head, tail, events, granted, frame;
 	unsigned int took, message, impossible, pops;	/* the last message */
 	unsigned int held, holds, resumes, delays, replies;
+	unsigned int stale_popup, loss_latched;
 	u64 clock;
 } air;
 
@@ -88,11 +116,38 @@ static void air_pop(void)
 	air.head++;
 	air.pops++;
 	air.message = m[1];
+	if (air.stale_popup && m[1] == 12) {
+		air.took = 0;
+		air.stale_popup--;
+		return;
+	}
 	air.took = onu_takes(&air.onu, m, air.granted, air.frame, 0, &want);
 	if (air.onu.phase != phase)
 		air.granted = 0;
 	delay = air.onu.phase == UF_OPERATION ? air.onu.eqd : air.onu.delay * 256U;
 	air.impossible = air.took && (m[1] == 1 || m[1] == 4) && delay + 37120ULL >= 8 * 155520ULL;
+	if (air.took && (m[1] == 1 || m[1] == 20)) {
+		const struct onu *o = &air.onu;
+		unsigned int prefix = o->head[0] + o->head[1] + o->head[2];
+
+		/* The first overhead must fit nine bytes before the delimiter. */
+		air.impossible |= o->head[0] > 32 || prefix > 72;
+		if (o->extended) {
+			unsigned int longest = o->before > o->after ? o->before : o->after;
+
+			air.impossible |= prefix % 8 || prefix / 8 + longest > 125 ||
+				(prefix == o->head[0] && (!o->before || !o->after));
+			/* Only a full nine-byte prefix leaves no literal slot
+			 * for type 3. Byte nine must then repeat as that pattern. */
+			if (prefix == 72 && longest) {
+				unsigned int ninth = 0;
+
+				for (i = 64; i < 72; i++)
+					ninth = 2 * ninth + (i < prefix - o->head[2]);
+				air.impossible |= ninth != o->head[3];
+			}
+		}
+	}
 }
 
 static void cam_request(struct regmap *map, unsigned int port, u32 cmd)
@@ -128,7 +183,8 @@ static int regmap_write(struct regmap *map, unsigned int reg, u32 value)
 	/* The burst, the delay, the ONU-ID and the state decide when there is light. */
 	if (map == &chip && value != before && (reg == UF_STATE || reg == UF_UPSTREAM_ID || reg == UF_EQ_DELAY ||
 	    reg == UF_BURST_SETUP || (reg >= UF_BURST_BYTE(0) && reg <= UF_BURST_BYTE(11)))) {
-		assert(air.took && (air.held || (reg == UF_EQ_DELAY && air.message == 4)));
+		assert((air.took && (air.held || (reg == UF_EQ_DELAY && air.message == 4))) ||
+		       (air.held && reg == UF_STATE && (value & 15) == UF_POPUP));
 		air.delays += !air.held;
 	}
 	return lost;
@@ -154,7 +210,8 @@ static int regmap_read(struct regmap *map, unsigned int reg, u32 *value)
 
 		/* Read to clear. The request history of the parser starts here. */
 		*value = air.events;
-		air.onu.fresh = 0;
+		if ((air.events & BIT(10)) || air.head == air.tail)
+			air.onu.fresh = 0;
 		if (air.events & mine) {
 			air.onu.fresh = !air.onu.asked && air.onu.phase == UF_SERIAL;
 			air.onu.asked = air.granted = 1;
@@ -186,7 +243,7 @@ static s64 atomic64_cmpxchg(atomic64_t *a, s64 old, s64 next)
 }
 static u64 ktime_get_boottime_ns(void) { return air.clock += 1000; }
 static u16 swab16(u16 v) { return v << 8 | v >> 8; }
-static int uf_omcc_health(struct uf_controller *c) { return c->omcc.active ? -EIO : 0; }
+static int uf_omcc_health(struct uf_controller *c) { return c->omcc.active && !c->fabric.owned ? -EIO : 0; }
 static void uf_ctl_retire_stale(struct uf_controller *c) { assert(!c->omcc.active); }
 bool uf_supervision_at(struct uf_controller *c, u64 now);
 bool uf_supervision_current(struct uf_controller *c);
@@ -196,7 +253,96 @@ int uf_rxtx_check(struct uf_controller *c);
 int uf_rxtx_word(struct uf_controller *c, unsigned int offset, unsigned int word);
 int uf_rxtx_prepare(void *ctx, unsigned long long epoch, const struct uf_auto_sn *sn);
 /* What a periodic pass does besides comparing the frame counter. */
-static int dispatch_gtc(struct uf_controller *c, bool periodic) { return c && periodic ? 0 : -EIO; }
+static int receive_events(struct uf_controller *c);
+static int dispatch_gtc(struct uf_controller *c, bool periodic)
+{
+	assert(c && periodic);
+	return c->state.phase == UF_POPUP ? receive_events(c) : 0;
+}
+static bool netif_running(struct net_device *dev) { return dev->id != 0; }
+static int uf_ctl_resolve(void *ctx, const unsigned char serial[8], struct uf_pon_service *s);
+static bool data_ready(struct uf_controller *c)
+{
+	struct uf_pon_service service;
+
+	return !uf_ctl_resolve(c, c->state.serial.bytes, &service);
+}
+
+/* Exercise both CAMs on the configured path, including the extra
+ * Alloc-ID held by the plan even while the data service is down. */
+static void popup_port(struct uf_controller *c, bool data, bool install)
+{
+	struct uf_pon_service *s = data ? &c->installed : &c->omcc.service;
+	struct uf_table_lease l = { .map = c->map, .planned = data,
+		.tcont_slot = data ? c->queues_bound.tcont_slot : c->omcc.ops.tcont_slot,
+		.traffic = data ? c->queues_bound.traffic : UF_TRAFFIC_OMCI };
+
+	if (install) {
+		if (data)
+			assert(!uf_ctl_resolve(c, c->state.serial.bytes, s));
+		else
+			*s = (struct uf_pon_service){ .epoch = c->gtc.epoch, .revision = c->gtc.revision,
+				.generation = c->gtc.revision, .onu_id = c->state.id, .alloc = c->state.id,
+				.gem = c->gtc.assignments.omcc, .rx_sid = c->omcc.ops.sid, .tx_sid = c->omcc.ops.sid };
+		assert(!uf_tables_install(&l, s));
+		if (data) {
+			assert(!uf_tables_gated(&l, s));
+			assert(!uf_tables_data(&l, s));
+		} else
+			assert(!uf_tables_management(c->map, s->rx_sid, s->gem, l.traffic));
+	} else {
+		assert(s->revision < c->gtc.revision && !uf_tables_remove(&l, s));
+	}
+	assert(chip.cam[0][l.tcont_slot].used && chip.cam[0][l.tcont_slot].id == s->alloc);
+	assert(chip.cam[1][s->rx_sid].used == install);
+}
+static void uf_ctl_expire(struct uf_controller *c, unsigned int generation)
+{
+	assert(air.held && !c->gtc.operational && c->io.recovering && c->state.phase == UF_POPUP);
+	assert(generation == c->stream.generation);
+	c->online = 0;
+}
+static void uf_ctl_cancel_restore(struct uf_controller *c) { assert(!c->online); }
+static void uf_ctl_errors_stop(struct uf_controller *c) { assert(!c->gtc.operational); }
+static int uf_omcc_disconnect(struct uf_controller *c)
+{
+	assert(air.held && !c->gtc.operational && c->omcc.active && c->fabric.owned);
+	if (netif_running(c->net.pon))
+		popup_port(c, true, false);
+	popup_port(c, false, false);
+	c->queues = (struct uf_omcc_queues){};
+	c->omcc.active = c->fabric.owned = false;
+	c->net.pon->id = 0;
+	return 0;
+}
+static int uf_omcc_connect(struct uf_controller *c, unsigned int gem)
+{
+	assert(!c->omcc.active && !c->fabric.owned && c->gtc.assignments.configured);
+	assert(gem == c->gtc.assignments.omcc && !c->online);
+	popup_port(c, false, true);
+	c->fabric.owned = true;
+	return 0;
+}
+static int uf_omcc_activate(struct uf_controller *c, unsigned int gem, const char *stage)
+{
+	assert(c->fabric.owned && !strcmp(stage, "popup") && c->omcc.service.gem == gem);
+	assert(!air.held && !c->gtc.operational && c->io.recovering && c->state.phase == UF_OPERATION);
+	c->queues = (struct uf_omcc_queues){ .accepting = true, .awaiting_rx = true,
+		.epoch = c->gtc.epoch, .gem = gem, .sid = c->omcc.ops.sid, .rx_revision = c->gtc.revision };
+	c->omcc.active = true;
+	return 0;
+}
+static int uf_ctl_watch(struct uf_controller *c, unsigned long long epoch, unsigned int interval)
+{
+	assert(c->gtc.operational && c->gtc.epoch == epoch && interval == 40 && c->omcc.active);
+	return 0;
+}
+static void popup_revised(struct uf_controller *c)
+{
+	assert(c->gtc.operational && c->omcc.active && !c->online && c->stream.generation == 1);
+	assert(c->gtc.mib.sync == 7 && c->gtc.revision == 5);
+	assert(!chip.cam[1][1].used && chip.cam[1][127].used && c->queues.awaiting_rx);
+}
 static int uf_check_paths(struct uf_controller *c, bool periodic) { return c && periodic ? 0 : -EIO; }
 static s64 supervision_end(struct uf_controller *c, u64 now) { return now + (c ? 2000 * NSEC_PER_MSEC : 0); }
 #include "tables_code.h"
@@ -212,8 +358,14 @@ static int ready(struct uf_controller *c) { return c ? 0 : -EIO; }
  * that this ONU, in this state, has to follow. */
 static int block(struct uf_controller *c, const struct uf_activation *old, const struct uf_activation *next)
 {
-	assert(c->io.running && air.took && (air.message == 1 || air.message == 3 || air.message == 4 ||
-					     air.message == 20));
+	if (old->phase == UF_OPERATION && next->phase == UF_POPUP) {
+		assert(!c->gtc.operational && ((chip.word[UF_DS_STATUS / 4] & 3) || air.loss_latched));
+		air.onu.phase = UF_POPUP;
+		air.granted = air.onu.asked = 0;
+	} else {
+		assert(c->io.running && air.took && (air.message == 1 || air.message == 3 ||
+						air.message == 4 || air.message == 12 || air.message == 20));
+	}
 	assert(old && next->phase == air.onu.phase && next->id == air.onu.id);
 	air.held = 1;
 	air.holds++;
@@ -350,6 +502,38 @@ static void new_serial(struct uf_controller *c)
 	session(c, false);
 }
 
+static void frame_between_checks(struct uf_controller *c)
+{
+	unsigned int i, round, at;
+
+	/* LOM at the initial read, or seen only between watchdog passes.
+	 * Other reads with sync must not consume the watchdog's reference. */
+	for (round = 0; round < 2; round++) {
+		session(c, false);
+		if (round)
+			assert(!pass(c, 1000, 0));
+		chip.word[UF_DS_STATUS / 4] = UF_DS_LOM;
+		chip.word[UF_SUPERFRAME / 4] = 7;
+		assert(!uf_rxtx_check(c));
+		if (!round)
+			c->io.last_frame = c->io.sample_frame;
+		at = c->io.last_frame;
+		chip.word[UF_DS_STATUS / 4] = 0;
+		assert(!uf_rxtx_check(c));
+		assert(!pass(c, at, 0) && !pass(c, at + 400, 0));
+		assert(pass(c, at + 400, 0) == -ENOLINK && c->io.last_trip == UF_TRIP_FRAME);
+	}
+	/* A stuck counter cannot buy another ten seconds with each IRQ. */
+	session(c, false);
+	for (i = 0; i < 205; i++) {
+		chip.word[UF_DS_STATUS / 4] = UF_DS_LOM;
+		assert(!uf_rxtx_check(c));
+		if (pass(c, 0, 0))
+			break;
+	}
+	assert(i > 195 && i < 205 && c->io.last_trip == UF_TRIP_FRAME);
+}
+
 /* G.984.3 keeps an ONU without multiframe sync in service. Its counter says
  * nothing until the MAC has found the sync again. */
 static void frame_loss(struct uf_controller *c)
@@ -402,6 +586,341 @@ static void frame_loss(struct uf_controller *c)
 	puts("Frame counter: garbage during LOM passes, a counter that hangs does not");
 }
 
+/* The grant and the extension were already in the same event batch.
+ * Crossing a software budget must preserve both lengths through O5. */
+static void burst_batch(struct uf_controller *c)
+{
+	static const unsigned int overhead[] = { 0xff01, 0x2008, 0x0896, 0xb6ab, 0x3120, 7 };
+	static const unsigned int earlier[] = { 0xff14, 0x1010, 0, 0, 0, 0 };
+	static const unsigned int extended[] = { 0xff14, 0x0e10, 0, 0, 0, 0 };
+	static const unsigned int assign[] = { 0xff03, 0x2a4c, 0x6162, 0x5301, 0xab00, 0xff00 };
+	static const unsigned int range[] = { 0x2a04, 0, 0x0123, 0x4500, 0, 0 };
+	static const unsigned char header[] = { 0xaa, 0xaa, 0xaa, 0xaa, 0xff, 0, 0x96, 0x96, 0x96,
+						0xb6, 0xab, 0x31 };
+	unsigned int i, round;
+
+	for (round = 0; round < 6; round++) {
+		bool late = round == 2 || round == 3;
+
+		session(c, false);
+		memcpy(air.queue[air.tail++], overhead, sizeof(overhead));
+		air.events = DS_REQUEST;
+		assert(!receive_events(c) && c->state.phase == UF_SERIAL);
+		assert(chip.word[UF_BURST_SETUP / 4] == 0x80c);
+		if (round >= 4) {
+			/* An extension received before the grant belongs to a different batch. */
+			memcpy(air.queue[air.tail++], earlier, sizeof(earlier));
+			air.events = DS_REQUEST;
+			assert(!receive_events(c) && c->state.extended && !c->state.requested);
+			assert(chip.word[UF_BURST_SETUP / 4] == 0x819);
+		}
+		for (i = 0; i < (late || (round & 1) ? 32U : 31U); i++)
+			air.queue[air.tail++][0] = 0xff40;
+		if (!late) {
+			memcpy(air.queue[air.tail++], extended, sizeof(extended));
+			/* A second extension in this batch must not override the first. */
+			memcpy(air.queue[air.tail++], earlier, sizeof(earlier));
+		}
+		air.events = DS_REQUEST | DS_SERIAL;
+		assert(!receive_events(c) && c->io.backlog);
+		if (late) {
+			/* New arrival, or a second grant, closes the old batch. */
+			memcpy(air.queue[air.tail++], extended, sizeof(extended));
+			air.events = round == 2 ? DS_REQUEST : DS_SERIAL;
+			assert(!receive_events(c) && !c->state.extended && !c->state.fresh);
+			assert(chip.word[UF_BURST_SETUP / 4] == 0x80c);
+			continue;
+		}
+		assert(!receive_events(c) && c->state.extended && !c->state.fresh);
+		if (c->io.backlog)
+			assert(!receive_events(c));
+		assert(air.head == air.tail && c->state.preamble_before == 14);
+		assert(chip.word[UF_BURST_SETUP / 4] == 0x817);
+		for (i = 0; i < ROWS(header); i++)
+			assert(chip.word[UF_BURST_BYTE(i) / 4] == header[i]);
+		memcpy(air.queue[air.tail++], assign, sizeof(assign));
+		air.events = DS_REQUEST;
+		assert(!receive_events(c) && c->state.phase == UF_RANGING);
+		assert(chip.word[UF_BURST_SETUP / 4] == 0x817);
+		memcpy(air.queue[air.tail++], range, sizeof(range));
+		air.events = DS_REQUEST | DS_RANGE;
+		assert(!receive_events(c) && c->state.phase == UF_OPERATION);
+		assert(chip.word[UF_BURST_SETUP / 4] == 0x819);
+	}
+}
+
+/* Expire the active deadline after the parser proposes O5, before the MAC
+ * commits it. Keep the independent supervision clock out of this test. */
+static int expire_o5(struct uf_controller *c, const struct uf_activation *old, const struct uf_activation *next)
+{
+	assert(next->phase == UF_OPERATION && c->gtc.expires > air.clock);
+	assert(!block(c, old, next));
+	air.clock = c->gtc.expires;
+	return 0;
+}
+
+static int popup_map(void *ctx, unsigned long long epoch, unsigned int revision, const struct uf_path *path)
+{
+	struct uf_controller *c = ctx;
+
+	assert(epoch == c->gtc.epoch && revision == 6 && !c->gtc.operational);
+	assert(path->gem == 1724 && path->alloc == 1025 && uf_vlan_permitted(&path->grant, 600));
+	return 0;
+}
+
+/* First Encrypted_Port-ID after the recovery, before any new OMCI frame. */
+static void popup_mode(struct uf_controller *c, unsigned int active)
+{
+	unsigned int *m = air.queue[air.tail % 64];
+
+	assert(air.head == air.tail && c->queues.awaiting_rx && !c->online);
+	memset(m, 0, sizeof(air.queue[0]));
+	m[0] = 0x2a08;
+	m[1] = 0x026b | (active << 8);
+	m[2] = 0xc000; /* data GEM 0x6bc */
+	air.tail++;
+	c->gtc.map_path = popup_map;
+	assert(!uf_channel_rx(&c->gtc, &c->state));
+	c->gtc.map_path = NULL;
+	memset(m, 0, sizeof(air.queue[0]));
+	assert(c->gtc.revision == 6 && c->gtc.mib.sync == 7 && c->gtc.operational);
+	assert(uf_port_stated(&c->gtc.oam.ports, 1724) && !!uf_port_encrypted(&c->gtc.oam.ports, 1724) == active);
+	/* The queue owner advances its tag, without claiming to have heard OMCI. */
+	c->queues.rx_revision = c->gtc.revision;
+	assert(!uf_ctl_queues(c, &c->stream, &c->queues_bound));
+}
+
+static void popup_recovery(struct uf_controller *c)
+{
+	unsigned int i;
+
+	memset(air.queue, 0, sizeof(air.queue));
+	for (i = 0; i < 212; i++) {
+		u64 end;
+		unsigned int releases = air.resumes;
+
+		session(c, false);
+		c->state.phase = air.onu.phase = UF_OPERATION;
+		c->state.id = air.onu.id = 42;
+		c->state.eqd_bits = air.onu.eqd = 64;
+		c->state.overhead[3] = 0xaa;
+		c->state.requested = c->gtc.operational = c->io.staged = 1;
+		air.took = air.held = c->io.hold_required = 0;
+		chip.word[UF_STATE / 4] = 42 << 8 | UF_OPERATION;
+		chip.word[UF_UPSTREAM_ID / 4] = 42 << 8;
+		chip.word[UF_DS_STATUS / 4] = i % 2 + 1;
+		c->io.light_ns = ktime_get_boottime_ns();
+		if (i >= 10 && i < 210) {
+			/* A provisioned service with no new OMCI after recovery. */
+			unsigned int age = i - 10;
+			/* Both POPUP paths with no order, clear and encrypted. */
+			unsigned int policy = (age / 2) % 3;
+			/* One directed and one broadcast loss before the first confirmed RX. */
+			bool confirmed = age >= 2;
+
+			c->gtc.assignments.configured = c->omcc.active = c->fabric.owned = true;
+			c->gtc.assignments.omcc = 0x1ab;
+			uf_o5_commit(&c->gtc.assignments, &(struct uf_change){
+				.type = UF_ASSIGN_ALLOC, .id = 1025, .enable = 1, .changed = 1 });
+			c->gtc.path = (struct uf_path){ .assigned = 1, .created = 1, .alloc = 1025,
+				.gem = 1724, .handoff = UF_HANDOFF_EXACT, .grant = { .count = 1, .vid = { 600 } } };
+			c->gtc.path_format = 10;
+			c->gtc.mib.sync = 7;
+			c->gtc.revision = 4;
+			c->gtc.oam.interval = 40;
+			c->queues_bound = (struct uf_queue_layout){ .tcont = uf_channel_tcont(&c->gtc),
+				.rx_sid = 1, .tx_sid = 1, .tcont_slot = 3, .traffic = 2 };
+			c->routes[0] = (struct uf_queue_route){ .layout = c->queues_bound, .vlans = c->gtc.path.grant };
+			assert(!uf_port_stated(&c->gtc.oam.ports, 1724));
+			if (policy)
+				uf_port_state(&c->gtc.oam.ports, 1724, policy == 2);
+			if (policy == 2)
+				c->queues_bound.traffic |= UF_TRAFFIC_DECRYPT;
+			c->route_count = 1;
+			c->stream = (struct uf_stream){ .epoch = c->gtc.epoch, .revision = c->gtc.revision,
+				.generation = 1, .rx_sid = 1, .tx_sid = 1, .vlans = c->gtc.path.grant };
+			c->net.pon->id = c->online = c->stream.generation;
+			assert(!uf_tables_alloc(c->map, c->omcc.ops.tcont_slot, 42));
+			assert(!uf_tables_alloc(c->map, 3, 1025));
+			chip.extra = c->omcc.ops.sid;
+			popup_port(c, false, true);
+			c->queues = (struct uf_omcc_queues){ .accepting = true, .awaiting_rx = true,
+				.epoch = c->gtc.epoch, .gem = c->gtc.assignments.omcc,
+				.sid = c->omcc.ops.sid, .rx_revision = c->gtc.revision };
+			assert(!data_ready(c));
+			if (confirmed) {
+				c->queues.awaiting_rx = false;
+				popup_port(c, true, true);
+			} else {
+				c->net.pon->id = c->online = 0;
+			}
+			c->revised = popup_revised;
+			air.clock += (u64)age * NSEC_PER_MSEC;
+			if (age < 100) {
+				assert(!receive_events(c) && air.held && !c->gtc.operational &&
+				       !c->online && c->stream.generation == 1 && !c->omcc.active && !c->fabric.owned);
+				assert(!chip.cam[1][1].used && !chip.cam[1][127].used && !data_ready(c));
+				assert(uf_rxtx_popup_wait(c, 100000));
+				assert(!uf_rxtx_popup_wait(c, UF_TO2_US * 1000ULL));
+				chip.word[UF_DS_STATUS / 4] = 0;
+				air.queue[0][0] = age & 1 ? 0xff0c : 0x2a0c;
+				air.tail = 1;
+				if (age & 1) {
+					assert(!receive_events(c) && c->state.phase == UF_RANGING);
+					assert(!c->gtc.operational && !data_ready(c) && !chip.cam[1][127].used);
+					air.queue[1][0] = 0x2a04;
+					air.tail++;
+					air.events = BIT(9) | BIT(10);
+				}
+				assert(!receive_events(c) && c->gtc.operational && c->omcc.active &&
+				       c->gtc.revision == 5 && c->gtc.mib.sync == 7 && air.resumes == releases + 1 + (age & 1));
+				assert(c->queues.awaiting_rx && !data_ready(c) && c->gtc.path_format == 10);
+				assert(!!uf_port_stated(&c->gtc.oam.ports, 1724) == !!policy);
+				assert(!!uf_port_encrypted(&c->gtc.oam.ports, 1724) == (policy == 2));
+				assert(uf_path_ready(&c->gtc.assignments, 42, &c->gtc.path) &&
+				       uf_vlan_permitted(&c->gtc.path.grant, 600));
+				if (!policy && age < 14) {
+					policy = age < 12 ? 1 : 2;
+					popup_mode(c, policy == 2);
+				}
+				c->online = ++c->stream.generation;
+				assert(!data_ready(c));
+				c->stream.revision = c->gtc.revision;
+				assert(data_ready(c) == confirmed);
+				if (confirmed) {
+					popup_port(c, true, true);
+					assert(c->installed.generation == 2 && c->installed.revision == c->gtc.revision);
+					assert(c->installed.encryption == UF_ENCRYPTION_UNKNOWN);
+					assert(!!(chip.word[0x701400 / 4 + 1] & UF_TRAFFIC_DECRYPT) == (policy == 2));
+					assert(chip.cam[1][1].id == 1724 && chip.cam[1][127].id == 0x1ab);
+				}
+				assert(c->queues.awaiting_rx);
+				c->queues.epoch--;
+				assert(!data_ready(c));
+				c->queues.epoch++;
+				c->queues.failure = -EIO;
+				assert(!data_ready(c));
+				c->queues.failure = 0;
+				c->stream.revision = c->queues.rx_revision = ++c->gtc.revision;
+				assert(!data_ready(c));
+				c->queues.awaiting_rx = false;
+				assert(data_ready(c));
+			} else {
+				assert(receive_events(c) < 0 && c->io.last_trip == UF_TRIP_SIGNAL &&
+				       air.resumes == releases);
+				chip.word[UF_DS_STATUS / 4] = 0;
+			}
+			c->net.pon->id = c->online = c->stream.generation = 0;
+			c->queues = (struct uf_omcc_queues){};
+			c->omcc.active = c->fabric.owned = false;
+			c->revised = NULL;
+			continue;
+		}
+		if (i == 8 || i == 9) {
+			/* Both directed and broadcast POPUP predate the loss. */
+			air.queue[0][0] = 0x2a0c;
+			air.queue[1][0] = 0xff0c;
+			air.stale_popup = air.tail = 2;
+			air.clock += 70 * NSEC_PER_MSEC;
+			if (i == 9) {
+				chip.word[UF_DS_STATUS / 4] = 0;
+				air.loss_latched = air.events = 1;
+			}
+			assert(!receive_events(c) && c->state.phase == UF_POPUP && air.held);
+			air.loss_latched = 0;
+			assert(c->gtc.expires - air.clock <= 30 * NSEC_PER_MSEC);
+			chip.word[UF_DS_STATUS / 4] = 0;
+			assert(!receive_events(c) && !air.stale_popup && c->gtc.popup_fresh &&
+			       air.held && air.resumes == releases && !c->gtc.operational);
+			air.queue[2][0] = 0x2a0c;
+			air.tail++;
+			assert(!receive_events(c) && !air.held && c->gtc.operational &&
+			       c->io.recheck_frame && air.resumes == releases + 1);
+			continue;
+		}
+		if (i == 7) {
+			air.clock += 101 * NSEC_PER_MSEC;
+			assert(receive_events(c) < 0 && c->io.last_trip == UF_TRIP_SIGNAL &&
+			       air.resumes == releases);
+			chip.word[UF_DS_STATUS / 4] = 0;
+			continue;
+		}
+		assert(!receive_events(c) && c->state.phase == UF_POPUP && air.held);
+		end = c->gtc.expires;
+		assert(end && !c->gtc.operational && !c->state.requested);
+		assert(!receive_events(c) && c->gtc.expires == end);
+		chip.word[UF_DS_STATUS / 4] = UF_DS_LOM;
+		assert(!receive_events(c) && c->gtc.expires == end && air.held);
+		chip.word[UF_DS_STATUS / 4] = 0;
+		/* Neither light alone nor a foreign POPUP restores O5. */
+		air.queue[0][0] = 0x2b0c;
+		air.tail = 1;
+		assert(!receive_events(c) && c->state.phase == UF_POPUP && air.held);
+		assert(c->gtc.expires == end && air.resumes == releases);
+		if (i == 0) {
+			air.clock = end;
+			assert(receive_events(c) == -ETIMEDOUT && air.held &&
+			       c->io.last_trip == UF_TRIP_SIGNAL && c->io.trip_phase == UF_POPUP &&
+			       !c->io.to1_expired);
+			continue;
+		}
+		if (i >= 210) {
+			/* Directed POPUP keeps TO2. Broadcast starts TO1 even though
+			 * both paths are still recovering when they propose O5. */
+			bool broadcast = i == 211;
+
+			air.queue[1][0] = broadcast ? 0xff0c : 0x2a0c;
+			air.tail++;
+			if (broadcast) {
+				assert(!receive_events(c) && c->state.phase == UF_RANGING);
+				releases++;
+				assert(c->gtc.expires > end && air.resumes == releases);
+				air.queue[2][0] = 0x2a04;
+				air.tail++;
+				air.events = BIT(9) | BIT(10);
+			}
+			c->io.line.hold = expire_o5;
+			assert(receive_events(c) == -ETIMEDOUT && air.held && air.resumes == releases);
+			assert(!c->gtc.operational && !c->io.activations && c->io.trips == 1);
+			assert(c->io.last_trip == (broadcast ? UF_TRIP_ACTIVATION : UF_TRIP_SIGNAL));
+			assert(c->io.trip_phase == (broadcast ? UF_OPERATION : UF_POPUP));
+			assert(c->io.to1_expired == broadcast);
+			continue;
+		}
+		air.queue[1][0] = i == 2 ? 0xff0c : i == 3 ? 0x2a05 : 0x2a0c;
+		air.tail++;
+		if (i == 4)
+			chip.word[UF_UPSTREAM_ID / 4] ^= 256;
+		if (i == 5)
+			chip.word[UF_US_STATUS / 4] = 0x80;
+		if (i == 6)
+			chip.word[0x705000 / 4] = BIT(8);
+		if (i >= 3) {
+			assert(receive_events(c) < 0 && air.held && air.resumes == releases &&
+			       !c->gtc.operational);
+			chip.word[UF_US_STATUS / 4] = 0xa0;
+			chip.word[0x705000 / 4] = 0;
+			continue;
+		}
+		assert(!receive_events(c));
+		if (i == 2) {
+			assert(c->state.phase == UF_RANGING && !c->gtc.operational);
+			assert(c->gtc.expires > end && !c->state.eqd_bits && !c->state.requested);
+			/* Ranging time without a new ranging grant must be ignored. */
+			air.queue[2][0] = air.queue[3][0] = 0x2a04;
+			air.tail++;
+			assert(!receive_events(c) && c->state.phase == UF_RANGING);
+			air.tail++;
+			air.events = BIT(9) | BIT(10);
+			assert(!receive_events(c));
+		}
+		assert(!c->gtc.expires && c->gtc.operational && !air.held && !c->io.recovering);
+		assert(c->state.phase == UF_OPERATION && air.resumes == releases + i);
+	}
+	puts("O6: directed, broadcast and fresh ranging, TO2, foreign ID, deactivation, stale ID, queue and alarm");
+	puts("O6: 200 loss ages with OMCC configured, 100 restorations and 100 expired windows");
+}
+
 void fuzz_optics(unsigned int rounds)
 {
 	static struct uf_controller c;
@@ -422,6 +941,7 @@ void fuzz_optics(unsigned int rounds)
 	c.map = &chip;
 	c.net.conduit = c.net.pon = &dev;
 	c.omcc.ops.tcont_slot = 8;
+	c.omcc.ops.sid = 127;
 	c.drain = uf_ctl_drain;
 	c.gtc.ctx = &c;
 	c.gtc.automatic = 1;
@@ -434,6 +954,9 @@ void fuzz_optics(unsigned int rounds)
 	c.gtc.oam_ops = (struct uf_oam_ops){ gtc_decrypt, gtc_watch, gtc_reply };
 	frame_loss(&c);
 	new_serial(&c);
+	popup_recovery(&c);
+	frame_between_checks(&c);
+	burst_batch(&c);
 	state = 0x51f15eed;
 	session(&c, false);
 	for (n = 0; n < rounds; n++) {
@@ -477,9 +1000,10 @@ void fuzz_optics(unsigned int rounds)
 			idle++;
 		}
 		if (err) {
-			/* Only an order to stop or a delay no ONU can keep. */
+			/* Only an order to stop or an unrepresentable delay or burst. */
 			assert(!c.gtc.fault && air.took);
-			assert(air.impossible || air.message == 5 || air.message == 6);
+			assert(air.impossible ? err == -ERANGE :
+			       err == -EPROTO && (air.message == 5 || air.message == 6));
 			limits += air.impossible;
 			orders += !air.impossible;
 			assert(air.impossible || c.io.last_trip == (air.message == 5 ? UF_TRIP_DEACTIVATED :
@@ -508,7 +1032,7 @@ void fuzz_optics(unsigned int rounds)
 	}
 	assert(orders > 50 && limits > 50 && silent > 10 && lit > rounds / 20 && idle > rounds / 20 &&
 	       air.delays > 20 && air.replies > 100);
-	printf("Fuzz laser: %u holds and %u releases, all ordered. %u rounds of foreign messages without one, %u orders to stop, %u impossible delays\n",
+	printf("Fuzz laser: %u holds and %u releases, all ordered. %u rounds of foreign messages without one, %u orders to stop, %u unrepresentable timings\n",
 	       air.holds, air.resumes, idle, orders, limits);
 }
 

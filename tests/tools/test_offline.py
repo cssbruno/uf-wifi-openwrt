@@ -1392,6 +1392,17 @@ int main(void)
         with self.assertRaises(ValueError):
             offline.compare_capture(self.olt.replace(b'false', b'null'), capture)
 
+    def test_olt_config_is_not_a_measurement(self):
+        pending = self.onu.rstrip().replace(b'encrypted=0', b'encrypted=?')
+        for flag in (b'0', b'1'):
+            raw = pending + b' olt_config=' + flag + b'\n'
+            self.assertIsNone(offline.parse_binding(raw)[1]['encrypted'])
+            self.assertIn('ONU encryption not confirmed', offline.compare_capture(self.olt, raw)[1])
+        for bad in (self.onu.rstrip() + b' olt_config=0', pending + b' olt_config=2',
+                    pending + b' olt_config=0 olt_config=1'):
+            with self.assertRaises(ValueError):
+                offline.parse_binding(bad)
+
     def test_malformed_capture(self):
         for old, new in [(b'v1', b'v2'), (b'epoch=2', b'epoch=18446744073709551616'),
                          (b'revision=4', b'revision=0'), (b'generation=9', b'generation=4294967296'),

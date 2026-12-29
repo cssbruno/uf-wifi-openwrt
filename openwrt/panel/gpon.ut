@@ -5,7 +5,13 @@ const id = require('luci.controller.ufnet').identity();
 const url = dispatcher.build_url('admin/network/gpon/apply');
 const kept = (v) => state.saved == null ? _('Router memory not responding') : v ? _('Saved on the router') : _('Nothing saved');
 const grant = state.service.grant;
+const serviceInactive = state.service.live === false;
+const phase = line?.state == 'running' ? line.phase : 0;
+const stage = !line ? _('No reading') : !line.on ? _('Laser off') : phase ? 'O' + phase : line.text;
+const level = !line || line.state == 'stuck' || line.state == 'ended' || phase == 7 ? 'bad' :
+    phase == 5 ? 'good' : line.on ? 'busy' : 'idle';
 const net = require('luci.controller.ufnet'), extras = net.extras(), tag = net.internet(), priorities = net.uses();
+const mismatch = state.service.waiting_tcont ? net.vlan_mismatch(line, state.saved) : null;
 // What was typed and refused comes back.
 const typed = (name, value) => (form ? form(name) : null) ?? value, policy = typed('policy', null);
 // Three empty lines to fill in, up to eight in all.
@@ -22,22 +28,22 @@ const named = (text) => join(', ', map(split(text, ', '), vid => {
 }));
 include('header');
 %}
-<div class="uf" data-page-url="{{ dispatcher.build_url('admin/network/gpon') }}">
-<div class="uf-title"><h2>GPON</h2><span id="uf-state" data-live class="uf-pill {{ line?.phase == 5 && line.on ? 'good' : line?.phase == 7 && line.on ? 'bad' : line?.on ? 'busy' : 'idle' }}">{{ line?.text ?? _('No reading') }}</span></div>
+<div class="uf" data-page-url="{{ dispatcher.build_url('admin/network/gpon') }}" data-stale="{{ _('Readings may be out of date') }}">
+<div class="uf-title"><h2>GPON</h2><span id="uf-state" data-live class="uf-pill {{ level }}">{{ line?.text ?? _('No reading') }}</span></div>
 {% if (feedback): %}
 <div role="status" class="alert-message {{ feedback[0] ? 'success' : 'error' }}">{{ entityencode(feedback[1]) }}</div>
 {% endif %}
 <section class="cbi-section" id="uf-summary" data-live data-part>
 <h3>{{ _('Registration with the provider') }}</h3>
 <dl class="uf-tiles">
-<div><dt>{{ _('Registration stage') }}</dt><dd>{{ line?.on ? 'O' + line.phase : _('Laser off') }}</dd></div>
+<div><dt>{{ _('Registration stage') }}</dt><dd>{{ stage }}</dd></div>
 <div><dt>{{ _('New attempts') }}</dt><dd>{{ line ? line.restarts : _('No reading') }}</dd></div>
-<div><dt>{{ _('Data service') }}</dt><dd>{{ state.service.data }}</dd></div>
-<div><dt>{{ _('Encryption') }}</dt><dd>{{ grant ? grant.encryption : _('No service') }}</dd></div>
+<div><dt>{{ _('Data service') }}</dt><dd>{{ entityencode(mismatch ?? state.service.data) }}</dd></div>
+<div><dt>{{ _('Encryption') }}</dt><dd>{{ grant ? grant.encryption : serviceInactive ? _('No service') : _('No reading') }}</dd></div>
 </dl>
 <dl>
 <dt>{{ _('Management by the provider') }}</dt><dd>{{ state.service.omcc }}</dd>
-<dt>{{ _('Authorized VLANs') }}</dt><dd>{{ grant ? entityencode(named(grant.vlans)) : _('None yet') }}</dd>
+<dt>{{ _('Authorized VLANs') }}</dt><dd>{{ grant ? entityencode(named(grant.vlans)) : serviceInactive ? _('None yet') : _('No reading') }}</dd>
 <dt>{{ _('Last monitored fault') }}</dt><dd>{{ state.guard.last }}</dd>
 </dl>
 <small>{{ _('The laser turns on with the router.') }}</small>
@@ -48,7 +54,7 @@ include('header');
 <dl>
 <dt>{{ _('GPON serial number') }}</dt><dd>{{ entityencode(id.serial == null ? _('No reading') : id.serial || _('Not set')) }}</dd>
 <dt>{{ _('WAN MAC') }}</dt><dd>{{ id.mac ?? _('No reading') }}</dd>
-<dt>{{ _('GPON password (SLID)') }}</dt><dd>{{ entityencode(id.slid || _('Not set')) }}</dd>
+<dt>{{ _('GPON password (SLID)') }}</dt><dd>{{ entityencode(id.slid == null ? _('No reading') : id.slid || _('Not set')) }}</dd>
 </dl>
 <form action="{{ url }}" method="post" autocomplete="off">
 <input type="hidden" name="token" value="{{ ctx.authtoken }}">
@@ -69,7 +75,10 @@ include('header');
 <section class="cbi-section" id="uf-advanced" data-part{{ policy != null ? ' data-open' : '' }}>
 <h3>{{ _('Advanced options') }}</h3>
 <h4>{{ _('Extra WAN VLANs') }}</h4>
-<p>{{ _('Verified interfaces') }} · <strong>{{ entityencode(named(state.devices)) }}</strong></p>
+<p id="uf-verified-vlans" data-live>{{ _('Verified interfaces') }} · <strong>{{ entityencode(named(state.devices)) }}</strong></p>
+{% if (net.unread()): %}
+<div class="alert-message error">{{ _('The flash did not answer. Restart the router and try again.') }}</div>
+{% else %}
 <form action="{{ url }}" method="post" autocomplete="off">
 <input type="hidden" name="token" value="{{ ctx.authtoken }}"><input type="hidden" name="action" value="vlans">
 <div class="uf-pair"><div><label for="policy">{{ _('Interface creation') }}</label><select id="policy" name="policy">
@@ -90,6 +99,7 @@ include('header');
 <div class="uf-buttons"><button class="btn cbi-button-apply">{{ _('Save VLANs') }}</button>
 <small>{{ _('Up to 8. Empty the number to remove a line. The router keeps the list without power. These interfaces stay isolated from the local network.') }}</small></div>
 </form>
+{% endif %}
 <h4>{{ _('OLT mode') }}</h4>
 <form action="{{ url }}" method="post">
 <input type="hidden" name="token" value="{{ ctx.authtoken }}"><input type="hidden" name="action" value="mode">
@@ -103,6 +113,12 @@ include('header');
 </section>
 <section class="cbi-section" id="uf-all" data-part>
 <h3>{{ _('Full diagnostics') }}</h3>
+<form action="{{ dispatcher.build_url('admin/status/connection/diagnostics') }}" method="post" class="uf-action" data-file>
+<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<input type="hidden" name="scope" value="fiber">
+<button class="btn cbi-button ic i-form">{{ _('Download fiber logs') }}</button>
+<small>{{ _('Text file with the current GPON status, recent registration attempts and fiber alarms. Download it before restarting. The history is kept in memory.') }}</small>
+</form>
 <dl id="uf-details" data-live>
 <dt>{{ _('Factory optical profile') }}</dt><dd>{{ state.optics }}</dd>
 <dt>{{ _('Startup profile') }}</dt><dd>{{ state.profile ? _('Loaded from flash') : _('No confirmed profile') }}</dd>

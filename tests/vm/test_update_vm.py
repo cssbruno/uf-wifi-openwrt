@@ -22,7 +22,7 @@ HERE = Path(__file__).resolve().parents[2]
 ROOM = board.SLOTS - BANK
 PAGE = '/admin/system/update'
 STEP = int(re.search('const step = ([0-9]+)', (HERE/'openwrt/panel/uf-update.js').read_text())[1])
-HELD = 'the flash holds no whole image'
+HELD = 'could not confirm the image in flash'
 
 
 def image(seed, size):
@@ -179,7 +179,7 @@ def broken(self):
             body = guest.request(PAGE)[1]
             assert HELD in body and crc(NEW) in body and 'No whole image' in body and 'value="write"' in body and 'id="uf-image"' in body, body
             assert HELD in guest.request('/admin/network/wan')[1]
-            assert HELD in order(guest, 'restart', page='/admin/system/reboot')
+            assert 'Restart is blocked' in order(guest, 'restart', page='/admin/system/reboot')
             assert guest.run('/usr/libexec/uf-restart now')[0] == 1
         # The same file again, without sending it.
         order(guest, 'write', crc=crc(NEW), sure='yes')

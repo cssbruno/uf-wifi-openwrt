@@ -374,7 +374,7 @@ int main(int argc, char **argv)
 	    !number(argv[2], INT32_MAX, &index))
 		return 2;
 	slash = strchr(argv[3], '/');
-	if (ppp ? !!slash : !slash || !number(slash + 1, 30, &prefix))
+	if (ppp ? !!slash : !slash || !number(slash + 1, 32, &prefix))
 		return 2;
 	if (ppp)
 		prefix = 32;
@@ -388,13 +388,12 @@ int main(int argc, char **argv)
 		if (inet_pton(AF_INET, argv[i + 4], &to[i]) != 1 || !to[i].s_addr ||
 		    to[i].s_addr == src.s_addr)
 			return 2;
-	if (!ppp && (to[0].s_addr ^ src.s_addr) & mask)
-		return 2;
 	if (if_nametoindex(argv[1]) != index ||
 	    !(ppp ? only_address(index, src, to[0], prefix) : subnet(argv[1], src, mask)) ||
 	    !default_route(index, ppp ? (struct in_addr) { 0 } : to[0]))
 		return 1;
-	/* DNS may be the router itself, an on-link host or a remote host.
+	/* DNS may be the router itself, an on-link host or a remote host. A
+	 * gateway outside the subnet is its own next hop on the default route.
 	 * Repeat in reverse to detect a route change during the check. The
 	 * peer of a PPP link is not a gateway, so its own path is no matter. */
 	fd = uf_route_open(&port);

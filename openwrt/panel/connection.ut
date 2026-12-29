@@ -9,7 +9,7 @@ const marks = { good: 'i-link', busy: 'i-fiber', bad: 'i-power', idle: 'i-form' 
 const count = (n) => sprintf(N_(n, '%d time', '%d times'), n);
 include('header');
 %}
-<div class="uf" data-page-url="{{ dispatcher.build_url('admin/status/connection') }}" data-summary="12">
+<div class="uf" data-page-url="{{ dispatcher.build_url('admin/status/connection') }}" data-summary="12" data-stale="{{ _('Readings may be out of date') }}">
 <div class="uf-title"><h2>{{ _('Connection') }}</h2><span id="uf-state" data-live class="uf-pill {{ now.state.level }}">{{ now.state.headline }}</span></div>
 {% if (feedback): %}
 <div role="status" class="alert-message {{ feedback[0] ? 'success' : 'error' }}">{{ entityencode(feedback[1]) }}</div>
@@ -29,16 +29,20 @@ include('header');
 <dl class="uf-tiles">
 <div><dt>{{ now.online ? _('Connected for') : _('Offline for') }}</dt><dd>{{ now.since ?? '–' }}</dd></div>
 <div><dt>{{ _('Interruptions since power-on') }}</dt><dd>{{ count(sum.all.drops) }}, {{ conn.lasting(sum.all.offline) }}</dd></div>
-<div><dt>{{ _('In the last 24 hours') }}</dt><dd>{{ count(sum.day.drops) }}, {{ conn.lasting(sum.day.offline) }}</dd></div>
+<div><dt>{{ _('In the last 24 hours') }}</dt><dd>{{ !sum.day ? _('Reading unavailable') :
+    sum.day.minDrops != null ? conn.bounds(sum.day) : count(sum.day.drops) + ', ' + conn.lasting(sum.day.offline) }}</dd></div>
 <div><dt>{{ _('Router on for') }}</dt><dd>{{ conn.lasting(sum.now) }}</dd></div>
 </dl>
+{% if (sum.incomplete): %}
+<p role="status">{{ _('Some connection events could not be recorded. The totals may be incomplete.') }}</p>
+{% endif %}
 <small>{{ _('What you did on this panel is not counted, nor the time before the first connection.') }}{{ sum.from ? ' ' + _('The older part of the history is lost, so the sums are too low.') : '' }}</small>
 </section>
 <section class="cbi-section" id="uf-history" data-live data-part>
 <h3>{{ _('History') }}</h3>
 <ol class="uf-steps uf-events">
 {% for (let e in now.list): %}
-<li class="{{ e.level }}"><i class="ic {{ marks[e.level] }}" aria-hidden="true"></i><strong>{{ entityencode(e.title) }}{{ e.n > 1 ? ' · ' + count(e.n) : '' }}<small>{{ sprintf(_('%s ago'), e.ago) }}{{ e.date ? ' · ' + e.date : '' }}{{ e.first ? ' · ' + sprintf(_('first %s ago'), e.first) : '' }}</small></strong><span>{{ entityencode(e.why ?? '') }}{% if (e.act): %} <b>{{ entityencode(e.act) }}</b>{% endif %}</span></li>
+<li class="{{ e.level }}"><i class="ic {{ marks[e.level] }}" aria-hidden="true"></i><strong>{{ entityencode(e.title) }}{{ e.n > 1 ? ' · ' + count(e.n) : '' }}<small>{{ e.ago ? sprintf(_('%s ago'), e.ago) : _('Reading unavailable') }}{{ e.date ? ' · ' + e.date : '' }}{{ e.first ? ' · ' + sprintf(_('first %s ago'), e.first) : '' }}</small></strong><span>{{ entityencode(e.why ?? '') }}{% if (e.act): %} <b>{{ entityencode(e.act) }}</b>{% endif %}</span></li>
 {% endfor %}
 </ol>
 <small>{{ _('The last 200 events since power-on. They are only in memory, so a restart erases them.') }}{{ now.clock ? '' : ' ' + _('Dates appear once the router gets the time from the internet.') }}</small>
@@ -61,15 +65,17 @@ include('header');
 <small>{{ _('A text file for whoever helps you: image version, memory, state of the fiber driver, traffic sums, this history and part of the system and kernel logs. Serial number, passwords, usernames, MAC and IP addresses, Wi-Fi and device names are taken out. Read it before you send it.') }}</small>
 </form>
 </section>
-{% if (length(line)): %}
 <section class="cbi-section" id="uf-alarms" data-live data-part>
 <h3>{{ _('Fiber alarms and sums') }}</h3>
+{% if (length(line)): %}
 <dl>
 {% for (let row in line): %}<dt>{{ row[0] }}</dt><dd>{{ row[1] }}</dd>{% endfor %}
 </dl>
+{% else %}
+<p>{{ _('Reading unavailable') }}</p>
+{% endif %}
 <small>{{ _('The driver has no reading of the light level and no count of bit errors.') }}</small>
 </section>
-{% endif %}
 </div>
 <script src="{{ resource }}/uf-page.js?v={{ pkgs_update_time }}"></script>
 {% include('footer') %}

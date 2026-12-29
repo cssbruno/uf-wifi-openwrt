@@ -416,12 +416,13 @@ static inline int uf_qmap_read(struct uf_qmap *q, struct uf_controller *c,
 	return uf_qmap_sample(q, q->live ? UF_QMAP_LIVE : UF_QMAP_GATED, out);
 }
 
-/* Never wait for data in the middle of an optical cutoff. While the
- * session is in O5 the entire remaining drain must fit strictly inside
- * the existing watchdog window. No observation extends it. A new revision
- * clears operational first, so only the phase tells it from a cutoff. */
-static inline bool uf_qmap_wait_allowed(struct uf_controller *c, u64 now, u64 remaining)
+/* The entire remaining drain must fit inside supervision. In O6 each
+ * sleep must also fit inside the recovery window with output inhibited.
+ * A normal O5 revision clears operational before closing the service. */
+static inline bool uf_qmap_wait_allowed(struct uf_controller *c, u64 now, u64 remaining,
+					u64 poll_ns)
 {
+	u64 checked;
 	s64 end;
 
 	if (c->io.power_fault || c->net.bank.blocked)
@@ -429,8 +430,16 @@ static inline bool uf_qmap_wait_allowed(struct uf_controller *c, u64 now, u64 re
 	if (!c->io.running)
 		return !c->io.hold_required && !c->io.monitor.inhibited;
 	end = atomic64_read(&c->io.supervision_end_ns);
-	return c->gtc.automatic && c->state.phase == UF_OPERATION && !c->gtc.fault &&
-	       end > 0 && (u64)end > now && (u64)end - now > remaining;
+	if (!c->gtc.automatic || c->gtc.fault || end <= 0 || (u64)end <= now ||
+	    (u64)end - now <= remaining)
+		return false;
+	if (c->state.phase == UF_OPERATION)
+		return true;
+	if (c->state.phase != UF_POPUP || !uf_rxtx_popup_wait(c, poll_ns))
+		return false;
+	/* The inhibit and supply readbacks also consume the drain budget. */
+	checked = ktime_get_boottime_ns();
+	return checked >= now && remaining > poll_ns && checked - now < remaining - poll_ns;
 }
 
 static inline int uf_qmap_drain_check(struct uf_qmap *q, struct uf_controller *c,
@@ -442,7 +451,7 @@ static inline int uf_qmap_drain_check(struct uf_qmap *q, struct uf_controller *c
 	if (uf_qmap_binding(q, c) || !uf_service_equal(&q->held, s) ||
 	    q->blocked || q->live || q->stopped)
 		return -ESTALE;
-	if (waited && !uf_qmap_wait_allowed(c, now, limit - (now - start)))
+	if (waited && !uf_qmap_wait_allowed(c, now, limit - (now - start), 0))
 		return -ECANCELED;
 	return 0;
 }
@@ -482,7 +491,7 @@ static inline int uf_qmap_drain_idle(struct uf_qmap *q, struct uf_controller *c,
 		idle = v.rx_idle && v.tx_idle;
 		if (limit - (now - start) <= step)
 			return -ETIMEDOUT;
-		if (!uf_qmap_wait_allowed(c, now, limit - (now - start)))
+		if (!uf_qmap_wait_allowed(c, now, limit - (now - start), step))
 			return -ECANCELED;
 		last = now;
 		usleep_range(d.poll_us, d.poll_us);

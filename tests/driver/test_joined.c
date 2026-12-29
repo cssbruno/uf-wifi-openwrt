@@ -182,6 +182,60 @@ static void pass_both(u32 generation)
 	assert(!pon_verify());
 }
 
+static unsigned int traps;
+static int trap(struct uf_controller *owner, u64 epoch, u32 revision, u32 sid, u32 gem,
+		const u8 *frame, size_t len)
+{
+	assert(gm.tx_lock.held && owner == gm.tx.omcc.owner && epoch == 4 && revision == 2);
+	assert(sid == 127 && gem == 427 && len == 60 && frame[15] == 229);
+	traps++;
+	return 0;
+}
+
+static void test_inband_trap(void)
+{
+	static const u8 tag[8] = { 0x88, 0x99, 4, 229, 0xff, 0xc5, 0, 1 };
+	struct uf_gmac_tx_port *p = &gm.management;
+	struct uf_gmac_ingress *rx = &p->ingress;
+	const enum uf_rx1_mode saved = p->rx1;
+	unsigned int i;
+
+	assert(!gm.tx.data.pon && rx->closed && !gm.tx.omcc.owner);
+	gm.tx.omcc = (struct uf_gmac_omcc_binding){
+		.owner = (struct uf_controller *)&gm, .inband = trap, .epoch = 4,
+		.rx_revision = 2, .sid = 127, .gem = 427,
+	};
+	p->rx1 = UF_RX1_CONFIRMED;
+	for (i = 0; i < 7; i++) {
+		struct sk_buff *skb = eth_frame();
+
+		payload(skb, 0x8899, 60);
+		memcpy(skb->data + 12, tag, sizeof(tag));
+		rx->desc[0].opts1 = 0x30000040;
+		switch (i) {
+		case 0:
+			spin_lock_bh(p->lock);
+			uf_gmac_ingress_snapshot(p);
+			spin_unlock_bh(p->lock);
+			break;
+		case 1: rx->desc[0].opts1 |= BIT(21); break;
+		case 2: rx->desc[0].opts1 |= BIT(30); break;
+		case 3: rx->desc[0].opts1++; break;
+		case 4: skb->pfmemalloc = true; break;
+		case 5: break;
+		case 6: assert(!uf_gmac_tx_unbind(&gm.tx, gm.tx.omcc.owner)); break;
+		}
+		delivered = NULL;
+		assert(uf_gmac_ingress_receive(p, 0, skb) && !delivered);
+		assert(traps == (i >= 5));
+		uf_gmac_ingress_rearm(p, 0, 0, 1600);
+	}
+	assert(rx->counts.stale == 1 && rx->counts.rejected == 4 && rx->counts.inactive == 1);
+	memset(&rx->counts, 0, sizeof(rx->counts));
+	p->rx1 = saved;
+	puts("RX1 trap: stale, CRC error, EOR, length, reserve skb and retired binding refused");
+}
+
 int main(void)
 {
 	static const size_t layout[JOINED_WORDS] = JOINED_LAYOUT;
@@ -198,6 +252,7 @@ int main(void)
 	open_rings();
 	port = rtl9607c_gmac_data_port(&eth0);
 	assert(port);
+	test_inband_trap();
 	for (i = 7; i < 9; i++) {
 		assert(!pon_open(port, i));
 		pass_both(i);

@@ -35,12 +35,17 @@ The controller requires a route profile supplied by whoever is responsible for t
 | Return | Interpretation |
 | --- | --- |
 | `gmac=v1 shared=matched` | Both reads match. Traffic delivery and the OMCI queue still need their own tests. |
+| `gmac=v1 shared=waiting_rx` | IO_CMD1 bit 16 read zero at Ethernet startup. Connect a device to a LAN socket and generate traffic to the router. A valid ring 1 reception must occur on this open before the next automatic GPON attempt can proceed. |
 | `gmac=v1 shared=down` | The interface is down. |
 | `gmac=v1 shared=layout` | The ring layout or capacity is invalid. |
-| `gmac=v1 shared=mismatch` | A field that was read differs from the expected configuration. |
+| `gmac=v1 shared=mismatch` | A field differs from the expected configuration. Newer builds append the first field that failed. |
 | `gmac=v1 shared=unavailable` | Controller data is missing or there was a read error. |
 
 Without a single readable file, the command returns `gmac=unavailable` and code 1. A denied or busy read also invalidates the collection.
+
+For `field=io_cmd`, `io_cmd1`, `cmd`, `cputagcr`, `rx_size` or `rx_num`, compare the hexadecimal values in `seen` and `expected`. Only the bits checked by the driver appear. For `field=rx_base` or `tx_base` the driver withholds both addresses. The reading describes the moment of the query. It can change after a refused order.
+
+On the [UF-WIFI that returned zero for bit 16](RESULTS.md#gmac-startup-trace-626c8dc3), a wired frame is needed once per Ethernet start. Wi-Fi traffic alone cannot establish that the Ethernet receive ring works. A later change to the original readback pattern still blocks GPON. The driver never changes modes on a retry.
 
 ## PON data reception
 
@@ -99,12 +104,16 @@ In **Network / GPON**, see **Transceiver protection** and **Last monitored fault
 
 | State | Meaning |
 | --- | --- |
-| `idle` | No active supervision. This is the expected result on this board without the physical controller. |
+| `idle` | No active supervision. Check `last` and `trips` to distinguish a fresh boot from the pause after a failed attempt. |
 | `prepared` | Profile prepared and awaiting startup, with TX block required. |
 | `running` | The controller is following the session. Registration on the OLT needs independent confirmation. |
 | `blocked` | The shutdown was left unconfirmed. New association is blocked. Keep the fiber disconnected. |
 
 The `last` field holds the first monitored failure of the most recent attempt that had a failure. Phase 0 indicates an occurrence outside the session. The `trips` field counts the attempts with a monitored failure since the controller was created. A successful resumption preserves the previous reading. For example, `guard=running last=supply phase=5 trips=2` indicates active supervision after a power confirmation failure in O5. The history stays in RAM and does not identify the subscriber.
+
+On [build 1fbcfd67](RESULTS.md#bank-1-build-1fbcfd67), `state=waiting error=0` meant the request was accepted. The simultaneous `last=profile phase=0`, `releases=0` and `registration=0` showed that optical startup had failed before registration. The [isolated chip check](RESULTS.md#rtl8290-profile-check-87b55c4c) confirmed an unexpected byte. The [later RAM test](RESULTS.md#rtl8290-profile-validation-26d91a80) confirmed both corrected checks with the fiber disconnected. Its deliberate stop before optical startup accounts for `last=lane` in that diagnostic only.
+
+The [optics command](../../openwrt/gpon/rtl9607c_onu.c) reports whether the factory files match. Its `calibration=unverified` field is a fixed label. Consult the driver state, guard, and kernel log for profile errors. Output power needs independent measurement.
 
 ## GPON activation and interrupts
 
@@ -165,4 +174,6 @@ Before requesting power, the controller checks that the client belongs to the re
 
 The controller checks the RTL8290 profile and the two startup indicators again before starting the session. This step only performs reads. The test with a virtual I²C adapter verified failures in the eight status reads, a profile change and loss of the TX block. The tests also stopped activation on losing this block during preparation of the serial response and the ONU-ID update.
 
-The controller requires the component responsible for the transceiver to confirm the four profile blocks before accepting the optical lane connection. The driver requires confirmation of 256, 256, 125 and 3 logical bytes, respectively, for A0, A2, A4 and APC. A different count stops the application before the next step. The driver reads the four blocks in forward and reverse order. In the virtual machine, a change to the first block between reads stops the attempt and discards the prepared data. A new attempt with intact data can proceed. The board image keeps both I²C masters disabled. There is no physical application routine for this revision yet. The local RX/TX test uses only software.
+The controller requires confirmation of the four profile blocks before accepting the optical lane connection. The driver expects 256, 256, 125 and 3 logical bytes, respectively, for A0, A2, A4 and APC. A different count stops the application before the next step. The driver reads the four blocks in forward and reverse order. In the virtual machine, a change to the first block between reads stops the attempt and discards the prepared data. A new attempt with intact data can proceed.
+
+The passive monitor leaves both I²C masters disabled. The UF-WIFI fiber image uses I²C0 for the [physical profile check](../driver/LASER.md#rtl8290-settings-readback). The local RX/TX test uses only software.

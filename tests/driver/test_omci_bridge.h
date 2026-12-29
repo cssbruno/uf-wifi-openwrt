@@ -1075,7 +1075,9 @@ static void test_inventory_rules(void)
 	p.queue = NULL;
 	assert(uf_inventory_valid(&p));
 	lab_open(&l, &p);
-	assert(lab_bridge(&l, 1) == -EOPNOTSUPP && LAB(&l, 0x58, 256, 0, 0) == -EOPNOTSUPP);
+	assert(lab_bridge(&l, 1) == 4 && LAB(&l, 0x58, 256, 0, 0) == -EOPNOTSUPP);
+	assert(LAB(&l, CREATE, 134, 1, 0) == 4 && LAB(&l, DELETE, 134, 1, 0) == 4);
+	assert(LAB(&l, SET, 134, 1, 0x80, 0, 0) == 4 && !l.b.ch.mib.sync);
 	assert(LAB(&l, GET, 45, 1, 0x80, 0) == 4 && LAB(&l, 0x4b, 2, 0, 0) == -EOPNOTSUPP);
 	assert(!LAB(&l, SET, 262, 0x8001, 0x80, 0, W(0x100)));
 	assert(!LAB(&l, CREATE, 268, 7, W(0x555), W(0x8001), 3, W(0), 0, 0, W(1), 0, 0, 0));

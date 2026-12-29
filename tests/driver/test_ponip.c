@@ -61,6 +61,14 @@ static int reset_control_deassert(struct reset_control *r)
 	r->deasserts += !err;
 	return err;
 }
+static int reset_control_assert(struct reset_control *r)
+{
+	assert(r->deasserts == 1);
+	if (r == &block)
+		assert(!second.deasserts);
+	r->deasserts--;
+	return 0;
+}
 static void usleep_range(unsigned int lo, unsigned int hi) { assert(lo == 50 && hi >= lo && !sim.writes); }
 static bool engines(void) { return (*cell(UF_PONIP_UP) | *cell(UF_PONIP_DOWN)) & 1; }
 
@@ -245,9 +253,12 @@ int main(void)
 		sim.joined = sim.writes = 0;
 		assert(!uf_ponip_start(&p, rows, ARRAY_SIZE(rows)));
 		exact();
+		assert(block.deasserts == 1 && second.deasserts == 1);
 		assert(uf_ponip_release(&p) == -EBUSY && sim.allocated == 2);
 		assert(!uf_ponip_stop(&p) && !p.running && stopped() && !uf_ponip_stop(&p));
+		assert(block.deasserts == 1 && second.deasserts == 1);
 		assert(!uf_ponip_release(&p) && !sim.allocated && !uf_ponip_release(&p));
+		assert(!block.deasserts && !second.deasserts);
 	}
 	/* One failure at every access. No stream is valid afterwards, and the
 	 * stop still brings both engines to rest. */
@@ -260,8 +271,13 @@ int main(void)
 		sim.fail = i;
 		assert(uf_ponip_start(&p, rows, ARRAY_SIZE(rows)) == -EIO);
 		sim.fail = 0;
+		if (i <= 2) {
+			assert(uf_ponip_start(&p, rows, ARRAY_SIZE(rows)) == -EIO);
+			assert(sim.calls == i && !sim.writes);
+		}
 		assert(!p.running || (!uf_ponip_stop(&p) && stopped()));
 		assert(!uf_ponip_release(&p));
+		assert(!block.deasserts && !second.deasserts);
 	}
 	/* A stop that fails keeps the memory and can be repeated. */
 	fresh(0);

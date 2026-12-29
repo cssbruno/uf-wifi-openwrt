@@ -67,8 +67,7 @@ static void test_frames(void)
 	assert(!receive(&a, m) && a.extended && a.preamble_before == 14 && a.preamble_after == 16);
 	/* The first SN request of the same pass has no order. A later one has. */
 	a.requested = a.fresh = 1;
-	assert(!receive(&a, m));
-	a.fresh = 0;
+	assert(!receive(&a, m) && !a.fresh);
 	assert(receive(&a, m) == -EAGAIN && a.extended);
 	a.requested = 0;
 	assert(!uf_activation_grant(&a, request, 8, 233, &r));

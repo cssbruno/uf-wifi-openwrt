@@ -16,7 +16,9 @@ exec 9> "$dir/lock" && flock 9 || exit 1
 read -r now _ < /proc/uptime
 # What the other options add for the owner of the session, see uf-extra.
 extra=
-[ ! -x /usr/libexec/uf-extra ] || extra=$(/usr/libexec/uf-extra lan 2>/dev/null) || extra=
+[ ! -x /usr/libexec/uf-extra ] || extra=$(/usr/libexec/uf-extra lan 2>/dev/null) ||
+    # Without an answer the last ones still count.
+    extra=$(grep -sE '^(names|door|mix) ' "$dir/lan") || extra=
 # The last line confirms both a complete snapshot and a successful exit.
 { uf-settings get lan 2>/dev/null && echo done; } | awk -F, -v tag="$now-$$" -v hosts="$dir/hosts.new" '
     BEGIN { print tag; printf "" > hosts }
@@ -58,8 +60,10 @@ mv -f "$dir/lan.new" "$dir/lan" || exit 1
 result=0
 /usr/libexec/uf-guard || result=1
 # The programs for UPnP and for the list of dangerous networks only run while the owner wants them.
-choices=$(uf-settings get guard 2>/dev/null) || choices=
-for pair in u:uf-upnp b:uf-drop; do
+# While the flash does not answer they stay as they are.
+pairs='u:uf-upnp b:uf-drop'
+choices=$(uf-settings get guard 2>/dev/null) || uf-settings status > /dev/null 2>&1 || pairs= choices=u result=1
+for pair in $pairs; do
     service=/etc/init.d/${pair#*:}
     [ -x "$service" ] || continue
     case "$choices" in

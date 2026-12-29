@@ -6,6 +6,7 @@
 #include <linux/capability.h>
 #include <linux/debugfs.h>
 #include <linux/mutex.h>
+#include <linux/reboot.h>
 #include <linux/reset.h>
 #include <linux/rtnetlink.h>
 #include <linux/seq_file.h>
@@ -26,6 +27,7 @@ static_assert(UF_PANEL_LAST_VID < UF_DSA_FIRST_VID);
 struct uf_panel {
 	struct rtl960x_dsa *sw;
 	struct mutex lock;		/* one order at a time, taken before RTNL */
+	struct notifier_block reboot;
 	struct uf_fiber fiber;
 	struct uf_europa *factory;	/* second reading of the unit's data */
 	struct uf_ponip packet;		/* memory and resets of the packet buffer */
@@ -218,11 +220,36 @@ static void uf_panel_free(struct uf_panel *p)
 	kfree(p);
 }
 
+/* Called by the blocking reboot chain while I2C and the switch are still
+ * available. A netdevice stop alone does not close the lane and packet
+ * engines. Exclude a late restart from the userspace retry loop. */
+static int uf_panel_reboot(struct notifier_block *nb, unsigned long event, void *data)
+{
+	struct uf_panel *p = container_of(nb, struct uf_panel, reboot);
+	int err;
+
+	if (event != SYS_RESTART && event != SYS_HALT && event != SYS_POWER_OFF)
+		return NOTIFY_DONE;
+	mutex_lock(&p->lock);
+	p->gone = true;
+	if (p->open) {
+		err = uf_panel_off(p);
+		if (err)
+			dev_err(p->sw->dev, "UF-WIFI fiber shutdown unconfirmed (%d)\n", err);
+		else
+			dev_info(p->sw->dev, "UF-WIFI fiber closed before shutdown\n");
+	}
+	mutex_unlock(&p->lock);
+	/* Never free a live DMA buffer or stop other shutdown callbacks. */
+	return NOTIFY_DONE;
+}
+
 static void uf_panel_remove(void *data)
 {
 	struct uf_panel *p = data;
 	bool held;
 
+	unregister_reboot_notifier(&p->reboot);
 	debugfs_remove(p->entry);
 	mutex_lock(&p->lock);
 	p->gone = true;
@@ -256,8 +283,17 @@ void rtl9607c_panel_debugfs(struct device *dev, struct rtl960x_dsa *sw)
 	} else {
 		err = uf_panel_packet(p);
 	}
+	/* Install shutdown before making the first order possible. The devres
+	 * action below also unregisters on failure to install the action. */
+	p->reboot.notifier_call = uf_panel_reboot;
+	if (register_reboot_notifier(&p->reboot)) {
+		dev_err(dev, "UF-WIFI shutdown callback unavailable, laser stays off\n");
+		uf_panel_free(p);
+		return;
+	}
 	p->entry = debugfs_create_file("uf_fiber", 0600, NULL, p, &uf_panel_fops);
 	if (IS_ERR_OR_NULL(p->entry)) {
+		unregister_reboot_notifier(&p->reboot);
 		dev_err(dev, "UF-WIFI fiber control unavailable (%d)\n", PTR_ERR_OR_ZERO(p->entry) ?: -ENOMEM);
 		uf_panel_free(p);
 		return;

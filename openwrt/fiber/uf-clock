@@ -3,5 +3,24 @@
 # ntpd calls this with its news. From the first answer of a server on, the
 # hours of a paused device count, see uf-lists, and the pages show the time of day.
 case "${1:-}:${stratum:-16}" in
-    step:*|stratum:[1-9]|stratum:1[0-5]|periodic:[1-9]|periodic:1[0-5]) : > /tmp/uf-clock ;;
+    step:*|stratum:[1-9]|stratum:1[0-5]|periodic:[1-9]|periodic:1[0-5]) ;;
+    *) exit 0 ;;
 esac
+
+# Only the first answer needs to publish the mark. A later successful
+# callback also announces recovery if a previous write failed.
+mark=/tmp/uf-clock
+[ -f "$mark" ] && exit 0
+if (set -C; : > "$mark") 2>/dev/null; then
+    logger -t uf-clock clock_mark_ready
+    exit 0
+fi
+[ -f "$mark" ] && exit 0
+
+# If /tmp is full we cannot rely on a second file to remember the error.
+# Repeat it only when the last warning has left the recent system log.
+last=$(logread -l 200 2>/dev/null | awk '
+    / uf-clock(\[[0-9]+\])?: clock_mark_(write_failed|ready)$/ { last = $NF }
+    END { print last }')
+[ "$last" = clock_mark_write_failed ] || logger -t uf-clock -p daemon.err clock_mark_write_failed
+exit 1

@@ -44,10 +44,10 @@ function abandoned() {
 
 function options() {
     let before = read('onu_binding');
-    if (!match(before, / encrypted=[01] /)) return null;
+    if (!match(before, / encrypted=[01] /) && !match(before, / encrypted=[?] .* olt_config=[01]$/)) return null;
     let gpon = require('luci.controller.ufgpon').status();
     let grant = gpon.service.grant;
-    if (!grant ||
+    if (!grant || grant.encryption_pending ||
         !match(read('onu_guard'), /^guard=running last=[a-z0-9_]+ phase=[0-7] trips=[0-9]+$/))
         return null;
     let fields = split(read('onu_handoffs'), ' ');

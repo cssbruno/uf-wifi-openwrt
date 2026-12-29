@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_panel import GUEST, PON, STATE, Panel, write
@@ -24,11 +25,11 @@ import fiber_bank
 LOG = GUEST/'tmp/uf-events'
 DRIVER = GUEST/'sys/kernel/debug/uf_fiber'
 READ = '''const e = require('luci.ufevents'); let s = e.read(); printf('%J', { ...s, sums: e.totals(s) });'''
-CHANNEL = ('channel=sampled state=5 superframe=1 los=0 lof=0 lom=0 fec=1 rx_crc=3 tx_checks=9 us_fec=0 '
+CHANNEL = ('channel=sampled state=5 superframe=1 los=0 lof=0 lom=0 fec=1 rx_crc=1 tx_checks=1 us_fec=0 '
            'normal_empty=0 urgent_empty=0 suppression=0\n')
 # The shell and what it starts are programs of this PC, see run() below.
 TOOLS = {
-    'usr/bin/uf-settings': 'cat "/tmp/flash/$2" 2>/dev/null',
+    'usr/bin/uf-settings': '[ "$1" != get ] || exec cat "/tmp/flash/$2" 2>/dev/null',
     'usr/libexec/uf-saved': 'echo "saved $*" >> /tmp/calls; [ "$1" != set ] || cat >> /tmp/saved',
     'etc/init.d/uf-ipoe': 'echo "client $*" >> /tmp/calls', 'etc/init.d/uf-laser': 'echo "laser $*" >> /tmp/calls',
     'sbin/logread': 'cat /tmp/syslog', 'bin/dmesg': 'cat /tmp/kernel',
@@ -46,10 +47,10 @@ class Connection(Panel):
     def setUpClass(cls):
         super().setUpClass()
         # The emulator cannot start a second MIPS program. Lend the guest a shell.
-        for name in ('bash', 'cat', 'sleep', 'yes', 'tail'):
+        for name in ('bash', 'cat', 'sleep', 'wc', 'tail'):
             path = shutil.which(name)
             # Replace the actual BusyBox links. /usr/bin precedes /bin in the page's PATH.
-            target = {'bash': 'bin/sh', 'tail': 'usr/bin/tail', 'yes': 'usr/bin/yes'}.get(name, 'bin/'+name)
+            target = {'bash': 'bin/sh', 'tail': 'usr/bin/tail', 'wc': 'usr/bin/wc'}.get(name, 'bin/'+name)
             write(target, Path(path).read_bytes(), 0o755)
             for library in re.findall(r'(/lib\S+|/usr/lib\S+) \(', sp.check_output(['ldd', path], text=True)):
                 write('lib64/'+Path(library).name, Path(library).read_bytes(), 0o755)
@@ -142,9 +143,61 @@ class Connection(Panel):
                   '100.00 stop last=signal phase=5 trips=1', '100.50 down line', '107.00 stop last=signal phase=5 trips=1', '107.00 line down',
                   '110.00 stop last=signal phase=3 trips=4', '117.00 line up', '119.00 line up', '125.00 up pppoe 600')
         self.assertEqual(self.events(), [('boot', 1), ('laser', 'on', 1), ('line', 'up', 1), ('up', 'pppoe', '600', 1),
-            ('stop', 'signal', '5', 1), ('down', 'light', 1), ('stop', 'signal', '3', 3), ('line', 'up', 1), ('up', 'pppoe', '600', 1)])
+            ('stop', 'signal', '5', 1), ('down', 'light', 1), ('unreported', 2), ('stop', 'signal', '3', 1),
+            ('line', 'up', 1), ('up', 'pppoe', '600', 1)])
         state = self.read()
         self.assertEqual((state['drops'], state['offline'], state['trips'], state['online']), (1, 24.5, 4, True))
+
+    def test_stop_only_explains_one_connection(self):
+        self.note('10.00 line up', '11.00 up pppoe 600', '20.00 stop last=signal phase=5 trips=1',
+                  '20.10 down line', '24.00 line up', '26.00 up pppoe 600', '29.00 down line')
+        self.assertEqual([e[1] for e in self.events() if e[0] == 'down'], ['light', 'service'])
+        page = self.shown()
+        self.assertEqual(page.count('Internet lost with the fiber'), 1)
+        self.assertIn('The router could not confirm what interrupted the service.', page)
+        self.assertIn('29 x1 down service', self.download())
+
+    def test_guard_status_history(self):
+        self.note('10.00 laser on', '11.00 line up', '12.00 up pppoe 600', '15.00 laser noguard',
+                  '18.00 down line', '23.00 laser guardback', '25.00 laser on', '26.00 line up',
+                  '30.00 stop last=burst phase=6 trips=1')
+        self.assertEqual(self.events(), [('boot', 1), ('laser', 'on', 1), ('line', 'up', 1), ('up', 'pppoe', '600', 1),
+                                         ('laser', 'noguard', 1), ('down', 'service', 1), ('laser', 'guardback', 1),
+                                         ('stop', 'burst', '6', 1)])
+        page = self.shown()
+        for text in ('GPON supervision status unavailable', 'GPON supervision status is readable again',
+                     'GPON transmission alarm during GPON recovery (O6)', 'The GPON controller detected a transmission alarm'):
+            self.assertIn(text, page)
+        self.assertNotIn('the provider changed the service', page)
+        self.assertNotIn('The laser chip reported', page)
+        body = self.download(fiber=True)
+        self.assertIn('15.00 x1 laser noguard', body)
+        self.assertIn('23.00 x1 laser guardback', body)
+        self.addCleanup(self.speak, 'en')
+        self.speak('pt_br')
+        page = self.shown()
+        for text in ('Estado da supervisão GPON indisponível', 'O roteador voltou a ler o estado da supervisão GPON',
+                     'Alarme de transmissão GPON', 'O roteador não conseguiu confirmar o que interrompeu o serviço.'):
+            self.assertIn(text, page)
+
+    def test_laser_status_history(self):
+        """A failed read or unconfirmed order is no evidence of a change in registration."""
+        self.note('10.00 laser on', '11.00 line up', '12.00 up pppoe 600', '15.00 laser unreadable')
+        state = self.read()
+        self.assertEqual((state['laser'], state['registered'], state['online'], state['drops']), (True, True, True, 0))
+        self.note('25.00 laser readable', '26.00 laser on', '27.00 line up',
+                  '28.00 laser stopfailed', '29.00 laser on', '30.00 line up')
+        self.assertEqual(self.events(), [('boot', 1), ('laser', 'on', 1), ('line', 'up', 1), ('up', 'pppoe', '600', 1),
+                                         ('laser', 'unreadable', 1), ('laser', 'readable', 1), ('laser', 'stopfailed', 1)])
+        text = self.shown()
+        for message in ('Could not read the fiber status after several attempts', 'The router can read the fiber status again',
+                        'The router skipped startup because it could not confirm that the laser was off.'):
+            self.assertIn(message, text)
+        self.assertNotIn('Laser startup failed', text)
+        body = self.download(fiber=True)
+        for event in ('15.00 x1 laser unreadable', '25.00 x1 laser readable', '28.00 x1 laser stopfailed'):
+            self.assertIn(event, body)
+        self.assertNotIn('x1 laser refused', body)
 
     def test_line_after_a_save(self):
         """The laser was off for a moment that no service saw."""
@@ -187,6 +240,108 @@ class Connection(Panel):
         self.note('10.00 up pppoe 600', '500.00 down renew', '520.00 net call 8', '600.00 up pppoe 600')
         self.assertEqual([e[0] for e in self.events()], ['boot', 'up', 'down', 'net', 'up'])
         self.assertEqual(self.read()['sums']['all'], {'drops': 1, 'offline': 100})
+        # The same while it lasts, however often someone looks, and nothing in the first minute.
+        self.note('1000.00 down renew')
+        for now, sums in ((1050, {'drops': 1, 'offline': 100}), (1300, {'drops': 2, 'offline': 400}), (1300, {'drops': 2, 'offline': 400})):
+            self.up(now)
+            state = self.read()['sums']
+            self.assertEqual((state['all'], state['day']), (sums, sums))
+        self.assertEqual([e[0] for e in self.events()][-1], 'down')
+        self.up(1500)
+        self.note('1400.00 up pppoe 600')
+        self.assertEqual(self.read()['sums']['all'], {'drops': 2, 'offline': 500})
+        self.assertEqual([e[0] for e in self.events()][-3:], ['up', 'down', 'up'])
+
+    def test_rolling_day_boundary(self):
+        self.note('10.00 up dhcp 600', *(line for t in range(100, 20101, 200)
+                                         for line in (f'{t}.00 down fault', f'{t+10}.00 up dhcp 600')))
+        for now, count, seconds in ((86600, 100, 1000), (86705, 99, 995)):
+            self.up(now)
+            sums = self.read()['sums']
+            self.assertEqual(sums['all'], {'drops': 101, 'offline': 1010})
+            self.assertEqual(sums['day'], {'drops': count, 'offline': seconds})
+
+    def test_day_crosses_a_compacted_gap(self):
+        self.note('10.00 up pppoe 600', *(line for t in range(100, 10360, 20)
+                                          for line in (f'{t}.00 down fault', f'{t+10}.00 up pppoe 600')))
+        self.up(86500)
+        total = {'drops': 513, 'offline': 5130}
+        self.assertEqual(self.read()['sums']['day'], total)
+        # The cutoff is between the first two interruptions, then inside the second.
+        self.up(86515)
+        sums = self.read()['sums']
+        self.assertEqual(sums['all'], total)
+        self.assertEqual(sums['day'], {'drops': 512, 'offline': 5120})
+        self.assertIn('In the last 24 hours</dt><dd>512 times, 1 h 25 min</dd>', self.shown())
+        self.assertIn('interruptions: 513, offline 5130 s, last 24 h: 512, offline 5120 s', self.download())
+        self.up(86525)
+        self.assertEqual(self.read()['sums']['day'], {'drops': 511, 'offline': 5115})
+        self.up(86530)
+        self.assertEqual(self.read()['sums']['day'], {'drops': 511, 'offline': 5110})
+
+    def test_compacted_gaps_with_fractional_times(self):
+        self.note('1.00 up pppoe 600')
+        gaps = [(10001 + i*2103, 10254 + i*2103 + i%137) for i in range(2300)]
+        for base in range(0, len(gaps), 460):
+            self.note(*(line for a, b in gaps[base:base+460]
+                        for line in (f'{a/100:.2f} down fault', f'{b/100:.2f} up pppoe 600')))
+            self.read()
+            self.assertLessEqual((LOG/'history').stat().st_size, 48000)
+        for edge in (gaps[0][0], gaps[0][0]+1, gaps[77][1], gaps[256][0], gaps[662][0]+37,
+                     gaps[1144][1]+9, gaps[-1][0]+1, gaps[-1][1]):
+            write('proc/uptime', f'{86400+edge/100:.2f} 1.00\n')
+            sums = self.read()['sums']
+            self.assertEqual(sums['all']['drops'], len(gaps))
+            self.assertEqual(sums['day'], {'drops': sum(a >= edge for a, _ in gaps),
+                                           'offline': sum(max(0, b-max(a, edge)) for a, b in gaps)/100}, edge)
+
+    def test_legacy_compacted_gap(self):
+        self.note('10.00 up pppoe 600', '100.00 down fault', '110.00 up pppoe 600',
+                  '120.00 down fault', '130.00 up pppoe 600')
+        self.up(86500)
+        self.read()
+        path = LOG/'history'
+        state = json.loads(path.read_text())
+        state['gaps'] = [[100, 130, 20, 2]]
+        path.write_text(json.dumps(state))
+        self.assertEqual(self.read()['sums']['day'], {'drops': 2, 'offline': 20})
+        self.up(86515)
+        self.assertEqual(self.read()['sums']['day'], {'minDrops': 0, 'maxDrops': 1, 'minSeconds': 5, 'maxSeconds': 15})
+        self.assertIn('In the last 24 hours</dt><dd>Interruptions 0–1 · Offline 5–15 s</dd>', self.shown())
+        self.addCleanup(self.speak, 'en')
+        self.speak('pt_br')
+        self.assertIn('Nas últimas 24 horas</dt><dd>Quedas 0–1 · Sem internet por 5–15 s</dd>', self.shown())
+        self.assertIn('interruptions: 2, offline 20 s, last 24 h: Interruptions 0–1 · Offline 5–15 s', self.download())
+        self.up(86530)
+        self.assertEqual(self.read()['sums']['day'], {'drops': 0, 'offline': 0})
+
+    def test_full_day_budget(self):
+        """The RAM limit keeps recent events and bounds only the missing part of the day."""
+        self.note('1.00 up pppoe 600')
+        gaps = [(100 + 10*i, 102 + 10*i + i%3) for i in range(6000)]
+        for base in range(0, len(gaps), 500):
+            self.note(*(line for a, b in gaps[base:base+500]
+                        for line in (f'{a}.00 down fault', f'{b}.00 up pppoe 600')))
+            self.read()
+            self.assertLessEqual((LOG/'history').stat().st_size, 48000)
+        self.up(86500)
+        state = self.read()
+        self.assertEqual((len(state['list']), state['list'][-1]['last']), (200, gaps[-1][1]))
+        self.assertEqual(state['sums']['day'], {'drops': 6000, 'offline': 18000})
+        self.up(86505)
+        self.note('86501.00 down fault')
+        sums = self.read()['sums']
+        self.assertEqual(sums['all'], {'drops': 6001, 'offline': 18004})
+        day = sums['day']
+        self.assertLessEqual(day['minDrops'], 6000)
+        self.assertGreaterEqual(day['maxDrops'], 6000)
+        self.assertLessEqual(day['minSeconds'], 18002)
+        self.assertGreaterEqual(day['maxSeconds'], 18002)
+        # The old blocks expire. Only the open interruption crosses the new cutoff.
+        self.up(172903)
+        self.assertEqual(self.read()['sums']['day'], {'drops': 0, 'offline': 86400})
+        self.note('172903.00 up pppoe 600')
+        self.assertEqual(len(self.read()['gaps']), 1)
 
     def test_bounds(self):
         """The newest 200 lines stay, and the sums stay right for all of them."""
@@ -194,7 +349,7 @@ class Connection(Panel):
             self.note(*(line for i in range(block*100, block*100+100) for line in
                         (f'{100+i*20}.00 up pppoe 600', f'{110+i*20}.00 down ppp 16')))
             state = self.read()
-        self.assertEqual((len(state['list']), state['drops'], state['offline'], len(state['gaps'])), (200, 500, 499*10, 100))
+        self.assertEqual((len(state['list']), state['drops'], state['offline'], len(state['gaps'])), (200, 500, 499*10, 499))
         self.assertEqual(sum(gap[3] for gap in state['gaps']), 499)
         self.assertLess((LOG/'history').stat().st_size, 48000)
         # A service that writes without an end costs no more memory than this.
@@ -249,6 +404,144 @@ class Connection(Panel):
         self.assertTrue(LOG.is_dir())
         self.assertEqual(whole['drops'], 1)
 
+    def capture_event_log(self):
+        # Look at the logger calls in the guest without using the host's syslog.
+        path = GUEST/'usr/bin/logger'
+        if path.is_symlink():
+            self.addCleanup(path.symlink_to, path.readlink())
+        elif path.exists():
+            self.addCleanup(write, 'usr/bin/logger', path.read_bytes(), path.stat().st_mode & 0o777)
+        self.addCleanup(path.unlink, True)
+        trace = GUEST/'tmp/history-log'
+        self.addCleanup(trace.unlink, True)
+        write('usr/bin/logger', '#!/bin/sh\necho "$*" >> /tmp/history-log\n', 0o755)
+        return lambda: trace.read_text().splitlines() if trace.exists() else []
+
+    def test_history_append_warning(self):
+        log = self.capture_event_log()
+        self.note('10.00 up pppoe 600')
+        self.read()
+        (LOG/'new').mkdir()
+        for _ in range(2):
+            self.run_guest('/usr/bin/ucode', '-e', "require('luci.ufevents').note('owner', 'reconnect');")
+        self.assertEqual(log(), ['-t uf-events event=append_failed history=incomplete'])
+        self.assertTrue((LOG/'incomplete').is_dir())
+        self.note('20.00 down fault', name='taken')
+        self.assertTrue(self.read()['sums']['incomplete'])
+        warning = 'Some connection events could not be recorded. The totals may be incomplete.'
+        self.assertIn(warning, self.shown())
+        self.addCleanup(self.speak, 'en')
+        self.speak('pt_br')
+        self.assertIn('Os totais podem estar incompletos.', self.shown())
+        self.assertIn(warning, self.download())
+        self.assertIn(warning, self.download(fiber=True))
+
+    def test_history_backlog_warning(self):
+        log = self.capture_event_log()
+        self.up(20000)
+        self.note('10.00 up pppoe 600')
+        self.read()
+        self.note('20.00 down fault', '30.00 up pppoe 600', *(f'{t}.00 net call 8' for t in range(40, 4500)))
+        self.assertEqual((LOG/'new').stat().st_size, 92680)
+        sums = self.read()['sums']
+        self.assertEqual(sums['all'], {'drops': 1, 'offline': 10})
+        self.assertFalse(sums['incomplete'])
+        self.assertEqual(log(), [])
+        for i in range(2):
+            self.note('x'*140000, f'{15000+i}.00 line up')
+            self.assertTrue(self.read()['sums']['incomplete'])
+        self.assertEqual(log(), ['-t uf-events event=input_truncated history=incomplete retained_bytes=131072'])
+        self.assertIn('The totals may be incomplete.', self.shown())
+        self.assertIn('The totals may be incomplete.', self.download())
+        self.assertIn('The totals may be incomplete.', self.download(fiber=True))
+
+    def test_collector_lock_failure(self):
+        log = self.capture_event_log()
+        self.note('10.00 line up')
+        (LOG/'lock').mkdir()
+        for _ in range(2):
+            self.assertEqual([e[0] for e in self.events()], ['boot', 'line'])
+            self.assertTrue((LOG/'new').exists())
+        (LOG/'lock').rmdir()
+        self.assertEqual([e[0] for e in self.events()], ['boot', 'line'])
+        self.assertFalse((LOG/'new').exists())
+        self.assertEqual(log(), ['-t uf-events event=lock_failed retry=pending', '-t uf-events event=lock_recovered'])
+
+    def test_collector_cannot_mark_failure(self):
+        # Neither the new history nor the warning directory can be created.
+        log = self.capture_event_log()
+        self.note('10.00 line up')
+        (LOG/'history.new/x').mkdir(parents=True)
+        (LOG/'deferred').touch()
+        self.run_guest('/usr/bin/ucode', '-e', "const e = require('luci.ufevents'); e.read(); e.read();")
+        self.assertEqual(log(), ['-t uf-events event=store_failed retry=pending'])
+        self.assertTrue((LOG/'taken').is_file())
+        shutil.rmtree(LOG/'history.new')
+        (LOG/'deferred').unlink()
+        self.assertEqual([e[0] for e in self.events()], ['boot', 'line'])
+
+    def test_history_missing_uptime(self):
+        log = self.capture_event_log()
+        write('tmp/syslog', '')
+        write('tmp/kernel', '')
+        self.note('10.00 up pppoe 600', '20.00 down fault')
+        self.read()
+        before = (LOG/'history').read_bytes()
+        self.note('24.00 up pppoe 600')
+        for bad in ('', 'x\n', '1.2.3 0\n'):
+            write('proc/uptime', bad)
+            state = self.read()
+            self.assertTrue(state['sums']['incomplete'])
+            self.assertIsNone(state['sums']['now'])
+            self.assertIsNone(state['sums']['day'])
+            self.assertEqual(state['sums']['all'], {'drops': 1, 'offline': 4})
+            self.assertEqual((LOG/'history').read_bytes(), before)
+            self.assertTrue((LOG/'new').exists())
+        self.assertIn('<dt>Router on for</dt><dd>Reading unavailable</dd>', self.shown())
+        for fiber in (True, False):
+            self.assertIn('uptime: unavailable', self.download(fiber))
+        self.assertEqual(log(), ['-t uf-events event=uptime_unavailable retry=pending'])
+        self.up(100)
+        state = self.read()
+        self.assertFalse(state['incomplete'])
+        self.assertEqual(state['sums']['all'], {'drops': 1, 'offline': 4})
+        self.assertEqual(log()[-1], '-t uf-events event=uptime_recovered')
+        self.assertFalse((LOG/'new').exists())
+        write('proc/uptime', '')
+        self.run_guest('/usr/bin/ucode', '-e', "require('luci.ufevents').note('owner','reconnect');")
+        self.assertFalse((LOG/'new').exists())
+        self.assertTrue((LOG/'incomplete').is_dir())
+
+    def test_collector_published_before_unlink(self):
+        """Recreate the narrow window after the atomic rename, for each alternating slot."""
+        self.note('10.00 up pppoe 600')
+        self.read()
+        for turn in range(3):
+            self.note(f'{20+turn*10}.00 down fault', f'{24+turn*10}.00 up pppoe 600', f'{25+turn*10}.00 net call 8')
+            data = (LOG/'new').read_bytes()
+            first = self.read()
+            (LOG/first['published']).write_bytes(data)
+            result = self.read()
+            self.assertEqual(result['list'], first['list'])
+            self.assertEqual(result['sums']['all'], {'drops': turn+1, 'offline': 4*(turn+1)})
+            self.assertFalse((LOG/first['published']).exists())
+
+    def test_collector_waits_for_an_open_writer(self):
+        self.note('10.00 line up')
+        import os
+        gate = os.open(LOG, os.O_RDONLY)
+        self.addCleanup(os.close, gate)
+        fcntl.flock(gate, fcntl.LOCK_SH)
+        with (LOG/'new').open('ab') as writer:
+            self.assertEqual([e[0] for e in self.events()], ['boot', 'line'])
+            self.assertTrue((LOG/'new').exists())
+            writer.write(b'\n11.00 net call 8 .')
+        fcntl.flock(gate, fcntl.LOCK_UN)
+        self.assertEqual(self.events(), [('boot', 1), ('line', 'up', 1), ('net', 'call', '8', 1)])
+        self.assertFalse((LOG/'new').exists())
+        self.run_guest('/usr/bin/ucode', '-e', "require('luci.ufevents').note('owner','reconnect');")
+        self.assertEqual(self.events()[-1], ('owner', 'reconnect', 1))
+
     def test_collector_cut_short(self):
         """Lines that were taken but not stored are not lost, and come before the later ones."""
         self.note('10.00 line up', name='taken')
@@ -256,6 +549,7 @@ class Connection(Panel):
         self.assertEqual([e[0] for e in self.events()], ['boot', 'line', 'up'])
         self.assertEqual([e[0] for e in self.events()], ['boot', 'line', 'up'])
         # With no room for the result the page still shows everything, and nothing is thrown away.
+        log = self.capture_event_log()
         (LOG/'history.new/x').mkdir(parents=True)
         self.note('20.00 down lease')
         for _ in range(2):
@@ -263,6 +557,7 @@ class Connection(Panel):
         shutil.rmtree(LOG/'history.new')
         self.assertEqual([e[0] for e in self.events()], ['boot', 'line', 'up', 'down'])
         self.assertFalse((LOG/'taken').exists())
+        self.assertEqual(log(), ['-t uf-events event=store_failed retry=pending', '-t uf-events event=store_recovered'])
 
     def test_collector_cut_short_with_large_backlog(self):
         """A second batch still needs to reach history after the first one is recovered."""
@@ -307,7 +602,7 @@ class Connection(Panel):
         lines = [f'{100+i}.00 stop last={name} phase=5 trips={i+1}' for i, name in enumerate(names)]
         self.note(*lines)
         text = self.shown()
-        for title in ('Fiber signal lost', 'Laser turned off by its own alarm', 'Taken off the line by the provider', 'Blocked by the provider',
+        for title in ('Fiber signal lost', 'GPON transmission alarm', 'Taken off the line by the provider', 'Blocked by the provider',
                       'Laser turned off by the time limit', 'Management channel of the provider lost', 'The check is called "supply"'):
             self.assertIn(title, text)
         self.assertEqual(text.count('<li class="bad">'), len(names))
@@ -317,7 +612,7 @@ class Connection(Panel):
         causes = set(re.findall(r'why=(\w+)', client)) | {'ppp'}
         words = [f'down {why}' for why in causes] + [f'net {word}' for word in re.findall(r'note net (\w+)', client) if word != 'call'] + \
             [f'net call {code}' for code in (1, 5, 8, 10, 16, 19)] + [f'down ppp {code}' for code in (1, 5, 15, 16, 19)] + \
-            [f'laser {word}' for word in ('on', 'ended', 'stuck', 'refused')] + \
+            [f'laser {word}' for word in ('on', 'ended', 'stuck', 'refused', 'stopfailed', 'unreadable', 'readable', 'noguard', 'guardback')] + \
             [f'owner {word}' for word in ('save', 'erase', 'reconnect')]
         self.assertLess(20, len(set(words)))
         for word in words:
@@ -353,12 +648,219 @@ class Connection(Panel):
         self.note('99940.00 down ppp 16')
         self.assertIn('Connecting. Offline for 1 min.', self.shown())
 
+    def test_gpon_stop_phases(self):
+        self.addCleanup(self.speak, 'en')
+        self.note('10.00 stop last=supply phase=0 trips=1',
+                  '11.00 stop last=signal phase=3 trips=2',
+                  '12.00 stop last=signal phase=6 trips=3',
+                  '13.00 stop last=watchdog phase=7 trips=4')
+        for lang, registering, recovery in (
+                ('en', 'while registering', 'during GPON recovery (O6)'),
+                ('pt_br', 'durante o registro', 'durante a recuperação do GPON (O6)')):
+            self.speak(lang)
+            history = self.shown().split('id="uf-history"')[1].split('</ol>')[0]
+            self.assertEqual(history.count(registering), 1)
+            self.assertEqual(history.count(recovery), 1)
+
+    def test_blocked_and_unconfirmed(self):
+        self.note('28.00 stop last=shutdown phase=0 trips=1')
+        text = self.shown()
+        self.assertIn('The driver could not confirm that the laser is off', text)
+        self.assertNotIn('Laser turned off by a check in the router', text)
+        for phase in (6, 7):
+            DRIVER.write_text(f'fiber=v1 state=running error=0 ended=0 restarts=1 releases=3 registration={phase} last=disabled\n')
+            text = self.shown('/admin/network/wan')
+            self.assertIn('<strong>Laser</strong><span>Transmission blocked</span>', text)
+
+    def test_last_fault_is_not_a_current_optical_alarm(self):
+        self.addCleanup(self.speak, 'en')
+        self.note('10.00 stop last=signal phase=0 trips=1', '11.00 stop last=signal phase=6 trips=2')
+        for lang, sync, shutdown in (
+                ('en', 'GPON synchronization failed', 'Transceiver shutdown not confirmed'),
+                ('pt_br', 'Falha de sincronismo GPON', 'Desligamento do transceptor não confirmado')):
+            self.speak(lang)
+            history = self.shown().split('id="uf-history"')[1].split('</ol>')[0]
+            self.assertEqual(history.count(sync), 2)
+            for cause, phase, expected in (('signal', 0, sync), ('signal', 6, sync), ('shutdown', 0, shutdown)):
+                write('sys/class/net/pon0/onu_guard', f'guard=idle last={cause} phase={phase} trips=2\n')
+                gpon = self.shown('/admin/network/gpon')
+                self.assertIn(f'<dd>{expected} · ', gpon)
+                self.assertIn(' · Total 2</dd>', gpon)
+
+    def test_gpon_readings_are_independent(self):
+        self.addCleanup(self.speak, 'en')
+        # An unavailable order status and an unreadable binding do not invalidate
+        # the separate service and TX samples, nor do they mean "off".
+        DRIVER.write_text('')
+        write('sys/class/net/pon0/onu_binding', '')
+        for lang, empty, stage, attempts, service, active, encryption, tx, enabled in (
+                ('en', 'No reading', 'Registration stage', 'New attempts', 'Data service',
+                 'Data interface active', 'Encryption', 'TX by the driver', 'Enabled'),
+                ('pt_br', 'Sem leitura', 'Etapa do registro', 'Novas tentativas', 'Serviço de dados',
+                 'Interface de dados ativa', 'Criptografia', 'TX pelo driver', 'Ativado')):
+            self.speak(lang)
+            page = self.shown('/admin/network/gpon')
+            for label, value in ((stage, empty), (attempts, empty), (service, active), (encryption, empty), (tx, enabled)):
+                self.assertIn(f'<dt>{label}</dt><dd>{value}</dd>', page)
+        self.speak('en')
+        write('sys/class/net/pon0/onu_status', '')
+        page = self.shown('/admin/network/gpon')
+        for label in ('TX by the driver', 'Data service', 'Encryption'):
+            self.assertIn(f'<dt>{label}</dt><dd>No reading</dd>', page)
+        write('sys/class/net/pon0/onu_status', PON['onu_status'].replace('enabled', 'disabled') + '\n')
+        write('sys/class/net/pon0/onu_service', PON['onu_service'].replace('live=1', 'live=0') + '\n')
+        page = self.shown('/admin/network/gpon')
+        self.assertIn('<dt>TX by the driver</dt><dd>Disabled</dd>', page)
+        self.assertIn('<dt>Encryption</dt><dd>No service</dd>', page)
+
+    def test_registration_requires_a_running_session(self):
+        for state, phase, level in (('waiting', 5, 'busy'), ('ended', 5, 'bad'), ('stuck', 5, 'bad'),
+                                    ('running', 0, 'busy')):
+            DRIVER.write_text(f'fiber=v1 state={state} error=0 ended=0 restarts=1 releases=3 registration={phase} last=none\n')
+            gpon = self.shown('/admin/network/gpon')
+            self.assertIn(f'id="uf-state" data-live class="uf-pill {level}"', gpon)
+            self.assertNotRegex(gpon, r'Registration stage</dt><dd>O[05]</dd>')
+            self.assertNotRegex(self.shown('/admin/network/wan'), r'\(O[05]\)')
+        step, result, why = self.outcome()[-1]
+        self.assertEqual((step, result), ('Light', 'fails here'))
+        self.assertIn('GPON synchronization is not confirmed', why)
+        # After an OLT unblock, a release from the previous registration remains in the counter.
+        DRIVER.write_text('fiber=v1 state=running error=0 ended=0 restarts=2 releases=3 registration=2 last=disabled\n')
+        self.assertIn('Transmission not yet enabled.', self.shown('/admin/network/wan'))
+
+    def test_saved_slid_unreadable(self):
+        for value in ('', 'short'):
+            write('tmp/flash/slid-raw', value)
+            text = self.shown('/admin/network/wan')
+            self.assertIn('GPON password (SLID)</dt><dd>No reading</dd>', text)
+            self.assertNotIn('name="slid"', text)
+        write('tmp/flash/slid-raw', 'secret1234')
+        self.assertIn('name="slid"', self.shown('/admin/network/wan'))
+
+    def test_gpon_and_internet_report_the_same_vlan_mismatch(self):
+        node = 'sys/class/net/pon0/'
+        self.addCleanup(self.speak, 'en')
+        self.addCleanup((GUEST/node/'onu_offers').unlink, True)
+        write(node+'onu_binding', 'binding=unavailable\n')
+        write(node+'onu_status', PON['onu_status'].replace('enabled', 'disabled') + '\n')
+        write(node+'onu_service', PON['onu_service'].split('tcont=')[0] + 'tcont=0 gem=0 iw=0 lock=0 live=0\n')
+        write('tmp/uf-ipoe/state', 'ipoe=pending request=600\n')
+        offers = 'offers=v1 connections=5 open=0 vlans=110,120 lost=-\n'
+        write(node+'onu_offers', offers)
+        self.note('99995.00 line up')
+        self.assertIn('Waiting for T-CONT', self.shown('/admin/network/gpon'))
+        self.up(100006)
+        for lang, text in (('en', 'The provider does not offer VLAN 600. It uses VLAN 110, 120.'),
+                           ('pt_br', 'A operadora não oferece a VLAN 600. Ela usa VLAN 110, 120.')):
+            self.speak(lang)
+            self.assertIn(text, self.shown('/admin/network/wan'))
+            self.assertIn(f'<dd>{text}</dd>', self.shown('/admin/network/gpon'))
+        write(node+'onu_offers', offers.replace('110,120', '110,600'))
+        self.assertIn('Aguardando o T-CONT', self.shown('/admin/network/gpon'))
+
+    def test_gem_confirmation_wait(self):
+        self.addCleanup(self.speak, 'en')
+        binding = 'sys/class/net/pon0/onu_binding'
+        sample = PON['onu_binding'].replace('encrypted=1', 'encrypted=?')
+        write(binding, sample + '\n')
+        reason = 'WAN: GEM encryption status unconfirmed.'
+        for lang, text in [('en', 'cannot confirm the GEM encryption status'),
+                           ('pt_br', 'confirmação do estado da criptografia GEM')]:
+            self.speak(lang)
+            self.assertIn(text, self.shown('/admin/network/wan'))
+            body = self.download(fiber=True)
+            self.assertIn(reason, body)
+            self.assertNotIn('omcc_gem=', body)
+        for invalid in (sample + ' partial', PON['onu_binding'], sample.replace('encrypted=?', 'encrypted=0')):
+            write(binding, invalid + '\n')
+            self.assertNotIn(reason, self.download(fiber=True))
+        for state, label in ((0, 'Desativada'), (1, 'Ativada')):
+            write(binding, sample + f' olt_config={state}\n')
+            self.assertIn(label + ' pela OLT, configuração conferida no chip', self.shown('/admin/network/gpon'))
+            body = self.download(fiber=True)
+            self.assertNotIn(reason, body)
+            self.assertIn(f'GEM olt_config={state} encrypted=?', body)
+            self.assertNotIn('omcc_gem=', body)
+        write(binding, sample + '\n')
+        DRIVER.write_text(STATE['sys/kernel/debug/uf_fiber'].replace('registration=5', 'registration=6'))
+        self.assertNotIn(reason, self.download(fiber=True))
+
+    def test_gtc_counters_on_both_pages_and_in_fiber_file(self):
+        node = 'sys/class/net/pon0/onu_gtc'
+        self.addCleanup((GUEST/node).unlink, True)
+        self.addCleanup(self.speak, 'en')
+        sample = 'gtc=v1 o5=4 to1=3 polled=4294967295 irq_faults=1'
+        write(node, sample + '\n')
+        for lang, title, timeout, cycles in (
+                ('en', 'Entries into O5 since power-on', 'TO1 timeouts', 'GTC polling cycles'),
+                ('pt_br', 'Entradas em O5 desde que o roteador ligou', 'Expirações de TO1', 'Ciclos de consulta do GTC')):
+            self.speak(lang)
+            page = self.shown()
+            self.assertIn(f'<dt>{title}</dt><dd>4</dd>', page)
+            self.assertIn(f'<dt>{timeout}</dt><dd>3</dd>', page)
+            gpon = self.shown('/admin/network/gpon')
+            self.assertIn(f'O5 4 · {timeout} 3', gpon)
+            self.assertIn(f'{cycles} 4294967295', gpon)
+            self.assertIn('onu_gtc: ' + sample + '\n', self.download(fiber=True))
+        for bad in (sample.split(' irq_faults')[0], sample.replace('4294967295', '4294967296')):
+            write(node, bad + '\n')
+            self.assertNotIn('<dt>Expirações de TO1</dt>', self.shown())
+            self.assertNotIn('O5 4 ·', self.shown('/admin/network/gpon'))
+            self.assertIn('onu_gtc: no reading\n', self.download(fiber=True))
+
+    def test_dma_counters_on_gpon_and_both_downloads(self):
+        base = 'sys/class/net/pon0/'
+        samples = {
+            'onu_dma': 'dma=v1 rx=8 tx=0 stalled=1 stale=0 recovered=0 expired=0',
+            'onu_data': 'data=v1 posted=11 completed=7 discarded=3 pending=1 busy=1 faults=2',
+            'onu_ingress': 'ingress=v1 accepted=4294967295 stale=3 inactive=1 rejected=4',
+        }
+        for name, line in samples.items():
+            self.addCleanup((GUEST/base/name).unlink, True)
+            write(base + name, line + '\n')
+        self.addCleanup(self.speak, 'en')
+        write(base + 'onu_guard', 'guard=idle last=dma phase=5 trips=2\n')
+        failure = 'GPON DMA popup check tx failed: -5'
+        write('tmp/kernel', '[12.00] test pon0: ' + failure + '\n')
+        write('tmp/syslog', '')
+        for lang, cause, full in (('pt_br', 'Falha na verificação do DMA GPON', 'Fila cheia 1'),
+                                  ('en', 'GPON DMA check failed', 'Queue full 1')):
+            self.speak(lang)
+            page = self.shown('/admin/network/gpon')
+            self.assertIn(cause + ' · O5 · Total 2', page)
+            self.assertIn('<dd>' + full + ' · ', page)
+        self.assertIn('Posted 11 · Completed 7 · Pending 1', page)
+        self.assertIn('Accepted 4294967295 · Rejected 4', page)
+        for fiber in (False, True):
+            body = self.download(fiber=fiber)
+            for name, line in samples.items():
+                self.assertIn(f'{name}: {line}\n', body)
+            if fiber:
+                self.assertIn(failure, body)
+
+        # An incomplete sample, an impossible TX balance and an out-of-range counter.
+        write(base + 'onu_dma', samples['onu_dma'].split(' expired')[0])
+        write(base + 'onu_data', samples['onu_data'].replace('posted=11', 'posted=12'))
+        write(base + 'onu_ingress', samples['onu_ingress'].replace('7295', '7296'))
+        page = self.shown('/admin/network/gpon')
+        for title in ('Receive DMA events', 'Transmit DMA events', 'Frames received from the PON'):
+            self.assertIn(f'<dt>{title}</dt><dd>No reading</dd>', page)
+        for fiber in (False, True):
+            body = self.download(fiber=fiber)
+            for name in samples:
+                self.assertIn(f'{name}: no reading\n', body)
+
     def test_alarms_of_the_driver(self):
-        self.assertIn('<dt>No light (LOS)</dt><dd>Not active</dd>', self.shown())
+        self.assertIn('<dt>Loss of signal (LOS)</dt><dd>Not active</dd>', self.shown())
+        self.assertIn('<dt>PLOAM CRC filter</dt><dd>On</dd>', self.shown())
+        write('sys/class/net/pon0/onu_channel', CHANNEL.replace('rx_crc=1', 'rx_crc=0'))
+        self.assertIn('<dt>PLOAM CRC filter</dt><dd>Off</dd>', self.shown())
+        write('sys/class/net/pon0/onu_channel', CHANNEL.replace('rx_crc=1', 'rx_crc=3'))
+        self.assertNotIn('PLOAM CRC filter', self.shown())
         write('sys/class/net/pon0/onu_channel', CHANNEL.replace('los=0', 'los=1'))
-        self.assertIn('<dt>No light (LOS)</dt><dd>Active now</dd>', self.shown())
+        self.assertIn('<dt>Loss of signal (LOS)</dt><dd>Active now</dd>', self.shown())
         write('sys/class/net/pon0/onu_channel', 'channel=unavailable\n')
-        self.assertNotIn('No light (LOS)', self.shown())
+        self.assertNotIn('Loss of signal (LOS)', self.shown())
 
     # ---- The buttons ----
 
@@ -463,7 +965,7 @@ class Connection(Panel):
         Connection.stuck = 1
         text = self.press(page, action='save', access='dhcp', vid='600', slid='')
         self.assertRegex(text, 'Stop not confirmed[^<]* Nothing was saved[.]<')
-        self.assertIn('The router checks again within a minute', text)
+        self.assertIn('The router checks again automatically', text)
         self.assertEqual((self.calls('saved'), [line for line in self.calls().splitlines() if line.startswith('laser')]), ('', ['laser-off']))
         self.assertIn('Stop not confirmed. Laser blocked.', self.shown('/admin/network/gpon'))
         Connection.stuck = 0
@@ -474,6 +976,21 @@ class Connection(Panel):
             require("luci.controller.ufnet").power_on();''')
         lines, _ = self.calls().splitlines(), (GUEST/'tmp/calls').unlink(True)
         return [line.split(' vlan=')[0] for line in lines]
+
+    def test_power_on_stop_failed(self):
+        """The service can tell whether a startup was even attempted."""
+        self.addCleanup(setattr, Connection, 'stuck', 0)
+        Connection.stuck = 1
+        run = '''global.ubus = require("ubus").connect();
+            printf("status=%d", require("luci.controller.ufnet").power_on());'''
+        DRIVER.write_text('')
+        self.assertIn(b'status=43', self.run_guest('/usr/bin/ucode', '-e', run))
+        self.assertEqual(self.calls(), '')
+        DRIVER.write_text('fiber=v1 state=ended error=0 ended=0 restarts=1 releases=0 registration=0\n')
+        self.assertIn(b'status=42', self.run_guest('/usr/bin/ucode', '-e', run))
+        self.assertEqual(self.calls().splitlines(), ['laser-off'])
+        self.assertIn(b'status=0', self.run_guest('/usr/bin/ucode', '-e', run))
+        self.assertEqual([s.split(' vlan=')[0] for s in self.calls().splitlines()], ['laser-off', 'laser-off', 'laser-on'])
 
     def test_orders_cut_short(self):
         """uf-laser finds what a page left behind when it was killed, and ends it."""
@@ -534,7 +1051,7 @@ timers[1][0](); press({ file: '' }); press({ file: '' }); console.log(JSON.strin
         """The button is there only for one other service, and saves only its number."""
         button = lambda: re.findall('value="use-vlan">([^<]+)<', self.shown('/admin/network/wan'))
         self.assertEqual(button(), [])
-        for case, expected in ((('100',), ['Use VLAN 100']), (('100,200',), []), (('-', 1), ['Connect without a VLAN']), (('100', 1), []), (('600',), [])):
+        for case, expected in ((('100',), ['Use VLAN 100']), (('100,200',), []), (('-', 1), ['Use automatic VLAN selection']), (('100', 1), []), (('600',), [])):
             self.other_vlan(*case)
             self.assertEqual(button(), expected, case)
         self.other_vlan()
@@ -625,6 +1142,52 @@ timers[1][0](); press({ file: '' }); press({ file: '' }); console.log(JSON.strin
         self.assertIn('Data saved.', self.press('/admin/network/wan/apply', vid='70', **fields))
         self.assertIn('Data saved.', self.press('/admin/network/wan/apply', vid='', **fields))
 
+    def test_untagged_offer_saves_automatic_selection(self):
+        self.other_vlan('-', 1)
+        self.assertIn('This saves automatic selection', self.shown('/admin/network/wan'))
+        text = self.press('/admin/network/wan/apply', action='use-vlan', vid='untagged')
+        self.assertIn('Data saved.', text)
+        self.assertEqual(self.calls('saved'), 'vlan=untagged\n')
+
+    def test_active_without_current_address(self):
+        self.addCleanup(self.speak, 'en')
+        for ip in (None, '198.51.100.7'):
+            self.address(ip, 'pon0.600')
+            summary = json.loads(self.run_guest('/bin/ubus', 'call', 'uf-panel', 'summary'))
+            self.assertEqual((summary['level'], summary.get('address')), ('busy', None))
+            self.assertNotIn('Internet address:', self.shown('/admin/network/wan'))
+            name, status, why = self.outcome()[-1]
+            self.assertEqual((name, status), ('Address', 'fails here'))
+            self.assertIn('confirmed IPv4 address', why)
+            self.assertNotIn('password', why)
+        self.speak('pt_br')
+        self.assertIn('confirmação do endereço IPv4', self.shown('/admin/network/wan'))
+        self.assertNotIn('nslookup', self.calls())
+
+    def test_address_on_untagged_service(self):
+        for name in ('test-access', 'test-selection'):
+            self.addCleanup((GUEST/'tmp'/name).unlink, True)
+        write('tmp/test-access', 'dhcp')
+        write('tmp/test-selection', 'auto')
+        write('tmp/uf-saved', STATE['tmp/uf-saved'].replace('vlan=600', 'vlan=untagged').replace('login=1', 'login=0'))
+        write('tmp/uf-ipoe/state', STATE['tmp/uf-ipoe/state'].replace('vid=600', 'vid=0'))
+        write('sys/class/net/pon0/onu_binding', PON['onu_binding'].replace('untagged=0 vlans=600', 'untagged=1 vlans=-') + '\n')
+        write('sys/class/net/pon0/onu_handoffs', 'handoffs=v1 generation=2 0:9:1:1:1:0\n')
+        self.address('198.51.100.7', 'pon0.600')
+        self.assertNotIn('Internet address:', self.shown('/admin/network/wan'))
+        self.address('192.0.2.21', 'pon0')
+        self.assertIn('Internet address: <strong>192.0.2.21</strong>', self.shown('/admin/network/wan'))
+
+    def test_recovery_does_not_ask_for_registration(self):
+        self.addCleanup(self.speak, 'en')
+        DRIVER.write_text(STATE['sys/kernel/debug/uf_fiber'].replace('registration=5', 'registration=6'))
+        self.speak('pt_br')
+        wan = self.shown('/admin/network/wan')
+        self.assertIn('Recuperando a conexão GPON (O6)', wan)
+        self.assertNotIn('Conectado à internet', wan)
+        self.assertIn('Aguarde a recuperação e teste de novo.', self.press(action='test'))
+        self.assertNotIn('nslookup', self.calls())
+
     def test_address_and_its_kind(self):
         for ip, notice in (('100.64.0.1', 'shares this address'), ('100.127.255.254', 'shares this address'), ('10.1.2.3', 'private address'),
                            ('172.16.0.9', 'private address'), ('172.31.9.9', 'private address'), ('192.168.1.2', 'private address'),
@@ -637,11 +1200,28 @@ timers[1][0](); press({ file: '' }); press({ file: '' }); console.log(JSON.strin
                 self.assertIn(notice, text)
             summary = json.loads(self.run_guest('/bin/ubus', 'call', 'uf-panel', 'summary'))
             self.assertEqual(summary['address']['ip'], ip)
+        for name in ('test-access', 'test-selection'):
+            self.addCleanup((GUEST/'tmp'/name).unlink, True)
+        write('tmp/test-access', 'dhcp')
+        write('sys/class/net/pon0/onu_handoffs', 'handoffs=v1 generation=2 600:9:1:1:1:0\n')
+        self.assertNotIn('Internet address:', self.shown('/admin/network/wan'))
         self.address('198.51.100.7', 'pon0.600')
-        self.assertIn('198.51.100.7', self.shown('/admin/network/wan'))
+        for choice in ('600', 'auto'):
+            write('tmp/test-selection', choice)
+            self.assertIn('198.51.100.7', self.shown('/admin/network/wan'))
         # An address that is still there while the laser is off is not in use.
         write('sys/kernel/debug/uf_fiber', 'fiber=v1 state=off error=0 ended=0 restarts=1 releases=0 registration=0\n')
         self.assertNotIn('Internet address', self.shown('/admin/network/wan'))
+
+    def test_ipv6_summary(self):
+        """The IPv4 summary can stay the same while the provider answers IPv6."""
+        write('tmp/flash/six', 'on\n')
+        self.addCleanup((GUEST/'tmp/uf-six/state').unlink, True)
+        for phase, message in [('asking', 'Asking the provider'), ('active', 'On'), ('failed', 'Could not start. The router keeps trying')]:
+            write('tmp/uf-six/state', f'six=v1 phase={phase}\n')
+            summary = json.loads(self.run_guest('/bin/ubus', 'call', 'uf-panel', 'summary'))
+            self.assertEqual(summary['six'], phase)
+            self.assertIn(f'<dd id="uf-six" data-live>{message}</dd>', self.shown('/admin/network/wan'))
 
     def test_traffic(self):
         for name, value in (('rx_bytes', 123456789012), ('tx_bytes', 999)):
@@ -652,7 +1232,10 @@ timers[1][0](); press({ file: '' }); press({ file: '' }); console.log(JSON.strin
         self.assertIn('<dt>Sent since power-on</dt><dd>999 B</dd>', text)
         for path in (GUEST/'sys/class/net/pon0/statistics').iterdir():
             path.unlink()
-        self.assertNotIn('Received since', self.shown('/admin/network/wan'))
+        text = self.shown('/admin/network/wan')
+        self.assertIn('data-traffic', text)
+        self.assertIn('<dt>Received since power-on</dt><dd>–</dd>', text)
+        self.assertIn('<dt>Sent since power-on</dt><dd>–</dd>', text)
 
     @unittest.skipUnless(shutil.which('node'), 'Needs node')
     def test_counter_that_starts_again(self):
@@ -695,10 +1278,106 @@ timers[1][0](); press({ file: '' }); press({ file: '' }); console.log(JSON.strin
         line = 'fiber=v1 state={} error=0 ended=0 restarts=1 releases=0 registration={}\n'
         write('sys/kernel/debug/uf_fiber', line.format('running', 3))
         fails('Registration', '(O3)')
+        write('sys/kernel/debug/uf_fiber', line.format('running', 6))
+        self.assertIn('Recovering the GPON connection (O6)', self.shown('/admin/network/wan'))
+        fails('Registration', 'Wait for recovery')
+        write('sys/kernel/debug/uf_fiber', line.format('running', 7))
+        fails('Registration', 'Blocked by the provider')
+        for state in ('waiting', 'receiving'):
+            write('sys/kernel/debug/uf_fiber', line.format(state, 5))
+            self.assertNotIn('Connected to the internet', self.shown('/admin/network/wan'))
+            fails('Light', 'GPON synchronization is not confirmed')
         write('sys/kernel/debug/uf_fiber', line.format('off', 0))
         fails('Light', 'The laser is off')
         write('sys/class/net/pon0/onu_channel', CHANNEL.replace('los=0', 'los=1'))
-        fails('Light', 'No usable light')
+        fails('Light', 'GPON synchronization is not confirmed')
+        write('sys/class/net/pon0/onu_channel', CHANNEL.replace('lof=0', 'lof=1'))
+        fails('Light', 'GPON synchronization is not confirmed')
+        write('sys/class/net/pon0/onu_channel', 'channel=unavailable\n')
+        fails('Light', 'Try again')
+
+    def test_busy_then_signal(self):
+        self.addCleanup(self.speak, 'en')
+        off = 'fiber=v1 state=off error=-16 ended=0 restarts=0 releases=0 registration=0 last=none\n'
+        with patch.dict(STATE, {'sys/kernel/debug/uf_fiber': off}):
+            DRIVER.write_text(off)
+            self.power_on()
+            self.assertIn('A resource is busy (error 16)', self.shown('/admin/network/wan'))
+            self.speak('pt_br')
+            self.assertIn('Um recurso está ocupado (erro 16)', self.shown('/admin/network/wan'))
+        DRIVER.write_text('fiber=v1 state=waiting error=0 ended=0 restarts=97 releases=0 registration=1 last=signal\n')
+        wan = self.shown('/admin/network/wan')
+        self.assertIn('Transmissão ainda bloqueada', wan)
+        self.assertIn('Falha de sincronismo GPON', wan)
+        self.assertNotIn('erro 16', wan)
+
+    def test_gmac_refusal(self):
+        """The error on the board preceded registration. Other ESTALE failures keep their own message."""
+        node = 'sys/class/net/eth0/uf_gmac_rings'
+        self.addCleanup((GUEST/node).unlink, True)
+        self.addCleanup(self.speak, 'en')
+        off = 'fiber=v1 state=off error=-151 ended=0 restarts=0 releases=0 registration=0 last=none\n'
+        mismatch = 'gmac=v1 shared=mismatch'
+        detail = mismatch + ' field=io_cmd1 seen=30000000 expected=30010000'
+        # The service saves a message in English even when the page is in Portuguese.
+        with patch.dict(STATE, {'sys/kernel/debug/uf_fiber': off}):
+            for reading in (mismatch, detail, mismatch + ' field=tx_base', 'gmac=v1 shared=matched',
+                            mismatch + ' field=rx_base seen=12345678 expected=abcdef12', ''):
+                write(node, reading + '\n')
+                DRIVER.write_text(off)
+                self.power_on()
+                specific = reading in (mismatch, detail, mismatch + ' field=tx_base')
+                words = 'Ethernet controller settings' if specific else 'The driver refused the order'
+                self.assertIn(words, self.calls('uf-laser.failed'))
+                self.assertIn(words, self.shown('/admin/network/wan'))
+                self.assertIn(words, self.outcome()[0][2])
+                expected = reading if specific or 'shared=matched' in reading else 'no reading'
+                self.assertIn('uf_gmac_rings: ' + expected + '\n', self.download())
+            write(node, detail + '\n')
+            self.power_on()
+            self.speak('pt_br')
+            self.assertIn('controlador Ethernet', self.shown('/admin/network/wan'))
+
+    def test_gmac_waits_for_traffic(self):
+        node = 'sys/class/net/eth0/uf_gmac_rings'
+        self.addCleanup((GUEST/node).unlink, True)
+        self.addCleanup(self.speak, 'en')
+        off = 'fiber=v1 state=off error=-11 ended=0 restarts=0 releases=0 registration=0 last=none\n'
+        with patch.dict(STATE, {'sys/kernel/debug/uf_fiber': off}):
+            for state in ('matched', 'waiting_rx'):
+                write(node, 'gmac=v1 shared=' + state + '\n')
+                DRIVER.write_text(off)
+                self.power_on()
+                words = 'first Ethernet frame' if state == 'waiting_rx' else 'The driver refused the order'
+                self.assertIn(words, self.shown('/admin/network/wan'))
+                self.assertIn('uf_gmac_rings: gmac=v1 shared=' + state + '\n', self.download())
+            self.speak('pt_br')
+            self.assertIn('primeiro pacote pela rede cabeada', self.shown('/admin/network/wan'))
+            write(node, 'gmac=v1 shared=matched\n')
+            self.assertIn('Recepção Ethernet confirmada', self.shown('/admin/network/wan'))
+            self.speak('en')
+            self.assertIn('Ethernet reception confirmed', self.shown('/admin/network/wan'))
+
+    def test_optical_profile_before_registration(self):
+        self.addCleanup(self.speak, 'en')
+        live = 'fiber=v1 state={} error=0 ended=0 restarts=4 releases=0 registration={} last=profile\n'
+        DRIVER.write_text(live.format('waiting', 0))
+        self.note('24.00 stop last=profile phase=0 trips=4', '25.00 laser on', '25.00 line down')
+        wan = self.shown('/admin/network/wan')
+        self.assertIn('Optical profile check failed', wan)
+        self.assertIn('Waits for the laser', wan)
+        self.assertIn('Transmission is blocked before GPON registration', self.outcome()[0][2])
+        log = self.shown()
+        self.assertIn('The driver accepted the laser startup request', log)
+        self.assertNotIn('The router turned on the laser', log)
+        self.speak('pt_br')
+        self.assertIn('Falha na verificação do perfil óptico', self.shown('/admin/network/wan'))
+        self.speak('en')
+        DRIVER.write_text(live.format('waiting', 1).replace('releases=0', 'releases=4'))
+        self.assertIn('Optical profile check failed', self.shown('/admin/network/wan'))
+        DRIVER.write_text(live.format('running', 3))
+        self.assertNotIn('Optical profile check failed', self.shown('/admin/network/wan'))
+        self.assertIn('(O3)', self.outcome()[-1][2])
 
     def test_multiple_addresses_for_one_name(self):
         write('tmp/nslookup', FOUND.replace('Name:\\texample.com\\nAddress: 192.0.2.11', 'Address: 192.0.2.11'))
@@ -718,28 +1397,32 @@ timers[1][0](); press({ file: '' }); press({ file: '' }); console.log(JSON.strin
         self.assertEqual(self.outcome()[-1][:2], ('Web', 'fails here'))
         self.assertLess(time.monotonic() - begin, 14)
         self.assertEqual(sp.run(['pgrep', '-x', 'sleep'], capture_output=True).stdout, b'')
-        write('tmp/nc', 'printf "HTTP/1.1 200 OK\\r\\n"; exec yes\n')
-        largest, over = 0, threading.Event()
-
-        def watch():
-            nonlocal largest
-            while not over.wait(.005):
-                for path in LOG.glob('*'):
-                    try:
-                        largest = max(largest, path.stat().st_size)
-                    except FileNotFoundError:
-                        pass
-        thread = threading.Thread(target=watch)
-        thread.start()
-        try:
-            self.assertEqual(self.outcome()[-1][:2], ('Web', 'works'))
-        finally:
-            over.set()
-            thread.join()
-        self.assertLessEqual(largest, 32*1024)
+        # Only the fake server ignores SIGXFSZ. Measure the answer on write
+        # failure, before the panel unlinks it, without dumping core on the host.
+        write('tmp/nc', r"""trap '' XFSZ
+printf 'HTTP/1.1 200 OK\r\n%65536s' '' || wc -c < /tmp/uf-events/answer >> /tmp/calls
+""")
+        self.assertEqual(self.outcome()[-1][:2], ('Web', 'works'))
+        # ulimit -f 32 counts 512-byte blocks in POSIX mode and KiB otherwise.
+        self.assertIn(self.calls().splitlines()[-1], ('16384', '32768'))
         self.assertEqual(sorted(path.name for path in LOG.iterdir()), ['history', 'lock', 'test'])
 
+    def test_connection_test_lock_open_failure(self):
+        log = self.capture_event_log()
+        (LOG/'test').mkdir(parents=True)
+        for _ in range(2):
+            page = self.press(action='test')
+            self.assertIn('The router could not start the connection test. Try again later.', page)
+            self.assertNotIn('A test is already running', page)
+            self.assertNotIn('Result of the test', page)
+        self.assertEqual(log(), ['-t uf-conn event=test_unavailable stage=lock_open'])
+        (LOG/'test').rmdir()
+        DRIVER.write_text('')
+        self.assertEqual(self.outcome()[-1][:2], ('Light', 'fails here'))
+        self.assertEqual(self.calls(), '')
+
     def test_one_at_a_time(self):
+        log = self.capture_event_log()
         write('tmp/nslookup', 'exec sleep 3\n')
         token, answers = self.token(), []
         first = threading.Thread(target=lambda: answers.append(self.page('/admin/status/connection/apply', {'token': token, 'action': 'test'})))
@@ -751,6 +1434,7 @@ timers[1][0](); press({ file: '' }); press({ file: '' }); console.log(JSON.strin
         first.join()
         self.assertIn('Names (DNS)', answers[0])
         self.assertEqual(self.calls().count('nslookup'), 1)
+        self.assertEqual(log(), [])
 
     # ---- The diagnostics ----
 
@@ -787,13 +1471,162 @@ timers[1][0](); press({ file: '' }); press({ file: '' }); console.log(JSON.strin
         plain = re.sub('[^A-Za-z0-9]', '', value)
         yield from (plain, plain.lower(), '-'.join(re.findall('..?', plain)), ' '.join(re.findall('.{1,4}', plain)), '.'.join(re.findall('.{1,4}', plain)))
 
-    def download(self):
-        text = self.page('/admin/status/connection/diagnostics', {'token': self.token()})
+    def download(self, fiber=False):
+        fields = {'token': self.token()}
+        if fiber:
+            fields['scope'] = 'fiber'
+        name = 'gpon' if fiber else 'diagnostics'
+        text = self.page('/admin/status/connection/diagnostics', fields)
         head, _, body = text.replace('\r\n', '\n').partition('\n\n')
-        for line in ('Status: 200', 'Content-Type: text/plain; charset=UTF-8', 'Content-Disposition: attachment; filename="uf-wifi-diagnostics.txt"',
+        for line in ('Status: 200', 'Content-Type: text/plain; charset=UTF-8', f'Content-Disposition: attachment; filename="uf-wifi-{name}.txt"',
                      'Cache-Control: no-store', 'X-Content-Type-Options: nosniff'):
             self.assertIn(line.lower(), head.lower())
         return body
+
+    def test_fiber_download(self):
+        page = self.shown('/admin/network/gpon')
+        form = re.search(r'<form [^>]*connection/diagnostics[^>]*>.*?</form>', page, re.S)[0]
+        for item in ('method="post"', 'name="token"', 'name="scope" value="fiber"', 'data-file', 'Download fiber logs'):
+            self.assertIn(item, form)
+        self.addCleanup(self.speak, 'en')
+        self.speak('pt_br')
+        self.assertIn('Baixar logs da fibra', self.shown('/admin/network/gpon'))
+        self.assertNotIn('Content-Disposition: attachment', self.page('/admin/status/connection/diagnostics', {'scope': 'fiber'}))
+        self.plant()
+        self.note('10.00 laser refused', '15.11 laser on', '16.00 stop last=signal phase=0 trips=1',
+                  '25.00 stop last=signal phase=0 trips=4', '40.00 line up', '41.00 net private',
+                  '42.00 laser private', '43.00 stop last=private phase=0 trips=5')
+        for name, contents in {
+            'pon0/onu_preflight': f'serial={self.SERIAL} mac={self.MAC} lane=gpon mode=0x08 reset=complete\n',
+            'pon0/onu_gtc': 'gtc=v1 o5=1 to1=0 polled=0 irq_faults=0\n',
+            'eth0/uf_gmac_rings': 'gmac=v1 shared=matched\n'
+        }.items():
+            node = 'sys/class/net/' + name
+            write(node, contents)
+            self.addCleanup((GUEST/node).unlink, True)
+        write('tmp/kernel', f'[   12.0] rtl pon0: Light input 01f, alarms 3\n'
+              f'[13.0] rtl pon0: Laser chip: comparison failed at 54.63: -5\n'
+              f'[14.0] rtl pon0: PON MAC setting refused at 0002d4, reads 55555555: -5\n'
+              f'[15.0] rtl pon0: Light input 01f, alarms 3 {self.SLID}\n[16.0] rtl pon0: {self.SERIAL}\n')
+        write('tmp/syslog', f'uf-laser: {self.USER} {self.SECRET}\n')
+        before = DRIVER.read_bytes()
+        body = self.download(fiber=True)
+        for word in ('UF-WIFI GPON diagnostics', 'UF-WIFI FIBER BANK 1 ', 'state=running error=0',
+                     'registration=5 last=none', 'uf_gmac_rings: gmac=v1 shared=matched', 'lane=gpon mode=0x08 reset=complete',
+                     'onu_gtc: gtc=v1 o5=1', 'los=0 lof=0 lom=0', '10.00 x1 laser refused',
+                     '16.00 x1 stop last=signal phase=0', '25.00 x2 stop cause=unavailable',
+                     '25.00 x1 stop last=signal phase=0', '40.00 x1 line up', 'Light input 01f, alarms 3',
+                     'comparison failed at 54.63: -5', 'PON MAC setting refused at 0002d4'):
+            self.assertIn(word, body)
+        self.assertNotRegex(body, r'\b(?:serial|mac)=')
+        for private in (self.SERIAL, self.MAC, self.SLID, self.USER, self.SECRET, self.SSID, 'private',
+                        'onu_binding', 'alloc_id=', 'System log', '[15.0]'):
+            self.assertNotIn(private, body)
+        self.assertEqual(before, DRIVER.read_bytes())
+        self.assertNotIn('laser-', self.calls())
+        self.assertIn('25.00 x2 stop cause=unavailable', self.download(fiber=True))
+
+    def test_fiber_download_without_kernel_timestamps(self):
+        prefix = 'rtl960x-switch 1b000000.ethernet-switch pon0: '
+        check = 'GPON activation state=2 unassigned=1 alarms=0 clk=00 burst=0 opt=0000 iface=0 ds=020 dp=000 us=0000 up=00 proc=0'
+        dma = 'GPON DMA open check rx2-clear failed: -5'
+        popup = 'GPON DMA popup check tx failed: -5'
+        shutdown = 'Optical shutdown unconfirmed, reattach blocked'
+        provision = 'No data service for revision 3 (-62)'
+        rx2 = [f'GPON DMA open check rx2-{step} failed: -145'
+               for step in ('full', 'frame', 'confirm', 'event', 'silent')]
+        activity = 'GPON RX activity omci=1 drop=0 crc=x pon1=1 err1=1 pos2=0 swept=0'
+        armed = 'GPON OMCC TX armed, RX2 supervised'
+        stop = ('GPON O5 stop=direct ms=1270 config=3 first_ms=28 alloc=0 mode=3 ignored=0 other=0 '
+                'asked=0 answered=0 ack=6 pending=0')
+        write('tmp/kernel', prefix + 'Light input 000, alarms a\n' +
+              prefix + 'Light input 000, alarms 0\n' +
+              prefix + 'Light input 100, alarms a\n' +
+              prefix + 'GPON startup busy at rx2\n' +
+              prefix + 'GPON startup signal check failed at receiver: -67\n' +
+              prefix + check + '\n' + prefix + 'GPON activation stopped at reset\n' +
+              prefix + dma + '\n' + prefix + 'GPON DMA before-ack check layout failed: -151\n' +
+              prefix + popup + '\n' +
+              prefix + shutdown + '\n' + prefix + shutdown + ' extra\n' +
+              prefix + provision + '\n' + prefix + provision + ' extra\n' +
+              ''.join(prefix + line + '\n' for line in rx2) +
+              prefix + activity + '\n' + prefix + activity + ' ' + self.SECRET + '\n' +
+              prefix + activity.replace('omci=1', 'omci=9') + '\n' +
+              prefix + armed + '\n' + prefix + armed + ' ' + self.SERIAL + '\n' +
+              prefix + stop + '\n' + prefix + stop.replace('direct', 'broadcast') + '\n' +
+              prefix + stop + ' ' + self.SECRET + '\n' +
+              prefix + stop.replace('direct', self.SERIAL) + '\n' +
+              prefix + stop.replace('ack=6', 'ack=65536') + '\n' +
+              prefix + stop.replace('pending=0', 'pending=2') + '\n' +
+              prefix + stop + ' reason=7\n' + prefix + stop + ' reason=-1\n' +
+              prefix + stop + ' reason=17\n' + prefix + stop + ' reason=7 ' + self.SECRET + '\n' +
+              prefix + 'GPON RX1 stage=7 size=60\n' + prefix + 'GPON RX1 stage=8 size=60\n' +
+              prefix + 'GPON RX1 stage=3 size=60 ' + self.SLID + '\n' +
+              prefix + dma.replace('rx2-clear', self.USER) + '\n' +
+              prefix + dma.replace('open', self.SECRET) + '\n' + prefix + dma + ' ' + self.SLID + '\n' +
+              prefix + check + ' ' + self.SLID + '\n' + prefix + check.replace('unassigned=1', 'unassigned=44') + '\n' +
+              prefix + 'GPON activation stopped at ' + self.USER + '\n' +
+              prefix + 'GPON startup busy at ' + self.SECRET + '\n' +
+              prefix + 'GPON startup signal check failed at lane: -5 ' + self.USER + '\n' +
+              prefix + 'Light input 100, alarms 0 ' + self.SLID + '\n' +
+              prefix + self.SERIAL + '\n' +
+              prefix.replace('pon0', 'pon1') + 'Light input 01f, alarms 3\n' +
+              '[  13.50] rtl pon0: Light input 003, alarms 1\n')
+        body = self.download(fiber=True)
+        self.assertEqual(body.split('== Recent GPON kernel messages ==\n')[1].splitlines(), [
+            'Light input 000, alarms a', 'Light input 000, alarms 0', 'Light input 100, alarms a',
+            'GPON startup busy at rx2', 'GPON startup signal check failed at receiver: -67',
+            check, 'GPON activation stopped at reset', dma, 'GPON DMA before-ack check layout failed: -151',
+            popup, shutdown, provision, *rx2, activity, armed, stop, stop.replace('direct', 'broadcast'), stop + ' reason=7',
+            stop + ' reason=-1', 'GPON RX1 stage=7 size=60', '[13.50] Light input 003, alarms 1'])
+
+    def test_fiber_session_kernel_messages(self):
+        port = 'rtl960x-switch 1b000000.ethernet-switch pon0: '
+        board = 'rtl960x-switch 1b000000.ethernet-switch: '
+        known = [
+            (port, 'Optical session ended (-19), a new order is required'),
+            (port, 'Management RX ring quarantined'),
+            (port, 'Fiber line not opened, missing: calibration of the RTL8290'),
+            (port, 'Fiber line stays blocked at step 10'),
+            (port, 'Laser chip: its bus did not get the pins: -16'),
+            (port, 'The switch ports are still not confirmed apart: -5'),
+            (port, 'The data path of the last session is confirmed closed'),
+            (board, 'UF-WIFI fiber shutdown unconfirmed (-5)'),
+            (board, 'UF-WIFI factory data unreadable (-19), laser stays off'),
+            (board, 'UF-WIFI fiber line not released, kept dark'),
+            (board, 'PON packet clock reset not confirmed'),
+        ]
+        rows = [prefix + message for prefix, message in known]
+        bad = [row + ' extra' for row in rows] + [port + 'Fiber line stays blocked at step 11',
+               '[12.30] rtl notpon0: Management RX ring quarantined',
+               port + 'Optical session ended (-12345), a new order is required',
+               port + 'Fiber line not opened, missing: unknown', board + 'UF-WIFI fiber shutdown unconfirmed (5)']
+        write('tmp/kernel', '\n'.join(rows + ['[12.30] ' + row for row in rows] + bad) + '\n')
+        result = self.download(fiber=True).split('== Recent GPON kernel messages ==\n')[1].splitlines()
+        messages = [m for _, m in known]
+        self.assertEqual(result, messages + ['[12.30] ' + m for m in messages])
+
+    def test_fiber_kernel_collection(self):
+        # The dmesg fixture fails if /tmp/kernel is missing, but succeeds on an empty log.
+        self.assertIn('Kernel log unavailable.', self.download(fiber=True))
+        write('tmp/kernel', '')
+        self.assertIn('No matching messages.', self.download(fiber=True))
+        prefix = 'rtl960x-switch 1b000000.ethernet-switch pon0: '
+        broadcast = 'The broadcast GEM port 3981 of the OLT is not carried'
+        priority = 'The GEM port 3982 of the OLT for other priorities is not carried'
+        write('tmp/kernel', prefix + broadcast + '\n[12.30] rtl pon0: ' + priority + '\n' +
+              prefix + broadcast + ' extra\n' + prefix + priority + ' extra\n')
+        lines = self.download(fiber=True).split('== Recent GPON kernel messages ==\n')[1].splitlines()
+        self.assertEqual(lines, ['Broadcast GEM traffic not carried.', '[12.30] GEM traffic for other priorities not carried.'])
+
+    def test_fiber_download_without_live_readings(self):
+        DRIVER.write_text('')
+        write('sys/class/net/pon0/onu_guard', '')
+        write('tmp/kernel', '[1.0] rtl pon0: Light input 01f, alarms 3\n' + '[2.0] other\n' * 300)
+        body = self.download(fiber=True)
+        for word in ('laser: no reading', 'onu_guard: no reading', 'No recorded fiber events.', 'No matching messages.'):
+            self.assertIn(word, body)
+        self.assertNotIn('Light input', body)
 
     def test_nothing_private_leaves(self):
         self.plant()
@@ -819,7 +1652,7 @@ timers[1][0](); press({ file: '' }); press({ file: '' }); console.log(JSON.strin
         # What helps is still there.
         for word in ('UF-WIFI FIBER BANK 1 ', 'MemTotal:  125000 kB', 'Connected to the internet', 'address: shared', 'installed on ppp-wan.',
                      'Light input 01f, alarms 3', 'pon0 1 2 3 4 9 10 11 12', 'onu_guard: guard=running last=none phase=0 trips=0', '10 x1 up pppoe 600',
-                     'laser: state=running error=0', 'los=0 lof=0 lom=0 fec=1 rx_crc=3'):
+                     'laser: state=running error=0', 'los=0 lof=0 lom=0 fec=1 rx_crc=1'):
             self.assertIn(word, body)
         # The files of the driver should never hold any of this. Do not count on it.
         for name in PON:
@@ -840,6 +1673,32 @@ timers[1][0](); press({ file: '' }); press({ file: '' }); console.log(JSON.strin
             self.assertNotIn(word.lower(), flat)
         self.assertEqual(re.sub('[\n -~]', '', body), '')
         return body
+
+    def test_general_log_collection(self):
+        log = self.capture_event_log()
+        for _ in range(2):
+            body = self.download()
+            self.assertIn('== System log ==\nSystem log unavailable.', body)
+            self.assertIn('== Kernel log ==\nKernel log unavailable.', body)
+            self.assertNotIn('lines left out', body)
+        failed = '-t uf-conn event=diagnostic_collection_failed source='
+        self.assertEqual(log(), [failed + 'system', failed + 'kernel'])
+
+        write('tmp/syslog', '')
+        write('tmp/kernel', '')
+        body = self.download()
+        self.assertNotIn('log unavailable.', body)
+        self.assertEqual(body.count('(0 lines left out)'), 2)
+
+        # Discard partial output even though the last program, tail, succeeds.
+        write('tmp/syslog', 'daemon.notice kernel: source is available\n')
+        self.addCleanup(write, 'bin/dmesg', '#!/bin/sh\n' + TOOLS['bin/dmesg'] + '\n', 0o755)
+        write('bin/dmesg', '#!/bin/sh\necho unfinished-output\necho internal-error >&2\nexit 1\n', 0o755)
+        body = self.download()
+        self.assertIn('source is available', body)
+        self.assertIn('Kernel log unavailable.', body)
+        self.assertNotRegex(body, 'unfinished-output|internal-error')
+        self.assertEqual(log(), [failed + 'system', failed + 'kernel', failed + 'kernel'])
 
     def test_two_logs_and_no_more(self):
         """The file has a limit, and the newest lines are the ones that stay."""

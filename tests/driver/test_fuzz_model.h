@@ -65,6 +65,7 @@ static int onu_takes(struct onu *o, const unsigned char *m, unsigned int granted
 	case 20:
 		if (o->phase != UF_SERIAL || !all || (o->asked && !o->fresh))
 			return 0;
+		o->fresh = 0;
 		o->extended = 1;
 		o->before = m[2];
 		o->after = m[3];
@@ -110,12 +111,12 @@ static int onu_takes(struct onu *o, const unsigned char *m, unsigned int granted
 	switch (m[1]) {
 	case 8:
 		port = m[3] * 16 + m[4] / 16;
-		if (!(m[2] & 1) || m[4] % 16)
+		if (m[2] % 4 < 2 || m[4] % 16)
 			return 0;
 		want->decrypts += o->configured && port == o->omcc &&
-				  (!o->stated[port] || o->secret[port] != !!(m[2] & 2));
+				  (!o->stated[port] || o->secret[port] != m[2] % 2);
 		o->stated[port] = 1;
-		o->secret[port] = !!(m[2] & 2);
+		o->secret[port] = m[2] % 2;
 		want->sent++;
 		return 1;
 	case 9:
@@ -211,7 +212,7 @@ static void forge(const struct onu *o, unsigned int now, unsigned char *m)
 			m[4] = rnd(3) ? 1 : rnd(4) ? 255 : rnd(256);
 			break;
 		case 8: case 14:
-			m[2] = rnd(8) ? 1 + (m[1] == 8 ? 2 * rnd(2) : 0) : rnd(256);
+			m[2] = rnd(8) ? (m[1] == 8 ? 2 + rnd(2) : 1) : rnd(256);
 			m[3] = value >> 4;
 			m[4] = value << 4 | !rnd(16);
 			break;

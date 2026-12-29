@@ -8,6 +8,7 @@
 #include <linux/atomic.h>
 #include <linux/bitmap.h>
 #include <linux/device.h>
+#include <linux/hrtimer.h>
 #include <linux/spinlock.h>
 #include <linux/workqueue.h>
 
@@ -81,7 +82,12 @@ struct uf_rxtx {
 	atomic64_t supervision_end_ns;
 	enum uf_trip last_trip;
 	unsigned int trip_phase, trips;
+	/* First management DMA failure, printed only after optical shutdown. */
+	const char *dma_stage, *dma_step;
+	int dma_error;
 	u32 activations, to1_expired, polled, irq_faults;
+	bool recovering; /* O6, or O4 reached through broadcast POPUP */
+	bool recheck_frame; /* Require a fresh periodic pass after O6. */
 	bool trip_latched, watching;
 	unsigned int consumed;
 	unsigned int sample_frame, last_frame;
@@ -137,6 +143,11 @@ struct uf_omcc_queues {
 	int failure;
 	struct delayed_work drain;
 	bool accepting;
+	/* Only NAPI may confirm the first fresh management frame.
+	 * The empty upstream queue can be armed while replies stay blocked. */
+	bool awaiting_rx, inband_active;
+	/* Highest RX1 check reached in this binding. No frame contents. */
+	u32 inband_check, inband_reported;
 	u64 epoch;
 	unsigned int sid, gem, reason;
 	unsigned int rx_head, rx_count, tx_head, tx_count;
@@ -158,10 +169,8 @@ struct uf_rx_storage {
 	struct uf_rx_layout layout;
 };
 
-/* Dedicated management RX only. Report every field as 0 or 1 from
- * hardware. An open gate needs the ring's enable bit as well as the
- * driver's own admission. There is no idle field: no source says how to
- * tell that ring 2 has stopped. */
+/* Dedicated management RX only. The gate requires admission and a
+ * matching hardware readback mode. It does not prove packet delivery. */
 struct uf_rx_state {
 	u32 gate_open, irq_masked;
 };
@@ -204,7 +213,10 @@ struct uf_omcc {
 
 /* Reports for the OLT, one per interval it asked for. RTNL. */
 struct uf_error_report {
+	struct hrtimer timer;
 	struct delayed_work work;
+	bool armed, ack_pending;
+	struct uf_ploam_words ack;
 	unsigned long long epoch;
 	u64 period_ns, next_ns;
 	u32 carried;
@@ -337,9 +349,12 @@ bool uf_omcc_rx_bound(const struct uf_controller *);
 int uf_omcc_confirm_rx(struct uf_controller *);
 int uf_omcc_arm_rx(struct uf_controller *);
 int uf_omcc_health(struct uf_controller *);
+int uf_omcc_tx_health(struct uf_controller *);
 int uf_check_paths(struct uf_controller *, bool);
 int uf_ctl_begin(struct uf_controller *, unsigned long long);
 void uf_ctl_clear_session(struct uf_controller *);
+int uf_ctl_popup_pause(struct uf_controller *);
+int uf_ctl_popup_restore(struct uf_controller *);
 int uf_irq_bind(struct device *, struct uf_controller *);
 int uf_irq_idle(struct uf_controller *);
 int uf_irq_route(struct uf_controller *, bool);
@@ -358,6 +373,7 @@ int uf_rxtx_start(struct uf_controller *, unsigned long long);
 void uf_rxtx_stop(struct uf_controller *);
 int uf_rxtx_prepare(void *, unsigned long long, const struct uf_auto_sn *);
 int uf_rxtx_check(struct uf_controller *);
+bool uf_rxtx_popup_wait(struct uf_controller *, u64 poll_ns);
 int uf_rxtx_word(struct uf_controller *, unsigned int, unsigned int);
 
 /* The optical profile of this unit, read again from both flash copies. */

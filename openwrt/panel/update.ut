@@ -4,10 +4,11 @@
 {%
 const image = require('luci.controller.ufupdate');
 const page = dispatcher.build_url('admin/system/update'), url = dispatcher.build_url('admin/system/update/apply');
+// The first read can itself discover that the image needs recovery.
+const old = found || image.state() in [ 'writing', 'broken', 'unknown', 'done' ] ? null : image.running();
 const now = image.state(), busy = now in [ 'writing', 'done' ], broken = now === 'broken';
 // After a write that did not end the file is still there.
 const ready = busy ? null : found ?? (broken ? image.waiting() : null);
-const old = busy || broken || ready ? null : image.running();
 // Longer than the restart takes, so that the panel answers when the page returns.
 const wait = 150;
 include('header');
@@ -20,14 +21,22 @@ include('header');
 <div role="status" class="alert-message error">{{ entityencode(image.problem()) }} {{ _('Nothing was changed.') }}</div>
 {% endif %}
 {% if (broken): %}
-<div role="alert" class="alert-message error">{{ _('The update did not end, and the flash holds no whole image now. The router still works, from its memory. Do not turn it off and do not restart it before an update ends well.') }}</div>
+<div role="alert" class="alert-message error">{{ _('The router could not confirm the image in flash. It is running from memory. Keep it on and do not restart it until the update succeeds.') }}</div>
 {% endif %}
-{% if (busy): %}
+{% if (now === 'unreadable'): %}
+<div role="alert" class="alert-message error">{{ _('The flash did not answer as expected. Keep the router on and try again.') }} <a href="{{ page }}">{{ _('Check the image again') }}</a></div>
+{% elif (now === 'unknown'): %}
+<div role="alert" class="alert-message error">{{ _('The router could not identify the image in bank 1. Do not restart it. Use the serial console for recovery.') }}</div>
+{% elif (busy): %}
 <section class="cbi-section" id="uf-writing" role="status" data-state="{{ now }}">
 <h3>{{ _('The router is updating') }}</h3>
 <p><strong>{{ _('Do not unplug the router.') }}</strong> {{ _('Without power now, only the serial cable brings it back. It restarts by itself at the end.') }}</p>
 {% const part = now === 'done' ? 100 : image.percent(); %}
 <div class="cbi-progressbar" title="{{ part }}%"><div style="width:{{ part }}%"></div></div>
+<div class="alert-message warning" id="uf-status-lost" hidden>
+<p>{{ _('The panel could not confirm that the update finished. Keep the router powered on. Check the Ethernet cable and reopen the panel in two minutes.') }}</p>
+<a class="btn" href="{{ page }}">{{ _('Open the panel') }}</a>
+</div>
 <noscript><meta http-equiv="refresh" content="5; url={{ page }}"></noscript>
 </section>
 <section class="cbi-section" role="status" data-restart="{{ wait }}" hidden>

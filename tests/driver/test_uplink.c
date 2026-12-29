@@ -29,7 +29,8 @@ static struct {
 	u64 now;
 	unsigned int calls, fail, lifts, held, reports, stuck;
 	int rtnl;
-	bool may_lift, deaf;
+	bool may_lift, deaf, rx_busy;
+	char report[160];
 	bool lit;	/* the laser driver still has its transmitter enabled */
 	bool lost;	/* and its stop does not arrive */
 } sim;
@@ -87,7 +88,7 @@ static void msleep(unsigned int ms) { sim.now += ms * NSEC_PER_MSEC; }
 static void rtnl_lock(void) { assert(!sim.rtnl++); }
 static void rtnl_unlock(void) { assert(!--sim.rtnl); }
 #define ASSERT_RTNL() assert(sim.rtnl)
-#define netdev_err(dev, ...) ((void)(dev), sim.reports++, (void)snprintf((char[160]){ 0 }, 160, __VA_ARGS__))
+#define netdev_err(dev, ...) ((void)(dev), sim.reports++, (void)snprintf(sim.report, sizeof(sim.report), __VA_ARGS__))
 
 #include "rtl9607c_ufwifi.h"
 #include "rtl9607c_gpon.h"
@@ -146,6 +147,7 @@ struct uf_queue_stage { int unused; };
 struct uf_data_feedback { int (*stage)(void *, struct uf_queue_stage *); u64 interval_ns; };
 struct uf_pon_service { int unused; };
 struct uf_change { int unused; };
+struct uf_encryption_sample;
 struct uf_rx2_profile {
 	struct net_device *lower;
 	struct regmap *map;
@@ -155,7 +157,8 @@ struct uf_rx2_profile {
 	int (*drop)(void *, const struct uf_pon_service *);
 	const struct uf_data_feedback *data_feedback;
 	bool planned;
-	void *gem;
+	int (*gem)(void *, struct uf_encryption_sample *, u64 *);
+	u64 interval_ns;
 	struct uf_qmap_drain drain;
 };
 struct uf_mib_profile { int unused; };
@@ -233,7 +236,7 @@ static int regmap_update_bits(struct regmap *m, unsigned int reg, unsigned int m
 	*cell(m, reg) = (*cell(m, reg) & ~mask) | value;
 	if (reg == 0x108)
 		*cell(m, UF_FORCE_BEN) = 0;
-	if (reg == UF_SDS0 && value == UF_MODE_OFF)
+	if (reg == UF_SDS0 && value == UF_MODE_OFF && sim.stuck != UF_RESET)
 		*cell(m, UF_RESET) = 0;
 	return 0;
 }
@@ -285,7 +288,7 @@ static int uf_trx_bind(struct uf_trx *t, struct uf_eu_target *target, struct uf_
 PAIR(ring_up(struct uf_rx2 *b), ring_down(struct uf_rx2 *b), uf_rx2, status_bound, 1)
 static int uf_rx2_acquire(struct uf_rx2 *b, struct uf_controller *c, struct net_device *n, struct uf_rx_gate *g,
 			  const struct uf_rx_irq_route *r, const struct uf_rx2_format *f)
-{ assert(c == &ctl && n && g && r && f); return ring_up(b); }
+{ assert(c == &ctl && n && g && r && f); return sim.rx_busy ? -EBUSY : ring_up(b); }
 static struct uf_ponip packet = { &packet, &packet };
 static const struct uf_ponip_queue *wanted;
 static unsigned int wanted_count;
@@ -328,12 +331,21 @@ static int uf_board_bind(struct uf_board *b, struct uf_controller *c, const stru
 	joined = cfg->line;
 	return board_up(b);
 }
+static int gem_sample(void *ctx, struct uf_encryption_sample *v, u64 *stamp)
+{
+	(void)ctx;
+	(void)v;
+	(void)stamp;
+	assert(0); /* There is no reservation during attachment. */
+	return -ENODATA;
+}
 static int uf_board_attach(struct uf_board *b, const struct uf_rx2_service *s, const struct uf_scheduler *r,
 			   const struct uf_rx2_profile *p)
 {
 	assert(b->bound && s && r->routes && r->route_count == 1 && r->apply && r->revised && p->pairs &&
 	       p->count == 1 && p->map == &map && p->lower && p->claim && p->drop &&
 	       p->data_feedback->stage && p->data_feedback->interval_ns == 5 && p->planned && lab.buffer);
+	assert(chip ? p->gem == gem_sample && p->interval_ns == 42000 : !p->gem && !p->interval_ns);
 	lab.attached++;
 	return 0;
 }
@@ -480,6 +492,8 @@ static struct uf_uplink_config config(void)
 			.rise_us = 50, .fall_us = 50, .poll_us = 5, .witness = witness, .witness_ctx = &sim,
 		};
 		cfg.optics = (struct uf_uplink_optics){ &sim, chip_start, chip_settled, chip_track, chip_stop };
+		cfg.queues.gem = gem_sample;
+		cfg.queues.interval_ns = 42000;
 	}
 	return cfg;
 }
@@ -522,6 +536,7 @@ static void check_missing(void)
 		UF_UP_NO_TIMES, UF_UP_NO_TIMES, UF_UP_NO_TIMES, UF_UP_NO_QUEUES, UF_UP_NO_QUEUES,
 		UF_UP_NO_CALIBRATION, UF_UP_NO_QUEUES, UF_UP_NO_CALIBRATION, UF_UP_NO_CALIBRATION,
 		UF_UP_NO_CALIBRATION, UF_UP_NO_CALIBRATION, UF_UP_NO_CALIBRATION, UF_UP_NO_QUEUES,
+		UF_UP_NO_QUEUES, UF_UP_NO_QUEUES,
 	};
 	unsigned int i, seen = 0;
 
@@ -554,6 +569,8 @@ static void check_missing(void)
 			cfg.optics = (struct uf_uplink_optics){ &sim, chip_start, chip_settled, chip_track, chip_stop };
 			break;
 		case 20: cfg.packet = NULL; break;
+		case 21: cfg.queues.gem = gem_sample; break;
+		case 22: cfg.queues.interval_ns = 42000; break;
 		}
 		fresh();
 		bits = uf_uplink_missing(&cfg);
@@ -573,11 +590,19 @@ static unsigned int check_open(void)
 	unsigned int total, close, i, kept = 0;
 
 	fresh();
+	sim.rx_busy = true;
+	assert(uf_uplink_open(&u, &ctl, &cfg) == -EBUSY);
+	assert(!strcmp(sim.report, "GPON startup busy at rx2\n"));
+	dark();
+	gone();
+	fresh();
 	assert(!uf_uplink_open(&u, &ctl, &cfg) && u.stage == UF_UP_OPEN);
+	assert(u.provision.reader == !!cfg.queues.gem);
 	total = sim.calls;
 	dark();
 	assert(!pins[TXDIS].input && !pins[TXPWR].input && !pins[CHIP].input);
 	assert(uf_uplink_open(&u, &ctl, &cfg) == -EINVAL && uf_uplink_open(&other, &ctl, &cfg) == -EBUSY);
+	assert(!strcmp(sim.report, "GPON startup busy at owner\n"));
 	rtnl_lock();
 	assert(uf_uplink_order(&other, true) == -ENODEV && !uf_uplink_order(&u, true) && u.session.wanted);
 	/* Traffic of the last session still in the GMAC: wait, touch nothing. */
@@ -722,8 +747,58 @@ static unsigned int check_lane(void)
 		assert(i ? err == -EIO : !err && sim.reports == reports + 1);
 		dark();
 	}
-	sim.stuck = 0;
+	/* RAM image 503fc938: mode reads OFF, but reset completion remains
+	 * set after the first attempt. Verify the independent gates before
+	 * asking for a new reset. Keep the bus model warm on close too. */
+	{
+		int starts = lab.started, ready = lab.lane_ready;
+		unsigned int checks;
+
+		memset(&lane, 0, sizeof(lane));
+		sim.stuck = UF_RESET;
+		*cell(&lane, UF_SDS0) = UF_MODE_GPON;
+		*cell(&lane, UF_RESET) = UF_SOFT_RST | UF_RST_DONE;
+		rtnl_lock();
+		assert(joined.prepare_lane(&ctl) == -ETIMEDOUT);
+		*cell(&lane, UF_RESET) = ~0U;
+		assert(joined.prepare_lane(&ctl) == -EIO);
+		*cell(&lane, UF_RESET) = UF_RST_DONE;
+		*cell(&lane, UF_DIG18) = 0x800;
+		assert(joined.prepare_lane(&ctl) == -EPERM);
+		*cell(&lane, UF_DIG18) = 0;
+		*cell(&lane, UF_DIG00) |= 1;
+		assert(joined.prepare_lane(&ctl) == -EPERM);
+		*cell(&lane, UF_DIG00) &= ~1U;
+		u.reset.effect = UF_RELEASE_UNCERTAIN;
+		assert(joined.prepare_lane(&ctl) == -EIO);
+		assert((*cell(&lane, UF_SDS0) & UF_MODE_MASK) == UF_MODE_OFF);
+		assert(*cell(&lane, UF_RESET) == UF_RST_DONE);
+		assert(lab.started == starts && lab.lane_ready == ready);
+		u.reset.effect = UF_COMPLETION_SEEN;
+		/* Fail every bus access and pin sample in the retained-DONE
+		 * check, including the reset and inhibit reads at the end. */
+		sim.calls = 0;
+		assert(!uf_uplink_quiet(&u));
+		checks = sim.calls;
+		for (i = 1; i <= checks; i++) {
+			sim.calls = 0;
+			sim.fail = i;
+			assert(uf_uplink_quiet(&u) < 0);
+		}
+		sim.fail = 0;
+		*cell(&lane, UF_RESET) = 0;
+		assert(uf_uplink_quiet(&u) == -EAGAIN);
+		*cell(&lane, UF_RESET) = UF_RST_DONE;
+		assert(lab.started == starts && lab.lane_ready == ready);
+		assert(!joined.prepare_lane(&ctl));
+		assert(lab.started == starts + chip && lab.lane_ready == ready + 1);
+		u.reset.effect = UF_COMPLETION_SEEN;
+		rtnl_unlock();
+		dark();
+	}
 	assert(!uf_uplink_close(&u));
+	assert(*cell(&lane, UF_RESET) == UF_RST_DONE);
+	sim.stuck = 0;
 	gone();
 	return total;
 }

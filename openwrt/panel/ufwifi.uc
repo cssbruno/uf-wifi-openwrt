@@ -81,6 +81,7 @@ function guests(guest, on, busy, asleep) {
     let problem = wanted && !asleep ? trim(fs.readfile('/tmp/uf-wifi/problem') ?? '') : '';
     let now = up ? _('On') : busy ? _('Starting') : _('Not working');
     return {
+        left: wanted ? left : 0, starting: wanted && !asleep && !problem && !up && busy,
         name: guest?.ssid ?? '', protection: protection(guest), open: !!guest && security(guest) === 'open', on: wanted, whole, hours: guest?.timed ?? '',
         text: !whole ? _('Changed on the Wireless page') : !wanted ? _('Off') : asleep ? _('Off by hours') :
             problem === 'clash' ? _('Off, because your provider uses the same addresses') : problem ? _('Not working') :
@@ -94,7 +95,10 @@ function status() {
     let busy = !fs.stat(started) || seconds_since(applied) < 20;
     let c = cursor(), times = c.get('wireless', 'plan', 'hours');
     // What uf-wifi does about the hours: "off", or "skip" if they do not count this time.
-    let rest = split(trim(fs.readfile('/tmp/uf-wifi/hours') ?? ''), ' '), asleep = on && rest[0] === 'off';
+    // A staged change only counts once ubus accepted it. A failed rename
+    // leaves this marker until the worker can publish the same state.
+    let accepted = fs.stat('/tmp/uf-wifi/accepted') ? fs.readfile('/tmp/uf-wifi/hours.new') : null;
+    let rest = split(trim(accepted ?? fs.readfile('/tmp/uf-wifi/hours') ?? ''), ' '), asleep = on && rest[0] === 'off';
     let state = asleep ? [ 'idle', _('Off by hours') ] : on && air ? [ 'good', _('On') ] :
         on ? busy ? [ 'busy', _('Starting') ] : [ 'bad', _('Not working') ] : [ 'idle', _('Off') ];
     return {
@@ -106,29 +110,47 @@ function status() {
     };
 }
 
-// Roll back a refused change before clearing the unsaved settings notice.
-function rollback(before) {
-    let path = config + '.back';
+function replace_file(target, before) {
+    let path = target + '.back';
     fs.unlink(path);
     let back = fs.open(path, 'wx', 0600);
     if (!back) return false;
-    let written = back.write(before), closed = back.close();
-    if (written === length(before) && closed && fs.rename(path, config)) return true;
+    let written = back.write(before) === length(before) && back.flush(), closed = back.close();
+    if (written && closed && fs.rename(path, target)) return true;
     fs.unlink(path);
     return false;
 }
 
-function save(change) {
+function save(change, hours) {
     let lock = fs.open('/tmp/uf-wifi.lock', 'w', 0600);
     if (!lock?.lock('x')) return _('Could not save. The previous settings were kept.');
     if (!fs.stat(started)) return _('The Wi-Fi is still starting. Try again in half a minute.');
     let before = fs.readfile(config), c = cursor(), problem = change(c);
     if (problem) return problem;
-    if (before == null || !c.commit('wireless')) return _('Could not save. The previous settings were kept.');
-    let result = system([ keeper, 'store', 'wireless' ]);
-    if (result === 0) return null;
-    if (!rollback(before))
+    if (before == null) return _('Could not save. The previous settings were kept.');
+    // Publish the deadline under the same lock, before enabling timed
+    // guests. Keep the old one if the configuration cannot be saved.
+    let old;
+    if (hours) {
+        fs.mkdir('/tmp/uf-wifi', 0700);
+        let prior = fs.lstat(until);
+        if (prior?.type == 'file') old = fs.readfile(until);
+        if ((prior && old == null) || !replace_file(until, (uptime() + hours * 3600) + '\n')) {
+            system([ 'logger', '-t', 'uf-wifi', 'event=guest_timer_failed stage=write' ]);
+            return _('Could not set the guest network time limit. Nothing was changed.');
+        }
+    }
+    let committed = c.commit('wireless');
+    let result = committed ? system([ keeper, 'store', 'wireless' ]) : 1;
+    if (result === 0) {
+        if (hours === '') fs.unlink(until);
+        return null;
+    }
+    let timer = !hours || (old == null ? fs.unlink(until) : replace_file(until, old));
+    if (!timer) system([ 'logger', '-t', 'uf-wifi', 'event=guest_timer_failed stage=restore' ]);
+    if ((committed && !replace_file(config, before)) || !timer)
         return _('Could not save. The router could not restore the previous Wi-Fi settings. Check the Wireless page.');
+    if (!committed) return _('Could not save. The previous settings were kept.');
     system([ keeper, 'store' ]);		// Takes the notice about it away
     return result === 3 ? _('The router needs a restart first, because you brought back or erased settings. Restart it, then change the Wi-Fi. Nothing was changed now.') : _('Could not save. The previous settings were kept.');
 }
@@ -255,11 +277,8 @@ function open_guests() {
         if (hours) c.set('wireless', 'guest', 'timed', hours);
         else c.delete('wireless', 'guest', 'timed');
         set_network(c, guest ?? { '.name': 'guest' }, name, word, kind);
-    });
+    }, hours);
     if (problem) return [ false, problem ];
-    fs.mkdir('/tmp/uf-wifi', 0700);
-    if (hours) fs.writefile(until, (uptime() + hours * 3600) + '\n');
-    else fs.unlink(until);
     return apply_soon() ?? [ true, _('The guest network is starting. The Wi-Fi may stop for a few seconds.') ];
 }
 
@@ -267,9 +286,8 @@ function close_guests() {
     let problem = save(c => {
         if (!saved_networks(c).guest) return _('There is no guest network.');
         c.set('wireless', 'guest', 'disabled', '1');
-    });
+    }, '');
     if (problem) return [ false, problem ];
-    fs.unlink(until);
     return apply_soon() ?? [ true, _('The guest network is turning off.') ];
 }
 

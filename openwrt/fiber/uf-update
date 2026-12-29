@@ -4,9 +4,9 @@
 # it. CRC is the checksum that the owner agreed to, and "again" comes after a
 # write that did not end. "state" says how it went, with the number of this
 # program while it works:
-#   writing  refused (nothing was written)  broken (the flash holds no whole image)  done
-# uf-restart does nothing while it says "writing" or "broken": the image in RAM
-# is then the only one that works.
+#   writing  refused  broken (unconfirmed)  unknown (no recognized header)
+#   unreadable (retry the check on the Update page)  done
+# Only "refused" and "done" allow a restart.
 set -u
 export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
 work=/tmp/uf-update
@@ -28,7 +28,17 @@ case "$?:$again" in
         }
         logger -t uf-update 'The new image is in flash. Restarting.'
         exec /usr/libexec/uf-restart now ;;
-    1:) say refused ;;
+    1:)
+        # The bank may have changed since the confirmation page. A refusal
+        # alone does not tell us whether it is still possible to boot.
+        status=$(uf-image running 2>/dev/null) || status=
+        pair='[0-9a-f][0-9a-f]'
+        case "$status" in
+            'image=v1 flash=broken') say broken ;;
+            'image=v1 flash=unknown') say unknown ;;
+            'image=v1 flash='$pair$pair$pair$pair) say refused ;;
+            *) say unreadable ;;
+        esac ;;
     *) say broken ;;
 esac
 logger -t uf-update "$(cat "$work/error")"

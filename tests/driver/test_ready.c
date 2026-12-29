@@ -11,7 +11,7 @@
 static struct {
 	unsigned int asked, from, lost, guards, trip, step;
 	int error;
-	bool torn;
+	unsigned char status, change, r1_change;
 } lab;
 
 static int inhibited(void *ctx) { assert(ctx == &lab); return ++lab.guards == lab.trip ? -EPERM : 0; }
@@ -34,7 +34,9 @@ static int status(void *ctx, unsigned char reg)
 	if (lab.asked >= lab.from && lab.asked < lab.from + lab.lost)
 		return lab.error;
 	lab.step++;
-	return (reg == 1 ? 0x80 : 0xc0) ^ (lab.torn && lab.step == 3);
+	if (reg == 1)
+		return 0xea ^ (lab.step == 3 ? lab.r1_change : 0);
+	return lab.status ^ (lab.step == 4 ? lab.change : 0);
 }
 
 static int ready(unsigned int from, unsigned int lost, int error, unsigned int trip)
@@ -45,6 +47,7 @@ static int ready(unsigned int from, unsigned int lost, int error, unsigned int t
 	};
 
 	memset(&lab, 0, sizeof(lab));
+	lab.status = 0xc0;
 	lab.from = from;
 	lab.lost = lost;
 	lab.error = error;
@@ -70,16 +73,37 @@ int main(void)
 			for (trip = from + 1; trip <= from + 4; trip++)
 				assert(ready(from, 9, errors[i], trip) == -EPERM && lab.asked == trip - 1);
 		}
-	/* Two readings that differ are a state of the chip, not of the bus. */
-	memset(&lab, 0, sizeof(lab));
-	lab.torn = true;
+	/* The board read d8 ea ea dc. Test both directions, every possible
+	 * changed bit set and the same LOS change without a TX block. */
 	{
 		const struct uf_eu_target t = {
 			.ctx = &lab, .inhibited = inhibited, .power_ctx = &lab, .power_ok = supply,
 			.readback = readback, .read_status = status,
 		};
 
-		assert(uf_eu_power_on(&t) == -EAGAIN && lab.asked == 3);
+		for (i = 0; i < 256; i++) {
+			memset(&lab, 0, sizeof(lab));
+			lab.status = 0xd8;
+			lab.change = i;
+			assert(uf_eu_power_on(&t) == (!i || i == 4 ? 0 : -EAGAIN));
+			assert(lab.asked == 4);
+			lab.asked = lab.guards = lab.step = 0;
+			lab.status = 0xdc;
+			assert(uf_eu_power_on(&t) == (!i || i == 4 ? 0 : -EAGAIN));
+			lab.asked = lab.guards = lab.step = 0;
+			lab.status = 0xd0;
+			assert(uf_eu_power_on(&t) == (!i ? 0 : -EAGAIN));
+			lab.asked = lab.guards = lab.step = 0;
+			lab.status = 0xd8;
+			lab.change = 0;
+			lab.r1_change = i;
+			assert(uf_eu_power_on(&t) == (!i ? 0 : -EAGAIN));
+			assert(lab.asked == (i ? 3 : 4));
+		}
+		memset(&lab, 0, sizeof(lab));
+		lab.status = 0x98;
+		lab.change = 4;
+		assert(uf_eu_power_on(&t) == -EAGAIN);
 	}
 	puts("Readiness of the laser chip: up to 4 lost transfers asked again, never without the block");
 	return 0;

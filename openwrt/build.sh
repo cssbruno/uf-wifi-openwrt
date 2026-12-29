@@ -433,7 +433,7 @@ for entry in regmap_read regmap_update_bits_base regmap_write regmap_get_device 
              irq_has_action irq_get_irq_data synchronize_irq rtl9607c_gmac_data_port \
              rtl9607c_gmac_irq_owner rtl9607c_gmac_rx_owned rtl9607c_gmac_prepare_rx rtl9607c_gmac_rx_poller \
              uf_omcc_rx_bound uf_rx_storage_matches uf_supervision_current uf_status_attach \
-             xa_load xa_erase synchronize_rcu uf_omcc_health; do
+             xa_load xa_erase synchronize_rcu uf_omcc_tx_health; do
     grep -w "$entry" "$ROOT/rx-ring-imports.txt"
 done
 for entry in rtl9607c_gmac_irq_owner rtl9607c_gmac_rx_owned rtl9607c_gmac_prepare_rx; do

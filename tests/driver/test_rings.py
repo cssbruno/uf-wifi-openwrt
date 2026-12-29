@@ -46,14 +46,14 @@ def driver_code(folder):
 
 
 class Rings(unittest.TestCase):
-    def run_model(self, options, prepare):
+    def run_model(self, options, prepare, source='test_rings.c'):
         flags = ['-std=gnu11', '-O2', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
                  '-fno-strict-aliasing', *options, *INCLUDES]
         with tempfile.TemporaryDirectory() as name:
             folder = Path(name)
             ring_code(folder)
             prepare(folder)
-            build = [*flags, '-I', folder, TESTS/'driver/test_rings.c', '-o']
+            build = [*flags, '-I', folder, TESTS/'driver'/source, '-o']
             subprocess.run(['cc', *build, folder/'host', '-fsanitize=undefined',
                             '-fsanitize-undefined-trap-on-error'], check=True)
             self.run_binary(folder, folder/'host')
@@ -71,6 +71,14 @@ class Rings(unittest.TestCase):
 
     def test_rings(self):
         self.run_model([], lambda folder: None)
+
+    @unittest.skipUnless(pinned_gmac(), 'No OpenWrt source here')
+    def test_shared_readback(self):
+        from test_shared import shared_code
+        def prepare(folder):
+            shared_code(folder, pinned_gmac().with_suffix('.h').read_text(),
+                        (folder/'rtl960x_gmac.c').read_text(), (folder/'rtl9607c_dma.h').read_text())
+        self.run_model([], prepare, 'test_shared.c')
 
     @unittest.skipUnless(pinned_gmac(), 'No OpenWrt source here')
     def test_driver(self):

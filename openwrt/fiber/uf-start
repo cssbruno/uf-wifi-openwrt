@@ -1,6 +1,6 @@
 #!/bin/sh
 # Start Wi-Fi at power-on with the owner's settings, or with the original
-# ones, then make sure that the page answers. Nothing here reaches the laser.
+# ones. The management check runs separately, see init-start.
 set -u
 umask 022
 export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -27,22 +27,51 @@ radio() {
     return 1
 }
 
-# The file that comes next is not the owner's, and must not be saved.
-unmark() { rm -f /tmp/uf-keep/wireless /etc/uf-keep/wireless; marked=; }
+# The original file comes next. It is not the owner's, and must not be saved.
+# uf-keep tries the owner's again at the next start.
+give_up() {
+    [ -z "$unread" ] && uf-keep failed || return 1
+    rm -f /tmp/uf-keep/wireless /etc/uf-keep/wireless
+    marked=
+    cp "$original" "$config"
+}
+
+# The original network runs from the last start on, because its file is in
+# flash. After an update it can have the password of the old image.
+running() {
+    grep -qx '# Managed by uf-ap' "$config" && IFS= read -r word < "$key" || return 1
+    case "$(cat "$config")" in *"option key '$word'"*) ;; *) return 1 ;; esac
+    for second in 1 2 3 4 5 6 7 8; do
+        uf-ap status && return 0
+        sleep 1
+    done
+    return 1
+}
+
+# An old network, or one that "Undo" took away since, may be on already.
+clear_way() {
+    cmp -s "$original" "$config" && [ ! -e /sys/class/net/phy0-ap0 ] || uf-ap off
+}
 
 # The owner's file from the Wi-Fi page. Fails if there is none or if it does
 # not bring up any network, and leaves the original file in place.
 saved() {
-    uf-keep wireless || return 1
-    # A change on the page while the radio starts is the owner's already.
-    uf-keep mark && marked=1
+    if uf-keep wireless; then
+        # A change on the page while the radio starts is the owner's already.
+        uf-keep mark && marked=1
+    else
+        [ "$?" = 2 ] || return 1
+        # The store was unreadable. Keep the current file without saving it
+        # or replacing it with the original if the radio fails to start.
+        unread=1
+        marked=1
+    fi
     if switched_off; then
         result='Wi-Fi: turned off on the page'
         return 0
     fi
     if ! radio; then
-        unmark
-        cp "$original" "$config"
+        give_up || return 2
         return 1
     fi
     iw reg set BR
@@ -59,18 +88,26 @@ saved() {
             return 0
         fi
     done
+    give_up || return 2
     echo 'The saved Wi-Fi settings did not start. Using the original ones.'
-    unmark
-    cp "$original" "$config"
     uf-ap off
     return 1
 }
 
 PATH=$PATH:/usr/libexec
 marked=
+unread=
 echo 'Wi-Fi: starting' > "$state"
 result='Wi-Fi: failed to start, use a LAN cable'
-if ! saved > "$state.log" 2>&1; then
+if saved > "$state.log" 2>&1; then
+    :
+elif [ "$?" = 2 ]; then
+    marked=1
+    echo 'Wi-Fi: keeping the current settings because recovery failed' >> "$state.log"
+elif running >> "$state.log" 2>&1; then
+    result='Wi-Fi: on'
+else
+    clear_way >> "$state.log" 2>&1
     for try in 1 2 3; do
         radio >> "$state.log" 2>&1 || break
         if uf-ap on --default < "$key" >> "$state.log" 2>&1; then
@@ -83,7 +120,3 @@ fi
 # From here on a change on the page is the owner's, and is saved.
 [ -n "$marked" ] || uf-keep mark
 echo "$result" > "$state"
-# Without a cable the address can appear late, and the web server gives up
-# after a few tries.
-sleep 5
-netstat -ltn 2>/dev/null | grep -q '192.168.58.1:443 ' || /etc/init.d/uf-luci restart

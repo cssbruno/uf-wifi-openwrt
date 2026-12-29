@@ -58,9 +58,21 @@ enum { IRQ_NONE, IRQ_HANDLED };
 #define IFF_PROMISC 1
 #define IFF_ALLMULTI 2
 #include "gmac_registers.h"
+enum rx1_test {
+	NORMAL, ZERO_READ, LOST_BIT, BAD_READ,
+	BAD_WRITE, START_ERROR, START_LOST, START_READ_ERROR, MASK_ERROR, RING_MASK_ERROR,
+};
+static enum rx1_test rx1_test;
 static int regmap_write(struct regmap *map, u32 reg, u32 v)
 {
 	assert(reg < 0x2000 && !(reg % (map->bits / 8)));
+	if (v && ((reg == GMAC_IO_CMD1 && rx1_test == BAD_WRITE) ||
+		  (reg == GMAC_IO_CMD && rx1_test == START_ERROR) ||
+		  (reg == GMAC_IMR && rx1_test == MASK_ERROR) ||
+		  (reg == GMAC_IMR0 && rx1_test == RING_MASK_ERROR)))
+		return -EIO;
+	if (v && reg == GMAC_IO_CMD && rx1_test == START_LOST)
+		return 0; /* The write reported success but never reached the engine. */
 	if (map->bits == 16) {
 		if (reg == GMAC_ISR)
 			hw.isr &= ~v;
@@ -84,6 +96,14 @@ static int regmap_read(struct regmap *map, u32 reg, u32 *v)
 		*v = reg == GMAC_ISR ? hw.isr : reg == GMAC_IMR ? hw.imr : 0;
 	else
 		*v = reg == GMAC_ISR1 ? hw.isr1 : reg == GMAC_IMR0 ? hw.imr0 : hw.words[reg / 4];
+	if (reg == GMAC_IO_CMD && *v && rx1_test == START_READ_ERROR)
+		return -ETIMEDOUT;
+	if (reg == GMAC_IO_CMD1 && *v) {
+		if (rx1_test == BAD_READ)
+			return -EIO;
+		if (rx1_test == ZERO_READ || (rx1_test == LOST_BIT && hw.on))
+			*v &= ~IO_CMD1_RX_RING1;
+	}
 	return 0;
 }
 
@@ -1641,6 +1661,62 @@ static void settle(void)
 	seen.settled++;
 }
 
+#ifdef UF_DRIVER
+static void check_rx1_start(void)
+{
+	/* A rejected start must run the whole stop even if DMA was already on.
+	 * No forced carrier, IRQ callback or mapped LAN buffer may survive. */
+	static const enum rx1_test failed[] = {
+		BAD_WRITE, START_ERROR, START_LOST, START_READ_ERROR, MASK_ERROR, RING_MASK_ERROR,
+	};
+	/* Make the first received LAN descriptor the only source of proof.
+	 * A stop and a fresh open must discard it even if the stats survive. */
+	static const enum rx1_test cases[] = { ZERO_READ, ZERO_READ, LOST_BIT, BAD_READ, NORMAL };
+
+	for (u32 i = 0; i < ARRAY_SIZE(failed); i++) {
+		rx1_test = failed[i];
+		busy |= ON_RTNL;
+		settling = changing = conduit.up = true;
+		assert(rtl960x_gmac_open(&conduit) == (rx1_test == START_READ_ERROR ? -ETIMEDOUT : -EIO));
+		assert(!conduit.carrier && conduit.stopped && !gm.io_cmd && !hw.on && !mapped_rx);
+		assert(!hw.imr && !hw.imr0 && !irq_line.fn && !gm.napi.enabled && !gm.tx_timer.pending);
+		assert(!gm.stop_pending && gm.management.rx1 == UF_RX1_FAULT);
+		settling = changing = conduit.up = false;
+		busy &= ~ON_RTNL;
+	}
+	for (u32 i = 0; i < ARRAY_SIZE(cases); i++) {
+		rx1_test = cases[i];
+		settling = true;
+		open();
+		assert(conduit.up && hw.words[GMAC_IO_CMD1 / 4] == 0x32010000);
+		busy |= ON_RTNL;
+		if (rx1_test == ZERO_READ) {
+			assert(gm.management.rx1 == UF_RX1_WAIT_FRAME);
+			assert(uf_gmac_check_shared(&gm.management) == -EAGAIN);
+			settling = false;
+			for (u32 n = 0; n < 2000 && gm.management.rx1 == UF_RX1_WAIT_FRAME; n++) {
+				engine_step();
+				interrupt();
+				napi_run();
+			}
+			settling = true;
+			assert(gm.management.rx1 == UF_RX1_CONFIRMED);
+			assert(!uf_gmac_check_shared(&gm.management));
+		} else if (rx1_test == NORMAL) {
+			assert(gm.management.rx1 == UF_RX1_NORMAL);
+			assert(!uf_gmac_check_shared(&gm.management));
+		} else {
+			assert(gm.management.rx1 == UF_RX1_FAULT);
+			assert(uf_gmac_check_shared(&gm.management) == -EIO);
+		}
+		busy &= ~ON_RTNL;
+		stop();
+		assert(gm.management.rx1 == UF_RX1_FAULT);
+		settling = false;
+	}
+}
+#endif
+
 static void world(u32 tx_count, u32 rx_count, u32 steps, bool harsh)
 {
 	struct uf_gmac_ingress *rx = &gm.management.ingress;
@@ -1694,6 +1770,10 @@ static void world(u32 tx_count, u32 rx_count, u32 steps, bool harsh)
 	}
 	gm.tx.data_limit = tx_count / 4;
 	faults = harsh;
+#ifdef UF_DRIVER
+	if (!harsh)
+		check_rx1_start();
+#endif
 	while (steps--) {
 		moves++;
 		seen.steps++;

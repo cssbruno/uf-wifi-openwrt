@@ -29,7 +29,9 @@ static bool oam_answered(const u16 *message)
 static void oam_tick(void)
 {
 	key_bus.sent = 0;
+	hrtimer_cancel(&ctl->errors.timer);
 	ctl->errors.next_ns = 0;
+	mod_delayed_work(system_wq, &ctl->errors.work, 0);
 	rtnl_unlock();
 	flush_delayed_work(&ctl->errors.work);
 	rtnl_lock();
@@ -41,19 +43,20 @@ static bool oam_reported(u32 errors, unsigned int sequence)
 
 	return key_bus.sent == 1 && m[0] == 0x2a08 && m[1] == errors >> 16 &&
 	       m[2] == (errors & 0xffff) && m[3] == sequence << 8 && !m[4] && !m[5] &&
-	       !key_bus.errors && ctl->io.running && delayed_work_pending(&ctl->errors.work);
+	       !key_bus.errors && ctl->io.running && hrtimer_active(&ctl->errors.timer);
 }
 
 static bool oam_quiet(void)
 {
-	return !ctl->errors.period_ns && !ctl->errors.carried &&
-	       !delayed_work_pending(&ctl->errors.work);
+	return !ctl->errors.period_ns && !ctl->errors.carried && !ctl->errors.ack_pending &&
+	       !hrtimer_active(&ctl->errors.timer) && !delayed_work_pending(&ctl->errors.work);
 }
 
 /* Half an hour between reports, so only oam_tick() can trigger one. */
 static int oam_reports(void)
 {
 	static const u16 start[] = { 0xff12, 0x00ff, 0xff00, 0, 0, 0 }, stop[] = { 0x2a12, 0, 0, 0, 0, 0 };
+	static const u16 longer[] = { 0x2a12, 0xffff, 0xffff, 0, 0, 0 };
 	static const u16 power[] = { 0x2a10, 0x0200, 0, 0, 0, 0 };
 	const u32 activations = ctl->io.activations;
 	unsigned int i, step = 0;
@@ -80,7 +83,8 @@ static int oam_reports(void)
 		key_bus.errors = !i ? 19 : i == 1 ? 0x00010002 : i;
 		oam_tick();
 		if (!oam_reported(!i ? 19 : i == 1 ? 0x00010002 : i, i & 15) ||
-		    ctl->errors.next_ns != ctl->errors.period_ns)
+		    !ctl->errors.next_ns ||
+		    ktime_to_ns(hrtimer_get_expires(&ctl->errors.timer)) != ctl->errors.next_ns)
 			goto out;
 	}
 	/* A full queue loses no count and does not skip a sequence number. */
@@ -94,7 +98,38 @@ static int oam_reports(void)
 	key_bus.errors = 4;
 	oam_tick();
 	step++;
-	if (!oam_reported(7, 1) || ctl->errors.carried || !oam_answered(stop) || !oam_quiet())
+	if (!oam_reported(7, 1) || ctl->errors.carried)
+		goto out;
+	/* No room for the report or any of the three copies of the new
+	 * command. The first free slot belongs to its ACK, the next to REI. */
+	step++;
+	key_bus.room = 0;
+	key_bus.errors = 3;
+	oam_tick();
+	key_bus.errors = 2;
+	for (i = 0; i < 3; i++) {
+		unsigned int extras = line.extras;
+		int rc = key_deliver(longer, 0x400);
+
+		line.extras = extras;
+		if (rc || key_bus.sent || !ctl->errors.ack_pending || ctl->errors.carried != 5)
+			goto out;
+	}
+	step++;
+	key_bus.room = 1;
+	key_bus.errors = 4;
+	oam_tick();
+	if (key_bus.sent != 1 || key_bus.msg[0].data[0] != 0x2a09 || key_bus.msg[0].data[1] != 0x122a ||
+	    key_bus.msg[0].data[2] != 0x12ff || ctl->errors.ack_pending || ctl->errors.carried != 9)
+		goto out;
+	key_bus.room = UINT_MAX;
+	oam_tick();
+	if (!oam_reported(9, 0))
+		goto out;
+	step++;
+	key_bus.errors = U32_MAX;
+	oam_tick();
+	if (!oam_reported(U32_MAX, 1) || ctl->errors.carried || !oam_answered(stop) || !oam_quiet())
 		goto out;
 	/* A counter that cannot be read ends the session and the reports. */
 	step++;
@@ -129,7 +164,7 @@ out:
  * The watchdog must expect the new value at once. */
 static int oam_management(void)
 {
-	static const u16 on[] = { 0x2a08, 0x031a, 0xb000, 0, 0, 0 }, off[] = { 0x2a08, 0x011a, 0xb000, 0, 0, 0 };
+	static const u16 on[] = { 0x2a08, 0x031a, 0xb000, 0, 0, 0 }, off[] = { 0x2a08, 0x021a, 0xb000, 0, 0, 0 };
 	const unsigned int revision = ctl->gtc.revision;
 	unsigned int i;
 	int err = -EPROTO;
@@ -154,7 +189,7 @@ out:
  * bring it back with the other decoder and a matching claim. */
 static int oam_service(void)
 {
-	static const u16 on[] = { 0x2a08, 0x036b, 0xc000, 0, 0, 0 }, off[] = { 0x2a08, 0x016b, 0xc000, 0, 0, 0 };
+	static const u16 on[] = { 0x2a08, 0x036b, 0xc000, 0, 0, 0 }, off[] = { 0x2a08, 0x026b, 0xc000, 0, 0, 0 };
 	const unsigned int revision = ctl->gtc.revision;
 	const unsigned int installs = hw.installs, removals = hw.removals;
 	const unsigned int observations = hw.observations, shared = sid_bus.shared;

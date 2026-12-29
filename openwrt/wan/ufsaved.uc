@@ -12,12 +12,15 @@ function state() {
     };
 }
 
-// Fixed commands. The values travel on standard input only.
+// Fixed commands. A refusal is false. An unconfirmed write is null, so
+// callers that only test success still stop in either case.
 function run(command, text) {
     let out = fs.popen(command, 'w');
     if (!out) return false;
     let sent = length(text) ? out.write(text) : 0;
-    return out.close() === 0 && sent == length(text);
+    let status = out.close();
+    if (status === 1) return false;
+    return status === 0 && sent === length(text) ? true : null;
 }
 
 return {

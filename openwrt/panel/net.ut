@@ -38,19 +38,18 @@ include('header');
 <form action="{{ url }}" method="post" class="uf-action">
 <input type="hidden" name="token" value="{{ ctx.authtoken }}">
 <input type="hidden" name="vid" value="{{ offer }}">
-<button class="btn cbi-button-apply important ic i-tag" name="action" value="use-vlan">{{ offer == 'untagged' ? _('Connect without a VLAN') : sprintf(_('Use VLAN %s'), offer) }}</button>
-<small>{{ _('Saves what the provider delivers as the internet VLAN and reconnects the fiber. The other details stay.') }}</small>
+<button class="btn cbi-button-apply important ic i-tag" name="action" value="use-vlan">{{ offer == 'untagged' ? _('Use automatic VLAN selection') : sprintf(_('Use VLAN %s'), offer) }}</button>
+<small>{{ offer == 'untagged' ? _('The only service currently offered is untagged. This saves automatic selection and reconnects.') :
+    _('Saves what the provider delivers as the internet VLAN and reconnects the fiber. The other details stay.') }}</small>
 </form>
 {% endif %}
 </section>
-{% if (sum): %}
 <dl class="uf-tiles" data-traffic>
 <div hidden><dt>{{ _('Download now') }}</dt><dd>–</dd></div>
 <div hidden><dt>{{ _('Upload now') }}</dt><dd>–</dd></div>
-<div><dt>{{ _('Received since power-on') }}</dt><dd>{{ conn.amount(sum.rx) }}</dd></div>
-<div><dt>{{ _('Sent since power-on') }}</dt><dd>{{ conn.amount(sum.tx) }}</dd></div>
+<div><dt>{{ _('Received since power-on') }}</dt><dd>{{ sum ? conn.amount(sum.rx) : '–' }}</dd></div>
+<div><dt>{{ _('Sent since power-on') }}</dt><dd>{{ sum ? conn.amount(sum.tx) : '–' }}</dd></div>
 </dl>
-{% endif %}
 </div>
 <section class="cbi-section" id="uf-details" data-part>
 <h3>{{ _('In use') }}</h3>
@@ -60,15 +59,17 @@ include('header');
 <dt>VLAN</dt><dd>{{ data.vlan == 'untagged' ? _('Automatic') : data.vlan }}{{ tag.name ? ' · ' + entityencode(tag.name) : '' }}</dd>
 <dt>{{ _('VLAN priority (802.1p)') }}</dt><dd>{{ +tag.priority }} · {{ uses[+tag.priority] }}</dd>
 {% endif %}
-{% if (data?.vlan): %}<dt>IPv6</dt><dd>{{ six.text }}</dd>{% endif %}
+{% if (data?.vlan): %}<dt>IPv6</dt><dd id="uf-six" data-live>{{ six.text }}</dd>{% endif %}
 <dt>{{ _('GPON serial number') }}</dt><dd>{{ entityencode(id.serial == null ? _('No reading') : id.serial || _('Not set')) }}</dd>
 <dt>{{ _('WAN MAC') }}</dt><dd>{{ id.mac ?? _('No reading') }}</dd>
-<dt>{{ _('GPON password (SLID)') }}</dt><dd>{{ entityencode(id.slid || _('Not set')) }}</dd>
+<dt>{{ _('GPON password (SLID)') }}</dt><dd>{{ entityencode(id.slid == null ? _('No reading') : id.slid || _('Not set')) }}</dd>
 </dl>
 <p class="uf-note">{{ sprintf(_('To change the serial number or the MAC, and to see the registration details, open <a href="%s">Network / GPON</a>. The history, a test of the connection and the diagnostics are in <a href="%s">Status / Connection</a>.'),
 	dispatcher.build_url('admin/network/gpon'), dispatcher.build_url('admin/status/connection')) }}</p>
 </section>
-{% if (data): %}
+{% if (data && net.unread()): %}
+<div class="alert-message error">{{ _('The flash did not answer. Restart the router and try again.') }}</div>
+{% elif (data): %}
 <section class="cbi-section" id="uf-provider" data-part{{ data.vlan && !again ? '' : ' data-open' }}>
 <h3>{{ _('Provider details') }}</h3>
 <form action="{{ url }}" method="post" autocomplete="off">

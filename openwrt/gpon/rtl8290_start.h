@@ -48,9 +48,12 @@
 #define UF_LDD_NO_8051	0x04U
 /* Setting 0x5e */
 #define UF_LDD_TXDIS_LOW 0x04U		/* TX_DIS would block when low */
+/* A4[0x63], SW_FAULT_INHIBIT2. See docs/driver/LASER.md. */
+#define UF_LDD_SW_FAULT2 0x63U
+#define UF_LDD_SW_FAULT2_REV0 0x07U
 /* Status 0x83 */
-#define UF_LDD_BLOCKED	0x08U
-#define UF_LDD_NO_LIGHT	0x04U
+#define UF_LDD_BLOCKED	UF_EU_TX_DIS
+#define UF_LDD_NO_LIGHT	UF_EU_RX_LOS
 /* Status 0xc2 */
 #define UF_LDD_TX_LIGHT	0x10U
 /* Status 0x89: burst enable held too long, photodiode current too high */
@@ -67,6 +70,8 @@ struct uf_ldd_ops {
 	void (*wait)(void *ctx, unsigned int us);
 	/* Zero while the start-up may go on: block held, supply on, in time. */
 	int (*check)(void *ctx);
+	/* Only the UF-WIFI adapter with the RTL8290 revision 0 identity guard. */
+	bool uf_wifi_rev0;
 };
 
 struct uf_ldd {
@@ -239,6 +244,28 @@ static inline int uf_ldd_begin(struct uf_ldd *l, const struct uf_europa *p)
 	return err;
 }
 
+/* Keep the factory write. For 0xff at this one address the UF-WIFI reads
+ * 0x07, including both documented RX fault fields and bit 2. Bind the
+ * complete byte now, before the independent forward and reverse scans.
+ * A failed read or a later change must never select another encoding. */
+static inline int uf_ldd_load_setting(struct uf_ldd *l, unsigned int off)
+{
+	unsigned char value = uf_ldd_setting(l->profile, off), seen;
+	int err = uf_ldd_put(l, UF_LDD_SET, off, value);
+
+	if (err || !l->ops->uf_wifi_rev0 || off != UF_LDD_SW_FAULT2 || value != 0xff)
+		return err;
+	err = uf_ldd_get(l, UF_LDD_SET, off, &seen);
+	if (err)
+		return err;
+	if (seen != value && seen != UF_LDD_SW_FAULT2_REV0) {
+		l->bad = UF_LDD_SET << 8 | off;
+		return -EIO;
+	}
+	l->image[off] = seen;
+	return 0;
+}
+
 /* One byte of the profile. Zero length means that the chip never gets it. */
 static inline int uf_ldd_load(struct uf_ldd *l, enum uf_eu_part part, unsigned int off)
 {
@@ -253,7 +280,7 @@ static inline int uf_ldd_load(struct uf_ldd *l, enum uf_eu_part part, unsigned i
 	case UF_EU_A2:
 		return off < UF_LDD_A2_BYTES ? uf_ldd_put(l, UF_LDD_A2, off, p->a2[off]) : 0;
 	case UF_EU_A4:
-		return uf_ldd_put(l, UF_LDD_SET, off, uf_ldd_setting(p, off));
+		return uf_ldd_load_setting(l, off);
 	case UF_EU_POWER:
 		err = uf_ldd_put(l, UF_LDD_SET, off == 2 ? 0x3d : 0x3a + off,
 				 off == 2 ? p->pavg : off ? p->p1 : p->p0);

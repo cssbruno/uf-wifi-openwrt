@@ -22,11 +22,14 @@ include('header');
 {% if (now.broken): %}
 <p>{{ _('Router memory not responding.') }}</p>
 {% else %}
+<div id="uf-quota" data-live>
 {% if (now.part >= 0.8): %}
 <div role="status" class="alert-message {{ now.part >= 1 ? 'error' : 'warning' }}">{{ sprintf(now.part >= 1 ? _('The monthly limit of %d GB is used up. The internet goes on, but the provider may slow it down or charge for more.') : _('More than 80%% of the monthly limit of %d GB is used.'), now.o.month.limit) }}</div>
 {% endif %}
+</div>
 <section class="cbi-section" id="uf-data" data-part data-live>
 <h3>{{ _('Data') }}</h3>
+{% if (now.unsaved): %}<p role="status" class="alert-message warning">{{ _('The usage totals may be out of date. The router will try to save them again.') }}</p>{% endif %}
 {% if (!now.month): %}<p>{{ _('The router does not have the time from the internet yet, so it cannot say which days these are.') }}</p>{% else %}
 <dl class="uf-tiles">
 <div><dt>{{ sprintf(_('Since %s'), now.month.start) }}</dt><dd>{{ more.bytes(now.month.all) }}{{ now.part != null ? ' · ' + percent(now.part * 100) : '' }}</dd></div>
@@ -50,14 +53,15 @@ include('header');
 </section>
 <section class="cbi-section" id="uf-each" data-part data-live>
 <h3>{{ _('By device') }}</h3>
+{% if (now.o.meter && now.missing): %}<p role="status" class="alert-message warning">{{ _('Some device counters are unavailable. A dash means the rate could not be measured.') }}</p>{% endif %}
 {% if (!now.o.meter): %}
 <p>{{ _('Off. Turn it on under “Settings” to see how much each device uses, now and on each day.') }}</p>
 {% elif (!length(now.devices)): %}
-<p>{{ _('Nothing measured yet. The first numbers come after a minute.') }}</p>
+{% if (!now.missing): %}<p>{{ _('Nothing measured yet. The first numbers come after a minute.') }}</p>{% endif %}
 {% else %}
 <table class="table"><tr class="tr table-titles"><th class="th">{{ _('Device') }}</th><th class="th">{{ _('Now') }}</th><th class="th">{{ _('Today') }}</th><th class="th">{{ _('In 8 days') }}</th></tr>
 {% for (let d in now.devices): %}
-<tr class="tr"><td class="td" data-title="{{ _('Device') }}"><strong>{{ entityencode(d.name) }}</strong></td><td class="td" data-title="{{ _('Now') }}">↓ {{ more.rate(d.down) }} · ↑ {{ more.rate(d.up) }}</td><td class="td" data-title="{{ _('Today') }}">{{ more.bytes(d.today) }}</td><td class="td" data-title="{{ _('In 8 days') }}">{{ more.bytes(d.week) }}</td></tr>
+<tr class="tr"><td class="td" data-title="{{ _('Device') }}"><strong>{{ entityencode(d.name) }}</strong></td><td class="td" data-title="{{ _('Now') }}">↓ {{ now.ready[0] ? more.rate(d.down) : '–' }} · ↑ {{ now.ready[1] ? more.rate(d.up) : '–' }}</td><td class="td" data-title="{{ _('Today') }}">{{ more.bytes(d.today) }}</td><td class="td" data-title="{{ _('In 8 days') }}">{{ more.bytes(d.week) }}</td></tr>
 {% endfor %}
 </table>
 <small>{{ _('Only the traffic with the internet counts. “Now” is the average of the last minute.') }}</small>

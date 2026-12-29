@@ -44,10 +44,15 @@ const unsaved = (options) => extra.fits(options) ? _('Could not save. The previo
 // value says that flash has them, whatever became of them afterwards.
 function apply(text, restart) {
     if (restart) return [ true, require('luci.controller.ufrestart').later(text + ' ' + _('It applies after a restart.')) ];
-    if (system('/etc/init.d/uf-extra reload > /dev/null 2>&1 9>&-') !== 0)
-        return [ true, require('luci.controller.ufrestart').later(text + ' ' + _('It applies after a restart.')) ];
+    let reloaded = system('/etc/init.d/uf-extra reload > /dev/null 2>&1 9>&-') === 0;
     let wrong = read(dir + 'wrong');
-    return length(wrong) ? [ false, _('Saved, but a part of it does not work now. Restart the router. If this message comes back, turn the option off.'), true ] : [ true, text ];
+    if (reloaded && !length(wrong)) return [ true, text ];
+    let problem = _('Saved, but a part of it does not work now. Restart the router. If this message comes back, turn the option off.');
+    if (!reloaded) {
+        system([ 'logger', '-t', 'uf-extra', 'event=reload_failed' ]);
+        require('luci.controller.ufrestart').later(problem);
+    }
+    return [ false, problem, true ];
 }
 
 const commit = (options, secrets, text, restart) => extra.store(options, secrets) ? apply(text, restart) : [ false, unsaved(options) ];
@@ -94,16 +99,31 @@ function seen_text(peer) {
 }
 
 const ddns_words = () => ({
+    pending: [ 'busy', _('Waiting for the service to confirm the address') ],
     good: [ 'good', _('Up to date') ], refused: [ 'bad', _('The service refused the name or the password') ],
     silent: [ 'busy', _('The service did not answer. The router tries again') ],
     shared: [ 'bad', _('Your provider shares the address between customers, so nobody can reach this router from outside') ]
 });
 
+// The last word of the service counts for the address and the name that it was
+// about. After a restart only what is in flash tells that it knows this address.
+function ddns_result(ddns, address) {
+    let last = read(dir + 'ddns'), kept = read('/etc/uf/ddns'), of = [ ddns.kind, ddns.host, ddns.user ];
+    let same = (a, b) => sprintf('%J', a) === sprintf('%J', b);
+    if (last?.result === 'shared' && last.address === address) return 'shared';
+    if (same(last?.of, of)) {
+        if (last.result !== 'good') return last.result;
+        return last.address === address && extra.ddns_fresh(last.at, uptime()) ? 'good' : null;
+    }
+    return address && kept?.address === address && same(kept.of, slice(of, 0, 2)) &&
+        clock() && kept.when > 0 && extra.ddns_fresh(kept.when, time()) ? 'good' : null;
+}
+
 function vpn() {
     let o = extra.load(), own = extra.keys(), out = lan.outside();
     if (o == null || own == null) return { broken: true };
     let home = o.home.on ? tunnel_state('wg-home') : {}, tunnel = o.tunnel.on ? tunnel_state('wg-out')[o.tunnel.peer] : null;
-    let last = read(dir + 'ddns'), word = o.ddns.kind ? ddns_words()[last?.result] : null, names = names_of();
+    let word = o.ddns.kind ? ddns_words()[ddns_result(o.ddns, out.address)] : null, names = names_of();
     for (let mac in o.tunnel.devices) names[mac] ??= '';
     return {
         o, address: out.address, blocked: out.shared || out.inner, host: o.ddns.kind ? o.ddns.host : out.address,
@@ -164,7 +184,11 @@ function read_tunnel(text) {
             part = lc(head[1]);
             if (part === 'peer') t.peers++;
         }
-        else if (x) all[part + '.' + lc(x[1])] ??= trim(x[2]);
+        else if (x) {
+            // These may come again, each time with more addresses.
+            let name = part + '.' + lc(x[1]), list = index([ 'interface.address', 'interface.dns', 'peer.allowedips' ], name) >= 0;
+            all[name] = all[name] == null ? trim(x[2]) : list ? all[name] + ',' + trim(x[2]) : all[name];
+        }
     }
     let first = (name) => {
         for (let item in split(all[name] ?? '', ',')) {
@@ -261,7 +285,8 @@ function names() {
     return {
         dns: o.dns, works: extra.resolves(o), must: !!spare,
         list: !o.dns.ads ? _('Off') : list?.many ? sprintf(_('%d names'), list.many) + (list.when ? ' · ' + moment(list.when) : '') : _('Waiting for the internet'),
-        failed: o.dns.ads && list && !list.good, own: slice(split(trim(fs.readfile(dir + 'hosts') ?? ''), '\n'), 1)
+        failed: o.dns.ads && list && !list.good, pending: !!list?.pending,
+        own: slice(split(trim(fs.readfile(dir + 'hosts') ?? ''), '\n'), 1)
     };
 }
 
@@ -300,23 +325,39 @@ const role_names = () => ({ home: _('Home'), guest: _('Guests'), smart: _('Smart
 function networks() {
     let o = extra.load();
     if (o == null) return { broken: true };
-    let spare = extra.spare(o), state = read(dir + 'held'), lease = match(fs.readfile(dir + 'spare') ?? '', /^(lan[1-4]) ([0-9.]+) /);
+    let spare = extra.spare(o), state = read(dir + 'held');
+    let lease = match(fs.readfile(dir + 'spare') ?? '', /^(lan[1-4]) ([0-9.]+) ([0-9.]+) ([0-9.]*)\n$/);
     let wifi = require('luci.controller.ufwifi').smart(), list = [], now = uptime(), active = read(dir + 'guests') ?? {}, names = names_of();
     for (let c in read(codes) ?? []) if (type(c.code) == 'string') {
         let left = !c.mac ? null : c.until ? (clock() ? c.until - time() : null) : (active[c.mac] ?? 0) - now;
         push(list, { code: c.code, hours: c.hours, used: !!c.mac, device: c.mac ? names[c.mac] || lan.colons(c.mac) : '', over: left != null && left <= 0,
             left: left > 0 ? require('luci.controller.ufconn').lasting(left) : '' });
     }
-    // The driver opens the VLAN only if the provider's connection has it.
     let has = (name) => trim(fs.readfile('/sys/class/net/' + name) ?? '');
-    let screen = !length(filter(values(o.ports), role => role == 'tv')) ? null :
-        +has(`pon0.${o.tv}/flags`) & 1 && has('br-tv/ifindex') && has(`pon0.${o.tv}/master/ifindex`) === has('br-tv/ifindex') ? [ 'good', sprintf(_('VLAN %d is open'), o.tv) ] :
-            has('pon0/carrier') === '1' ? [ 'bad', sprintf(_('The provider does not carry VLAN %d on this connection'), o.tv) ] : [ 'busy', _('Waiting for the fiber') ];
+    let port = filter(extra.sockets, name => o.ports[name] === 'tv')[0], screen = null;
+    if (port) {
+        // Both ends must be on the same bridge before the VLAN can serve the socket.
+        let bridge = has('br-tv/ifindex'), vlan = 'pon0.' + o.tv;
+        if (fs.stat(dir + 'television.fault') || trim(fs.readfile(dir + 'tv') ?? '') !== '' + o.tv ||
+            !bridge || !(+has('br-tv/flags') & 1) || !(+has(port + '/flags') & 1) || has(port + '/master/ifindex') !== bridge)
+            screen = [ 'bad', _('Not confirmed') ];
+        else if (has('pon0/carrier') !== '1') screen = [ 'busy', _('Waiting for the fiber') ];
+        else if (has(vlan + '/master/ifindex') !== bridge) screen = [ 'busy', _('Starting') ];
+        else if (+has(vlan + '/flags') & 1) screen = [ 'good', sprintf(_('VLAN %d is open'), o.tv) ];
+        else screen = [ 'bad', sprintf(_('The provider does not carry VLAN %d on this connection'), o.tv) ];
+    }
+    let signal = spare && has(spare + '/carrier');
+    let ready = spare && lease?.[1] === spare && extra.is_address(lease[2]) && extra.is_address(lease[3]);
     return {
         ...o, screen, sockets: map(extra.sockets, name => ({ name, role: o.ports[name], live: trim(fs.readfile(`/sys/class/net/${name}/carrier`) ?? '') === '1' })),
         roles: role_names(), wifi, codes: list, door: 'http://192.168.59.1',
-        backup: !spare ? null : state?.port ? [ 'busy', sprintf(_('In use on %s'), uc(spare)) ] :
-            lease ? [ 'good', sprintf(_('Ready on %s'), uc(spare)) ] : [ 'bad', sprintf(_('Nothing answers on %s'), uc(spare)) ]
+        backup: !spare ? null :
+            fs.stat(dir + 'spare.fault') || fs.stat(dir + 'spare_release.fault') ||
+                state?.port && (!state.active || state.port !== spare) ? [ 'bad', _('Not confirmed') ] :
+            signal === '0' ? [ 'bad', sprintf(_('No signal on %s'), uc(spare)) ] :
+            signal !== '1' || state?.active && !ready ? [ 'bad', _('Not confirmed') ] :
+            state?.active && state.port === spare ? [ 'busy', sprintf(_('In use on %s'), uc(spare)) ] :
+            ready ? [ 'good', sprintf(_('Ready on %s'), uc(spare)) ] : [ 'bad', sprintf(_('Nothing answers on %s'), uc(spare)) ]
     };
 }
 
@@ -359,12 +400,14 @@ function new_code() {
     return out;
 }
 
-function change_codes(work) {
+// "done" has the lock too, for what goes with the codes.
+function change_codes(work, done) {
     let lock = fs.open(dir + 'door.lock', 'w', 0600);
     if (!lock?.lock('x')) return false;
     let list = read(codes), next = work(type(list) == 'array' ? list : []), text = sprintf('%J', next);
-    let part = fs.open(codes + '.new', 'w', 0600), good = part?.write(text) === length(text);
+    let part = fs.open(codes + '.new', 'w', 0600), good = part?.write(text) === length(text) && part.flush();
     good = part?.close() && good && fs.rename(codes + '.new', codes);
+    if (good && done) done();
     lock.close();
     return !!good;
 }
@@ -392,13 +435,23 @@ function update_networks() {
         return full ? { feedback: [ false, _('The list is full. Remove codes that are over.') ] } : { feedback: [ true, sprintf(_('The new code is %s.'), code) ] };
     }
     if (action === 'code-off') {
-        let gone = null;
-        change_codes(list => filter(list, c => c.code !== field('code') || !(gone = c)));
+        let gone = null, left = 0;
+        let good = change_codes(list => {
+            list = filter(list, c => c.code !== field('code') || !(gone = c));
+            // The same phone may have another one that still counts.
+            for (let c in list) if (gone?.mac && c.mac === gone.mac)
+                left = max(left, c.until && clock() ? c.until - time() : c.hours * 3600);
+            return list;
+        }, () => {
+            if (!gone?.mac) return;
+            let active = read(dir + 'guests') ?? {};
+            if (left > 0 && active[gone.mac]) active[gone.mac] = min(active[gone.mac], uptime() + left);
+            else delete active[gone.mac];
+            fs.writefile(dir + 'guests', sprintf('%J', active));
+        });
+        if (!good) return { feedback: [ false, _('Could not save. The previous settings were kept.') ] };
         if (!gone) return { feedback: [ false, _('This code does not exist anymore.') ] };
         if (gone.mac) {
-            let active = read(dir + 'guests') ?? {};
-            delete active[gone.mac];
-            fs.writefile(dir + 'guests', sprintf('%J', active));
             fs.writefile(dir + 'mix', uptime() + '\n');
             system('/etc/init.d/uf-extra reload > /dev/null 2>&1 9>&-');
         }
@@ -422,12 +475,24 @@ function month_total(u, from, today) {
 
 // The last 30 days, with a hole where the router was off.
 function days(u) {
-    let list = [], now = time();
+    // From noon to noon, because a day with a change of the clock has 23 or 25 hours.
+    let list = [], noon = timelocal({ ...localtime(), hour: 12, min: 0, sec: 0, isdst: -1 });
     for (let i = 29; i >= 0; i--) {
-        let name = day_of(now - i * 86400), pair = u.days?.[name] ?? [ 0, 0 ];
+        let name = day_of(noon - i * 86400), pair = u.days?.[name] ?? [ 0, 0 ];
         push(list, { name, down: pair[0], up: pair[1], all: pair[0] + pair[1] });
     }
     return list;
+}
+
+// "months" of the file only has the days that are not in "days" anymore.
+function months(u) {
+    let all = {};
+    for (let list in [ u.months, u.days ]) for (let name, pair in list ?? {}) {
+        let month = all[substr(name, 0, 7)] ??= [ 0, 0 ];
+        month[0] += pair[0];
+        month[1] += pair[1];
+    }
+    return all;
 }
 
 // The delay for each quarter of an hour of the last day.
@@ -450,20 +515,27 @@ function quality() {
 }
 
 function usage() {
-    let o = extra.load(), u = read(dir + 'usage') ?? read('/etc/uf/usage') ?? {}, live = read(dir + 'rates'), names = names_of(), today = day_of(time());
+    let o = extra.load(), ram = read(dir + 'usage'), flash = read('/etc/uf/usage'), live = read(dir + 'rates'), names = names_of(), today = day_of(time());
     if (o == null) return { broken: true };
+    let unreadable = type(ram) != 'object' && !!fs.stat(dir + 'usage') ||
+        type(flash) != 'object' && !!fs.stat('/etc/uf/usage');
+    let u = type(ram) == 'object' ? ram : type(flash) == 'object' ? flash : {};
+    if (flash && flash.boot === u.boot && flash.at > (u.at ?? 0)) u = flash;
+    let stale = live && (uptime() - live.at >= 150 || (u.at ?? 0) > live.at);
+    let ready = live && !stale ? live.ready ?? [ true, true ] : [ false, false ];
     let list = {}, week = keys(u.devices ?? {});
     for (let name in week) for (let mac, pair in u.devices[name]) {
         let d = list[mac] ??= { mac, name: names[mac] || lan.colons(mac), today: 0, week: 0, down: 0, up: 0 };
         if (name === today) d.today += pair[0] + pair[1];
         d.week += pair[0] + pair[1];
     }
-    if (live && uptime() - live.at < 150) for (let mac, pair in live.list) if (list[mac]) {
+    if (live && !stale) for (let mac, pair in live.list) if (list[mac]) {
         list[mac].down = pair[0];
         list[mac].up = pair[1];
     }
     let month = clock() ? month_total(u, o.month.day, today) : null;
-    return { o, clock: clock(), month, part: month && o.month.limit ? month.all / (o.month.limit * 1e9) : null, days: days(u), months: u.months ?? {},
+    return { o, ready, missing: !!(live?.missing || stale || (!live && length(list))), unsaved: unreadable || !!live?.unsaved,
+        clock: clock(), month, part: month && o.month.limit ? month.all / (o.month.limit * 1e9) : null, days: days(u), months: months(u),
         devices: sort(values(list), (a, b) => b.week - a.week), quality: quality() };
 }
 
@@ -483,9 +555,15 @@ function update_usage() {
         return commit(o, null, _('Saved. The first numbers come after a minute.'));
     }
     if (action === 'forget') {
-        // The program that counts still has the numbers, so it has to know.
-        fs.writefile(dir + 'forget', '');
-        for (let path in [ '/etc/uf/usage', dir + 'usage' ]) fs.writefile(path, '{}');
+        // Also taken by the watcher and the shutdown copy.
+        let lock = fs.open(dir + 'usage.lock', 'w', 0600);
+        let step = !lock?.lock('x') ? 'lock' : fs.writefile(dir + 'forget', '') !== 0 ? 'mark' :
+            fs.writefile('/etc/uf/usage', '{}') !== 2 ? 'flash' : fs.writefile(dir + 'usage', '{}') !== 2 ? 'ram' : '';
+        lock?.close();
+        if (step) {
+            system([ 'logger', '-t', 'uf-extra', 'usage_reset state=failed step=' + step ]);
+            return [ false, _('Could not save. Start again.') ];
+        }
         return [ true, _('Erased. The counting starts again.') ];
     }
     return [ false, _('Invalid option.') ];
@@ -495,9 +573,37 @@ function update_usage() {
 
 function speed() {
     let o = extra.load(), now = read(dir + 'speed'), old = read('/etc/uf/speed');
-    let running = now && now.state in [ 'down', 'up' ] && uptime() - now.at < 60;
-    return { broken: o == null, o, running, now: running ? now : null, failed: !running && now?.state === 'failed',
+    let pending = now?.state in [ 'down', 'up' ], stopped = !!fs.stat(dir + 'speed.failed');
+    let running = pending && !stopped && uptime() - now.at < 60;
+    let queue_failed = index(read(dir + 'wrong') ?? [], 'queue') >= 0 || !!fs.stat(dir + 'queue.fault');
+    return { broken: o == null, o, running, queue_failed, now, unsaved: now?.state === 'unsaved',
+        failed: stopped || now?.state === 'failed' || (pending && !running),
         list: map(filter(type(old) == 'array' ? old : [], x => type(x) == 'array'), x => ({ when: x[0] ? moment(x[0]) : '–', down: x[1], up: x[2] })) };
+}
+
+function start_speed() {
+    let path = dir + 'speed', text = sprintf('%J', { state: 'down', at: uptime() });
+    let lock = fs.open(path + '.start', 'w', 0600);
+    if (!lock?.lock('x')) return 'lock';
+    if (speed().running) return null;
+    if (fs.stat(path + '.failed') && !fs.unlink(path + '.failed')) return 'reset';
+    let out = fs.open(path + '.start-state', 'w', 0600);
+    let sent = out?.write(text) === length(text) && out.flush();
+    if (!(out?.close() && sent && fs.rename(path + '.start-state', path))) {
+        fs.unlink(path + '.start-state');
+        return 'start_state';
+    }
+    // A shell accepting a background job does not confirm the worker ran.
+    // Keep its exit status separate from the measurements written by it.
+    if (system(`test -x /usr/libexec/uf-extra && command -v setsid >/dev/null || exit 1
+        (setsid /usr/libexec/uf-extra speed || {
+            logger -t uf-extra 'speed state=failed step=worker'
+            : > /tmp/uf-extra/speed.failed
+        }) </dev/null >/dev/null 2>&1 9>&- &`) !== 0) {
+        fs.unlink(path);
+        return 'launch';
+    }
+    return null;
 }
 
 function update_speed() {
@@ -506,8 +612,11 @@ function update_speed() {
     if (action === 'test') {
         if (speed().running) return null;
         if (!lan.outside().address) return [ false, _('The fiber has no internet right now.') ];
-        fs.writefile(dir + 'speed', sprintf('%J', { state: 'down', at: uptime() }));
-        system('setsid /usr/libexec/uf-extra speed < /dev/null > /dev/null 2>&1 9>&- &');
+        let failed = start_speed();
+        if (failed) {
+            system([ 'logger', '-t', 'uf-extra', 'speed state=failed step=' + failed ]);
+            return [ false, _('The last test did not work. Try again in a minute.') ];
+        }
         return null;
     }
     if (action === 'queue') {
@@ -527,7 +636,7 @@ function update_speed() {
 
 // What one light can show, in the order of the list.
 const meanings = () => ({
-    '0': _('Off'), '1': _('Always on'), '2': _('Always blinking'),
+    '0': _('Off'), '1': _('Always on'), '2': _('Blink slowly'), '3': _('Blink quickly'),
     i: _('Internet: on, or blinking while it connects'), n: _('No internet: blinking'), w: _('Wi-Fi is on'),
     g: _('Guest network is open'), v: _('A VPN is in use'), b: _('Second internet connection is in use')
 });
@@ -539,15 +648,28 @@ function lights() {
     let list = [];
     for (let id in sort(keys(l.looks ?? {})))
         push(list, { id, ...l.looks[id], used: l.mode === id && l.night === id ? _('Day and night') : l.mode === id ? (l.night ? _('By day') : _('In use')) : l.night === id ? _('At night') : '' });
-    return { broken: o == null, ...l, there: !!now, now: extra.is_look(now) ? now : null, clock: clock(), lamps, list, meanings: meanings(), full: length(list) >= extra.most.looks };
+    let pattern = match(now, /^[0-3]{6}$/) ? now : null;
+    return { broken: o == null, ...l, there: now === 'untouched' || !!pattern, now: pattern, clock: clock(), lamps, list,
+        failed: !!fs.stat(dir + 'lights.fault'), preview_failed: !!fs.stat(dir + 'lights_preview.fault'),
+        meanings: meanings(), full: length(list) >= extra.most.looks };
 }
 
 // The service shows it for a moment and then goes back to the owner's choice.
 function try_lights(show, text) {
-    if (!fs.stat('/sys/kernel/debug/uf_lights')) return [ false, _('The driver of the lights does not answer. Your choice is kept, but has no effect now.') ];
-    let path = dir + 'light';
-    return fs.writefile(path + '.new', sprintf('%J', { show, until: uptime() + 20 })) && fs.rename(path + '.new', path) ?
-        [ true, text ] : [ false, _('Could not save. The previous settings were kept.') ];
+    let now = trim(fs.readfile('/sys/kernel/debug/uf_lights') ?? '');
+    if (now !== 'untouched' && !match(now, /^[0-3]{6}$/))
+        return [ false, _('The driver of the lights does not answer. Your choice is kept, but has no effect now.') ];
+    let path = dir + 'light', body = sprintf('%J', { show, until: uptime() + 20 });
+    let part = path + '.new.' + split(fs.readfile('/proc/self/stat') ?? '0', ' ')[0];
+    if (fs.writefile(part, body) === length(body) && fs.readfile(part) === body && fs.rename(part, path))
+        return [ true, text ];
+    fs.unlink(part);
+    let fault = dir + 'lights_preview.fault';
+    if (fs.readfile(fault) !== 'queue') {
+        fs.writefile(fault, 'queue');
+        system([ 'logger', '-t', 'uf-extra', 'lights_preview state=failed step=queue' ]);
+    }
+    return [ false, _('The last light preview failed. Try again.') ];
 }
 
 function update_lights() {
@@ -556,11 +678,13 @@ function update_lights() {
     let l = o.lights, wrong = (text) => ({ feedback: [ false, text ] });
     if (action === 'lights') {
         let mode = field('mode'), night = field('night'), at = (name) => replace(field(name), ':', '');
+        let blink = http.formvalue('blink') ?? l.blink ?? 'slow';
+        if (blink !== 'slow' && blink !== 'fast') return wrong(_('Invalid option.'));
         for (let x in [ mode, night ]) if (x !== '' && x !== 'on' && x !== 'off' && !l.looks[x]) return wrong(_('Invalid option.'));
         if (night && !mode) return wrong(_('First choose what the lights show by day.'));
         if (night && (!extra.is_time(at('from')) || !extra.is_time(at('to')) || at('from') === at('to'))) return wrong(_('Fill in two different times.'));
         let was = l.mode;
-        o.lights = { ...l, mode, night, from: extra.is_time(at('from')) ? at('from') : l.from, to: extra.is_time(at('to')) ? at('to') : l.to };
+        o.lights = { ...l, mode, night, blink, from: extra.is_time(at('from')) ? at('from') : l.from, to: extra.is_time(at('to')) ? at('to') : l.to };
         return { feedback: commit(o, null, mode === '' && was ? _('Saved. The router leaves the lights alone after a restart.') : _('Saved. The lights follow in a few seconds.'), mode === '' && !!was) };
     }
     if (action === 'names') {
@@ -601,12 +725,6 @@ function update_lights() {
 }
 
 // ------------------------------------------------------------------ for other pages
-
-// What the Devices page shows and changes for one device.
-function limits() {
-    let o = extra.load();
-    return o?.limits ?? {};
-}
 
 // What to save for a limit: nothing if it is the same, or what is wrong with it.
 function limit_fields(mac, down, up) {
@@ -652,7 +770,7 @@ function week() {
 }
 
 return {
-    vpn, names, networks, usage, speed, lights, limits, limit_fields, apply, unsaved, wake, week, bytes, rate, secure: extra.secure, providers: extra.providers, read_tunnel, domains, month_total,
+    vpn, names, networks, usage, speed, lights, limit_fields, apply, unsaved, wake, week, bytes, rate, secure: extra.secure, providers: extra.providers, read_tunnel, domains, month_total,
     apply_vpn: () => include('vpn', update_vpn()),
     apply_names: () => include('names', { feedback: update_names() }),
     apply_networks: () => include('networks', update_networks()),

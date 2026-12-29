@@ -6,6 +6,7 @@
 #include <linux/delay.h>
 #include <linux/interrupt.h>
 #include <linux/jiffies.h>
+#include <linux/math64.h>
 #include <linux/netdevice.h>
 #include <linux/regmap.h>
 #include <linux/rtnetlink.h>
@@ -131,15 +132,25 @@ int uf_optics_supply(void *ctx)
 }
 
 /* The GTC clock is distinct from the supply watchdog's boot-time clock.
- * TO1 is armed in the parser before staging and survives the O5 proposal. */
+ * A directed POPUP keeps the O6 deadline through the O5 proposal. A
+ * broadcast replaces it with TO1 before ranging again. */
 static int check_deadlines(struct uf_controller *c)
 {
 	u64 end = c->gtc.expires;
 
 	if (c->io.running && !uf_supervision_current(c))
 		return uf_guard_trip(c, UF_TRIP_WATCHDOG, -ETIMEDOUT);
-	if (end && c->gtc.now(c) >= end)
-		return uf_guard_trip(c, UF_TRIP_ACTIVATION, -ETIMEDOUT);
+	if (end && c->gtc.now(c) >= end) {
+		bool first = !c->io.trip_latched;
+		int err;
+
+		if (!c->gtc.expires_to2)
+			return uf_guard_trip(c, UF_TRIP_ACTIVATION, -ETIMEDOUT);
+		err = uf_guard_trip(c, UF_TRIP_SIGNAL, -ETIMEDOUT);
+		if (first && c->io.running)
+			c->io.trip_phase = UF_POPUP;
+		return err;
+	}
 	return 0;
 }
 
@@ -247,6 +258,23 @@ int uf_rxtx_check(struct uf_controller *c)
 		return -ENOLINK;
 	c->io.sample_frame = s.frame;
 	return c->io.hold_required ? check_hold(c) : check_deadlines(c);
+}
+
+/* Closing pon0 can meet a data descriptor still owned by the GMAC. Only
+ * a confirmed O6 hold permits a short wait. Recheck on waking even if
+ * the next observation is idle. TO2 and supervision use different clocks. */
+bool uf_rxtx_popup_wait(struct uf_controller *c, u64 poll_ns)
+{
+	u64 now;
+
+	ASSERT_RTNL();
+	if (c->state.phase != UF_POPUP || !c->io.recovering || !c->io.running ||
+	    c->io.trip_latched || c->io.olt_disabled || c->gtc.operational ||
+	    !c->gtc.epoch || c->gtc.epoch != c->io.epoch || !c->gtc.expires || !c->gtc.now ||
+	    check_hold(c))
+		return false;
+	now = c->gtc.now(c);
+	return now < c->gtc.expires && poll_ns < c->gtc.expires - now;
 }
 
 /* A 16-bit FIFO slot is not a host-endian byte array. Require the PHY
@@ -404,6 +432,8 @@ static int commit_silence(struct uf_controller *c, unsigned int from, unsigned i
 static int commit_phase(struct uf_controller *c, const struct uf_activation *old)
 {
 	const struct uf_activation *next = &c->state;
+	bool popup = old->phase == UF_POPUP;
+	struct uf_mac_burst validated;
 	static const struct uf_mac_ops ops = {
 		.read = mac_read, .update = mac_update, .hold = mac_hold,
 	};
@@ -419,13 +449,18 @@ static int commit_phase(struct uf_controller *c, const struct uf_activation *old
 		return olt_order(c, old, UF_TRIP_DEACTIVATED);
 	if (!c->io.staged || (old->phase != UF_OPERATION && !c->gtc.expires) ||
 	    next->phase < UF_SERIAL || next->phase > UF_OPERATION ||
-	    next->phase < old->phase || next->phase > old->phase + 1 ||
+	    (popup ? !c->io.recovering || !c->io.hold_required ||
+		     (next->phase != UF_RANGING && next->phase != UF_OPERATION) :
+		     next->phase < old->phase || next->phase > old->phase + 1) ||
 	    (old->id != next->id &&
 	     (old->phase != UF_SERIAL || next->phase != UF_RANGING ||
 	      old->id != UF_UNASSIGNED || next->id >= UF_SN_ALLOC)) ||
 	    (next->phase >= UF_RANGING && next->id >= UF_SN_ALLOC) ||
-	    (old->phase != next->phase && old->phase >= UF_SERIAL && !old->requested))
+	    (!popup && old->phase != next->phase && old->phase >= UF_SERIAL && !old->requested))
 		return -EPROTO;
+	err = uf_mac_header(next, &validated);
+	if (err)
+		return err;
 	if (old->phase == UF_OPERATION && next->phase == UF_OPERATION && !c->io.hold_required)
 		return commit_delay(c, old);
 	before = (old->id << 8) | old->phase;
@@ -473,19 +508,42 @@ static int commit_phase(struct uf_controller *c, const struct uf_activation *old
 		err = regmap_update_bits(c->map, UF_STATE, 0xff0f, after);
 	if (!err)
 		err = uf_rxtx_check(c);
+	if (!err && c->io.recovering) {
+		struct uf_channel_sample fresh;
+
+		err = uf_channel_stable(c, c->gtc.read, &fresh);
+		if (!err && (fresh.lom || !fresh.auto_ready || fresh.state != next->phase ||
+			     fresh.id != next->id || !fresh.normal_empty || !fresh.urgent_empty))
+			err = -ENOLINK;
+		if (!err)
+			err = check_hold(c);
+	}
 	if (!err)
 		err = c->io.line.resume(c);
 	if (!err) {
 		c->io.hold_required = false;
 		err = uf_rxtx_check(c);
 	}
+	if (!err && popup) {
+		/* The pre-loss frame cannot prove post-recovery progress. */
+		c->io.last_frame = c->io.sample_frame;
+		c->io.recheck_frame = true;
+	}
 	if (!err && next->phase == UF_OPERATION) {
-		if (old->phase == UF_RANGING) {
+		if (old->phase == UF_RANGING || popup) {
 			c->gtc.expires = 0;
+			c->gtc.expires_to2 = 0;
+			c->gtc.report = (struct uf_o5_report){ .began = c->gtc.now(c->gtc.ctx) };
 			if (c->io.activations != U32_MAX)
 				c->io.activations++;
 		}
-		uf_channel_flag(&c->gtc.operational, 1);
+		if (c->io.recovering) {
+			err = uf_ctl_popup_restore(c);
+			if (err)
+				return uf_guard_trip(c, UF_TRIP_OMCC, err);
+			c->io.recovering = false;
+		} else
+			uf_channel_flag(&c->gtc.operational, 1);
 	}
 	return err;
 }
@@ -498,6 +556,8 @@ static int drain_events(struct uf_controller *c)
 
 	for (n = 0; n < RX_BUDGET; n++) {
 		err = port_read(c, UF_RX_HEAD, &head);
+		if (!err && (head & BIT(5)) && c->state.phase == UF_POPUP)
+			c->gtc.popup_fresh = 1;
 		if (err || (head & BIT(5)))
 			return err;
 		consumed = c->io.consumed;
@@ -531,6 +591,76 @@ static int drain_events(struct uf_controller *c)
 	return 0;
 }
 
+/* G.984.3 10.2.5.3. Inhibit before touching any route. TO2 starts
+ * once and includes the cost of closing the old service. Never treat
+ * recovery of light alone as permission to return to operation. */
+static int enter_popup(struct uf_controller *c)
+{
+	struct uf_activation next = c->state;
+	u64 now = c->gtc.now(c), observed = ktime_get_boottime_ns();
+	u64 limit = UF_TO2_US * 1000ULL;
+	unsigned int ds, us, head, id = next.id << 8;
+	int err;
+
+	if (!c->io.running || !c->io.staged || c->io.olt_disabled || c->io.trip_latched ||
+	    c->io.hold_required || c->io.recovering || c->io.epoch != c->gtc.epoch ||
+	    !c->gtc.automatic || c->gtc.fault || !c->gtc.operational || c->gtc.expires ||
+	    next.phase != UF_OPERATION || next.id >= UF_SN_ALLOC ||
+	    !c->io.light_ns || observed < c->io.light_ns ||
+	    observed - c->io.light_ns >= limit || now > ~0ULL - limit)
+		return uf_guard_trip(c, UF_TRIP_SIGNAL, -ENOLINK);
+	uf_activation_sync(&next, 0);
+	uf_channel_flag(&c->gtc.operational, 0);
+	err = c->io.line.hold(c, &c->state, &next);
+	if (err)
+		return uf_guard_trip(c, UF_TRIP_INHIBIT, err);
+	c->io.hold_required = c->io.recovering = true;
+	c->state = next;
+	c->gtc.granted = UF_INITIAL;
+	/* An interrupt may be late. Charge all time since the last good
+	 * observation to TO2, even when the loss has already cleared. */
+	c->gtc.expires = now + (limit - (observed - c->io.light_ns));
+	c->gtc.expires_to2 = 1;
+	err = check_hold(c);
+	if (!err)
+		err = port_read(c, UF_STATE, &ds);
+	if (!err)
+		err = port_read(c, UF_UPSTREAM_ID, &us);
+	if (!err && ((ds & 0xff0f) != (id | UF_OPERATION) || (us & 0xff00) != id))
+		err = -ESTALE;
+	if (!err)
+		err = regmap_update_bits(c->map, UF_STATE, 0xff0f, id | UF_POPUP);
+	if (!err)
+		err = port_read(c, UF_STATE, &ds);
+	if (!err && (ds & 0xff0f) != (id | UF_POPUP))
+		err = -ESTALE;
+	if (!err)
+		err = port_read(c, UF_RX_HEAD, &head);
+	c->gtc.popup_fresh = !err && (head & BIT(5));
+	if (!err)
+		err = uf_ctl_popup_pause(c);
+	if (!err)
+		err = check_hold(c);
+	return err ? uf_guard_trip(c, UF_TRIP_SIGNAL, err) : 0;
+}
+
+/* While waiting, no data, PLOAMu or OMCI work can reopen the line.
+ * The GTC parser accepts only O6 events and checks both samples. */
+static int popup_events(struct uf_controller *c)
+{
+	unsigned int ds;
+	int err = check_hold(c);
+
+	if (!err)
+		err = port_read(c, UF_DS_STATUS, &ds);
+	if (err || (ds & (UF_DS_LOSS | UF_DS_LOM)))
+		return err;
+	err = uf_rxtx_check(c);
+	if (!err)
+		err = drain_events(c);
+	return err;
+}
+
 /* An alarm whose level is clear again was a disturbance. The service only
  * survives it if the line was seen in order shortly before, because this
  * thread can be late and the fiber could have been moved meanwhile. */
@@ -559,7 +689,14 @@ static int receive_events(struct uf_controller *c)
 	int err;
 
 	c->io.backlog = false;
-	err = uf_rxtx_check(c);
+	if (c->state.phase == UF_OPERATION) {
+		err = port_read(c, UF_DS_STATUS, &ds);
+		if (!err && (ds & UF_DS_LOSS))
+			err = enter_popup(c);
+		if (err)
+			return err;
+	}
+	err = c->state.phase == UF_POPUP ? check_hold(c) : uf_rxtx_check(c);
 	if (!err)
 		err = port_read(c, US_DELTA, &us);
 	if (!err)
@@ -569,6 +706,12 @@ static int receive_events(struct uf_controller *c)
 	/* Light outside its burst or for too long is no loss of signal. */
 	if (us & US_ALARMS)
 		return uf_guard_trip(c, UF_TRIP_BURST, -ENOLINK);
+	if (c->state.phase == UF_POPUP)
+		return popup_events(c);
+	if (c->state.phase == UF_OPERATION && (ds & UF_DS_LOSS)) {
+		err = enter_popup(c);
+		return err ?: popup_events(c);
+	}
 	if (ds & UF_DS_LOSS) {
 		err = check_glitch(c);
 		if (err)
@@ -577,18 +720,24 @@ static int receive_events(struct uf_controller *c)
 	if (c->state.phase == UF_SERIAL || c->state.phase == UF_RANGING) {
 		unsigned int required = c->state.phase == UF_SERIAL ? DS_SERIAL : DS_RANGE;
 
+		/* A new arrival closes the previous batch, even with a backlog. */
+		if (ds & DS_REQUEST)
+			c->state.fresh = 0;
 		if (ds & required) {
 			if (!c->io.staged)
 				return -EPROTO;
 			/* The first request and an Extended_Burst_Length of the
-			 * same pass have no known order. Accept both. */
+			 * same batch have no known order. Accept both. */
 			c->state.fresh = !c->state.requested && c->state.phase == UF_SERIAL;
 			c->state.requested = 1;
 			c->gtc.granted = c->state.phase;
 		}
 	}
 	err = (ds & DS_REQUEST) || backlog ? drain_events(c) : 0;
-	c->state.fresh = 0;
+	/* RX_BUDGET may split the batch. The parser consumes fresh on the
+	 * first extension in this batch, even if O3 already had one. */
+	if (err || !c->io.backlog || c->state.phase != UF_SERIAL)
+		c->state.fresh = 0;
 	return err;
 }
 
@@ -635,7 +784,7 @@ static int dispatch_gtc(struct uf_controller *c, bool periodic)
 	pending = uf_irq_pending(c);
 	if (pending < 0)
 		return uf_guard_trip(c, UF_TRIP_IRQ, pending);
-	if (!pending && !c->io.backlog)
+	if (!pending && !c->io.backlog && c->state.phase != UF_POPUP)
 		return 0;
 	err = pending ? uf_irq_ack(c) : 0;
 	if (err)
@@ -644,7 +793,7 @@ static int dispatch_gtc(struct uf_controller *c, bool periodic)
 	do {
 		err = receive_events(c);
 	} while (!err && c->io.backlog && ++pass < EVENT_PASSES);
-	if (!err)
+	if (!err && c->state.phase != UF_POPUP)
 		c->io.light_ns = ktime_get_boottime_ns();
 	if (!err && periodic && c->io.polled != U32_MAX)
 		c->io.polled++;
@@ -738,6 +887,27 @@ static void uf_rxtx_halt(struct uf_controller *c)
 	if (netif_running(c->net.pon))
 		dev_close(c->net.pon);
 	c->io.staged = false;
+	if (c->io.trip_latched && c->io.last_trip == UF_TRIP_DMA &&
+	    c->io.dma_stage && c->io.dma_step && net_ratelimit())
+		netdev_info(c->net.pon, "GPON DMA %s check %s failed: %d\n",
+			    c->io.dma_stage, c->io.dma_step, c->io.dma_error);
+	/* Report only after shutdown. The parser has already cleared the
+	 * assignments. Enqueue is a local observation, not proof of delivery. */
+	if (c->io.trip_latched && c->io.last_trip == UF_TRIP_DEACTIVATED &&
+	    c->io.trip_phase == UF_OPERATION && net_ratelimit()) {
+		const struct uf_o5_report *r = &c->gtc.report;
+
+		if (r->stopped >= r->began && r->stopped &&
+		    (!r->configs || (r->first_config >= r->began && r->first_config <= r->stopped)))
+			netdev_info(c->net.pon,
+				    "GPON O5 stop=%s ms=%llu config=%u first_ms=%llu alloc=%u mode=%u ignored=%u other=%u asked=%u answered=%u ack=%u pending=%u reason=%d\n",
+				    r->broadcast ? "broadcast" : "direct",
+				    div_u64(r->stopped - r->began, NSEC_PER_MSEC), r->configs,
+				    r->configs ? div_u64(r->first_config - r->began, NSEC_PER_MSEC) : 0ULL,
+				    r->allocs, r->modes, r->ignored_modes, r->others,
+				    r->asked, r->answered, r->acks, r->pending,
+				    r->reason > 16 ? -1 : (int)r->reason);
+	}
 	uf_ctl_clear_session(c);
 }
 
@@ -749,7 +919,23 @@ static int check_progress(struct uf_controller *c)
 	s64 end = atomic64_read(deadline);
 	u64 now;
 	unsigned int advance;
-	int err = uf_rxtx_check(c);
+	int err;
+
+	if (c->state.phase == UF_OPERATION) {
+		unsigned int ds;
+
+		err = port_read(c, UF_DS_STATUS, &ds);
+		if (!err && (ds & UF_DS_LOSS))
+			err = enter_popup(c);
+		if (err)
+			return err;
+	}
+	if (c->state.phase == UF_POPUP) {
+		err = check_hold(c);
+		/* Keep the independent supervision deadline unchanged in O6. */
+		return err ?: dispatch_gtc(c, true);
+	}
+	err = uf_rxtx_check(c);
 
 	if (err)
 		return err;
@@ -759,7 +945,10 @@ static int check_progress(struct uf_controller *c)
 		return uf_guard_trip(c, UF_TRIP_FRAME, -ENOLINK);
 	c->io.jumped = advance > UF_FRAME_MASK / 2;
 	c->io.last_frame = c->io.sample_frame;
+	c->io.recheck_frame = false;
 	err = dispatch_gtc(c, true);
+	if (!err && (c->state.phase == UF_POPUP || c->io.recheck_frame))
+		return c->state.phase == UF_POPUP ? check_hold(c) : 0;
 	if (!err)
 		err = uf_check_paths(c, true);
 	if (err)
@@ -790,7 +979,7 @@ static void next_check(struct uf_controller *c)
 		delay = end <= now ? 0 : min_t(u64, delay, nsecs_to_jiffies64(end - now));
 	}
 	if (c->io.running)
-		delay = c->io.backlog ? 0 :
+		delay = c->io.backlog || c->io.recheck_frame || c->state.phase == UF_POPUP ? 0 :
 			min(delay, msecs_to_jiffies(c->io.line.supervision_timeout_ms / 2));
 	mod_delayed_work(system_wq, &c->io.timer, max(1UL, delay));
 }
@@ -835,7 +1024,8 @@ static irqreturn_t uf_rxtx_irq(int irq, void *arg)
 		if (rtnl_trylock()) {
 			if (c->io.running && dispatch_gtc(c, false))
 				uf_rxtx_halt(c);
-			if (c->io.running && c->io.backlog)
+			if (c->io.running && (c->io.backlog || c->io.recheck_frame ||
+					      c->state.phase == UF_POPUP))
 				mod_delayed_work(system_wq, &c->io.timer, 1);
 			rtnl_unlock();
 			break;
@@ -901,12 +1091,28 @@ static int check_start_profile(struct uf_controller *c)
 	return err ? err : check_hold(c);
 }
 
+/* The controls are differences from the approved values in the sample
+ * that stopped activation. An incomplete sample has no reliable bits. */
+static void uf_report_activation(struct uf_controller *c, const struct uf_start_check *s)
+{
+	if (strcmp(s->step, "controls")) {
+		netdev_info(c->net.pon, "GPON activation stopped at %s\n", s->step);
+		return;
+	}
+	netdev_info(c->net.pon,
+		    "GPON activation state=%u unassigned=%u alarms=%x clk=%02x burst=%u opt=%04x iface=%u ds=%03x dp=%03x us=%04x up=%02x proc=%x\n",
+		    s->state, s->unassigned, s->alarms, s->clock, s->burst, s->optical,
+		    s->iface, s->ds_config, s->ds_ploam, s->us_config, s->us_ploam, s->proc);
+}
+
 /* Only an in-kernel owner of a calibrated, synchronized O2 line can
  * call this operation. Probe and profile edits cannot start this path.
  */
 int uf_rxtx_start(struct uf_controller *c, unsigned long long epoch)
 {
 	static const unsigned int masks[] = { TOP_MASK, DS_MASK, US_MASK };
+	const char *signal_check = NULL;
+	const struct uf_start_check *activation = NULL;
 	unsigned int i, value;
 	int err;
 
@@ -925,6 +1131,7 @@ int uf_rxtx_start(struct uf_controller *c, unsigned long long epoch)
 		goto fail;
 	err = check_start_profile(c);
 	if (!err) {
+		signal_check = "lane";
 		err = c->io.line.prepare_lane(c);
 		if (err)
 			err = uf_guard_trip(c, UF_TRIP_LANE, err);
@@ -940,10 +1147,14 @@ int uf_rxtx_start(struct uf_controller *c, unsigned long long epoch)
 		if (err)
 			err = uf_guard_trip(c, UF_TRIP_ISOLATION, err);
 	}
-	if (!err)
+	if (!err) {
+		signal_check = "downstream";
 		err = check_light(c);
-	if (!err)
+	}
+	if (!err) {
+		signal_check = "receiver";
 		err = qualify_line(c);
+	}
 	if (!err)
 		err = check_hold(c);
 	if (!err) {
@@ -961,10 +1172,13 @@ int uf_rxtx_start(struct uf_controller *c, unsigned long long epoch)
 	if (!err)
 		err = check_hold(c);
 	if (!err) {
+		signal_check = "activation";
+		c->gtc.startup.step = NULL;
 		err = uf_ctl_begin(c, epoch);
-		/* No sync, not in O2, or a state that never settled. */
-		if (err == -ENOLINK || err == -EAGAIN)
+		if (err == -ENOLINK || err == -EAGAIN) {
+			activation = &c->gtc.startup;
 			err = uf_guard_trip(c, UF_TRIP_SIGNAL, err);
+		}
 	}
 	if (err)
 		goto fail;
@@ -973,9 +1187,12 @@ int uf_rxtx_start(struct uf_controller *c, unsigned long long epoch)
 	c->io.backlog = false;
 	/* A reader without RTNL sees the new limit once it sees running. */
 	smp_store_release(&c->io.running, true);
+	signal_check = "initial";
 	err = uf_rxtx_check(c);
 	if (!err)
 		c->io.last_frame = c->io.sample_frame;
+	if (!err)
+		signal_check = "interrupt";
 	for (i = 0; !err && i < ARRAY_SIZE(masks); i++) {
 		err = port_read(c, masks[i], &value);
 		if (!err && value)
@@ -1031,6 +1248,15 @@ int uf_rxtx_start(struct uf_controller *c, unsigned long long epoch)
 	next_check(c);
 	return 0;
 fail:
+	/* Remember the failing check across shutdown. A later reading of the
+	 * powered-down receiver cannot explain the original trip. */
+	if (!c->io.trip_latched || c->io.last_trip != UF_TRIP_SIGNAL)
+		signal_check = NULL;
 	uf_rxtx_stop(c);
+	if (signal_check && net_ratelimit()) {
+		netdev_info(c->net.pon, "GPON startup signal check failed at %s: %d\n", signal_check, err);
+		if (activation && activation->step)
+			uf_report_activation(c, activation);
+	}
 	return err;
 }

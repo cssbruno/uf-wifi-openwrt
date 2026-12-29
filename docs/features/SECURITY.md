@@ -47,6 +47,8 @@ Unanswered connections end after 30 seconds. The router uses SYN cookies when it
 
 [ufgate.uc](../../openwrt/panel/ufgate.uc) slows down guesses. An address has 5 attempts, then waits 5 seconds, and twice as long each time, up to 15 minutes. All addresses together have 20. A browser that signed in before has its own count, so nobody can lock you out.
 
+A new password signs out every other browser. So does turning on two-step sign-in.
+
 ### Two-step sign-in
 
 **System → Password and reset** can also ask for a code from an app on the phone. Write the key down, because it shows only once. A restored or undone copy of the settings does not turn it off.

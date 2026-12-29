@@ -197,6 +197,10 @@ class Lab:
         script.write_text(text.replace('/tmp/uf-clock', str(folder/'clock')))
         # The settings program, for uf-lan. "date" is the clock on the wall.
         snapshot = f'''[ ! -e {folder}/broken ] || exit 1
+# The flash stays silent from the reading of "mute" on.
+[ ! -e {folder}/deaf ] || exit 1
+if [ -e {folder}/mute ] && [ "$(cat {folder}/mute)" = "$2" ]; then : > {folder}/deaf; exit 1; fi
+[ "$1" != status ] || exit 0
 [ "$*" = "get lan" ] || exec cat "{folder}/kept.$2"
 for name in devices forwards dns; do cat {folder}/kept.$name 2>/dev/null || echo; done'''
         for name, body in (('uf-settings', snapshot),
@@ -436,7 +440,7 @@ def pausing(lab, desk, tv, provider):
 def addresses(lab, desk, tv):
     """The command line of the image with this computer's dnsmasq."""
     init = FILES['etc/init.d/uf-luci'][1].decode()
-    words = re.search(r'/usr/sbin/dnsmasq (.*?)\n    procd', init, re.S)[1].replace('\\\n', ' ')
+    words = re.search(r'/usr/libexec/uf-dhcp (.*?)\n    procd', init, re.S)[1].replace('\\\n', ' ')
     words = re.sub('/tmp/(uf-router/)?', f'{lab.lab}/', words).split()
     assert f'--dhcp-hostsfile={lab.lab}/hosts' in words
     lab.router.daemon.kill()

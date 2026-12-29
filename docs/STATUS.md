@@ -7,18 +7,20 @@ What the [router image](develop/IMAGES.md) does, and how each part was tested.
 | Part | Tested on the UF-WIFI | Tested only on the PC |
 | --- | --- | --- |
 | Installation in bank 1 | Yes, over the serial console | Interrupted transfers and power cuts on a simulated flash |
-| Start and panel | Yes, with an earlier version | All pages, on emulated MIPS and on a virtual board |
-| Laser chip | The earlier version refused the order with error 67. The correction has not run there yet. | Every order and failure, against a register model |
-| Registration, OMCI and data over fiber | No | A simulated provider in a virtual kernel |
+| Start and panel | The first outage after installing [a7db3d12](bench/RESULTS.md#luci-update-to-a7db3d12) remains unexplained. A later restart without fiber on LAN4 restored HTTPS in 41 seconds. | Local build `2e67ca66` includes orderly GPON shutdown and a check before recycling GMAC rings. Hardware validation is pending. |
+| Shared GMAC rings | Six consecutive checks passed in [RAM](bench/RESULTS.md#gmac-ring-1-reception-6c38ae90). Three later checks passed on [bank 1](bench/RESULTS.md#bank-1-build-1fbcfd67). | Restart and fault handling, including a late change to bit 16 |
+| Laser chip | The [RAM diagnostic](bench/RESULTS.md#rtl8290-profile-validation-26d91a80) applied and rechecked the factory profile twice. [Build cd59dc50](bench/RESULTS.md#bank-1-build-cd59dc50) passed those checks in bank 1. TX remained inhibited. | Fault injection against a register model |
+| PON MAC startup | The [RAM test](bench/RESULTS.md#pon-mac-and-retry-validation-c8465488) confirmed a fresh reset on retry and an orderly close. [74565027](bench/RESULTS.md#luci-update-to-74565027) passed the activation checks with fiber. | Faults during configuration readback |
+| Registration, OMCI and data over fiber | [Build 5854ce38](bench/RESULTS.md#luci-update-to-5854ce38) stayed in O5 for at least 213 seconds. The chip and RX1 counters advanced, with no accepted OMCI requests, completed replies or WAN address. | Tagged RX1 management requests, OMCI provisioning and data with a simulated provider |
 | Internet by DHCP or PPPoE | No | Simulated servers, also difficult ones |
 | Forwarding and firewall | No | Virtual kernel and private networks. Speed only in instructions per frame |
 | Wi-Fi | The access point was visible, see below | Simulated radio and stations |
-| Update from the panel | No | Virtual board with small images, and a simulated flash with power cuts |
+| Update from the panel | Nine wired HTTPS updates. The serial console and LuCI confirmed the [latest boot](bench/RESULTS.md#luci-update-to-a7db3d12) after the LAN cable was reconnected. | Virtual board with small images, and a simulated flash with power cuts |
 | VPN, names, extra networks, second connection, usage, smart queue | No | Virtual board with other machines on its sockets. The services on the internet are stand-ins on the PC |
 | Front lights and their profiles | No | Every order, against a register model |
 | Packages and files in flash | No | Virtual board with a flash of 1.8 MB for them |
 
-**The next open step is on the board:** start the corrected version and see whether the laser chip accepts the order. After that comes the registration with the provider. The [backlog](planning/BACKLOG.md) lists 29 items with what each must show.
+On this board IO_CMD1 bit 16 reads zero even as ring 1 delivers frames. The [revised driver](driver/RX-RING.md) requires a fresh, valid wired LAN frame after each Ethernet start in this case. Wi-Fi traffic alone cannot confirm ring 1. Compare [RX1 management frames](driver/RX-RING.md#rx1-management-frames) with the [RX activity](features/INTERNET.md#rx-activity) indicators and the DMA counters. Optical power still requires a meter. The [backlog](planning/BACKLOG.md) lists 29 items with what each must show.
 
 ## Measured on hardware
 
@@ -49,7 +51,7 @@ The tests check these on every change. A change that weakens one is not accepted
 - A power cut during an update from the panel needs the serial console, because two images do not fit in bank 1.
 - The driver has no reading of the optical power and no BIP or FEC error count.
 - There is no multicast service, so television channels sent that way do not pass.
-- No brand of OLT has been tested. The driver follows the standard and has no list of brands.
+- The OLT model on the live line is unknown. No specific OLT model has passed a complete service test.
 - The board has no source that confirms the encryption state of a service on its own.
 
 ## Offline checks

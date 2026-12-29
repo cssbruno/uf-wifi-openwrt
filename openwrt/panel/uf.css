@@ -520,7 +520,8 @@ h3:has(+ #status_leases6),#status_leases6 { display:none!important }
 .uf-lamps { display:inline-flex; gap:10px; vertical-align:middle }
 .uf-lamps i { width:10px; height:10px; border-radius:50%; background:var(--field) }
 .uf-lamps .on,.uf-lamps .blink { background:var(--dot-good) }
-.uf-lamps .blink { animation:uf-lamp 1.2s steps(1) infinite }
+.uf-lamps .blink { animation:uf-lamp 2s steps(1) infinite }
+.uf-lamps .blink.fast { animation-duration:0.5s }
 .uf-lamps .own { background:none; box-shadow:inset 0 0 0 3px var(--dot-good) }
 @keyframes uf-lamp { 50% { background:var(--field) } }
 .uf-beside { display:flex; gap:8px }

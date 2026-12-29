@@ -121,13 +121,16 @@ addressed() {
 }
 
 ask() {
-    asked=$link
-    session=$(mktemp -d "$dir/session.XXXXXXXX") || return 1
+    asked=$link step='create a session directory'
+    session=$(mktemp -d "$dir/session.XXXXXXXX" 2>/dev/null) || return 1
     # The client reads the router's news itself. The kernel would take
     # addresses and routes of its own from them.
+    step='set accept_ra'
     { echo 0 > "$six/$link/accept_ra"; } 2>/dev/null || return 1
+    step='enable IPv6 on the link'
     [ "$link" = ppp-wan ] || { echo 0 > "$six/$link/disable_ipv6"; } 2>/dev/null || return 1
-    nft add element ip6 uf_six asks "{ $idx }" || return 1
+    step='prepare the IPv6 firewall'
+    nft add element ip6 uf_six asks "{ $idx }" 2>/dev/null
 }
 
 call() {
@@ -190,9 +193,24 @@ EOF
 # odhcpd stays when the prefix goes, to take it back from the devices. It keeps
 # the last ones in flash, so that it can also do so after a power cut.
 advertise() {
-    [ -n "$server" ] && [ "$mtu" = "$said" ] && kill -0 "$server" 2>/dev/null && return 0
-    [ -z "$server" ] || { kill "$server" 2>/dev/null; wait "$server" 2>/dev/null; }
-    mkdir -p "$dir/config" "$seen" && cat > "$dir/config/dhcp" <<EOF || return 1
+    if [ -n "$server" ]; then
+        if kill -0 "$server" 2>/dev/null; then
+            if [ "$mtu" = "$said" ]; then
+                [ -z "$ra_error" ] || say 'The IPv6 router advertisement service is running again.'
+                ra_error=
+                return 0
+            fi
+            kill "$server" 2>/dev/null
+        else
+            [ "$ra_error" = stopped ] || logger -t uf-six -p daemon.err 'The IPv6 router advertisement service stopped. Retrying.'
+            ra_error=stopped
+        fi
+        wait "$server" 2>/dev/null
+        server=
+    fi
+    # A successful fork is not proof that the server stayed up. Check on the next pass.
+    ra_pending=1
+    if ! { mkdir -p "$dir/config" "$seen" && cat > "$dir/config/dhcp" <<EOF
 config odhcpd 'odhcpd'
 	option maindhcp '0'
 	option loglevel '3'
@@ -212,8 +230,31 @@ config dhcp 'lan'
 	option max_preferred_lifetime '30m'
 	option max_valid_lifetime '60m'
 EOF
+    } 2>/dev/null; then
+        [ "$ra_error" = config ] || logger -t uf-six -p daemon.err 'Could not write the IPv6 router advertisement configuration. Retrying.'
+        ra_error=config
+        return 1
+    fi
     odhcpd -u -c "$dir/config" 9>&- 2>/dev/null &
     server=$! said=$mtu
+}
+
+# A lost default route can leave the address and both forwarding flags intact.
+# Read the kernel table without forking ip on every pass. Metric 600 is 0x258.
+has_default() {
+    while read -r destination bits source length gateway metric _ _ flags device; do
+        [ "$device" = "$link" ] && [ "$metric" = 00000258 ] &&
+            [ "$bits" = 00 ] && [ "$length" = 00 ] && [ "$((0x$flags & 1))" = 1 ] && return 0
+    done < /proc/net/ipv6_route
+    return 1
+}
+
+add_default() {
+    if [ "$link" = ppp-wan ]; then
+        ip -6 route add default dev "$link" metric 600
+    else
+        [ "$way" != - ] && ip -6 route add default via "$way" dev "$link" metric 600
+    fi
 }
 
 # A router says so to its neighbors with "forwarding". "force_forwarding" lets
@@ -236,11 +277,7 @@ open() {
     ip -6 addr add "${prefix%/*}1/64" dev br-lan || return 1
     # What no device uses must not travel back and forth to the provider.
     [ "${prefix#*/}" = 64 ] || ip -6 route add unreachable "$prefix" metric 2048 || return 1
-    if [ "$link" = ppp-wan ]; then
-        ip -6 route add default dev "$link" metric 600 || return 1
-    else
-        [ "$way" != - ] && ip -6 route add default via "$way" dev "$link" metric 600 || return 1
-    fi
+    add_default || return 1
     nft add element ip6 uf_six own "{ ${prefix%/*}/64 }" && hush && allow &&
     echo 1 > "$six/br-lan/forwarding" && echo 1 > "$six/br-lan/force_forwarding" &&
     echo 1 > "$six/$link/force_forwarding" && advertise
@@ -273,7 +310,7 @@ EOF
         ip -6 addr del "${prefix%/*}1/64" dev br-lan 2>/dev/null
     fi
     rm -f "$dir/open"
-    prefix= way= link_open=
+    prefix= way= link_open= opening=
 }
 
 quit() {
@@ -307,6 +344,7 @@ esac
 mkdir -p "$dir" && chmod 755 "$dir" || exit 1
 exec 9> "$dir/lock" && flock -n 9 || exit 1
 prefix= way= link_open= asked= session= client= server= said= current= wanted= gate= until=0 pause=0 failed= stop=
+ask_error= ra_error= ra_pending= opening= route_error=
 # What a killed service has left. Its last word no longer counts.
 tell waiting
 killall -q odhcp6c odhcpd
@@ -324,11 +362,19 @@ while [ -z "$stop" ]; do
     if [ "$key" != "$current" ]; then
         shut
         quit
-        current=$key since=$now pause=0 failed=
+        current=$key since=$now pause=0 failed= ask_error= route_error=
     fi
     if [ -n "$current" ] && [ "$now" -ge "$pause" ]; then
         if [ -z "$asked" ]; then
-            ask || { quit; pause=$((now + 30)); }
+            if ! ask; then
+                [ "$ask_error" = "$step" ] || logger -t uf-six -p daemon.err "Could not $step before asking for an IPv6 prefix. Retrying."
+                ask_error=$step
+                quit
+                pause=$((now + 30))
+            elif [ -n "$ask_error" ]; then
+                say 'The router can ask for an IPv6 prefix again.'
+                ask_error= since=$now
+            fi
         elif [ -z "$client" ]; then
             ! addressed || call
         elif ! kill -0 "$client" 2>/dev/null; then
@@ -344,23 +390,40 @@ while [ -z "$stop" ]; do
         fi
         if [ -n "$wanted" ] && [ -z "$prefix" ]; then
             if open; then
-                failed=
-                say 'IPv6 is on.'
+                failed= opening=1
             else
                 # The first look at the lists can take some seconds.
-                [ "$((now - since))" -lt 60 ] || [ -n "$failed" ] || { failed=1; say 'IPv6 could not be turned on.'; }
+                [ "$((now - since))" -lt 60 ] || [ -n "$failed$ra_error$route_error" ] || { failed=1; say 'IPv6 could not be turned on.'; }
                 shut
                 pause=$((now + 5))
             fi
         fi
+        if [ -n "$prefix" ] && ! has_default; then
+            [ -n "$route_error" ] || logger -t uf-six -p daemon.err 'The IPv6 default route is missing. Retrying.'
+            route_error=1
+            if ! add_default || ! has_default; then
+                shut
+                pause=$((now + 5))
+            fi
+        fi
+        if [ -n "$prefix" ] && [ -n "$route_error" ]; then
+            say 'The IPv6 default route is back.'
+            route_error=
+        fi
+        [ -n "$wanted" ] || route_error=
     fi
-    [ -z "$server" ] || advertise
-    if [ -n "$prefix" ]; then tell active
+    [ -n "$ra_pending" ] || [ -z "$server$ra_error" ] || advertise
+    if [ -n "$ask_error$ra_error$route_error$failed" ]; then tell failed
+    elif [ -n "$prefix" ] && [ -z "$ra_pending" ]; then
+        [ -z "$opening" ] || say 'IPv6 is on.'
+        opening=
+        tell active
     elif [ -z "$current" ]; then tell waiting
-    elif [ -n "$failed" ]; then tell failed
+    elif [ -n "$wanted" ]; then tell starting
     elif [ "$((now - since))" -lt 40 ]; then tell asking
     else tell none
     fi
+    ra_pending=
     sleep 2 9>&- &
     wait $!
 done

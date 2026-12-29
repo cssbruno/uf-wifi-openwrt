@@ -183,12 +183,22 @@ int uf_ponip_start(struct uf_ponip *p, const struct uf_ponip_queue *queue, unsig
 	ASSERT_RTNL();
 	if (!p || !p->up || !p->down || !queue || !count)
 		return -EINVAL;
-	/* Nothing below answers while the block is held in reset. */
-	err = reset_control_deassert(p->block);
-	if (!err)
+	/* These are shared reset lines. Their references belong to the DMA
+	 * reservation, which spans all of the session owner's retries. */
+	if (p->reset_error)
+		return p->reset_error;
+	if (!p->block_held) {
+		err = reset_control_deassert(p->block);
+		if (err)
+			goto reset_failed;
+		p->block_held = true;
+	}
+	if (!p->clock_held) {
 		err = reset_control_deassert(p->clock);
-	if (err)
-		return err;
+		if (err)
+			goto reset_failed;
+		p->clock_held = true;
+	}
 	usleep_range(50, 100);
 	err = uf_switch_check(p->map, false);
 	if (!err)
@@ -209,6 +219,9 @@ int uf_ponip_start(struct uf_ponip *p, const struct uf_ponip_queue *queue, unsig
 	if (!err)
 		err = uf_ponip_note(p, UF_PONIP_LINK, 0x1ff, UF_PONIP_ABILITY);
 	return err ?: uf_ponip_note(p, UF_PONIP_FORCE, 0xffff, 0xbfff);
+reset_failed:
+	p->reset_error = err;
+	return err;
 }
 
 /* The port settings stay. They only refuse more than the reset values. */
@@ -249,6 +262,18 @@ int uf_ponip_release(struct uf_ponip *p)
 {
 	if (p->running)
 		return -EBUSY;
+	/* Final teardown only. Even a partial setup may hold the first line.
+	 * The controller may have consumed the reference on an error. */
+	if (p->clock_held) {
+		if (reset_control_assert(p->clock))
+			dev_warn(p->dev, "PON packet clock reset not confirmed\n");
+		p->clock_held = false;
+	}
+	if (p->block_held) {
+		if (reset_control_assert(p->block))
+			dev_warn(p->dev, "PON packet block reset not confirmed\n");
+		p->block_held = false;
+	}
 	if (p->up)
 		dma_free_coherent(p->dev, UF_PONIP_BYTES, p->up, p->up_dma);
 	if (p->down)

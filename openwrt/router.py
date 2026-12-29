@@ -123,16 +123,19 @@ def quicken(files):
     files[RC] = kind, replace(body.decode(), LIBRARIES, RUNNING+LIBRARIES).encode(), mode
 
 
+# The fiber image does this in the supervised process, including on respawn.
+LEASE_SETUP = """mkdir -p /tmp/uf-router || return 1
+    # A restart during a session keeps what the session offers.
+    [ -s /tmp/uf-router/options ] ||
+        printf '3\\n6\\n58,15\\n' > /tmp/uf-router/options || return 1
+    chmod 755 /tmp/uf-router && chmod 644 /tmp/uf-router/options || return 1"""
+
+
 def overlay():
     # Keep the original LuCI dispatcher, token checks, procd service and
     # IPoE state machine. Only this profile advertises LAN sharing.
     init = (HERE/'luci/init').read_text()
-    init = replace(init, '# Standalone wired management network. Do not offer a gateway or DNS.',
-                   "mkdir -p /tmp/uf-router || return 1\n"
-                   "    # A restart during a session keeps what the session offers.\n"
-                   "    [ -s /tmp/uf-router/options ] ||\n"
-                   "        printf '3\\n6\\n58,15\\n' > /tmp/uf-router/options || return 1\n"
-                   "    chmod 755 /tmp/uf-router && chmod 644 /tmp/uf-router/options || return 1")
+    init = replace(init, '# Standalone wired management network. Do not offer a gateway or DNS.', LEASE_SETUP)
     init = replace(init, '192.168.58.149,255.255.255.0,1h', '192.168.58.249,255.255.255.0,2m')
     # procd gives a service up after five quick failures. Without the page or
     # the addresses there is no way in, so let it try forever.
@@ -265,10 +268,15 @@ def sums(blob, dtb):
     return f'{image.sha(blob)}  {FILENAME}\n{image.sha(dtb)}  {image.TREE}\n'.encode()
 
 
-def verified_files(folder=ROOT):
+def verified_contents(folder=ROOT):
+    """Keep the exact bytes checked, even if a new build replaces the files."""
     blob, dtb = (folder/FILENAME).read_bytes(), (folder/image.TREE).read_bytes()
     check((folder/'SHA256SUMS').read_bytes() == sums(blob, dtb), 'Router SHA256')
-    return check_router(blob, dtb)[1]
+    return blob, check_router(blob, dtb)[1]
+
+
+def verified_files(folder=ROOT):
+    return verified_contents(folder)[1]
 
 
 BASE_PROFILE = dict(NAME=NAME, FILENAME=FILENAME, LABEL=LABEL, check_config=check_config,

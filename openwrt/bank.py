@@ -6,7 +6,9 @@ never written by an install or an update.
 """
 import json
 import os
+from pathlib import Path
 import re
+from tempfile import TemporaryDirectory
 import zlib
 
 import image
@@ -26,6 +28,7 @@ BLANK = b'\xff'
 # RAM that the bench unit's loader leaves free, after an image of up to 8 MiB.
 EMPTY, READBACK, MARKER = 0x82800000, 0x82840000, 0x82880000
 MARK = b'UF-WIFI INSTALL\0'.ljust(BLOCK, BLANK)
+PREPARE = b'UF-WIFI PREPARE\0'.ljust(SLOT, BLANK)
 RECEIVER = b'UF-WIFI receive-only test available, laser blocked, one start per boot'
 LINE = b'UF-WIFI fiber line available, laser off until ordered'
 BASE, STAGE = 0x94000000, 0x82000000	# The flash and the loader's download space
@@ -117,24 +120,66 @@ def wanted(blob):
     return parts + [NOTHING] * (SIZE // BLOCK - len(parts))
 
 
+def preparing_full_image(c, info):
+    """A cut in LuCI's first write can already affect a bank-filling image."""
+    # iminfo reaches the data check only after validating the header. Require
+    # the exact fiber format and a length that reaches the last erase sector.
+    size = re.search(rb'Data Size:\s+([0-9]{1,8}) Bytes\b', info)
+    if not (size and SIZE - SLOT < 64 + int(size[1]) <= SIZE and
+            re.search(rb'Verifying Checksum[.\s]+Bad Data CRC\b', info)):
+        return False
+    base = BASE + K1
+    return (read_crc(c, base + 12, 12) == crc(int(size[1]).to_bytes(4, 'big') + b'\x81\0\0\0' * 2) and
+            read_crc(c, base + 28, 36) == crc(b'\x05\x05\x02\x00' + FIBER.ljust(32, b'\0')))
+
+
 def recognize(c, now, target, known=()):
     """Refuse any content that this tool or the field installer did not write."""
     if now == target:
         return 'current'
     if all(v == NOTHING for v in now):
         return 'blank'
-    if now[0] == crc(MARK):
+    # LuCI writes the first 64 KiB sector before clearing the next three,
+    # and replaces it last. Its entire sector, including padding, is a marker.
+    if now[0] == crc(MARK) or read_crc(c, BASE + K1, SLOT) == crc(MARK[:SLOT]):
         return 'interrupted'
     info = c.query('iminfo 95030000', 20)
     whole = re.search(rb'Checksum.*OK', info, re.I)
+    # This marker survives an interrupted erase or program of the first one.
+    # It cannot override the identity of a complete image in front of it.
+    if not whole and read_crc(c, BASE + K1 + SIZE - SLOT, SLOT) == crc(PREPARE):
+        return 'interrupted'
     if whole and FIELD in info and all(v == NOTHING for v in now[KSIZE//BLOCK:]) and \
             read_crc(c, BASE + K1, KSIZE) == FIELD_CRC:
         return 'field'
     if whole and (NAME in info or FIBER in info):
         return 'older'
-    # The power failed while the first block was changing.
+    if not whole and FIBER in info and preparing_full_image(c, info):
+        return 'interrupted'
+    # LuCI also accepts a copy of bank 0. Recognize only that exact image
+    # with erased padding through the end of the entire bank 1 image area.
+    if whole and b'UF-WIFI GPON MONITOR V3 RAM' in info:
+        size, expected = INSTALLED
+        pad = -size % BLOCK
+        check(read_crc(c, BASE + K1, size) == expected and
+              (not pad or read_crc(c, BASE + K1 + size, pad) == crc(BLANK * pad)) and
+              all(v == NOTHING for v in now[(size + pad)//BLOCK:]),
+              'The restored bank 0 image or its padding differs. Nothing was written.')
+        return 'older'
+    # The marker itself may have just been erased in the final sector.
+    # layout() verified bank 0. Compare the rest of its copy directly, even
+    # when that file was never on this PC. Do not accept a damaged whole header.
+    size = INSTALLED[0]
+    if not whole and SLOT < size <= KSIZE and read_crc(c, BASE + K1, 4) != crc(b'\x27\x05\x19\x56'):
+        pad = -size % BLOCK
+        if (all(v == NOTHING for v in now[(size + pad)//BLOCK:]) and
+                (not pad or read_crc(c, BASE + K1 + size, pad) == crc(BLANK * pad)) and
+                read_crc(c, BASE + K1 + SLOT, size - SLOT) == read_crc(c, BASE + K0 + SLOT, size - SLOT)):
+            return 'interrupted'
+    # A saved block list can explain a damaged first block, never a
+    # different complete image that happens to share the rest of the bank.
     allowed = {NOTHING, *target, *known}
-    check(all(v in allowed for v in now[1:]),
+    check(not whole and all(v in allowed for v in now[1:]),
           'Bank 1 holds unknown content. Nothing was written.')
     return 'interrupted'
 
@@ -210,8 +255,11 @@ def write_bank(c, target, now):
 
 
 def select(c, bank):
-    checked(c, f'setenv sw_active {bank}')
-    checked(c, f'setenv sw_commit {bank}')
+    # printenv reads volatile values. A failed saveenv in this same prompt
+    # can leave both pointing at the requested bank, unlike the next boot.
+    if selected(c) != bank:
+        checked(c, f'setenv sw_active {bank}')
+        checked(c, f'setenv sw_commit {bank}')
     check(selected(c) == bank, 'U-Boot did not accept the bank choice.')
     reply = checked(c, 'saveenv', 60)
     check(re.search(rb'Saving Environment|OK|done', reply, re.I), 'U-Boot did not confirm the write.')
@@ -237,14 +285,12 @@ def install(c, blob, send, known=(), note=lambda now: None):
             checked(c, f'mw.b {STAGE + len(blob):x} ff {padding:x}')
         # Never write to the bank that boots. Until here the old image is whole
         # and stays the boot choice.
-        if selected(c) == 1:
-            select(c, 0)
+        select(c, 0)
         write_bank(c, target, now)
     reply = checked(c, 'iminfo 95030000', 20)
     check(name in reply and re.search(rb'Checksum.*OK', reply, re.I), 'U-Boot did not accept the image in bank 1.')
     match_crc(c, BASE + K0, *INSTALLED)
-    if selected(c) == 0:
-        select(c, 1)
+    select(c, 1)
 
 
 def remove(c, known=(), note=lambda now: None):
@@ -254,8 +300,7 @@ def remove(c, known=(), note=lambda now: None):
     check_slots(c)
     if state in ('field', 'older'):
         note(now)
-    if selected(c) == 1:
-        select(c, 0)
+    select(c, 0)
     if now != target:
         write_bank(c, target, now)
     before = neighbours(c, slots=False)
@@ -341,6 +386,15 @@ def loader(c):
     c.identify()
 
 
+def send_verified(c, blob, name):
+    """Give the file-based sender the bytes we checked, even during a rebuild."""
+    with TemporaryDirectory() as folder:
+        snapshot = Path(folder)/name
+        with snapshot.open('xb') as out:
+            check(out.write(blob) == len(blob), 'Could not prepare the transfer.')
+        c.send(snapshot)
+
+
 def bench(blob, path):
     """Install the image, or remove it when there is none."""
     import boot
@@ -360,6 +414,6 @@ def bench(blob, path):
             return
         minutes = round(len(blob) / 11000 / 60 + len(padded(blob)) / BLOCK * 0.45 + 3)
         print(f'Do not turn off the router. This takes about {minutes} minutes.', flush=True)
-        install(c, blob, lambda: c.send(path), known, note)
+        install(c, blob, lambda: send_verified(c, blob, path.name), known, note)
         print('Bank 1 verified and selected. Rebooting.', flush=True)
         confirm(c, blob[32:64].rstrip(b'\0'))

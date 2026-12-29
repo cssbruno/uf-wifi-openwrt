@@ -81,9 +81,65 @@ static int timed_mib(struct bench *b, unsigned int priority, unsigned int tci,
 	return frame(b, m, reply);
 }
 
-static void test_mib_timing(void)
+static void open_mib_session(struct bench *b)
 {
 	static const unsigned int config[] = { 0x2a0e, 0x0112, 0x3000, 0, 0, 0 };
+
+	operational(b);
+	b->message = config;
+	assert(!attempt(b, 0));
+	b->ch.profile = (struct uf_mib_profile){
+		.present = 1, .extended = 1, .unit = 255, .security = 1, .queues = 8,
+		.version = "TEST", .image = { { "LAB-A", 1, 1, 1 }, { "LAB-B", 0, 0, 1 } },
+	};
+	assert(uf_inventory_valid(&b->ch.profile));
+}
+
+/* G.988 11.2.1, B.2.2. Interleave the same low 15 bits in all three
+ * slots. Setting ONU data lets us observe any unintended re-execution. */
+static void test_tci_slots(void)
+{
+	static const struct {
+		unsigned int ext, tci, value, expected_sync;
+	} cases[] = {
+		{ 0, 0x0001, 10, 11 },
+		{ 0, 0x8001, 20, 21 },
+		{ 1, 0x0001, 30, 31 },
+		{ 0, 0x0001, 40, 31 },
+		{ 0, 0x8001, 50, 31 },
+		{ 1, 0x0001, 60, 31 },
+		/* Extended has one slot and uses all 16 TCI bits. */
+		{ 1, 0x8001, 70, 71 },
+		{ 1, 0x0001, 80, 81 },
+		{ 0, 0x8001, 90, 81 },
+		{ 0, 0x0002, 100, 101 },
+		{ 0, 0x0001, 110, 111 },
+	};
+	struct uf_omci_frame reply;
+	struct bench b;
+	unsigned int i;
+
+	open_mib_session(&b);
+	for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		unsigned char m[48] = { 0, 0, 0x48, 10, 0, 2 };
+		unsigned int off = cases[i].ext ? 10 : 8;
+
+		uf_put16(m, cases[i].tci);
+		m[off] = 0x80;
+		m[off + 2] = cases[i].value;
+		if (cases[i].ext) {
+			assert(!extended(&b, m, 3, &reply));
+		} else {
+			uf_omci_finish(m);
+			assert(!frame(&b, m, &reply));
+		}
+		assert(uf_be16(reply.bytes) == cases[i].tci && !reply.bytes[off]);
+		assert(b.ch.mib.sync == cases[i].expected_sync && !b.maps);
+	}
+}
+
+static void test_mib_timing(void)
+{
 	static const unsigned long long limit = 60000000000ULL;
 	const unsigned long long start = 90000000000ULL;
 	struct uf_omci_frame reply, saved;
@@ -96,14 +152,7 @@ static void test_mib_timing(void)
 		for (trial = 0; trial < 5; trial++) {
 			unsigned long long last;
 
-			operational(&b);
-			b.message = config;
-			assert(!attempt(&b, 0));
-			b.ch.profile = (struct uf_mib_profile){
-				.present = 1, .extended = 1, .unit = 255, .security = 1, .queues = 8,
-				.version = "TEST", .image = { { "LAB-A", 1, 1, 1 }, { "LAB-B", 0, 0, 1 } },
-			};
-			assert(uf_inventory_valid(&b.ch.profile));
+			open_mib_session(&b);
 			b.clock_reads = 1;
 			b.end = start;
 			assert(!timed_mib(&b, priority, 1, 0x4d, 0, &reply));
@@ -115,8 +164,8 @@ static void test_mib_timing(void)
 			assert(last == b.end);
 			b.end += limit / 2;
 			/* Same transaction identifier, different row. */
-			assert(timed_mib(&b, priority, 2, 0x4e, 1, &reply) == -EPROTO);
-			assert(!reply.len && b.ch.mib.last_ns == last);
+			assert(!timed_mib(&b, priority, 2, 0x4e, 1, &reply));
+			assert(!memcmp(&reply, &saved, sizeof(reply)) && b.ch.mib.last_ns == last);
 			assert(!timed_mib(&b, priority, 2, 0x4e, 0, &reply));
 			assert(!memcmp(&reply, &saved, sizeof(reply)) && b.ch.mib.last_ns == last);
 			if (trial == 4) {

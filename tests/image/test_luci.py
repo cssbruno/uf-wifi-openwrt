@@ -229,6 +229,12 @@ loop.run();
         grant.write_text(binding.replace('encrypted=0', 'encrypted=?'))
         self.assertNotIn('Start requested', self.request(apply, form))
         self.assertFalse(record.exists())
+        for state in ('0', '1'):
+            grant.write_text(binding.rstrip().replace('encrypted=0', 'encrypted=?') + ' olt_config=' + state + '\n')
+            self.assertIn('value="303"', self.request(page))
+        for bad in ('2', '00', '0 olt_config=1'):
+            grant.write_text(binding.rstrip().replace('encrypted=0', 'encrypted=?') + ' olt_config=' + bad + '\n')
+            self.assertNotIn('value="303"', self.request(page))
         grant.write_text(binding)
         lock = self.root/'tmp/uf-ipoe'
         lock.mkdir()
@@ -497,7 +503,7 @@ loop.run();
         gtc.write_text(row)
         snapshot = self.request()
         self.assertIn('Entries into O5 4 · TO1 timeouts 3', snapshot)
-        self.assertIn('Events handled by the monitor 4294967295 · Interrupt faults 1', snapshot)
+        self.assertIn('GTC polling cycles 4294967295 · Interrupt faults 1', snapshot)
         for bad in (row.replace('v1', 'v2'), row.replace('7295','7296'), row.replace('=3 ', '=03 '),
                     row[:-1], row + ' unexpected'):
             gtc.write_text(bad)
@@ -508,12 +514,18 @@ loop.run();
         for line, state, last in (
                 ('prepared last=timeout phase=0 trips=1', 'Waiting to start',
                  'Start time limit reached · outside a session · Total 1'),
+                ('running last=signal phase=0 trips=1', 'Supervision active',
+                 'GPON synchronization failed · outside a session · Total 1'),
                 ('running last=signal phase=5 trips=7', 'Supervision active', 'Optical alarm · O5 · Total 7'),
+                ('running last=signal phase=6 trips=8', 'Supervision active', 'GPON synchronization failed · O6 · Total 8'),
                 ('idle last=activation phase=4 trips=8', 'No active supervision',
                  'TO1 activation time limit reached · O4 · Total 8'),
                 ('running last=irq phase=2 trips=9', 'Supervision active', 'GPON interrupt · O2 · Total 9'),
+                ('running last=dma phase=5 trips=10', 'Supervision active', 'GPON DMA check failed · O5 · Total 10'),
                 ('idle last=watchdog phase=5 trips=10', 'No active supervision',
                  'Supervision time limit reached · O5 · Total 10'),
+                ('idle last=shutdown phase=0 trips=1', 'No active supervision',
+                 'Transceiver shutdown not confirmed · outside a session · Total 1'),
                 ('blocked last=supply phase=2 trips=4294967295', 'Restart blocked',
                  'Transceiver power · O2 · Total 4294967295')):
             guard.write_text('guard='+line)
@@ -521,7 +533,7 @@ loop.run();
             self.assertIn(state, current)
             self.assertIn(last, current)
         for bad in ('blocked last=none phase=0 trips=0', 'running last=none phase=5 trips=0',
-                    'idle last=shutdown phase=0 trips=1', 'idle last=data phase=5 trips=0',
+                    'idle last=shutdown phase=0 trips=0', 'idle last=data phase=5 trips=0',
                     'idle last=untrusted phase=1 trips=9', 'idle last=dma phase=5 trips=4294967296',
                     'idle last=frame phase=0 trips=1 untrusted'):
             guard.write_text('guard='+bad)
@@ -538,6 +550,11 @@ loop.run();
         off = pre.read_text()
         node = self.pon/'onu_status'
         idle = node.read_text()
+        self.assertIn('TX by the driver</dt><dd>Disabled<', page)
+        for bad in ('', 'invalid driver_tx=enabled registration=managed'):
+            node.write_text(bad)
+            self.assertIn('TX by the driver</dt><dd>No reading<', self.request())
+        node.write_text(idle)
         for bad in (off.replace('off', 'gpon'), off.replace('disabled', 'enabled'),
                     off.replace('unavailable', '5'), off.replace('unknown', 'untrusted'),
                     off + 'untrusted\n', ''):
@@ -571,7 +588,10 @@ loop.run();
             self.assertNotIn('untrusted', sample)
         node.write_text(node.read_text().replace('disabled', 'enabled'))
         service.write_text(info.replace('lock=1 live=0','lock=0 live=1'))
-        self.assertIn('Data interface active', self.request())
+        sample = self.request()
+        self.assertIn('Data interface active', sample)
+        self.assertIn('TX by the driver</dt><dd>Enabled<', sample)
+        self.assertIn('Optical power</dt><dd>Not measured<', sample)
         binding = self.pon/'onu_binding'
         capture = (EXAMPLES/'onu.status').read_text().strip()
         binding.write_text(capture)
@@ -605,6 +625,9 @@ loop.run();
         sample = self.request()
         self.assertIn('Last service change</dt><dd>Extended OMCI', sample)
         self.assertIn('Service encryption</dt><dd>Not confirmed', sample)
+        for state, label in (('0', 'Disabled'), ('1', 'Enabled')):
+            binding.write_text(capture.rstrip().replace('encrypted=0', 'encrypted=?') + ' olt_config=' + state + '\n')
+            self.assertIn(label + ' by the OLT, checked on the chip', self.request())
         for bad in ('binding=unavailable', capture + ' secret=EXAMPLE', capture.replace('202,303','303,202'),
                     capture.replace('4083','4084'), capture.replace('1724','427'),
                     capture.replace('42 ', '042 '), capture.replace('generation=9','generation=0')):

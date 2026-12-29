@@ -11,23 +11,42 @@ const notes = '/etc/uf-keep/';		// What the store had when the file was last tak
 const origin = '/rom/etc/config';	// The image's own files, if the changed ones are in flash
 const flash = trim(fs.readfile('/etc/uf-files') ?? '') === 'flash';
 const names = [ 'wireless', 'system', 'luci' ];
+const failed = notes + 'failed';	// A Wi-Fi file that did not start, after what the store had then
 const tasks = '/etc/crontabs/root';
 const missed = work + 'missed';		// What did not reach flash, for a notice on every page
 const read = '.flash';			// After a name: the field as this start-up read it, or as it was saved since
+const restored = 'restore\n';		// An explicit restore also replaces a local file too long for the store
+const answers = () => system('uf-settings status > /dev/null 2>&1') === 0;
+
+function problem(reason, name) {
+    let message = reason + ' file=' + name;
+    warn('uf-keep: ' + message + '\n');
+    // These callers redirect stderr to the boot console or a temporary file.
+    if (ARGV[0] === 'boot' || ARGV[0] === 'wireless' || ARGV[0] === 'failed')
+        system('logger -t uf-keep -p daemon.err ' + message);
+}
 
 function kept(field) {
-    let from = fs.popen('uf-settings get ' + field + ' 2>/dev/null', 'r');
-    if (!from) return null;
-    let text = trim(from.read('all') ?? '');
-    return from.close() === 0 && length(text) ? text : null;
+    // Only an empty exit 1 confirms that the panel settings were cleared.
+    // A failed read carries a diagnostic. Never log its contents.
+    let check = index(names, field) >= 0;
+    let from = fs.popen('uf-settings get ' + field + (check ? ' 2>&1' : ' 2>/dev/null'), 'r');
+    let text = trim(from?.read('all') ?? ''), status = from?.close();
+    if (status === 0 && length(text)) return text;
+    if (!check || (status === 1 && !length(text) && answers())) return null;
+    problem('settings_read_failed', field);
+    return false;
 }
 
 function put(path, body) {
     fs.unlink(path + '.new');
     let out = fs.open(path + '.new', 'wx', 0600);
     if (!out) return false;
-    let done = out.write(body);
-    return out.close() && done == length(body) && fs.rename(path + '.new', path);
+    // Without "flush" a full disk is no error for a short text.
+    let done = out.write(body) === length(body) && out.flush();
+    if (out.close() && done && fs.rename(path + '.new', path)) return true;
+    fs.unlink(path + '.new');
+    return false;
 }
 
 // Flash wears out, so nothing is written twice.
@@ -37,10 +56,10 @@ const digest = (code) => require('digest').sha256(code ?? '') + '\n';
 
 function note(name, code) {
     fs.mkdir('/etc/uf-keep', 0700);
-    return renew(notes + name, digest(code));
+    let good = renew(notes + name, digest(code));
+    if (good && name === 'wireless') fs.unlink(failed);
+    return good;
 }
-
-const answers = () => system('uf-settings status > /dev/null 2>&1') === 0;
 
 // This is what the next change will be compared with: the current file, or the
 // one that was sent to flash. A page can write another one at any moment.
@@ -51,15 +70,19 @@ function mark(name, body) {
 
 // "Undo", a restored copy and an erased flash change the field and leave the
 // file in use until the restart. Saving that file then would undo them again.
-function moved(name) {
-    let then = fs.readfile(work + name + read), now = kept(name);
-    if (then == null || (now ?? '') === then) return false;
-    // A flash that does not answer looks like an empty field.
-    return now != null || answers();
+function moved(name, now) {
+    let then = fs.readfile(work + name + read), previous = fs.readfile(notes + name);
+    if (previous === restored) return true;
+    // After a failed write in /tmp the last confirmed digest is still usable.
+    // Without either reference there is no safe way to overwrite this field.
+    if (then == null) return previous !== digest(now);
+    return (now ?? '') !== then;
 }
 
 function remember(name, code) {
-    put(work + name + read, code) || fs.unlink(work + name + read);
+    if (put(work + name + read, code)) return;
+    fs.unlink(work + name + read);
+    problem('settings_reference_failed', name);
 }
 
 // Whether UCI can read it, with the sections it needs.
@@ -74,29 +97,61 @@ function usable(name, needed, body) {
     return found;
 }
 
-function restore(name, needed) {
+// The first network of the owner, if the power went before the store had it.
+function unknown(path) {
+    let body = fs.readfile(path) ?? '';
+    return flash && !match(body, /(^|\n)# Managed by uf-ap\n/) && body !== fs.readfile(origin + '/wireless') && usable('wireless', 'wifi-device', body);
+}
+
+// A file that was too long for the store has no other copy.
+function again(code, path) {
+    let text = fs.readfile(failed) ?? '', body = substr(text, 65);
+    return substr(text, 0, 65) === digest(code) && usable('wireless', 'wifi-device', body) && renew(path, body);
+}
+
+function restore(name, needed, defer_note) {
     let code = kept(name), body = code ? b64dec(code) : null, path = '/etc/config/' + name, found = false;
+    if (code === false) {
+        // No baseline for this boot. Neither restore defaults nor copy the
+        // active file over a record we have not been able to read.
+        fs.unlink(work + name);
+        fs.unlink(work + name + read);
+        return null;
+    }
     let before = fs.readfile(notes + name);
     remember(name, code ?? '');
     if (before === digest(code) && usable(name, needed, fs.readfile(path) ?? '')) {
         found = true;
+    } else if (name === 'wireless' && before == null && (again(code, path) || (code == null && unknown(path)))) {
+        found = true;
     } else if (body) {
-        found = usable(name, needed, body) && renew(path, body);
+        found = usable(name, needed, body);
+        if (found && !renew(path, body)) {
+            // A write failure does not invalidate the copy. Leave the old
+            // file and its reference intact so another start can try again.
+            fs.unlink(work + name);
+            problem('settings_install_failed', name);
+            return null;
+        }
         if (!found) warn('uf-keep: saved ' + name + ' settings refused, using the originals\n');
     }
     if (found) {
-        note(name, code);
-    } else if (before != null && (code != null || answers())) {
+        if (!defer_note && !note(name, code)) problem('settings_note_failed', name);
+    } else if (before != null) {
         // "Undo" or a restored copy took it away, or it is damaged.
-        let first = fs.readfile(origin + '/' + name);
-        if (first == null || !renew(path, first)) {
-            // Keep the note for the next boot. Until then the stale file
-            // must not be copied back over the owner's choice.
-            fs.unlink(work + name);
-            warn('uf-keep: original ' + name + ' settings not restored\n');
-            return false;
+        // Without the overlay the image's files are already in /etc. Only
+        // a persistent overlay moves the originals under /rom (uf-root).
+        if (flash) {
+            let first = fs.readfile(origin + '/' + name);
+            if (first == null || !renew(path, first)) {
+                // Keep the note for the next boot. Until then the stale file
+                // must not be copied back over the owner's choice.
+                fs.unlink(work + name);
+                warn('uf-keep: original ' + name + ' settings not restored\n');
+                return null;
+            }
         }
-        fs.unlink(notes + name);
+        if (!defer_note) fs.unlink(notes + name);
     }
     // A change that did not get to the store before the power went is sent there now.
     if (found) mark(name, body ?? '');
@@ -105,20 +160,30 @@ function restore(name, needed) {
 }
 
 function report(list, waiting) {
-    if (length(waiting)) put(missed, 'restart ' + join(' ', waiting) + '\n');
-    else if (length(list)) put(missed, join(' ', list) + '\n');
+    let text = length(list) ? join(' ', list) + '\n' : '';
+    if (length(waiting)) text += 'restart ' + join(' ', waiting) + '\n';
+    if (length(text)) put(missed, text);
     else fs.unlink(missed);
 }
 
 // The result is 0, 1 if something did not reach flash, or 3 if it has to wait
 // for a restart. "asked" is a file that also counts without a change.
 function store(asked) {
-    let text = '', changed = {}, long = [], waiting = [];
+    let text = '', changed = {}, unsaved = [], waiting = [];
     for (let name in names) {
         let before = fs.readfile(work + name), body = fs.readfile('/etc/config/' + name);
         // Without the mark the start-up has not finished with this file yet.
-        if (before == null || !length(body) || (body === before && name !== asked)) continue;
-        if (moved(name)) {
+        if (before == null || !length(body)) {
+            if (name === asked) push(unsaved, name);
+            continue;
+        }
+        if (body === before && name !== asked) continue;
+        let current = kept(name);
+        if (current === false) {
+            push(unsaved, name);
+            continue;
+        }
+        if (moved(name, current)) {
             warn('uf-keep: ' + name + ' settings wait for a restart\n');
             push(waiting, name);
             continue;
@@ -126,32 +191,32 @@ function store(asked) {
         if (body === before) continue;
         let code = b64enc(body);
         if (length(code) > 4095) {
-            if (flash && note(name, kept(name))) {
+            if (flash && note(name, current)) {
                 warn('uf-keep: ' + name + ' settings are too long for a copy, so they are only in their own file\n');
                 mark(name, body);
                 continue;
             }
             warn('uf-keep: ' + name + ' settings are too long to be saved\n');
-            push(long, name);
+            push(unsaved, name);
             continue;
         }
         text += name + '=' + code + '\n';
         changed[name] = { body, code };
     }
-    let result = length(waiting) ? 3 : length(long) ? 1 : 0;
-    report(long, waiting);
+    let result = length(waiting) ? 3 : length(unsaved) ? 1 : 0;
+    report(unsaved, waiting);
     if (!length(changed)) return result;
     let out = fs.popen('/usr/libexec/uf-saved set', 'w');
     let sent = out ? out.write(text) : 0;
     if (!out || out.close() !== 0 || sent != length(text)) {
         warn('uf-keep: the flash did not take the settings\n');
-        report([ ...long, ...keys(changed) ]);
+        report([ ...unsaved, ...keys(changed) ], waiting);
         return 1;
     }
     for (let name, change in changed) {
         mark(name, change.body);
         remember(name, change.code);
-        note(name, change.code);
+        if (!note(name, change.code)) problem('settings_note_failed', name);
     }
     warn('uf-keep: saved ' + join(', ', keys(changed)) + '\n');
     return result;
@@ -173,30 +238,53 @@ function panel() {
 // not know the ones that came with it.
 function restore_panel() {
     let all = uci.cursor(fs.stat(origin) ? origin : null).get_all('luci', 'languages');
-    if (!restore('luci', 'core')) return;
+    let found = restore('luci', 'core');
+    if (!found) return found !== null;
     let c = uci.cursor();
     if (c.get('luci', 'languages') == null) c.set('luci', 'languages', 'internal');
     let missing = filter(keys(all), key => ord(key) != ord('.') && c.get('luci', 'languages', key) == null);
     for (let key in missing) c.set('luci', 'languages', key, all[key]);
     if (length(missing)) c.commit('luci');
+    return true;
 }
 
 // The scheduled tasks have a file of their own. In the store they are part of the system settings.
-function pack_tasks() {
-    let c = uci.cursor(), text = fs.readfile(tasks);
-    if (text == null || fs.stat(tasks)?.type !== 'file') return false;
+// Return only fixed error codes. Neither the log nor the console may contain a task.
+function pack_tasks(text) {
+    if (text == null) return 'file_read';
+    let c = uci.cursor();
+    if (!c.load('system')) return 'settings_read';
     text = trim(text);
-    if (text === (c.get('system', 'tasks', 'text') ?? '')) return true;
+    if (text === (c.get('system', 'tasks', 'text') ?? '')) return null;
     if (length(text)) {
-        if (!c.set('system', 'tasks', 'tasks') || !c.set('system', 'tasks', 'text', text)) return false;
-    } else if (!c.delete('system', 'tasks')) return false;
-    return c.commit('system');
+        if (!c.set('system', 'tasks', 'tasks') || !c.set('system', 'tasks', 'text', text)) return 'settings_set';
+    } else if (!c.delete('system', 'tasks')) return 'settings_delete';
+    return c.commit('system') ? null : 'settings_commit';
 }
 
 function unpack_tasks() {
-    let text = uci.cursor().get('system', 'tasks', 'text');
+    let c = uci.cursor();
+    if (!c.load('system')) return 'settings_read';
+    let text = c.get('system', 'tasks', 'text');
     fs.mkdir('/etc/crontabs', 0755);
-    renew(tasks, length(text) ? text + '\n' : '') || warn('uf-keep: scheduled tasks not restored\n');
+    return renew(tasks, length(text) ? text + '\n' : '') ? null : 'file_write';
+}
+
+function restore_tasks() {
+    // A missing file needs the saved copy. An empty file can be an intentional edit.
+    let file = fs.lstat(tasks), text = file?.type === 'file' ? fs.readfile(tasks) : null;
+    let pending = fs.readfile(notes + 'system') === restored;
+    let edited = flash && !pending && text != null && trim(text) !== (uci.cursor().get('system', 'tasks', 'text') ?? '');
+    let found = restore('system', 'system', pending);
+    if (found === null) return fs.stat(work + 'system' + read) ? 'settings_install' : 'settings_read';
+    if (file && text == null) return 'file_read';
+    let error = edited ? pack_tasks(text) : unpack_tasks();
+    if (error || !pending) return error;
+    // Finish the restore only after both files are in place. Otherwise an
+    // old crontab would look like an edit and replace the restored tasks.
+    let code = fs.readfile(work + 'system' + read);
+    if (code == null || !(found ? note('system', code) : fs.unlink(notes + 'system'))) return 'settings_note';
+    return null;
 }
 
 fs.mkdir('/tmp/uf-keep', 0700);
@@ -205,34 +293,47 @@ if (own?.type !== 'directory' || own.uid || own.perm.group_write || own.perm.oth
 
 switch (ARGV[0]) {
 case 'boot':
-    // Someone may have written the tasks without the page.
-    let own_tasks = flash && trim(fs.readfile(tasks) ?? '') !== (uci.cursor().get('system', 'tasks', 'text') ?? '');
-    restore('system', 'system');
-    if (own_tasks) pack_tasks();
-    else unpack_tasks();
-    restore_panel();
+    let task_error = restore_tasks();
+    if (task_error) {
+        // init-keep sends boot output to the console only.
+        warn('uf-keep: tasks_restore_failed reason=' + task_error + '\n');
+        system('logger -t uf-keep -p daemon.err tasks_restore_failed reason=' + task_error);
+    }
+    let panel_ok = restore_panel();
     panel();
-    store();
-    break;
+    let result = store();
+    if (result) system('logger -t uf-keep -p daemon.err settings_save_failed stage=boot status=' + result);
+    exit(task_error || !panel_ok ? 1 : result);
 case 'wireless':	// Success means that a saved file is in place
     // Without any network in it the owner removed them all, and Wi-Fi stays off.
-    if (!restore('wireless', 'wifi-device')) {
+    let radio = restore('wireless', 'wifi-device');
+    if (radio === null) exit(2);	// Keep the active file. Do not install the original.
+    if (!radio) {
         fs.unlink(work + 'wireless');	// From uf-ap, not from the owner
         exit(1);
     }
     store();
     break;
+case 'failed':
+    let last = fs.readfile('/etc/config/wireless'), stored = kept('wireless');
+    if (stored === false) exit(1);
+    if (!flash || !length(last) || b64enc(last) === stored) break;
+    fs.mkdir('/etc/uf-keep', 0700);
+    exit(put(failed, digest(stored) + last) ? 0 : 1);
 case 'mark':
+    // A new, original network starts without a saved field.
+    if (!fs.stat(work + 'wireless' + read) && !fs.stat(notes + 'wireless')) remember('wireless', '');
     exit(mark('wireless') ? 0 : 1);
 case 'tasks':
-    if (!pack_tasks()) {
-        warn('uf-keep: scheduled tasks not saved\n');
+    let failure = pack_tasks(fs.lstat(tasks)?.type === 'file' ? fs.readfile(tasks) : null);
+    if (failure) {
+        warn('uf-keep: tasks_save_failed reason=' + failure + '\n');
         exit(1);
     }
-    exit(store());
+    exit(store('system'));
 case 'store':
     exit(store(ARGV[1]));
 default:
-    warn('Usage: uf-keep boot | wireless | mark | tasks | store [NAME]\n');
+    warn('Usage: uf-keep boot | wireless | failed | mark | tasks | store [NAME]\n');
     exit(2);
 }

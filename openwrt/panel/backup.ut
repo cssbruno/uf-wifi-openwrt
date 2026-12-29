@@ -3,7 +3,8 @@
 -#}
 {%
 const url = dispatcher.build_url('admin/system/backup/apply');
-const old = require('luci.controller.ufbackup').before();
+const old = feedback?.[2] ?? require('luci.controller.ufbackup').before();
+const problem = require('luci.controller.ufbackup').copy_problem();
 include('header');
 %}
 <div class="uf" data-page-url="{{ dispatcher.build_url('admin/system/backup') }}">
@@ -13,6 +14,9 @@ include('header');
 {% endif %}
 <section class="cbi-section" id="uf-save" data-part>
 <h3>{{ _('Save a copy') }}</h3>
+{% if (problem && feedback?.[1] !== problem): %}
+<div class="alert-message warning">{{ entityencode(problem) }}</div>
+{% endif %}
 <p>{{ _('One text file with all the settings of this router: provider details, Wi-Fi, devices, ports, system settings and the panel password.') }}</p>
 <div class="alert-message warning">{{ _('Keep the file private. It holds the provider login and the Wi-Fi password in plain text. Do not send it to anyone.') }}</div>
 <form action="{{ url }}" method="post" data-file>
@@ -40,7 +44,9 @@ include('header');
 </section>
 <section class="cbi-section" id="uf-undo" data-part>
 <h3>{{ _('Undo the last save') }}</h3>
-{% if (old && length(old.changes)): %}
+{% if (old?.problem): %}
+{% if (!feedback?.[2]): %}<div class="alert-message error">{{ entityencode(old.problem) }}</div>{% endif %}
+{% elif (old && length(old.changes)): %}
 <p>{{ old.saved ? sprintf(_('Goes back to the settings from before the last save of %s.'), old.saved) : _('Goes back to the settings from before the last save.') }}{{ old.before ? ' ' + sprintf(_('They are from %s.'), old.before) : '' }} {{ _('This is what changes:') }}</p>
 <ul>
 {% for (let item in old.changes): %}

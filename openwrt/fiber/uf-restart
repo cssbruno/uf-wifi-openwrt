@@ -8,6 +8,8 @@ export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
 . /usr/libexec/uf-note
 link=/sys/class/net/ppp-wan
 store=/dev/mtd1
+boot_plan=/tmp/uf-restart.boot
+pending=/overlay/uf-restart.pending
 
 # The settings tool holds this lock while it reads or writes the flash. Kept
 # until the end, it lets no save begin that the restart would cut.
@@ -27,8 +29,21 @@ quiet() {
 updating() {
     word=
     read -r word _ 2>/dev/null < /tmp/uf-update/state
-    case "$word" in writing|broken) return 0 ;; esac
+    case "$word" in writing|broken|unknown|unreadable) return 0 ;; esac
     return 1
+}
+
+# Only a scheduled request needs to survive the restart. Keep one record
+# beside uf-root's boot counter, outside the settings and their backups.
+remember() {
+    read -r files < /etc/uf-files && [ "$files" = flash ] && [ ! -d "$pending" ] &&
+        stamp=$(date +%s) && printf '%s %s\n' "$1" "$stamp" > "$pending.new" &&
+        mv -f "$pending.new" "$pending"
+}
+
+forget() {
+    [ ! -e "$pending" ] || rm -f "$pending" 2>/dev/null ||
+        logger -t uf-restart -p daemon.warn 'Could not clear the planned restart request.'
 }
 
 # The provider should hear the end of a PPPoE session. Some refuse the next
@@ -42,7 +57,18 @@ leave() {
             sleep 1
         done
     fi
-    reboot
+    if [ "$#" = 0 ]; then
+        forget
+    elif ! remember "$1" 2>/dev/null; then
+        rm -f "$pending.new" 2>/dev/null
+        forget
+        logger -t uf-restart -p daemon.warn 'Could not save the planned restart request. Wi-Fi and history will treat this as an ordinary start.'
+    fi
+    reboot || {
+        result=$?
+        forget
+        return "$result"
+    }
 }
 
 # Minutes since the planned time, if the plan has that day. The argument is a
@@ -65,10 +91,25 @@ parse() {
     at=$((${rest#0} * 60 + ${minute#0}))
 }
 
-# From the planned time to this start of the router, by a clock that is right.
-began() {
-    seconds
-    since $(date -d "@$(($(date +%s) - now))" '+%u %H %M')
+# Compare the start with the actual request, even if the clock synchronized
+# hours later. Waiting for flash happened before that request.
+was_planned() (
+    read -r plan stamp extra 2>/dev/null < "$boot_plan" && parse "$plan" && seconds || exit 1
+    case "$stamp" in ''|0*|*[!0-9]*) exit 1 ;; esac
+    [ "${#stamp}" = 10 ] && [ -z "$extra" ] || exit 1
+    epoch=$(date +%s) || exit 1
+    delay=$((epoch - now - stamp))
+    [ "$delay" -ge 0 ] && [ "$delay" -le 180 ] || exit 1
+    # Allow the last few seconds of PPPoE shutdown after the ten-minute wait.
+    requested=$(date -d "@$stamp" '+%u %H %M') || exit 1
+    since $requested && [ "$passed" -le 10 ]
+)
+
+# Remember the minute in which the service started. Even a plan saved in
+# its own minute must wait for its next occurrence.
+clock() {
+    tick=$(date '+%u %H %M %S') || return 1
+    minute=${tick% *} sec=${tick##* }
 }
 
 seconds() { read -r now _ < /proc/uptime && now=${now%%.*}; }
@@ -77,7 +118,7 @@ now() {
     sleep 2         # The page goes out first
     # Nothing takes this long. Then the owner's word counts.
     quiet 30 || logger -t uf-restart 'The flash is still busy. Restarting anyway.'
-    updating && { logger -t uf-restart 'No restart: the flash holds no whole image.'; exit 1; }
+    updating && { logger -t uf-restart 'No restart: the image in flash is unconfirmed.'; exit 1; }
     leave
 }
 
@@ -87,34 +128,66 @@ case "$#:${1:-}" in
     1:now) now ;;
     2:plan)
         parse "$2" || exit 2
-        seconds
-        fresh=
-        [ "$now" -ge 600 ] || fresh=1
+        fresh= waiting_clock= waiting_flash= last=
+        [ ! -s "$boot_plan" ] || [ -e "$boot_plan.noted" ] || fresh=1
+        if [ -e /tmp/uf-clock ] && clock; then last=$minute; fi
         while :; do
             sleep 30
             # Only the time from the internet counts.
-            [ -e /tmp/uf-clock ] || continue
+            if [ ! -e /tmp/uf-clock ]; then
+                [ -n "$waiting_clock" ] || logger -t uf-restart 'Restart schedule waiting for clock synchronization.'
+                waiting_clock=1
+                continue
+            fi
+            if [ -n "$waiting_clock" ]; then
+                logger -t uf-restart 'Clock synchronized. Checking the restart schedule again.'
+                waiting_clock=
+            fi
             seconds
             # The history starts again with the router. Say why it did.
             if [ -n "$fresh" ]; then
                 fresh=
-                if began && [ "$passed" -lt 13 ]; then
+                if was_planned; then
                     note restart planned
+                    touch "$boot_plan.noted"
                 fi
             fi
             # Two hours of work come before it, also when the clock goes back
             # one hour, so it never comes twice.
             [ "$now" -ge 7200 ] || continue
-            since $(date '+%u %H %M') && [ "$passed" -lt 10 ] || continue
-            quiet 1 || continue
+            clock || continue
+            previous=$last last=$minute
+            since $minute && [ "$passed" -lt 10 ] || {
+                if [ -n "$waiting_flash" ]; then
+                    logger -t uf-restart -p daemon.warn 'Planned restart missed. The window closed while waiting for the flash.'
+                    waiting_flash=
+                fi
+                continue
+            }
+            # Only a save already in progress at the scheduled minute can
+            # extend it. Neither a new plan nor a late clock gets a catch-up.
+            if [ -z "$waiting_flash" ]; then
+                [ "$passed" -eq 0 ] && [ "$previous" != "$minute" ] &&
+                    [ $((now - ${sec#0})) -ge 7200 ] || continue
+            fi
+            if ! quiet 1; then
+                [ -n "$waiting_flash" ] || logger -t uf-restart 'Planned restart deferred. The flash is busy.'
+                waiting_flash=1
+                continue
+            fi
+            if [ -n "$waiting_flash" ]; then
+                logger -t uf-restart 'The flash is available again.'
+                waiting_flash=
+            fi
             updating && { exec 8<&-; continue; }
-            logger -t uf-restart 'Planned restart.'
-            leave
+            logger -t uf-restart 'Requesting planned restart.'
+            leave "$2" || {
+                result=$?
+                logger -t uf-restart -p daemon.err 'Planned restart request failed.'
+                exit "$result"
+            }
             exit
         done ;;
-    # A person can restart it too, minutes after the time. Unless the flash was
-    # busy, the planned one comes right after it.
-    1:was-planned)
-        plan=$(uf-settings get restart 2>/dev/null) && parse "$plan" && began && [ "$passed" -lt 4 ] ;;
+    1:was-planned) was_planned ;;
     *) echo 'Usage: uf-restart request | now | plan DDhhmm | was-planned' >&2; exit 2 ;;
 esac

@@ -6,26 +6,32 @@ tests/driver/test_fuzz.py.
 ---
 --- a/rtl9607c_controller.h
 +++ b/rtl9607c_controller.h
-@@ -88,6 +88,8 @@
+@@ -95,6 +95,8 @@
  	bool requested, running, owns_masks, staged, routed, hold_required, power_fault;
  	bool backlog; /* The receive queue can still hold messages. */
  	bool jumped; /* The OLT's frame counter went back at the last sample. */
-+	bool lom, resync; /* the last sample had no multiframe sync, and its counter does not count */
++	bool lom, resync; /* latest level, and a loss awaiting a new periodic reference */
 +	u64 lom_ns; /* when that began, zero once the counter has run again */
  	u32 glitches; /* alarms that were over before anyone could look */
  	u64 light_ns; /* the last pass that found the line in order */
  	/* Disable_Serial_Number outlives the session and the attachment. Until
 --- a/rtl9607c_rxtx.c
 +++ b/rtl9607c_rxtx.c
-@@ -246,6 +246,7 @@
+@@ -248,6 +248,13 @@
  	    ((id >> 8) & 255) != c->state.id)
  		return -ENOLINK;
  	c->io.sample_frame = s.frame;
 +	c->io.lom = s.lom;
++	/* IRQ and BER samples can be the only witnesses of a short loss. */
++	if (s.lom) {
++		c->io.resync = true;
++		if (!c->io.lom_ns)
++			c->io.lom_ns = ktime_get_boottime_ns();
++	}
  	return c->io.hold_required ? check_hold(c) : check_deadlines(c);
  }
  
-@@ -682,6 +683,17 @@
+@@ -820,6 +827,17 @@
  	c->io.hold_required = false;
  }
  
@@ -43,7 +49,7 @@ tests/driver/test_fuzz.py.
  /* Stop production before any sleeping cleanup. The owner is responsible
   * for a hardware interlock independent of Linux interrupt latency.
   */
-@@ -693,6 +705,7 @@
+@@ -831,6 +849,7 @@
  	if (!c->io.running) {
  		/* A staged device can be detached before its first start. */
  		uf_optics_shutdown(c, started_ns);
@@ -51,7 +57,7 @@ tests/driver/test_fuzz.py.
  		return;
  	}
  	if (!uf_supervision_current(c))
-@@ -721,11 +734,7 @@
+@@ -859,11 +878,7 @@
  	uf_omcc_flush(c);
  	if (c->io.requested)
  		disable_irq_nosync(c->io.line.irq);
@@ -64,7 +70,7 @@ tests/driver/test_fuzz.py.
  	if (c->io.owns_masks) {
  		int err = set_mask(c, TOP_MASK, TOP_GTC, false);
  
-@@ -741,6 +750,27 @@
+@@ -900,6 +915,23 @@
  	uf_ctl_clear_session(c);
  }
  
@@ -76,24 +82,19 @@ tests/driver/test_fuzz.py.
 +
 +static bool frame_unknown(struct uf_controller *c)
 +{
-+	u64 now = ktime_get_boottime_ns();
-+	bool resync = c->io.resync;
-+
-+	if (c->io.lom && !c->io.lom_ns)
-+		c->io.lom_ns = now;
-+	if (!c->io.lom_ns || now - c->io.lom_ns >= UF_LOM_LIMIT_NS)
++	if (!c->io.resync)
 +		return false;
 +	c->io.resync = c->io.lom;
-+	if (c->io.lom || resync)
-+		c->io.jumped = false;
-+	return c->io.lom || resync;
++	if (ktime_get_boottime_ns() - c->io.lom_ns >= UF_LOM_LIMIT_NS)
++		return false;
++	c->io.jumped = false;
++	return true;
 +}
 +
  /* Compare only periodic samples. Two reads on the IRQ path may quite
   * legitimately land in the same frame. Account for 30-bit rollover. */
  static int check_progress(struct uf_controller *c)
-@@ -753,11 +783,15 @@
- 
+@@ -929,10 +961,14 @@
  	if (err)
  		return err;
 -	advance = (c->io.sample_frame - c->io.last_frame) & UF_FRAME_MASK;
@@ -101,7 +102,7 @@ tests/driver/test_fuzz.py.
 -	if (!advance || (advance > UF_FRAME_MASK / 2 && c->io.jumped))
 -		return uf_guard_trip(c, UF_TRIP_FRAME, -ENOLINK);
 -	c->io.jumped = advance > UF_FRAME_MASK / 2;
-+	if (!frame_unknown(c)) {
++	if (c->io.recheck_frame || !frame_unknown(c)) {
 +		advance = (c->io.sample_frame - c->io.last_frame) & UF_FRAME_MASK;
 +		/* An OLT may restart its counter once. It must run from there on. */
 +		if (!advance || (advance > UF_FRAME_MASK / 2 && c->io.jumped))
@@ -111,15 +112,14 @@ tests/driver/test_fuzz.py.
 +			c->io.lom_ns = 0;
 +	}
  	c->io.last_frame = c->io.sample_frame;
+ 	c->io.recheck_frame = false;
  	err = dispatch_gtc(c, true);
- 	if (!err)
-@@ -993,7 +1027,8 @@
- 	if (err)
- 		goto fail;
- 	c->io.light_ns = ktime_get_boottime_ns();
--	c->io.jumped = false;
-+	c->io.jumped = c->io.resync = false;
+@@ -1174,6 +1210,8 @@
+ 	c->io.epoch = epoch;
+ 	atomic64_set(&c->io.supervision_end_ns, supervision_end(c, ktime_get_boottime_ns()));
+ 	c->io.backlog = false;
++	c->io.resync = false;
 +	c->io.lom_ns = 0;
- 	if (c->io.olt_disabled) {
- 		c->state.phase = UF_STOP;
- 		err = commit_silence(c, UF_STANDBY, UF_STOP);
+ 	/* A reader without RTNL sees the new limit once it sees running. */
+ 	smp_store_release(&c->io.running, true);
+ 	signal_check = "initial";

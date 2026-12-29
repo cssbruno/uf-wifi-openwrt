@@ -6,10 +6,11 @@ The [installer](../openwrt/bank.py) knows only the one board of this project: it
 
 ## First installation
 
-1. Disconnect the fiber. Use the original power supply.
+1. Disconnect the fiber, cap the optical connectors and use the original power supply. The firmware automatically requests laser startup. Never look into the fiber or port. See the [UF-WIFI safety instructions](https://dl.ui.com/qsg/UF-WIFI/UF-WIFI_EN.html).
 2. Connect the serial console: 115200 baud, 8N1, no flow control. Never power the board from the adapter.
 3. Install `fuser` and `sb` (from lrzsz). Set `UF_SERIAL` to the adapter's path below `/dev/serial/by-id/`, and close other terminals that use it.
-4. Run the command, and turn the router on when it asks.
+4. Connect an active Ethernet device to LAN1. Leave it connected through the restart so the router can [confirm reception](bench/READINGS.md#shared-gmac-rings) before GPON startup.
+5. Run the command, and turn the router on when it asks.
 
 ```sh
 python3 -B openwrt/fiber_bank.py --install

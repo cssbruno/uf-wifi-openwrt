@@ -627,6 +627,34 @@ static void check_drain(void)
 	begin_drain(true);
 	ctl.gtc.operational = false;
 	assert(!uf_qmap_stop(&scheduler, &ctl, &svc) && sim.sleeps == 2 && sim.closes == 1);
+	/* In O6 a pending TX needs two spaced idle samples. Give it less
+	 * than the full drain limit, then lose each permission in turn. */
+	for (i = 0; i < 7; i++) {
+		begin_drain(true);
+		ctl.state.phase = UF_POPUP;
+		ctl.gtc.operational = false;
+		ctl.io.hold_required = ctl.io.monitor.inhibited = true;
+		ctl.io.popup_end = now + 20001;
+		sim.rx_busy = 0;
+		sim.tx_busy = 1;
+		switch (i) {
+		case 0:
+			assert(!uf_qmap_stop(&scheduler, &ctl, &svc));
+			assert(sim.sleeps == 2 && sim.samples == 3 && sim.closes == 1);
+			assert(now + 1 == ctl.io.popup_end);
+			assert(!uf_qmap_return(&scheduler, &ctl, &svc, false));
+			assert(!scheduler.pinned && owner.drops == 1);
+			continue;
+		case 1: ctl.io.hold_required = false; break;
+		case 2: ctl.io.popup_end = now + 10000; break;
+		case 3: ctl.io.supervision_end_ns--; break;
+		case 4: ctl.io.popup_end--; break;
+		case 5: sim.sleep_fault = 7; break;
+		case 6: ctl.io.popup_end = now + 100000; ctl.io.check_ns = 70000; break;
+		}
+		blocked_drain(-ECANCELED);
+		assert(sim.sleeps == (i == 4 || i == 5));
+	}
 	/* Charges to either gate and to the very last read all count. */
 	for (i = 1; i <= 42; i++) {
 		begin_drain(false);

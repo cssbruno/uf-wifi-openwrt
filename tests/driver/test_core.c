@@ -865,8 +865,8 @@ static void test_data_admission(void)
 		assert(!uf_gmac_data_frame(f, n, 87, &v) == (n >= 68 && n <= 1522));
 }
 
-/* One baseline message as the GMAC may deliver it: 48 or 52 bytes, with
- * its CRC, without one, or with a damaged one. */
+/* One baseline message as the GMAC may deliver it, with and without
+ * four extra bytes, and mutations of its payload and MIC. */
 static void test_received_omci(void)
 {
 	unsigned char wire[UF_OMCI_MAX + UF_OMCI_EXTRA] = { 0x12, 0x34, 0x49, 0x0a, 1, 0 };
@@ -887,9 +887,9 @@ static void test_received_omci(void)
 		assert(uf_omci_check(wire, 48) < 0);
 		wire[bit / 8] ^= 1U << (bit % 8);
 	}
-	/* Four zero bytes: no CRC came with the message. */
+	/* A cleared MIC does not match the known value above. */
 	memset(wire + 44, 0, 4);
-	assert(!uf_omci_check(wire, 48));
+	assert(uf_omci_check(wire, 48) == -EBADMSG);
 	for (bit = 0; bit < 32; bit++) {
 		wire[44 + bit / 8] ^= 1U << (bit % 8);
 		assert(uf_omci_check(wire, 48) == -EBADMSG);
@@ -910,7 +910,7 @@ static void test_received_omci(void)
 		assert(uf_omci_received(wire, len + 3) == len + 3 && uf_omci_received(wire, len + 5) == len + 5);
 	}
 	assert(uf_omci_extended_check(wire, UF_OMCI_MAX) == -EBADMSG);
-	puts("OMCI reception: 48 and 52 bytes, absent CRC accepted, 416 damaged frames refused");
+	puts("OMCI reception: 48 and 52 bytes, cleared MIC and 416 damaged frames refused");
 }
 
 int main(void)

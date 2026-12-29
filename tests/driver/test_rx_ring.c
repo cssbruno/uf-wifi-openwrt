@@ -66,19 +66,24 @@ static typeof(uf_ring2_readback) * const __used keep_uf_ring2_readback = uf_ring
 #include "rtl9607c_data.h"
 
 #define BIT(n) (1U << (n))
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+#define spin_lock_bh(p) do { assert(!*(p) && !port.poller.lock); *(p) = true; } while (0)
+#define spin_unlock_bh(p) do { assert(*(p)); *(p) = false; } while (0)
 #define ASSERT_RTNL() ((void)0)
 #define lockdep_assert_held(ptr) assert(*(ptr))
 #define spin_lock_irqsave(ptr, f) do { assert(!*(ptr)); *(ptr) = true; (f) = 1; } while (0)
 #define spin_unlock_irqrestore(ptr, f) do { assert(*(ptr) && (f)); *(ptr) = false; } while (0)
 #define dma_wmb() do { assert(port.poller.lock); sim.barriers++; } while (0)
-#define UF_GMAC_IO1_MASK (0x70000000U | BIT(16))
-#define UF_GMAC_IO1_REQUIRED (3U << 28 | BIT(16))
+#define READ_ONCE(x) (x)
 #define lockdep_assert_irqs_disabled() assert(port.poller.lock)
 #define STOCK_IO1 0x323f0001U
 typedef uint64_t u64;
 typedef uint32_t u32;
+typedef uint32_t dma_addr_t;
+#define dma_rmb() ((void)0)
+#include "rx_snapshot.h"
 #include "queue_observation.h"
-struct uf_controller { unsigned int id; };
+struct uf_controller { struct { const char *dma_step; } io; };
 static struct uf_controller ctl, other;
 struct uf_rx_state { unsigned int gate_open, irq_masked; };
 struct uf_omcc_poller {
@@ -88,20 +93,29 @@ struct uf_omcc_poller {
 struct uf_gmac_omcc_rx {
 	unsigned int base, count, stride, shift, epoch;
 	struct uf_controller *owner;
-	bool pristine, valid, running;
+	bool pristine, valid, running, no_echo;
+	unsigned int head, buffers;
+	struct uf_gmac_rx_desc *desc;
 };
+static struct uf_gmac_rx_desc slots[4096];
 struct regmap { int *dev; };
 struct uf_rx_source { struct regmap *map; bool *lock; unsigned int enable; };
 struct uf_rx_layout { unsigned int base, count, stride, shift; };
 struct uf_gmac_tx_ring { int *dev; };
+struct uf_gmac_rx_counts { u32 accepted, stale, inactive, rejected; };
+struct net_device { struct { unsigned long rx_errors; } stats; };
 struct uf_gmac_tx_port {
+	struct { struct uf_gmac_rx_counts counts; } ingress;
+	struct net_device *ndev;
+	bool *lock;
 	struct uf_gmac_tx_ring *ring;
 	struct uf_gmac_omcc_rx *rx;
 	struct uf_omcc_poller poller;
+	enum uf_rx1_mode rx1;
 };
 
 static int device, foreign;
-static struct regmap bus, pon;
+static struct regmap bus, pon, stats;
 static struct uf_gmac_omcc_rx rx;
 static struct uf_gmac_tx_ring tx = { &device };
 static struct uf_rx_source source;
@@ -117,6 +131,9 @@ static struct ring_sim {
 	unsigned int calls, fail_at, writes, drop, barriers, bases, enables, scans, scan_fault;
 	int error;
 	bool omit, omitted_read, change;
+	bool no_echo, expired;
+	unsigned int fault, post_reads;
+	unsigned int mib[3], samples;
 	unsigned int drain, drain_polls, page_polls, pages, page_word, drains, page_reads;
 	u64 now;
 } sim;
@@ -128,6 +145,20 @@ static int scan(const struct uf_gmac_omcc_rx *r)
 {
 	assert(!port.poller.lock && !port.poller.armed && sim.masked == 1);
 	sim.scans++;
+	if (r->no_echo) {
+		if (sim.fault == 8)
+			sim.expired = true;
+		if (sim.fault == 9)
+			sim.routes[4] ^= 1;
+		if (sim.fault == 10)
+			rx.epoch++;
+		if (sim.fault == 11)
+			sim.words[0] ^= 4;
+		if (sim.fault == 12)
+			sim.io ^= UF_GATE_RX2;
+		if (sim.fault == 13)
+			port.poller.owner = &other;
+	}
 	switch (sim.scan_fault) {
 	case 1: sim.routes[0] ^= 1; break;
 	case 2: sim.routes[UF_GATE_ROUTES - 1] ^= BIT(28); break;
@@ -176,8 +207,15 @@ static int regmap_read(struct regmap *, unsigned int, unsigned int *);
 static int regmap_update_bits(struct regmap *, unsigned int, unsigned int, unsigned int);
 static int regmap_write(struct regmap *, unsigned int, unsigned int);
 static u64 ktime_get_boottime_ns(void) { return sim.now; }
+static bool uf_supervision_current(struct uf_controller *c)
+{
+	assert(c == &ctl);
+	return !sim.expired;
+}
+
 #include "rtl9607c_rx_ring.h"
 #include "rtl9607c_rx_gate.h"
+#include "rx_activity.h"
 #include "rtl9607c_drain.h"
 #include "rtl9607c_data_feedback.h"
 
@@ -216,12 +254,28 @@ static int regmap_read(struct regmap *map, unsigned int reg, unsigned int *value
 	assert(!(reg & 3));
 	if (++sim.calls == sim.fail_at && (sim.error || sim.omit)) {
 		sim.omitted_read = sim.omit;
+		if (map == &stats)
+			sim.samples++;
 		return sim.error;
 	}
 	if (map == &pon)
 		return pon_read(reg, value);
+	if (map == &stats) {
+		static const unsigned int offsets[] = { 0x32f40, 0x32f38, 0x32f4c };
+
+		assert(!port.poller.lock && !*port.lock && sim.samples < 6);
+		assert(reg == offsets[sim.samples % 3]);
+		*value = sim.mib[sim.samples++ % 3];
+		return 0;
+	}
 	assert(map == &bus && port.poller.lock);
 	*value = *word(reg);
+	if (reg == UF_GATE_IO1 && sim.enables && ++sim.post_reads == 2) {
+		if (sim.fault == 14)
+			*value ^= UF_GATE_RX2;
+		if (sim.fault == 15)
+			return -ENXIO;
+	}
 	return 0;
 }
 
@@ -242,9 +296,17 @@ static int regmap_write(struct regmap *map, unsigned int reg, unsigned int value
 	}
 	assert(map == &bus && port.poller.lock);
 	if (reg == UF_GATE_IO1) {
+		if (port.rx1 == UF_RX1_CONFIRMED) {
+			/* The command must still request RX1 even though bit 16
+			 * reads back as zero. Model that readback here. */
+			assert(value & UF_GATE_RX1);
+			value &= ~UF_GATE_RX1;
+		}
 		/* Only ever set. Nothing in these headers may clear it. */
 		assert((sim.io ^ value) == UF_GATE_RX2 && (value & UF_GATE_RX2) && rx.running);
 		sim.enables++;
+		if (sim.no_echo)
+			value &= ~UF_GATE_RX2;
 	} else if (reg == UF_RING2_BASE) {
 		assert(value == rx.base && sim.barriers == 1 && !(sim.io & UF_GATE_RX2));
 		sim.bases++;
@@ -287,7 +349,9 @@ static void setup(unsigned int n)
 	source = (struct uf_rx_source){ .map = &bus, .lock = &port.poller.lock, .enable = UF_RING2_ENABLE };
 	ring = (struct uf_ring2){ .port = &port, .source = &source };
 	bus.dev = pon.dev = &device;
-	rx = (struct uf_gmac_omcc_rx){ 0x102000, n, UF_RING2_STRIDE, UF_RING2_SHIFT, 37, &ctl, true, true, false };
+	rx = (struct uf_gmac_omcc_rx){ .base = 0x102000, .count = n, .stride = UF_RING2_STRIDE,
+		.shift = UF_RING2_SHIFT, .epoch = 37, .owner = &ctl, .pristine = true,
+		.valid = true, .buffers = 0x200000, .desc = slots };
 	input = (struct uf_rx_layout){ rx.base, n, rx.stride, rx.shift };
 	sim = (struct ring_sim){
 		/* Leftovers in every field and in the bits around them. */
@@ -476,6 +540,208 @@ static int state_of(struct uf_rx_state *s)
 	return rc;
 }
 
+static void check_gate_rx1(void)
+{
+	struct uf_rx_state state;
+
+	known_gate();
+	sim.io = 0x32000000;
+	assert(uf_gate_open(&gate, &ctl, rx.epoch) == -ESTALE);
+	port.rx1 = UF_RX1_WAIT_FRAME;
+	assert(uf_gate_open(&gate, &ctl, rx.epoch) == -ESTALE);
+	port.rx1 = UF_RX1_FAULT;
+	assert(uf_gate_open(&gate, &ctl, rx.epoch) == -ESTALE);
+	assert(!sim.writes && !rx.running);
+	port.rx1 = UF_RX1_CONFIRMED;
+	assert(!uf_gate_open(&gate, &ctl, rx.epoch));
+	assert(sim.io == 0x32020000 && sim.enables == 1);
+	assert(!gate.open_step);
+	assert(!state_of(&state) && state.gate_open && state.irq_masked);
+	for (unsigned int bit = 0; bit < 32; bit++) {
+		if (!(BIT(bit) & 0x723f0000U))
+			continue;
+		sim.io ^= BIT(bit);
+		assert(state_of(&state) < 0);
+		sim.io ^= BIT(bit);
+	}
+	assert(!state_of(&state));
+	attach(false);
+	assert(!uf_gate_close(&gate, &ctl) && sim.enables == 1);
+	puts("RX gate: observed zero readback needs a LAN completion, preserves RX1 and checks RX2");
+}
+
+static void setup_no_echo(void)
+{
+	known_gate();
+	port.rx1 = UF_RX1_CONFIRMED;
+	sim.io = 0x32000000;
+	sim.no_echo = true;
+	for (unsigned int i = 0; i < rx.count; i++)
+		rx.desc[i] = (struct uf_gmac_rx_desc){
+			.addr = rx.buffers + i * rx.stride,
+			.opts1 = BIT(31) | rx.stride | (i + 1 == rx.count ? BIT(30) : 0)
+		};
+}
+
+#include "rtl9607c_omcc_gate.h"
+static struct uf_rx2 { struct uf_omcc_tx_gate tx; } pair;
+static bool tx_open, tx_lost;
+static int tx_set(struct uf_controller *c, bool enable)
+{
+	assert(c == &ctl && !port.poller.lock && sim.masked);
+	if (enable) {
+		assert(gate.admitted && rx.running && !gate.uncertain);
+		assert(!sim.now && !sim.pending && (rx.desc[0].opts1 & BIT(31)));
+	}
+	tx_open = enable && !tx_lost;
+	return 0;
+}
+static int tx_sense(struct uf_controller *c, unsigned int *open, unsigned int *idle)
+{
+	assert(c == &ctl);
+	*open = tx_open;
+	*idle = !tx_open;
+	return 0;
+}
+static struct uf_rx2 *uf_rx2_claim(struct uf_controller *c) { assert(c == &ctl); return &pair; }
+static bool uf_rx2_identity(struct uf_rx2 *b, struct uf_controller *c) { return b == &pair && c == &ctl; }
+static bool uf_rx2_attached(struct uf_rx2 *b, struct uf_controller *c)
+{
+	return uf_rx2_identity(b, c) && (!port.poller.owner || port.poller.owner == c);
+}
+static int uf_rx2_tx_check(struct uf_rx2 *b, struct uf_controller *c, bool on)
+{
+	assert(on && uf_rx2_attached(b, c));
+	return 0;
+}
+static int uf_rx2_gate(struct uf_rx2 *b, struct uf_controller *c, bool on)
+{
+	assert(on && uf_rx2_attached(b, c));
+	return uf_gate_open(&gate, c, rx.epoch);
+}
+static int uf_rx2_halt(struct uf_rx2 *b, struct uf_controller *c)
+{
+	int rc = uf_omcc_tx_close(&b->tx, c);
+	return rc ? rc : uf_gate_close(&gate, c);
+}
+static void uf_rx2_abort_open(struct uf_rx2 *b, struct uf_controller *c)
+{
+	assert(uf_rx2_attached(b, c));
+	port.poller.lock = true;
+	assert(!uf_gate_shut_locked(&gate));
+	port.poller.lock = false;
+}
+#include "rx_duplex.h"
+
+static void check_duplex(void)
+{
+	for (unsigned int i = 0; i < 3; i++) {
+		setup_no_echo();
+		pair = (struct uf_rx2){ .tx.control = { .set = tx_set, .sense = tx_sense } };
+		tx_lost = i == 1;
+		sim.expired = i == 2;
+		if (!i) {
+			assert(!uf_rx2_duplex(&ctl, true));
+			assert(pair.tx.open && tx_open && gate.admitted);
+			attach(false);
+			assert(!uf_rx2_duplex(&ctl, false));
+		} else {
+			assert(uf_rx2_duplex(&ctl, true) == (i == 1 ? -ENOLINK : -ETIMEDOUT));
+		}
+		assert(!tx_open && !pair.tx.open && !gate.admitted);
+	}
+	puts("OMCC gates: idle TX armed with RX2 masked, lost TX command and expired supervision refused");
+}
+
+static void check_gate_no_echo(void)
+{
+	struct uf_rx_state state;
+
+	setup_no_echo();
+	assert(!uf_gate_open(&gate, &ctl, rx.epoch));
+	assert(!sim.now && sim.enables == 1 && !gate.open_step && rx.no_echo);
+	assert(!state_of(&state) && state.gate_open && state.irq_masked);
+	assert(rx.head == 0 && rx.desc[0].opts1 == (BIT(31) | rx.stride));
+	for (unsigned int bit = 0; bit < 32; bit++) {
+		if (!(BIT(bit) & UF_RX1_START_MASK))
+			continue;
+		sim.io ^= BIT(bit);
+		assert(state_of(&state) < 0);
+		sim.io ^= BIT(bit);
+	}
+	attach(false);
+	assert(!uf_gate_close(&gate, &ctl));
+	attach(true);
+	rx.epoch++;
+	/* A previous completion is left untouched for quarantine. */
+	rx.desc[0].opts1 = 0x30000030U;
+	sim.pending = 1;
+	assert(!uf_gate_open(&gate, &ctl, rx.epoch) && sim.enables == 1);
+	assert(!sim.now && !rx.head && rx.desc[0].opts1 == 0x30000030U);
+	attach(false);
+	assert(!uf_gate_close(&gate, &ctl));
+	attach(true);
+	for (unsigned int i = 1; i < rx.count; i++)
+		rx.desc[i].opts1 = 0x30000030U;
+	assert(uf_gate_open(&gate, &ctl, rx.epoch) == -EBUSY);
+	assert(!strcmp(gate.open_step, "rx2-full") && !gate.admitted && rx.running);
+	for (unsigned int fault = 8; fault <= 15; fault++) {
+		setup_no_echo();
+		sim.fault = fault;
+		assert(uf_gate_open(&gate, &ctl, rx.epoch) < 0);
+		assert(!gate.admitted && rx.running && !port.poller.lock && sim.enables == 1);
+		if (fault >= 14)
+			assert(gate.uncertain && !rx.no_echo && !strcmp(gate.open_step, "rx2-read"));
+		else
+			assert(rx.no_echo && !strcmp(gate.open_step, "rx2-confirm"));
+	}
+	puts("RX2 zero readback: no wait, stale slots preserved, full ring and eight faults refused");
+}
+
+static void check_rx_activity(void)
+{
+	struct uf_rx2_sample a, b;
+	struct net_device dev = { 0 };
+	bool lock = false;
+	char out[7];
+
+	known_gate();
+	port.lock = &lock;
+	port.ndev = &dev;
+	uf_rx2_sample(&ring, &stats, &a);
+	assert(!sim.writes && sim.samples == 3 && !lock && !port.poller.lock);
+	uf_rx2_changes(out, &a, &a, false);
+	assert(!memcmp(out, "0000000", sizeof(out)));
+	sim.mib[0]++;
+	sim.mib[2]++;
+	port.ingress.counts.inactive++;
+	dev.stats.rx_errors++;
+	sim.words[1] ^= BIT(16);
+	uf_rx2_sample(&ring, &stats, &b);
+	assert(!sim.writes && sim.samples == 6 && !lock && !port.poller.lock);
+	uf_rx2_changes(out, &a, &b, true);
+	assert(!memcmp(out, "1011111", sizeof(out)));
+	uf_rx2_changes(out, &b, &a, false);
+	assert(!memcmp(out, "x0x1110", sizeof(out)));
+	for (unsigned int i = 0; i < 4; i++) {
+		char expected[] = "0000000";
+
+		sim.samples = 0;
+		sim.fail_at = sim.calls + 1 + i;
+		sim.error = -EIO;
+		/* A failed read is unknown. A bus with a missing value must
+		 * also be distinguished from a successful zero. */
+		sim.omit = i == 3;
+		if (sim.omit)
+			sim.error = 0;
+		uf_rx2_sample(&ring, &stats, &a);
+		expected[i == 3 ? 5 : i] = 'x';
+		uf_rx2_changes(out, &a, &b, false);
+		assert(!memcmp(out, expected, sizeof(out)) && !sim.writes);
+	}
+	puts("RX2 activity: switch counters, LAN, cursor and unknown observations, no writes");
+}
+
 static void check_gate_routes(void)
 {
 	unsigned int i, j, before, total = 0, refused = 0;
@@ -570,6 +836,7 @@ static void check_gate_faults(void)
 			sim.fail_at = j;
 			sim.error = i ? 1 : -ENXIO;
 			assert(uf_gate_open(&gate, &ctl, rx.epoch) == (i ? -EIO : -ENXIO));
+			assert(gate.open_step && strcmp(gate.open_step, "rx2-clear"));
 			enabled = sim.io & UF_GATE_RX2;
 			/* The record follows the chip, so the memory stays pinned
 			 * exactly when the ring really runs. */
@@ -585,7 +852,9 @@ static void check_gate_faults(void)
 	known_gate();
 	sim.drop = 1;
 	assert(uf_gate_open(&gate, &ctl, rx.epoch) == -EIO && !rx.running && !gate.uncertain);
+	assert(!strcmp(gate.open_step, "rx2-clear"));
 	assert(!uf_gate_open(&gate, &ctl, rx.epoch) && sim.enables == 2);
+	assert(!gate.open_step);
 	/* The chip changed something else between the write and the check. */
 	for (i = 0; i < 2; i++) {
 		known_gate();
@@ -887,6 +1156,10 @@ int main(void)
 	check_fields();
 	check_failures();
 	check_refusals();
+	check_gate_rx1();
+	check_gate_no_echo();
+	check_duplex();
+	check_rx_activity();
 	check_gate_routes();
 	check_gate_sessions();
 	check_gate_faults();

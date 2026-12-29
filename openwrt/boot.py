@@ -137,7 +137,8 @@ def listen(console, seconds, interrupt):
                 markers.remove(marker)
         if interrupt and countdown(buf):
             require(os.write(console.fd, b' ') == 1, 'Serial port unavailable')
-            require(console.receive(4,PROMPT).endswith(PROMPT), 'Could not confirm the prompt')
+            require(console.receive(4,PROMPT).endswith(PROMPT), 'The router did not react to the key, and nothing was written. '
+                    'Its text arrives here, so check the other wire: TX of the adapter to RX of the router.')
             print('U-Boot identified. No file sent.',flush=True)
             return 0
         if buf.endswith(PROMPT) or b'login:' in buf or b'Please press Enter' in buf:

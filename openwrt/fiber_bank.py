@@ -33,14 +33,15 @@ CONFIG = '9a614c860559e7cca6ae91c269a6d0daab7f3618eeac2fa301dbc58df153d803'
 DATA = 0x1a30000, 0x560000
 # The programs that only this image has, as openwrt/build.sh makes them.
 TOOLS = {'usr/bin/uf-settings': '9ba2e39631d6cb51640444fa53e24bbc0959532b2e2e5b0f0b78ecc0501f4fd3',
-         'usr/bin/uf-image': 'efeb0cc24dd52867211640e0cabe166db8e0f775018a7d347ce5e8b5bf3c2e8f',
+         'usr/bin/uf-image': 'a54225074297928145a5a638d01f6922ae7e5a6ecd4d11ad2cc94f85ab1b41f1',
          'usr/libexec/uf-upnp': '647437cff783a0ca20143d3fbe066bfc066a324855d83ce34e274ae7c5511157',
          'usr/libexec/uf-priority': 'a4527b2150c144d10cf216de2eb29a78af7f1927f93a88b5d88333c9a358fda8',
-         'usr/bin/uf-link': 'a6053dba077f5be12860e21a87705b65aaaf180e0bab442065c1a5a8830bdfca', 'usr/libexec/uf-dot': '81a5b43e68d7799055013268810cd020e85ad8b10b48eadfa3be5321a74c85db'}
+         'usr/bin/uf-link': 'a6053dba077f5be12860e21a87705b65aaaf180e0bab442065c1a5a8830bdfca', 'usr/libexec/uf-dot': '99a484b78056e7efa642f4b94382096dd27ca6d98cac764ca1f5f2035a9763a0'}
 LUCI = 'usr/share/ucode/luci/'
 # The panel has one menu. The bench page's controller stays as a library.
 REMOVED = ('usr/share/luci/menu.d/uf-gpon.json', 'usr/share/luci/menu.d/uf-ipoe.json', LUCI+'template/ipoe.ut')
-LINKS = {'etc/rc.d/S19uf-mac': '../init.d/uf-mac', 'etc/rc.d/S94uf-saved': '../init.d/uf-saved', 'etc/rc.d/S95uf-extra': '../init.d/uf-extra', 'etc/rc.d/S97uf-start': '../init.d/uf-start',
+LINKS = {'usr/libexec/uf-apk/wget': '/bin/uclient-fetch',
+         'etc/rc.d/S19uf-mac': '../init.d/uf-mac', 'etc/rc.d/S94uf-saved': '../init.d/uf-saved', 'etc/rc.d/S95uf-extra': '../init.d/uf-extra', 'etc/rc.d/S97uf-start': '../init.d/uf-start',
          'etc/rc.d/S97uf-ipoe': '../init.d/uf-ipoe', 'etc/rc.d/S98uf-laser': '../init.d/uf-laser',
          'etc/rc.d/S98uf-clock': '../init.d/uf-clock', 'etc/rc.d/S98uf-restart': '../init.d/uf-restart',
          'etc/rc.d/S98uf-wifi': '../init.d/uf-wifi',
@@ -154,6 +155,24 @@ HISTORY = (
      '    choice=$(select_service "$binding") ||\n'
      '        { [ "$binding" = binding=unavailable ] || { said=1; note net service; }; fail "Requires'),
     ('unambiguous authorized handoff ($request)."\n', 'unambiguous authorized handoff ($request)."; }\n'),
+    # Keep automatic selection strict even when uf-online replaces the client.
+    # Reject a different handoff before creating or raising any interface.
+    ('vid=${choice#* }\n', '''vid=${choice#* }
+if [ "$request" = auto ] && [ "${UF_IPOE_PIN-auto}" != auto ] && [ "$UF_IPOE_PIN" != "$vid" ]; then
+    said=1
+    note net service
+    fail 'GPON handoff changed.'
+fi
+'''),
+    # Report the first confirmed VID once, before either PPPoE or DHCP runs.
+    ('    progress discover\n    wan=$dev wan_idx=$idx\n', '''    if [ "$request" = auto ] && [ "${UF_IPOE_PIN-}" = auto ]; then
+        echo "$vid" >&8 || fail 'Could not remember the automatic GPON handoff.'
+        UF_IPOE_PIN=$vid
+        exec 7<&- 8>&-
+    fi
+    progress discover
+    wan=$dev wan_idx=$idx
+'''),
     ('start_session() {\n', 'start_session() {\n    said=\n    note line up\n'),
     ("    retire || fail 'Could not retire the previous IPoE session.'\n",
      "    why=line\n    retire || fail 'Could not retire the previous IPoE session.'\n    why=fault\n"),
@@ -182,11 +201,14 @@ add set ip uf_ipoe still {{ type ipv4_addr; size 256; flags dynamic,timeout; tim
 add set ip uf_ipoe guests {{ type iface_index; }}
 add chain ip uf_ipoe aim
 add chain ip uf_ipoe down
-add rule ip uf_ipoe route iif $router_lan ether saddr @quiet ip saddr 192.168.58.2-192.168.58.254 update @still {{ ip saddr }} drop
-add rule ip uf_ipoe route iif $router_lan ether saddr @quiet drop
+add rule ip uf_ipoe route iif $router_lan oifname != {{ "br-smart", "wg-home" }} ether saddr @quiet ip saddr 192.168.58.2-192.168.58.254 update @still {{ ip saddr }} drop
+add rule ip uf_ipoe route iif $router_lan oifname != {{ "br-smart", "wg-home" }} ether saddr @quiet drop
 add rule ip uf_ipoe route iif @guests ether saddr @quiet ip saddr 192.168.59.2-192.168.59.254 update @still {{ ip saddr }} drop
 add rule ip uf_ipoe route iif @guests ether saddr @quiet drop
+add rule ip uf_ipoe route iifname "br-smart" oif @live ether saddr @quiet ip saddr 192.168.56.2-192.168.56.254 update @still {{ ip saddr }} drop
+add rule ip uf_ipoe route iifname "br-smart" oif @live ether saddr @quiet drop
 add rule ip uf_ipoe route iif @live ip daddr @still drop
+add rule ip uf_ipoe route iifname "wg-out" ip daddr @still drop
 $router_clamp
 '''
 # The other networks of the home, see more/uf-extra: things that must not reach
@@ -303,8 +325,8 @@ GPON_WORDS = (
     ("'Send ' + x[9] + ' · Receive ' + x[10]", "sprintf(_('Send %s · Receive %s'), x[9], x[10])"),
     ("' · Waiting for OMCC'", "' · ' + _('Waiting for OMCC')"),
     ("'Entries into O5 ' + x[1] + ' · TO1 timeouts ' + x[2]", "sprintf(_('Entries into O5 %s · TO1 timeouts %s'), x[1], x[2])"),
-    ("'Events handled by the monitor ' + x[3] + ' · Interrupt faults ' + x[4]",
-     "sprintf(_('Events handled by the monitor %s · Interrupt faults %s'), x[3], x[4])"),
+    ("'GTC polling cycles ' + x[3] + ' · Interrupt faults ' + x[4]",
+     "sprintf(_('GTC polling cycles %s · Interrupt faults %s'), x[3], x[4])"),
     ("'RX accepted ' + x[1] + ' · TX completed ' + x[2]", "sprintf(_('RX accepted %s · TX completed %s'), x[1], x[2])"),
     ("'Queue full ' + x[3] + ' · Dropped by revision ' + x[4] +\n                ' · Resumed ' + x[5] + ' · Expired ' + x[6]",
      "sprintf(_('Queue full %s · Dropped by revision %s · Resumed %s · Expired %s'), x[3], x[4], x[5], x[6])"),
@@ -324,6 +346,9 @@ LASER_WORDS = (
         ('false', 'The GPON password has up to 10 characters or 20 hex digits.'),
         ('false', 'The priority is a number from 0 to 7.'), ('false', 'Invalid order.'),
         ('false', 'Fiber driver busy or unavailable. Refresh the page.'), ('true', 'The laser is already on.'),
+        ('false', 'A resource is busy (error 16). GPON has not started. The router will retry automatically.'),
+        ('false', 'Waiting for the first Ethernet frame. Connect a device to a LAN port. The router will retry automatically.'),
+        ('false', 'Ethernet controller settings do not match the driver (error 151). Laser blocked before GPON registration.'),
         ('false', 'Stop not confirmed.'), ('true', 'Laser off, checked on the chip.'),
         ('true', 'Order accepted. Registration with the OLT can take a few seconds.'), ('false', 'The laser is still off.'))),
     ("'The driver refused the order (error ' + -now.error + '). Laser blocked.'",
@@ -334,6 +359,14 @@ ERRORS = {'csrftoken': 'Session expired or invalid form.', 'error404': 'Page not
 
 def spoken(text, *changes):
     return translation.marked(edited(text, *changes).decode()).encode()
+
+
+def kernel_inputs():
+    """Public build inputs that can change the kernel without changing the overlay."""
+    paths = [HERE/name for name in ('sources.sha256', 'build.sh', 'wan/spi.patch', 'wifi/bssid.patch')]
+    for pattern in ('*.patch', 'rtl*.c', 'rtl*.h', 'onu_*.c', 'onu_*.h', 'reset_*.c', 'reset_*.h'):
+        paths.extend((HERE/'gpon').glob(pattern))
+    return TREE, CONFIG, [(str(path.relative_to(HERE)), image.sha(path.read_bytes())) for path in sorted(paths)]
 
 
 def overlay():
@@ -361,11 +394,12 @@ def overlay():
         'etc/banner': (0o644, BANNER.encode()),
         'etc/init.d/uf-luci': (0o755, edited(
             panel.leases(base['etc/init.d/uf-luci'][1]).decode(),
+            (router.LEASE_SETUP, '# procd retries the preparation and the daemon together.'),
+            ('command /usr/sbin/dnsmasq ', 'command /usr/libexec/uf-dhcp '),
             ('--dhcp-optsfile=/tmp/uf-router/options ',
-             '--dhcp-optsfile=/tmp/uf-router/options --dhcp-hostsfile=/tmp/uf-router/hosts '),
-            ('    chmod 755 /tmp/uf-router && chmod 644 /tmp/uf-router/options || return 1',
-             '    [ -e /tmp/uf-router/hosts ] || : > /tmp/uf-router/hosts\n'
-             '    chmod 755 /tmp/uf-router && chmod 644 /tmp/uf-router/options /tmp/uf-router/hosts || return 1'))),
+             '--dhcp-optsfile=/tmp/uf-router/options --dhcp-hostsfile=/tmp/uf-router/hosts '))),
+        'usr/libexec/uf-dhcp': (0o755, text('fiber/uf-dhcp')),
+        'usr/libexec/uf-check-page': (0o755, text('fiber/uf-check-page')),
         'usr/libexec/uf-luci': (0o755, panel.server(text('luci/https'))),
         'etc/init.d/uf-mac': (0o755, text('fiber/init-mac')),
         'etc/init.d/uf-clock': (0o755, text('fiber/init-clock')),
@@ -397,9 +431,9 @@ def overlay():
         # Here a service repeats the order, see uf-laser.
         LUCI+'uflaser.uc': (0o644, spoken(
             text('fiber/uflaser.uc').decode(), *LASER_WORDS,
-            ('Attempts ended. Laser blocked', 'Stopped. The router tries again within a minute'),
+            ('Attempts ended. Laser blocked', 'Stopped. The router tries again automatically'),
             ('Stop not confirmed. Laser blocked. Turn it off again or reboot the ONU',
-             'Stop not confirmed. Laser blocked. The router checks again within a minute'))),
+             'Stop not confirmed. Laser blocked. The router checks again automatically'))),
         'usr/libexec/uf-vlans': (0o755, edited(
             shared.vlan_worker(),
             ('\nreconcile() {\n', PRIORITIES), ('    reconcile ||', '    { reconcile && prioritize; } ||'), *TELEVISION)),
@@ -448,7 +482,8 @@ def overlay():
     files = {path: (mode, body.replace(*here)) for path, (mode, body) in files.items()}
     # The diagnostics tell with this which image made them, and uf-root that
     # there is a new one. So it also stands for the parts made elsewhere.
-    parts = *sorted(TOOLS.items()), packages.PACKAGES, panel.MANIFEST, (HERE/'stack/userspace.sha256').read_text()
+    parts = (kernel_inputs(), shared.LEASE_SHA256, shared.PX5G_SHA256, *sorted(TOOLS.items()),
+             packages.PACKAGES, panel.MANIFEST, (HERE/'stack/userspace.sha256').read_text())
     digest = image.sha(repr(parts).encode() + b''.join(path.encode() + body for path, (_, body) in sorted(files.items())))
     return {**files, 'etc/uf-image': (0o644, f'{NAME.decode()} {digest[:12]}\n'.encode())}
 
@@ -493,6 +528,8 @@ def check_files(files):
     check({path for path, body in scripts.items() if b'uf_fiber' in body or b'laser-on' in body} ==
           {LUCI+'uflaser.uc', LUCI+'controller/ufnet.uc', 'usr/libexec/uf-laser'},
           'Another file reaches the laser')
+    # The other checks leave out what comes with the package manager, and this leads there.
+    del files['usr/libexec/uf-apk/wget']
     # The rest must pass the router profile's own checks. Give them their
     # originals only for the files compared above.
     ours = {*custom, *REMOVED}
@@ -535,8 +572,8 @@ def verified_files(folder=ROOT):
 
 
 def verified_image(folder=ROOT):
-    verified_files(folder)
-    blob = (folder/FILENAME).read_bytes()
+    with identity():
+        blob, _ = router.verified_contents(folder)
     check(len(bank.padded(blob)) <= bank.SIZE, 'Image exceeds the space in bank 1')
     return blob
 

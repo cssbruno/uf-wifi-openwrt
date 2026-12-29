@@ -198,6 +198,67 @@ static void test_auto_filters(void)
 	puts("Automatic MAC filters rejected 39 unsafe receive conditions");
 }
 
+static void test_start_check(void)
+{
+	static const struct uf_onu_serial sn = { { 'L','a','b','S',1,0xab,0,255 }, 1 };
+	static const struct {
+		unsigned int reg, mask;
+		const char *step;
+	} faults[] = {
+		{ UF_SDS0, 1, "mode" }, { UF_RESET, UF_SOFT_RST, "reset" },
+		{ UF_RESET, UF_RST_DONE, "reset" }, { UF_DIG00, 1, "clock" },
+		{ UF_DIG00, UF_CLOCK_FORCED, "controls" }, { UF_FORCE_BEN, 1, "controls" },
+		{ UF_DIG18, UF_OPT_FORCED, "controls" }, { UF_DIG1D, 0x2000, "controls" },
+		{ UF_DS_STATUS, 0xb, "controls" }, { UF_DS_CONFIG, 0xef1, "controls" },
+		{ UF_DS_PLOAM, 0x700, "controls" }, { UF_US_CONFIG, 0xca01, "controls" },
+		{ UF_US_PLOAM, 0x13, "controls" }, { UF_US_PROC, 2, "controls" },
+		{ UF_STATE, 0x100, "controls" }, { UF_STATE, 3, "controls" }
+	};
+	struct bench b;
+	struct uf_start_check *s = &b.ch.startup;
+	struct uf_channel_sample snapshot;
+	unsigned int i, reads;
+
+	init(&b, 0);
+	b.ch.automatic = b.automatic = 1;
+	b.ch.submit = NULL;
+	for (i = 0; i < sizeof(faults)/sizeof(faults[0]); i++) {
+		b.reg = faults[i].reg;
+		b.mask = faults[i].mask;
+		b.reads = 0;
+		uf_channel_stable(&b, read_word, &snapshot);
+		reads = b.reads;
+		b.reads = 0;
+		assert(uf_channel_begin(&b.ch, &b.a, &sn, 12) == -ENOLINK);
+		assert(b.reads == reads && b.ch.epoch == 11 && !b.prepared && !b.tx && !b.rx);
+		assert(s->step && !strcmp(s->step, faults[i].step));
+		if (strcmp(s->step, "controls")) {
+			assert(!s->state && !s->unassigned && !s->alarms);
+			continue;
+		}
+		assert(s->state == (b.reg == UF_STATE && b.mask == 3 ? 1 : 2));
+		assert(s->unassigned == !(b.reg == UF_STATE && b.mask == 0x100));
+		assert(s->alarms == (b.reg == UF_DS_STATUS ? b.mask : 0));
+		assert(s->clock == (b.reg == UF_DIG00 ? b.mask : 0));
+		assert(s->burst == (b.reg == UF_FORCE_BEN));
+		assert(s->optical == (b.reg == UF_DIG18 ? b.mask : 0));
+		assert(s->iface == (b.reg == UF_DIG1D));
+		assert(s->ds_config == (b.reg == UF_DS_CONFIG ? b.mask : 0));
+		assert(s->ds_ploam == (b.reg == UF_DS_PLOAM ? b.mask : 0));
+		assert(s->us_config == (b.reg == UF_US_CONFIG ? b.mask : 0));
+		assert(s->us_ploam == (b.reg == UF_US_PLOAM ? b.mask : 0));
+		assert(s->proc == (b.reg == UF_US_PROC ? b.mask : 0));
+	}
+	/* A changing value yields no diagnosis from the previous stable sample. */
+	b.flap = 1;
+	assert(uf_channel_begin(&b.ch, &b.a, &sn, 12) == -EAGAIN);
+	assert(!strcmp(s->step, "sample") && !s->state && !s->unassigned);
+	b.flap = 0;
+	b.reg = UF_DS_STATUS;
+	b.mask = UF_DS_LOM;
+	assert(!uf_channel_begin(&b.ch, &b.a, &sn, 12) && !s->step);
+}
+
 static void test_controls(void)
 {
 	static const unsigned int veto[][2] = {
@@ -458,6 +519,51 @@ static void test_registration(void)
 		assert(b.rx == 1 && !b.ch.fault && b.ch.operational && !b.ch.revision);
 	}
 	puts("O5 registration request, inactive and foreign IDs, provider failure and no retries passed");
+}
+
+static void test_o5_report(void)
+{
+	static const unsigned int request[6] = { 0x2a09 }, config[6] = { 0x2a0e, 0x0112, 0x3000 };
+	static const unsigned int foreign[6] = { 0x2b05, 1 };
+	unsigned int stop[6] = { 0xff05 };
+	struct bench b;
+	struct uf_o5_report *r = &b.ch.report;
+	unsigned int i;
+
+	for (i = 0; i < 3; i++) {
+		operational(&b);
+		b.ch.automatic = b.automatic = 1;
+		b.ch.submit = NULL;
+		b.ch.registration = (struct uf_registration_ops){ load_lab, queue_lab };
+		b.message = request;
+		b.reg_fault = i ? 11 : 0;
+		b.reject = i == 2;
+		if (b.reject) {
+			assert(attempt(&b, 0) == -EIO && !r->asked && !r->answered);
+			continue;
+		}
+		assert(attempt(&b, 0) == (i ? -EOPNOTSUPP : 0));
+		assert(r->asked == 1 && r->answered == !i);
+		b.message = config;
+		b.end = 4000000;
+		assert(!attempt(&b, 0));
+		b.end += 1000000;
+		assert(!attempt(&b, 0) && r->configs == 2 && r->first_config == 4000000);
+		b.message = foreign;
+		assert(attempt(&b, 0) == -ENOENT && !r->stopped && !r->reason);
+		b.message = stop;
+		stop[1] = i ? 0xabcd : 7;
+		b.reg = UF_US_STATUS;
+		b.mask = 0x20;
+		b.end += 1200000000;
+		assert(!attempt(&b, 0) && b.a.phase == UF_STANDBY);
+		assert(r->broadcast && r->pending && r->stopped == b.end && r->configs == 2);
+		assert(r->reason == (i ? 17U : 7U));
+		b.reg = 0;
+		assert(!uf_channel_begin(&b.ch, &b.a, &b.a.serial, 12));
+		assert(!r->stopped && !r->asked && !r->answered && !r->configs && !r->pending && !r->reason);
+	}
+	puts("O5 report: only consumed messages, first port time, stop and reset passed");
 }
 
 static void test_allocations(void)
@@ -775,8 +881,18 @@ static void test_frames(void)
 	assert(!frame(&b, set, &r) && !memcmp(r.bytes, set_ok, 48));
 	memcpy(m, create, 48);
 	m[7]++;
+	assert(frame(&b, m, &r) == -EBADMSG && !r.len);
 	uf_omci_finish(m);
-	assert(frame(&b, m, &r) == -EPROTO && !memcmp(r.bytes, zero, 48));
+	assert(!frame(&b, m, &r) && !memcmp(r.bytes, create_ok, 48));
+	/* Same TCI with another operation must not withdraw the new path. */
+	memcpy(m, del, 48);
+	memcpy(m, create, 2);
+	uf_omci_finish(m);
+	assert(!frame(&b, m, &r) && !memcmp(r.bytes, create_ok, 48));
+	assert(b.ch.path.created && b.ch.mib.sync == 2);
+	m[2] = 0x26;
+	uf_omci_finish(m);
+	assert(frame(&b, m, &r) == -EOPNOTSUPP && !r.len);
 	assert(!frame(&b, create, &r) && !memcmp(r.bytes, create_ok, 48));
 	assert(b.maps == 2 && b.ch.revision == 4);
 	/* Delete with in-place response, then replay both priorities. */
@@ -1116,11 +1232,17 @@ static void test_extended_inventory(void)
 	assert(!WIRE(sizeof(get)) && reply.len == sizeof(response) && !memcmp(r, response, sizeof(response)));
 	m[1]--;
 	assert(!extended(&b, m, 1966, &reply));
-	m[1975] ^= 1;
-	assert(extended(&b, m, 1966, &reply) == -EPROTO);
-	assert(WIRE(1981) == -EMSGSIZE);
-	m[1]--;
-	assert(extended(&b, m, 1, &reply) == -EMSGSIZE);
+	{
+		struct uf_omci_frame saved = reply;
+
+		m[1975] ^= 1;
+		assert(WIRE(1980) == -EBADMSG && !reply.len);
+		assert(!extended(&b, m, 1966, &reply) && !memcmp(&reply, &saved, sizeof(reply)));
+		assert(WIRE(1981) == -EMSGSIZE && !reply.len);
+		assert(extended(&b, m, 1, &reply) == -EMSGSIZE);
+		m[10] = 0x80;
+		assert(!extended(&b, m, 2, &reply) && !memcmp(&reply, &saved, sizeof(reply)));
+	}
 #undef WIRE
 #define EXT(mt, me, id, ...) do { \
 	const unsigned char v[] = { 0, __VA_ARGS__ }; \
@@ -1220,10 +1342,12 @@ int main(int argc, char **argv)
 	test_reads(1);
 	test_controls();
 	test_auto_filters();
+	test_start_check();
 	test_fifo();
 	test_sequence();
 	test_activation_timeout();
 	test_registration();
+	test_o5_report();
 	test_allocations();
 	test_provision();
 	test_room();
@@ -1232,6 +1356,7 @@ int main(int argc, char **argv)
 	test_discovery_vectors();
 	test_common_profile();
 	test_extended_inventory();
+	test_tci_slots();
 	test_mib_timing();
 	test_mib_contents();
 	test_bridge_model();

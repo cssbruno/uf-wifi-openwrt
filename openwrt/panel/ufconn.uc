@@ -13,7 +13,8 @@ function read(path, size) {
 
 function traffic() {
     let rx = read(pon + 'statistics/rx_bytes'), tx = read(pon + 'statistics/tx_bytes');
-    return match(rx, /^[0-9]+$/) && match(tx, /^[0-9]+$/) ? { rx: +rx, tx: +tx, time: events.uptime() } : null;
+    let now = events.uptime();
+    return now != null && match(rx, /^[0-9]+$/) && match(tx, /^[0-9]+$/) ? { rx: +rx, tx: +tx, time: now } : null;
 }
 
 function amount(bytes) {
@@ -25,8 +26,15 @@ function amount(bytes) {
 }
 
 function lasting(seconds) {
+    if (seconds == null) return _('Reading unavailable');
     let s = int(seconds), d = int(s / 86400), h = int(s / 3600) % 24, m = int(s / 60) % 60;
     return d ? sprintf(_('%d d %d h'), d, h) : h ? sprintf(_('%d h %d min'), h, m) : m ? sprintf(_('%d min'), m) : sprintf(_('%d s'), s);
+}
+
+// Only a partial block without its original timestamps needs a range.
+function bounds(day) {
+    let span = (lo, hi) => lo == hi ? '' + lo : lo + '–' + hi;
+    return sprintf(_('Interruptions %s · Offline %s s'), span(day.minDrops, day.maxDrops), span(day.minSeconds, day.maxSeconds));
 }
 
 // The date of an event, once a time server has set the clock.
@@ -46,7 +54,7 @@ const report = () => _('If it keeps happening, download the diagnostics from thi
 const stops = {
     signal: () => [ _('Fiber signal lost'), _('The light from the provider was missing or could not be read. Common causes are a loose or bent fiber, a power cut or work at the provider.'),
         _('Check that the green or blue plug is fully in and that the cable has no tight bend. Clean plugs only with proper tools.') ],
-    burst: () => [ _('Laser turned off by its own alarm'), _('The laser chip reported a problem while sending, so the router turned it off at once.') + ' ' + again(), report() ],
+    burst: () => [ _('GPON transmission alarm'), _('The GPON controller detected a transmission alarm and requested a stop.') + ' ' + again(), report() ],
     deactivated: () => [ _('Taken off the line by the provider'), _('The equipment of the provider told this router to leave the line. That can be maintenance, or a serial number or GPON password that it does not accept.') + ' ' + again(),
         _('If it keeps happening, ask the provider if the serial number and the GPON password are registered.') ],
     disabled: () => [ _('Blocked by the provider'), _('The equipment of the provider ordered this serial number to stay dark.'),
@@ -65,7 +73,7 @@ const calls = {
 };
 const downs = {
     light: () => [ _('Internet lost with the fiber'), _('The laser stopped at the same moment. The entry about it has the cause.') ],
-    service: () => [ _('Internet lost, the provider changed the service'), _('The laser did not stop, but the internet service of the provider was gone or renewed.') ],
+    service: () => [ _('Internet service interrupted'), _('The router could not confirm what interrupted the service.') ],
     lease: () => [ _('Internet lost, the address ended'), _('The provider took the address back or did not renew it.') ],
     renew: () => [ _('Internet lost while the address changed'), _('The provider gave another address, and it took long to work.') ],
     stop: () => [ _('Internet connection closed'), _('By an order on the panel, or because the router was restarting.') ],
@@ -85,14 +93,36 @@ function words(e) {
     case 'owner': return [ 'idle', owner[a[0]]?.() ];
     case 'line':
         return a[0] == 'up' ? [ 'good', _('Registered with the provider'), _('The provider accepted the router on the fiber.') ] :
-            [ 'busy', _('Registration with the provider lost'), _('The laser is on and registers again.') ];
+            [ 'busy', _('Waiting for registration with the provider'), again() ];
     case 'laser':
-        if (a[0] == 'on') return [ 'good', _('The router turned on the laser') ];
-        if (a[0] == 'refused') return [ 'bad', _('The laser did not turn on'), _('The fiber driver refused the order. The router tries again within a minute.'), report() ];
-        return [ 'bad', a[0] == 'stuck' ? _('The driver could not confirm that the laser is off') : _('The laser stopped'), _('The router checks again within a minute.'), report() ];
+        if (a[0] == 'on') return [ 'busy', _('The driver accepted the laser startup request') ];
+        if (a[0] == 'unreadable') return [ 'bad', _('Could not read the fiber status after several attempts'), _('The router checks again automatically.'), report() ];
+        if (a[0] == 'readable') return [ 'idle', _('The router can read the fiber status again') ];
+        if (a[0] == 'noguard') return [ 'bad', _('GPON supervision status unavailable'), _('The router checks again automatically.'), report() ];
+        if (a[0] == 'guardback') return [ 'idle', _('GPON supervision status is readable again') ];
+        if (a[0] == 'stopfailed') return [ 'bad', _('The driver could not confirm that the laser is off'),
+            _('The router skipped startup because it could not confirm that the laser was off.'), report() ];
+        if (a[0] == 'refused') return [ 'bad', _('Laser startup failed'), again(), report() ];
+        return [ 'bad', a[0] == 'stuck' ? _('The driver could not confirm that the laser is off') : _('The laser stopped'), _('The router checks again automatically.'), report() ];
+    case 'unreported':
+        return [ 'bad', _('Earlier GPON stops'), _('Only the most recent cause was recorded.'), report() ];
     case 'stop':
-        x = stops[a[0]]?.() ?? [ _('Laser turned off by a check in the router'), sprintf(_('The check is called "%s".'), a[0]) + ' ' + again(), report() ];
-        return [ 'bad', a[1] == '5' ? x[0] : sprintf(_('%s while registering'), x[0]), x[1], x[2] ];
+        if (a[0] == 'shutdown')
+            return [ 'bad', _('The driver could not confirm that the laser is off'),
+                _('Restart blocked · Shutdown not confirmed'), report() ];
+        if (a[0] == 'profile' && a[1] == '0')
+            return [ 'bad', _('Optical profile check failed'),
+                _('The router could not verify the optical settings. Transmission is blocked before GPON registration.'), report() ];
+        // Startup checks and O6 recovery can fail without an optical alarm.
+        if (a[0] == 'signal' && (a[1] == '0' || a[1] == '6'))
+            x = [ _('GPON synchronization failed'),
+                _('GPON synchronization is not confirmed. Check the fiber logs. Optical power is not measured.'), report() ];
+        else
+            x = stops[a[0]]?.() ?? [ _('A router check stopped GPON'), sprintf(_('The check is called "%s".'), a[0]) + ' ' + again(), report() ];
+        // Zero is outside a session. O6 follows O5 and O7 is a provider block.
+        if (a[1] == '6') x[0] = sprintf(_('%s during GPON recovery (O6)'), x[0]);
+        else if (+a[1] >= 1 && +a[1] <= 4) x[0] = sprintf(_('%s while registering'), x[0]);
+        return [ 'bad', ...x ];
     case 'up':
         return [ 'good', _('Internet connected'), sprintf(a[1] == '0' ? _('By %s, without a VLAN.') : _('By %s on VLAN %s.'), a[0] == 'pppoe' ? 'PPPoE' : 'DHCP', a[1]) ];
     case 'down':
@@ -121,14 +151,16 @@ function words(e) {
 // Everything that the page shows. A line that this image does not know is left out.
 function view() {
     let s = events.read(), sum = events.totals(s), list = [], now = clock_time();
-    let state = require('luci.controller.ufnet').status().summary, online = !!state.address || state.level == 'good';
+    let state = require('luci.controller.ufnet').status().summary, online = !!state.address;
     for (let i = length(s.list) - 1; i >= 0; i--) {
         let e = s.list[i], text = words(e);
         if (!text?.[1]) continue;
-        push(list, { level: text[0], title: text[1], why: text[2], act: text[3], n: e.n, ago: lasting(sum.now - e.last), date: moment(now, sum.now - e.last),
-            first: e.n > 1 ? lasting(sum.now - e.first) : null });
+        let elapsed = sum.now == null ? null : max(0, sum.now - e.last);
+        push(list, { level: text[0], title: text[1], why: text[2], act: text[3], n: e.n,
+            ago: elapsed == null ? null : lasting(elapsed), date: elapsed == null ? '' : moment(now, elapsed),
+            first: e.n > 1 && sum.now != null ? lasting(max(0, sum.now - e.first)) : null });
     }
-    let since = sum.ever && online == sum.online ? lasting(sum.now - sum.since) : null;
+    let since = !sum.incomplete && sum.ever && online == sum.online ? lasting(sum.now - sum.since) : null;
     return { state, online, since, sum, list, clock: moment(now, 0),
         sentence: sprintf(!since ? '%s.' : online ? _('%s for %s.') : _('%s. Offline for %s.'), state.headline, since) };
 }
@@ -137,11 +169,16 @@ function view() {
 // count of bit errors, only these alarms and sums.
 function line() {
     let x = match(read(pon + 'onu_channel'), / los=([01]) lof=([01]) lom=([01]) fec=([01]) rx_crc=([0-9]+) /);
-    let g = match(read(pon + 'onu_gtc'), /^gtc=v1 o5=([0-9]+) to1=([0-9]+) /), out = [];
+    let g = require('luci.controller.ufgpon').gtc_counts(), out = [];
     let alarm = (v) => v == '1' ? _('Active now') : _('Not active');
-    if (x) push(out, [ _('No light (LOS)'), alarm(x[1]) ], [ _('No frame (LOF)'), alarm(x[2]) ], [ _('No multiframe (LOM)'), alarm(x[3]) ],
-        [ _('Error correction (FEC)'), x[4] == '1' ? _('In use by the provider') : _('Not in use') ], [ _('Frames with a wrong checksum'), x[5] ]);
-    if (g) push(out, [ _('Registrations since power-on'), g[1] ], [ _('Registrations out of time'), g[2] ]);
+    if (x) push(out, [ _('Loss of signal (LOS)'), alarm(x[1]) ], [ _('No frame (LOF)'), alarm(x[2]) ], [ _('No multiframe (LOM)'), alarm(x[3]) ],
+        [ _('Error correction (FEC)'), x[4] == '1' ? _('In use by the provider') : _('Not in use') ]);
+    // rx_crc is the enable bit of the PLOAM receive filter.
+    if (x && (x[5] == '0' || x[5] == '1'))
+        push(out, [ _('PLOAM CRC filter'), x[5] == '1' ? _('On') : _('Off') ]);
+    if (!x && g) push(out, [ _('Fiber alarms'), _('Reading unavailable') ]);
+    // Returning from O6 also counts as an O5 entry, even without a new registration.
+    if (g) push(out, [ _('Entries into O5 since power-on'), g[1] ], [ _('TO1 timeouts'), g[2] ]);
     return out;
 }
 
@@ -185,17 +222,24 @@ function steps() {
         return good;
     };
     let lit = net.line, on = lit?.on && lit.state != 'ended' && lit.state != 'stuck';
-    let dark = match(read(pon + 'onu_channel'), / los=1 /);
-    if (!step(_('Light'), on && !dark && lit.state != 'waiting', _('The laser is on and the fiber has a signal.'),
-        !lit ? _('The fiber driver did not answer. Try again in a moment.') : !on ? _('The laser is off. The router turns it on by itself.') :
-        _('No usable light from the provider. Check the fiber plug and the cable. If they look fine, call the provider.'))) return out;
+    let channel = match(read(pon + 'onu_channel'), /^channel=sampled .* los=([01]) lof=([01]) /);
+    if (!step(_('Light'), on && channel && channel[1] == '0' && channel[2] == '0' && lit.state == 'running' && lit.phase > 0,
+        _('The GPON receiver reports no signal or frame loss.'),
+        !lit ? _('The fiber driver did not answer. Try again in a moment.') :
+        net.summary.steps[1].level == 'bad' ? net.summary.steps[1].text :
+        !on ? _('The laser is off. The router turns it on by itself.') :
+        !channel ? _('The fiber driver did not answer. Try again in a moment.') :
+        _('GPON synchronization is not confirmed. Check the fiber logs. Optical power is not measured.'))) return out;
     if (!step(_('Registration'), lit.phase == 5, _('The provider accepted the router.'),
+        lit.phase == 6 ? _('Recovering the GPON connection (O6). Wait for recovery and test again.') :
+        net.summary.steps[2].level == 'bad' ? net.summary.steps[2].text :
         sprintf(_('The provider has not accepted the router yet (O%d). Wait a minute and test again. If it stays, ask the provider if the serial number and the GPON password are registered.'), lit.phase))) return out;
     let grant = net.net.grant;
     if (!step('VLAN', net.data?.vlan && grant && !net.problem, _('The provider delivers the internet service.'),
         !net.data?.vlan ? _('No provider details are saved. Fill them in on the Internet page.') :
         net.problem ?? _('The provider has not delivered a service yet. Wait a minute and test again, then call the provider.'))) return out;
     if (!step(_('Address'), net.summary.address, _('The provider gave the router an address.'),
+        net.net.step == 'active' ? net.summary.steps[3].text :
         (net.net.phase ?? _('The router has no address yet.')) + ' ' + (net.data.login ? _('Check the PPPoE username and password.') :
         _('Check the VLAN, and that the provider uses DHCP.')))) return out;
     found = lookup();
@@ -206,10 +250,29 @@ function steps() {
     return out;
 }
 
+// One fixed message per failure until the next successful attempt. The
+// command output, the request and the shell's errors stay out of syslog.
+function diagnostic_warning(name, failed, message) {
+    let dir = fs.lstat('/tmp/uf-events'), marker = '/tmp/uf-events/failed-' + name;
+    if (dir?.type == 'directory' && !dir.uid) {
+        if (!failed) {
+            fs.rmdir(marker);
+            return;
+        }
+        if (!fs.mkdir(marker, 0700) && fs.stat(marker)?.type == 'directory') return;
+    }
+    if (failed) system([ 'logger', '-t', 'uf-conn', message ], 1000);
+}
+
 function test() {
     events.read();		// Makes the folder if it is not there
     let lock = fs.open('/tmp/uf-events/test', 'w', 0600);
-    if (!lock?.lock('xn')) return null;
+    diagnostic_warning('test', !lock, 'event=test_unavailable stage=lock_open');
+    if (!lock) return false;
+    if (!lock.lock('xn')) {
+        lock.close();
+        return null;
+    }
     let out = steps();
     lock.close();
     return out;
@@ -226,7 +289,7 @@ const attributes = {
     onu_dma: 'dma rx tx stalled stale recovered expired', onu_data: 'data posted completed discarded pending busy faults',
     onu_ingress: 'ingress accepted stale inactive rejected', onu_vlans: 'live untagged other',
     onu_provision: 'provision handoff mapper untagged vlans',
-    onu_binding: 'binding epoch revision generation state onu_id omcc_gem alloc_id tcont gem queue_us queue_ds omci encrypted untagged vlans',
+    onu_binding: 'binding epoch revision generation state onu_id omcc_gem alloc_id tcont gem queue_us queue_ds omci encrypted untagged vlans olt_config',
     onu_offers: 'offers connections open vlans lost',
     onu_wan: 'wan vid ifindex generation allowed up carrier ipv4 stale', onu_handoffs: 'handoffs generation',
     onu_storage: 'state generation', onu_optics: 'state calibration',
@@ -234,8 +297,11 @@ const attributes = {
 };
 
 function attribute(name) {
+    // A partial or inconsistent counter line must not look like a valid reading.
+    let counts = require('luci.controller.ufgpon').counter_readers[name];
     let known = split(attributes[name], ' '), out = [];
-    for (let word in split(replace(read(pon + name), '\n', ' '), ' ')) {
+    let sample = counts ? counts()?.[0] ?? '' : read(pon + name);
+    for (let word in split(replace(sample, '\n', ' '), ' ')) {
         let x = match(word, /^([a-z0-9_]+)=(.*)$/);
         if (match(word, /^[0-9]{1,4}(:[0-9]{1,10}){5}$/) || match(word, /^[0-9]{1,4}=[0-9]{1,10}$/)) push(out, word);
         else if (x && index(known, x[1]) >= 0)
@@ -245,10 +311,14 @@ function attribute(name) {
     return join(' ', out);
 }
 
-function output(command) {
+function output(command, source) {
     let from = fs.popen(command + ' 2>/dev/null', 'r');
     let text = from?.read('all') ?? '';
-    from?.close();
+    let failed = from?.close() !== 0;
+    if (source) {
+        diagnostic_warning(source, failed, 'event=diagnostic_collection_failed source=' + source);
+        if (failed) return null;
+    }
     return text;
 }
 
@@ -362,12 +432,17 @@ function report_file() {
     let part = (title, ...rows) => push(out, '', '== ' + title + ' ==', ...rows);
     let rows = split(read('/proc/meminfo'), '\n');
     part('Router', 'image: ' + read('/etc/uf-image'), 'kernel: ' + read('/proc/sys/kernel/osrelease') + ' ' + read('/proc/sys/kernel/version'),
-        'uptime: ' + sum.now + ' s', 'load: ' + read('/proc/loadavg'), 'clock: ' + (moment(clock_time(), 0) || 'not set yet'),
+        'uptime: ' + (sum.now == null ? 'unavailable' : sum.now + ' s'), 'load: ' + read('/proc/loadavg'), 'clock: ' + (moment(clock_time(), 0) || 'not set yet'),
         ...filter(rows, v => match(v, /^(MemTotal|MemFree|MemAvailable|Shmem|Slab|SUnreclaim): +[0-9]+ kB$/)));
     part('Connection', net.summary.headline, ...map(net.summary.steps, v => v.name + ': ' + v.level + ', ' + v.text),
         'address: ' + (net.summary.address?.kind ?? 'none'),
-        sprintf('interruptions: %d, offline %d s, last 24 h: %d, offline %d s', sum.all.drops, sum.all.offline, sum.day.drops, sum.day.offline));
+        sprintf('interruptions: %d, offline %d s, last 24 h: %s', sum.all.drops, sum.all.offline,
+            !sum.day ? 'unavailable' : sum.day.minDrops != null ? bounds(sum.day) :
+            sprintf('%d, offline %d s', sum.day.drops, sum.day.offline)));
+    if (sum.incomplete) push(out, 'Some connection events could not be recorded. The totals may be incomplete.');
+    if (sum.from) push(out, 'Earlier events unavailable.');
     part('Driver', ...map(keys(attributes), v => v + ': ' + (attribute(v) || 'no reading')),
+        'uf_gmac_rings: ' + (require('luci.uflaser').gmac() ?? 'no reading'),
         'laser: ' + (!l ? 'no reading' : sprintf('state=%s error=%d ended=%d restarts=%d releases=%d registration=%d',
             l.state, l.error, l.ended, l.restarts, l.releases, l.phase)));
     part('Interfaces (bytes, packets, errors, dropped: received, then sent)');
@@ -378,31 +453,168 @@ function report_file() {
     }
     part('History (seconds since power-on, times, event)', ...map(s.list, e =>
         sprintf('%.0f%s x%d %s %s', e.first, e.n > 1 ? '-' + sprintf('%.0f', e.last) : '', e.n, e.code, join(' ', e.args))));
-    // The names and addresses of devices are in the lines of other programs.
-    rows = filter(split(output('logread -l 500'), '\n'), v => match(v, / (kernel|pppd|procd|netifd|init|ntpd|uf-[a-z]+)(\[[0-9]+\])?: /));
-    let log = masked(join('\n', rows), known), kernel = masked(output('dmesg 2>/dev/null | tail -n 300'), known);
-    part('System log', log.text, '(' + log.hidden + ' lines left out)');
-    part('Kernel log', kernel.text, '(' + kernel.hidden + ' lines left out)');
+    for (let source in [ 'system', 'kernel' ]) {
+        let title = source == 'system' ? 'System log' : 'Kernel log';
+        let text = output(source == 'system' ? 'logread -l 500' : 'set -o pipefail && dmesg 2>/dev/null | tail -n 300', source);
+        if (text === null) {
+            part(title, title + ' unavailable.');
+            continue;
+        }
+        // The names and addresses of devices are in the lines of other programs.
+        if (source == 'system')
+            text = join('\n', filter(split(text, '\n'), v => match(v, / (kernel|pppd|procd|netifd|init|ntpd|uf-[a-z]+)(\[[0-9]+\])?: /)));
+        let log = masked(text, known);
+        part(title, log.text, '(' + log.hidden + ' lines left out)');
+    }
+    return join('\n', out) + '\n';
+}
+
+// The GPON download uses only driver counters and known event formats. Never
+// include the identity, service identifiers, saved settings or raw log lines.
+function fiber_file() {
+    let laser = require('luci.uflaser'), l = laser.status(), history = events.read();
+    let image = read('/etc/uf-image'), missing = 'no reading', now = events.uptime();
+    let out = [ 'UF-WIFI GPON diagnostics',
+        'image: ' + (match(image, /^UF-WIFI FIBER BANK 1 [0-9a-f]{12}$/) ? image : missing),
+        now == null ? 'uptime: unavailable' : sprintf('uptime: %.2f s', now), 'Optical power is not measured.',
+        '', '== Driver ==', 'uf_gmac_rings: ' + (laser.gmac() ?? missing) ];
+    let causes = split('none timeout supply inhibit profile lane qualify signal frame isolation dma omcc data shutdown activation irq watchdog burst deactivated disabled', ' ');
+    let cause = (v) => index(causes, v) >= 0;
+    let states = split('idle prepared running blocked sampled unavailable matched missing invalid unsupported mismatch unverified ' +
+        'off gpon other asserted complete unconfirmed unknown enabled managed detached fault configured waiting', ' ');
+    push(out, 'laser: ' + (l ? sprintf('state=%s error=%d ended=%d restarts=%d releases=%d registration=%d last=%s',
+        l.state, l.error, l.ended, l.restarts, l.releases, l.phase, cause(l.cause) ? l.cause : 'unknown') : missing));
+    for (let name in [ 'onu_guard', 'onu_gtc', 'onu_channel', 'onu_optics', 'onu_preflight', 'onu_service', 'onu_dma', 'onu_ingress', 'onu_data' ]) {
+        let fields = [];
+        for (let word in split(attribute(name), ' ')) {
+            let x = match(word, /^([a-z][a-z0-9_]*)=([a-z0-9]+)$/);
+            if (!x || x[1] == 'serial' || x[1] == 'mac') continue;
+            if (cause(x[2]) || index(states, x[2]) >= 0 || match(x[2], /^(v1|[0-9]{1,10}|0x[0-9a-f]{2})$/))
+                push(fields, word);
+        }
+        push(out, name + ': ' + (join(' ', fields) || missing));
+    }
+    let grant = l?.state == 'running' && l.phase == 5 ? require('luci.controller.ufgpon').grant() : null;
+    if (grant?.encryption_pending)
+        push(out, 'WAN: GEM encryption status unconfirmed. Internet access on hold.');
+    else if (grant?.olt_config === 0 || grant?.olt_config === 1)
+        push(out, 'GEM olt_config=' + grant.olt_config + ' encrypted=? (OLT order matches the chip configuration)');
+    push(out, '', '== Recent fiber events (seconds since boot, count) ==',
+        'Laser on means an accepted request. Check releases and O5 separately.',
+        'Laser refused means startup failed, possibly before the request reached the driver.',
+        'Laser stopfailed means shutdown was not confirmed. Startup was skipped.',
+        'Laser unreadable/readable refer only to status checks, not optical signal or registration.',
+        'Laser noguard/guardback refer only to availability of GPON supervision readings.');
+    if (history.from) push(out, 'Earlier events unavailable.');
+    if (history.incomplete) push(out, 'Some connection events could not be recorded. The totals may be incomplete.');
+    let count = 0;
+    for (let e in history.list) {
+        let a = e.args, event;
+        if (e.code == 'stop' && length(a) == 2 && cause(a[0]) && match(a[1], /^[0-7]$/))
+            event = 'stop last=' + a[0] + ' phase=' + a[1];
+        else if (e.code == 'unreported') event = 'stop cause=unavailable';
+        else if (e.code == 'laser' && length(a) == 1 && match(a[0], /^(on|off|refused|ended|stuck|stopfailed|unreadable|readable|noguard|guardback)$/))
+            event = 'laser ' + a[0];
+        else if (e.code == 'line' && length(a) == 1 && match(a[0], /^(up|down)$/))
+            event = 'line ' + a[0];
+        else continue;
+        push(out, sprintf('%.2f%s x%d %s', e.first, e.last > e.first ? sprintf('-%.2f', e.last) : '', e.n, event));
+        count++;
+    }
+    if (!count) push(out, 'No recorded fiber events.');
+    push(out, '', '== Recent GPON kernel messages ==');
+    let messages = [
+        /^No data service for revision [0-9]{1,10} \(-[0-9]{1,4}\)$/,
+        /^The OLT assigned more Alloc-IDs than the plan has slots$/,
+        /^Optical session ended \(-[1-9][0-9]{0,3}\), a new order is required$/,
+        /^Management RX ring quarantined$/,
+        /^Fiber line not opened, missing: (darkness with TXDIS alone|darkness with TXPWR alone|feedback of the block|feedback of the supply|supply times|calibration of the RTL8290|receiver levels|bit order|start-up times|queue plan)$/,
+        /^Fiber line stays blocked at step ([1-9]|10)$/,
+        /^Laser chip: its bus did not get the pins: -[1-9][0-9]{0,3}$/,
+        /^The switch ports are still not confirmed apart: -[1-9][0-9]{0,3}$/,
+        /^The data path of the last session is confirmed closed$/,
+        /^Optical shutdown unconfirmed, reattach blocked$/,
+        /^(Management RX interrupt|Switch port isolation|Switch GPON interrupt|GPON interrupt) shutdown unconfirmed$/,
+        /^Light input [0-9a-f]{3}, alarms [0-9a-f]$/,
+        /^GPON startup busy at (owner|pins|chip|i2c|transceiver|status|rx2|board|plan|session)$/,
+        /^GPON startup signal check failed at (lane|downstream|receiver|activation|initial|interrupt): -[0-9]{1,4}$/,
+        /^GPON DMA (before-ack|after-ack|popup|open|periodic|message) check (tx|layout|descriptors|poller|quiet|gate|verify|watch|tx-reserve|tx-idle|tx-recheck|tx-open|tx-verify|rx-owner|rx-binding|rx-ready|rx-recheck|rx-route|rx-mask|rx2-write|rx2-read|rx2-clear|rx2-set|rx2-full|rx2-frame|rx2-confirm|rx2-event|rx2-silent) failed: -[0-9]{1,4}$/,
+        /^GPON RX activity omci=[01x] drop=[01x] crc=[01x] pon1=[01] err1=[01] pos2=[01x] swept=[01]$/,
+        /^GPON OMCC TX armed, RX2 supervised$/,
+        /^GPON O5 stop=(direct|broadcast) ms=[0-9]{1,14} config=[0-9]{1,4} first_ms=[0-9]{1,14} alloc=[0-9]{1,4} mode=[0-9]{1,4} ignored=[0-9]{1,4} other=[0-9]{1,4} asked=[0-9]{1,4} answered=[0-9]{1,4} ack=[0-9]{1,4} pending=[01]( reason=(-1|[0-9]|1[0-6]))?$/,
+        /^GPON RX1 stage=[1-7] size=[0-9]{1,4}$/,
+        /^GPON activation stopped at (mode|reset|clock|sample)$/,
+        /^GPON activation state=([0-9]|1[0-5]) unassigned=[01] alarms=[0-3a-b89] clk=[0-9a-f]{2} burst=[01] opt=[0-9a-f]{4} iface=[01] ds=[0-9a-f]{3} dp=[0-7]00 us=[0-9a-f]{4} up=[0-1][0-3] proc=[02]$/,
+        /^PON MAC setting refused at [0-9a-f]{6}, reads [0-9a-f]{8}: -?[0-9]{1,4}$/,
+        /^Laser chip: (state|start|normal mode|temperature|identity|reset|profile|comparison|stop) failed at [0-9a-f]{2}[.][0-9a-f]{2}: -?[0-9]{1,4}$/,
+        /^Laser chip: control [0-9a-f]{2} status [0-9a-f]{2} signal [0-9a-f]{2} faults [0-9a-f]{2}$/
+    ];
+    // tail can succeed even when dmesg failed. Keep both errors out of the file.
+    let source = fs.popen('set -o pipefail && dmesg 2>/dev/null | tail -n 300 2>/dev/null', 'r');
+    let recent = source?.read('all');
+    if (source?.close() !== 0) {
+        push(out, 'Kernel log unavailable.');
+        return join('\n', out) + '\n';
+    }
+    count = 0;
+    for (let row in split(recent ?? '', '\n')) {
+        // The bank 1 kernel prints the switch prefix without a timestamp.
+        // Strip it and apply the same full-message checks in both formats.
+        // Device diagnostics have the switch prefix without a port name.
+        let board = match(row, /^(\[ *([0-9]{1,10}[.][0-9]{1,6})\] )?rtl960x-switch [0-9a-f]{8}[.]ethernet-switch: (.+)$/);
+        if (board) {
+            if (match(board[3], /^UF-WIFI (fiber stop reported -[1-9][0-9]{0,3}|fiber (shutdown unconfirmed|control unavailable) \(-[1-9][0-9]{0,3}\)|fiber closed before shutdown|fiber line not released, kept dark|shutdown callback unavailable, laser stays off|(without packet buffer|factory data unreadable) \(-[1-9][0-9]{0,3}\), laser stays off)$/) ||
+                match(board[3], /^PON packet (clock|block) reset not confirmed$/)) {
+                push(out, (board[2] ? '[' + board[2] + '] ' : '') + board[3]);
+                count++;
+            }
+            continue;
+        }
+        let x = match(row, /^\[ *([0-9]{1,10}[.][0-9]{1,6})\] ([a-z0-9_.-]+ ){0,2}pon0: (.+)$/);
+        let plain = !x && match(row, /^rtl960x-switch [0-9a-f]{8}[.]ethernet-switch pon0: (.+)$/);
+        if (!x && !plain) continue;
+        let message = x ? x[3] : plain[1], stamp = x ? '[' + x[1] + '] ' : '';
+        // The warning matters, the provider's GEM port number stays on the router.
+        if (match(message, /^The broadcast GEM port [0-9]{1,4} of the OLT is not carried$/)) {
+            push(out, stamp + 'Broadcast GEM traffic not carried.');
+            count++;
+            continue;
+        }
+        if (match(message, /^The GEM port [0-9]{1,4} of the OLT for other priorities is not carried$/)) {
+            push(out, stamp + 'GEM traffic for other priorities not carried.');
+            count++;
+            continue;
+        }
+        for (let pattern in messages) {
+            if (!match(message, pattern)) continue;
+            push(out, stamp + message);
+            count++;
+            break;
+        }
+    }
+    if (!count) push(out, 'No matching messages.');
     return join('\n', out) + '\n';
 }
 
 return {
-    traffic, amount, lasting, view, line, test, masked, secrets, attribute, report_file,
+    traffic, amount, lasting, bounds, view, line, test, masked, secrets, attribute, report_file,
     apply: function() {
         let action = http.formvalue('action'), result = null, feedback = null;
         if (action === 'reconnect') feedback = require('luci.controller.ufnet').reconnect();
         else if (action === 'test') {
             result = test();
-            if (!result) feedback = [ false, _('A test is already running. Wait a few seconds.') ];
+            if (result === false) feedback = [ false, _('The router could not start the connection test. Try again later.') ];
+            else if (result === null) feedback = [ false, _('A test is already running. Wait a few seconds.') ];
         } else feedback = [ false, _('Invalid option.') ];
         include('connection', { feedback, result });
     },
     download: function() {
         // For whoever helps, so its few words stay in English.
         _ = (text) => text;
-        let text = report_file();
+        let fiber = http.formvalue('scope') === 'fiber';
+        let text = fiber ? fiber_file() : report_file();
         http.prepare_content('text/plain; charset=UTF-8');
-        http.header('Content-Disposition', 'attachment; filename="uf-wifi-diagnostics.txt"');
+        http.header('Content-Disposition', fiber ? 'attachment; filename="uf-wifi-gpon.txt"' : 'attachment; filename="uf-wifi-diagnostics.txt"');
         http.header('Cache-Control', 'no-store');
         http.header('X-Content-Type-Options', 'nosniff');
         http.write(text);

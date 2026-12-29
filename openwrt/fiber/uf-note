@@ -4,12 +4,43 @@
 # full /tmp the line is lost and the connection goes on. Only fixed words and
 # numbers come here, never an address, a name or a login.
 notes=0
+note_warned=0
+
+# Share the warning with the other services and the panel. If even the
+# marker cannot be made, warn at most once in this process. Never pass the
+# event to syslog or wait on it while the connection needs attention.
+note_failed() {
+    [ ! -d /tmp/uf-events/incomplete ] || return 0
+    if [ -d /tmp/uf-events ]; then
+        mkdir -m 0700 /tmp/uf-events/incomplete 2>/dev/null || [ ! -d /tmp/uf-events/incomplete ] || return 0
+    fi
+    [ "$note_warned" -eq 0 ] || return 0
+    note_warned=1
+    ( trap - EXIT; logger -t uf-events 'event=append_failed history=incomplete' ) </dev/null >/dev/null 2>&1 9>&- &
+    return 0
+}
+
+# Hold the directory shared until the append closes, across any rotation.
+# Retry a simultaneous rename once without waiting for the history collector.
+note_append() {
+    flock -sn 6 || flock -sn 6 || return 1
+    read -r noted _ < /proc/uptime || return 1
+    case "$noted" in
+        *[!0-9.]*|*.*.*|.*) return 1 ;;
+        *.[0-9][0-9]) [ "${#noted}" -le 12 ] || return 1 ;;
+        *) return 1 ;;
+    esac
+    printf '\n%s %s .' "$noted" "$*" >> /tmp/uf-events/new
+}
 
 note() {
     # The clock may still be wrong, the uptime never is. A line begins and ends
     # by itself, so one that was cut short does not spoil the next.
     [ -d /tmp/uf-events ] || mkdir -m 0700 /tmp/uf-events 2>/dev/null || :
-    { read -r noted _ < /proc/uptime && printf '\n%s %s .' "$noted" "$*" >> /tmp/uf-events/new; } 2>/dev/null || return 0
+    if ! note_append "$@" 2>/dev/null 6< /tmp/uf-events; then
+        note_failed
+        return 0
+    fi
     notes=$((notes + 1))
     [ "$notes" -lt 16 ] || tidy
     return 0

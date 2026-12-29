@@ -5,6 +5,7 @@
 
 import { connect } from 'ubus';
 import { timer } from 'uloop';
+import { readfile } from 'fs';
 
 // Everyone waits while rpcd does, so not for long.
 global.ubus = connect(null, 5);
@@ -23,7 +24,11 @@ return {
 			args: { lang: 'en' },
 			call: (request) => {
 				require('luci.ufwords').speak(request.args.lang);
-				return require('luci.controller.ufnet').status().summary;
+				let summary = require('luci.controller.ufnet').status().summary;
+				// IPv6 can finish after IPv4. Watch its phase without reading settings.
+				let phase = match(readfile('/tmp/uf-six/state', 64) ?? '', /^six=v1 phase=([a-z]+)\n$/)?.[1];
+				if (phase) summary.six = phase;
+				return summary;
 			}
 		},
 		traffic: {

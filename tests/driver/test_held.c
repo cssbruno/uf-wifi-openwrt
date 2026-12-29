@@ -182,7 +182,8 @@ static int test_refusals(void)
 	board(1); lab.map.clock_word = 0xf10; CHECK(!stops(-EAGAIN) && !lab.map.writes);
 	board(1); lab.map.clock_word = 0xf31; CHECK(!stops(-EAGAIN) && !lab.map.writes);
 	board(1); lab.map.lane = 12; CHECK(!stops(-EBUSY) && !lab.prepared);
-	board(1); lab.map.reset |= UF_RST_DONE; CHECK(!stops(-EALREADY) && !lab.prepared);
+	board(1); lab.map.reset |= UF_RST_DONE; lab.map.lane = UF_MODE_GPON;
+	CHECK(!stops(-EALREADY) && !lab.prepared);
 	board(1); lab.map.reset |= UF_SOFT_RST; CHECK(!stops(-EBUSY) && !lab.prepared);
 	/* DONE that the request does not clear is not a new completion. */
 	board(2); CHECK(!stops(-EAGAIN) && lab.map.writes == 1);
@@ -233,6 +234,27 @@ static int test_faults(unsigned int early, unsigned int *cases)
 	return 0;
 }
 
+static int test_restart(void)
+{
+	struct uf_gtc out = { 0 };
+
+	board(0);
+	lab.map.reset = UF_RST_DONE;
+	CHECK(!start(&out) && out.valid && lab.map.writes == 2 && lab.map.polls >= 3);
+	CHECK(lab.tx.effect == UF_COMPLETION_SEEN && !lab.violation);
+	board(2); lab.map.reset = UF_RST_DONE;
+	CHECK(!stops(-EAGAIN) && lab.map.writes == 1);
+	board(0); lab.map.reset = UF_RST_DONE; lab.map.tx_force = 0;
+	CHECK(!stops(-EALREADY) && !lab.prepared);
+	board(0); lab.map.reset = UF_RST_DONE; lab.dig18 = 0x800;
+	CHECK(!stops(-EALREADY) && !lab.prepared);
+	board(0); lab.map.reset = UF_RST_DONE | UF_SOFT_RST;
+	CHECK(!stops(-EBUSY) && !lab.prepared);
+	board(0); lab.map.reset = UF_RST_DONE; lab.map.complete_at = 0;
+	CHECK(!stops(-ETIMEDOUT) && lab.map.writes == 2);
+	return 0;
+}
+
 int main(void)
 {
 	unsigned int cases = 0, early;
@@ -240,8 +262,8 @@ int main(void)
 	for (early = 0; early < 2; early++)
 		if (test_board(early) || test_faults(early, &cases))
 			return 1;
-	if (test_refusals())
+	if (test_refusals() || test_restart())
 		return 1;
-	printf("UF HELD SIM ONLY: writes=2 clock-updates=0 refusals=15 faults=%u OK\n", cases);
+	printf("UF HELD SIM ONLY: writes=2 clock-updates=0 refusals=15 restart-refusals=5 faults=%u OK\n", cases);
 	return 0;
 }

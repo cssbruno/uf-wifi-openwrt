@@ -15,6 +15,7 @@
 #define UF_DIG02         0x040038
 #define UF_DIG03         0x04003c
 #define UF_DIG18         0x040090
+#define UF_TX_ENABLES    0x1800U	/* BEN_OE and TXDIS_OE in UF_DIG18 */
 #define UF_DIG1D         0x0400a4
 #define UF_FORCE_BEN     0x0400e4
 #define UF_BEN_MODE      (1U << 0)

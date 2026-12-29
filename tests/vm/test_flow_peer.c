@@ -443,12 +443,15 @@ int main(int argc, char **argv)
 		step = strcmp(what, "tcp") ? 1 : 2;
 		if (!strcmp(what, "again"))
 			forget(first, count);
+		/* Every earlier connection has ended, and its port is free. */
+		if (!strcmp(what, "fresh"))
+			memset(taken, 0, sizeof(taken));
 		if (!strcmp(what, "blocked")) {
 			ok = blocked(first, count);
 			count = 0;
 		}
 		for (unsigned int n = first; ok && n < first + count; n += BATCH) {
-			if (!strcmp(what, "open"))
+			if (!strcmp(what, "open") || !strcmp(what, "fresh"))
 				ok = shake(n, BATCH);
 			else if (!strcmp(what, "talk") || !strcmp(what, "tcp") || !strcmp(what, "again"))
 				ok = talk(n, BATCH);

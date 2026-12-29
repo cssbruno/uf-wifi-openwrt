@@ -32,11 +32,15 @@ def prepare(folder, source=GPON):
     data, owner = ((folder/name).read_text() for name in ('rtl9607c_data.h', 'rtl9607c_controller.h'))
     line, controller = (folder/'rtl9607c_rxtx.c').read_text(), (folder/'rtl9607c_controller.c').read_text()
     (folder/'line_types.h').write_text(section(data, 'enum uf_encryption {', 'struct uf_pon_provider {')
-                                       + section(owner, 'enum uf_tx_order {', '/* A pass runs every'))
+                                       + section(owner, 'enum uf_tx_order {', '/* A pass runs every')
+                                       + section(owner, 'struct uf_stream {', 'struct uf_controller {'))
     (folder/'tables_code.h').write_text(
         (source/'rtl9607c_tables.c').read_text().split('#include "rtl9607c_data.h"', 1)[1])
     (folder/'line_code.h').write_text(
-        section(line, '#define TOP_MASK', '/* Called without RTNL.')
+        section(controller, 'static bool uf_ctl_live_at(', '/* One read-only snapshot under RTNL.')
+        + section(controller, 'static int uf_ctl_queues(', '/* Only a refusal before or at reserve()')
+        + section(controller, 'int uf_ctl_popup_pause(', '/* Called after the software queues')
+        + section(line, '#define TOP_MASK', '/* Called without RTNL.')
         + section(line, 'int uf_guard_trip(', '/* No bus transaction or staging')
         + section(line, 'int uf_rxtx_check(', 'static int check_mask(')
         + section(line, '/* Without multiframe sync', 'static void next_check(')

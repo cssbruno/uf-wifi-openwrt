@@ -25,27 +25,53 @@ function alive(id) {
 
 // null, or one of the words of uf-update.
 function state() {
-    let x = match(fs.readfile(work + 'state') ?? '', /^(writing|refused|broken|done)( ([0-9]{1,10}))?\n$/);
+    let x = match(fs.readfile(work + 'state') ?? '', /^(writing|refused|broken|unknown|unreadable|done)( ([0-9]{1,10}))?\n$/);
     if (!x) return null;
     return x[1] === 'writing' && !alive(x[3] ?? '0') ? 'broken' : x[1];
 }
 
-// While this is true the flash holds no whole image, or soon will not.
-const held = () => state() in [ 'writing', 'broken' ];
+// A restart needs a confirmed image in flash.
+const held = () => state() in [ 'writing', 'broken', 'unknown', 'unreadable' ];
 
 function percent() {
     let x = match(fs.readfile(work + 'progress') ?? '', /([0-9]{1,4}) ([1-9][0-9]{0,3})\n$/);
-    return x ? min(100, int(x[1] * 100 / x[2])) : 0;
+    // The last block precedes the full readback. Only 'done' earns 100%.
+    return x ? min(99, int(x[1] * 100 / x[2])) : 0;
+}
+
+// Keep the restart block in place until its replacement is complete.
+function publish(name, text) {
+    let part = work + name + '.new';
+    return fs.writefile(part, text) === length(text) && fs.readfile(part) === text && fs.rename(part, work + name);
+}
+
+// An interrupted write may already have erased its own header. Outside that
+// case only a recognized header with damaged contents permits repair here.
+function hold(status) {
+    let now = state();
+    if (now === 'broken') return true;
+    if (now in [ 'writing', 'done', 'unknown' ]) return false;
+    fs.unlink(work + 'running');
+    return publish('state', status + '\n') && status === 'broken';
 }
 
 // The checksum of the image in flash. It takes the router a few seconds, so
 // only once after each start. cgi-upload also needs the folder.
 function running() {
     fs.mkdir('/tmp/uf-update', 0700);
-    let known = fs.readfile(work + 'running');
+    // After a refused write and a failed read the cached value is too old.
+    let recheck = state() === 'unreadable';
+    let known = recheck ? null : fs.readfile(work + 'running');
     if (!match(known ?? '', /^[0-9a-f]{8}$/)) {
-        known = match(tool('running') ?? '', /^image=v1 flash=([0-9a-f]{8})\n$/)?.[1] ?? '';
-        if (known) fs.writefile(work + 'running', known);
+        known = match(tool('running') ?? '', /^image=v1 flash=([0-9a-f]{8}|broken|unknown)\n$/)?.[1] ?? '';
+        if (known in [ 'broken', 'unknown' ]) {
+            hold(known);
+            return null;
+        }
+        if (known) {
+            fs.writefile(work + 'running', known);
+            if (recheck && state() === 'unreadable') publish('state', 'refused\n');
+        }
     }
     return known || null;
 }
@@ -57,38 +83,59 @@ function reason(text) {
     if (match(text, /incomplete/)) return _('The file is incomplete or damaged. Copy it again and try once more.');
     if (match(text, /already holds/)) return _('The router already has this image.');
     if (match(text, /changed in the meantime/)) return _('The file is not the one from before. Choose it again.');
-    return _('The flash did not answer as expected. Restart the router and try again.');
+    if (match(text, /Could not read the file/)) return _('The router could not read the file. Send it again.');
+    if (match(text, /previous image is intact/)) return _('The write failed. The previous image is intact.');
+    if (held()) return _('Router memory not responding.');
+    return _('The flash did not answer as expected. Keep the router on and try again.');
 }
 
 // The file that waits: its checksum, its size and what it would replace.
-function waiting() {
-    let x = match(tool('check ' + file, work + 'error') ?? '', /^image=v1 file=([0-9a-f]{8}) size=([0-9]+) flash=([0-9a-f]{8}|broken)( bank=0)?\n$/);
-    return x ? { first: !!x[4], crc: x[1], size: sprintf(_('%.1f MB'), x[2] / 1048576.0), old: x[3] === 'broken' ? null : x[3] } : null;
+function waiting(dir) {
+    let x = match(tool('check ' + (dir ?? work) + 'image', work + 'error') ?? '', /^image=v1 file=([0-9a-f]{8}) size=([0-9]+) flash=([0-9a-f]{8}|broken|unknown)( bank=0)?\n$/);
+    if (!x) return null;
+    let damaged = x[3] in [ 'broken', 'unknown' ];
+    if (damaged && !hold(x[3])) return null;
+    return { first: !!x[4], crc: x[1], size: sprintf(_('%.1f MB'), x[2] / 1048576.0), old: damaged ? null : x[3] };
 }
 
-// null, or why the owner's key does not allow this file. "again" is for a flash
-// without an image: the file is then one that was allowed before.
-function unsigned() {
-    let o = extra.load();
-    if (o == null) return 'no answer';
-    if (!o.signer) return null;
-    fs.writefile(work + 'key', 'untrusted comment: UF-WIFI\n' + o.signer + '\n');
-    return system(`usign -V -q -m ${file} -p ${work}key -x ${work}sign > /dev/null 2>&1 9>&-`) === 0 ? null : 'not signed';
+// Once the first sector has been erased, a stopped write may leave neither
+// header nor marker for uf-settings. Remember the policy in RAM at confirmation
+// for precisely this image. Even then a required signature is checked anew.
+function unsigned(crc, confirm, dir) {
+    dir ??= work;
+    const file = dir + 'image';
+    let key = extra.load()?.signer, sum;
+    let saved = state() === 'broken' ? match(fs.readfile(work + 'policy') ?? '',
+        /^([0-9a-f]{8}) ([0-9a-f]{64}) (off|RW[A-Za-z0-9+\/]{54})\n$/) : null;
+    // A failed field read followed by a successful status check can look
+    // like an empty setting. It cannot cancel a key during a retry.
+    if (saved && saved[3] !== 'off' && !key) key = null;
+    if (confirm || key == null) {
+        sum = require('digest').sha256_file(file);
+        if (!match(sum ?? '', /^[0-9a-f]{64}$/)) return 'no answer';
+    }
+    if (key == null) {
+        if (!saved || saved[1] !== crc || saved[2] !== sum) return 'no answer';
+        key = saved[3] === 'off' ? '' : saved[3];
+    }
+    if (key) {
+        if (!publish('key', 'untrusted comment: UF-WIFI\n' + key + '\n')) return 'no answer';
+        if (system(`usign -V -q -m ${file} -p ${work}key -x ${dir}sign > /dev/null 2>&1 9>&-`) !== 0) return 'not signed';
+    }
+    if (confirm && !publish('policy', crc + ' ' + sum + ' ' + (key || 'off') + '\n')) return 'no answer';
+    return null;
 }
 
-function checked() {
-    let found = waiting(), wrong = found ? unsigned() : null;
+function checked(dir) {
+    let found = waiting(dir), wrong = found ? unsigned(found.crc, false, dir) : null;
     if (wrong) {
-        fs.unlink(file);
         return { feedback: [false, reason(wrong) + ' ' + _('Nothing was changed.')] };
     }
     if (state() === 'refused') fs.unlink(work + 'state');
     if (!found) {
-        fs.unlink(file);
         return { feedback: [false, reason(said()) + ' ' + _('Nothing was changed.')] };
     }
-    if (found.crc === found.old) {
-        fs.unlink(file);
+    if (found.crc === found.old && state() !== 'broken') {
         return { feedback: [true, reason('already holds') + ' ' + _('Nothing was changed.')] };
     }
     return { found };
@@ -96,31 +143,58 @@ function checked() {
 
 // The parts in their order, each one gone once it is in the file. The last bytes
 // wait, because they may be a signature.
-function join_parts(count) {
-    let out = fs.open(file, 'w', 0600), good = !!out && count > 0 && count <= 20, held = '';
-    fs.unlink(work + 'sign');
+function join_parts(count, dir) {
+    let good = count > 0 && count <= 20, held = '', total = 0;
+    let out = good ? fs.open(dir + 'image', 'w', 0600) : null;
+    good = !!out;
+    fs.unlink(dir + 'sign');
     for (let i = 0; i < 100; i++) {
         let part = sprintf('%spart%02d', work, i), text = good && i < count ? fs.readfile(part) : null;
         fs.unlink(part);
-        if (i >= count) continue;
-        text = held + (text ?? '');
+        if (i >= count || !good) continue;
+        let size = length(text ?? '');
+        total += size;
+        if (!size || size > 524288 || total > 10223727) {
+            good = false;
+            continue;
+        }
+        text = held + text;
         let go = max(length(text) - tail, 0);
         held = substr(text, go);
-        if (length(text) == 0 || (go && out?.write(substr(text, 0, go)) != go)) good = false;
+        if (go && out.write(substr(text, 0, go)) != go) good = false;
         gc();
     }
     let sign = match(held, /^UF-SIGNED\n([A-Za-z0-9+\/=]{100})\n$/);
-    if (sign) fs.writefile(work + 'sign', 'untrusted comment: UF-WIFI\n' + sign[1] + '\n');
+    if (sign) {
+        let body = 'untrusted comment: UF-WIFI\n' + sign[1] + '\n';
+        if (fs.writefile(dir + 'sign', body) !== length(body)) good = false;
+    }
     else if (length(held) && out?.write(held) != length(held)) good = false;
     return out?.close() && good;
 }
 
-function check() {
-    if (!join_parts(int(http.formvalue('parts') ?? 0))) {
-        fs.unlink(file);
-        return { feedback: [false, _('The file did not arrive. Check the connection to the router and try again.')] };
+// Keep the last usable file until its replacement has passed every check.
+function replace(dir) {
+    let side = work + 'sign', saved = work + 'previous', had = !!fs.stat(side);
+    if (had && !fs.rename(side, saved)) return false;
+    if ((!fs.stat(dir + 'sign') || fs.rename(dir + 'sign', side)) && fs.rename(dir + 'image', file)) {
+        fs.unlink(saved);
+        return true;
     }
-    return checked();
+    if (had) fs.rename(saved, side);
+    else fs.unlink(side);
+    return false;
+}
+
+function check() {
+    let retry = state() === 'broken', dir = retry ? work + 'next/' : work;
+    if (retry) fs.mkdir(work + 'next', 0700);
+    let result = join_parts(int(http.formvalue('parts') ?? 0), dir) ? checked(dir) : null;
+    if (result?.found && (!retry || replace(dir))) return result;
+    fs.unlink(dir + 'image');
+    fs.unlink(dir + 'sign');
+    if (result?.feedback) return result;
+    return { feedback: [false, _('The file did not arrive. Check the connection to the router and try again.')] };
 }
 
 function write() {
@@ -133,8 +207,11 @@ function write() {
     }
     // An abandoned file could have another one's name by now. The program
     // compares the checksum with the one that the page showed.
-    if (!fs.stat(file) || unsigned()) return { feedback: [false, _('The file is not the one from before. Choose it again.')] };
-    if (!fs.writefile(work + 'state', 'writing 0\n')) return { feedback: [false, _('The update did not begin. Try again.')] };
+    if (!fs.stat(file)) return { feedback: [false, _('The file is not the one from before. Choose it again.')] };
+    let wrong = unsigned(crc, true);
+    if (wrong) return { feedback: [false, wrong === 'no answer' ? _('Router memory not responding.') : reason(wrong)] };
+    if (system(`command -v setsid >/dev/null && test -x ${worker}`) !== 0 || !publish('state', 'writing 0\n'))
+        return { feedback: [false, _('The update did not begin. Try again.')] };
     fs.unlink(work + 'progress');
     // It keeps the lock of this request, so that no other order comes between.
     system(`setsid ${worker} write ${crc}${again ? ' again' : ''} </dev/null >/dev/null 2>&1 &`);
@@ -153,13 +230,14 @@ function signer() {
     if (problem) return [false, problem];
     o.signer = key ?? '';
     if (!extra.store(o)) return [false, require('luci.controller.ufmore').unsaved(o)];
+    fs.unlink(work + 'policy');
     return [true, key ? _('On. This page now takes only images that you signed.') : _('Off. This page takes every image of this router.')];
 }
 
 function update() {
     let action = http.formvalue('action');
-    if (action === 'signer' || action === 'signer-off') return { feedback: signer() };
-    if (state() in [ 'writing', 'done' ]) return {};
+    if (state() in [ 'writing', 'unknown', 'unreadable', 'done' ]) return {};
+    if (action === 'signer' || action === 'signer-off') return held() ? {} : { feedback: signer() };
     return action === 'check' ? check() : action === 'write' ? write() : { feedback: [false, _('Invalid option.')] };
 }
 

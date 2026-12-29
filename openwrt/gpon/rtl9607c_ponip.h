@@ -121,6 +121,8 @@ struct uf_ponip {
 	dma_addr_t up_dma, down_dma;
 	unsigned int odd;		/* settings that read back otherwise */
 	bool running;			/* or a stop that was not confirmed */
+	bool block_held, clock_held;	/* one shared reset reference per reservation */
+	int reset_error;		/* never retry a failed deassert on the same handles */
 };
 
 /* Process context. The resets may be NULL only in a test. */

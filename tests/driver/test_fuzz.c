@@ -306,7 +306,6 @@ static void nothing_left(const struct uf_channel *ch)
 	assert(!memcmp(&ch->links, &links, sizeof(links)) && !ch->table.valid && !ch->operational);
 	for (i = 0; i < 3; i++)
 		assert(!ch->retry[i].valid);
-	assert(!ch->extended_len);
 	for (i = UF_SLOT_BRIDGE; i < UF_SLOTS; i++)
 		assert(!ch->bridge.me[i].present);
 }
@@ -504,7 +503,7 @@ struct memory {
 	struct uf_omci_retry retry[3];
 	struct uf_key_state key;
 	struct uf_oam_state oam;
-	unsigned int extended_len, revision;
+	unsigned int revision;
 	int fault, operational;
 };
 
@@ -520,7 +519,6 @@ static void remember(const struct uf_channel *ch, struct memory *m)
 	memcpy(&m->retry, &ch->retry, sizeof(m->retry));
 	memcpy(&m->key, &ch->key, sizeof(m->key));
 	memcpy(&m->oam, &ch->oam, sizeof(m->oam));
-	m->extended_len = ch->extended_len;
 	m->revision = ch->revision;
 	m->fault = ch->fault;
 	m->operational = ch->operational;
@@ -536,18 +534,19 @@ static void omci_take(struct line *l, const unsigned char *data, unsigned int le
 	struct uf_activation was = l->a;
 	struct effects did = l->did;
 	struct uf_omci_frame reply, again;
+	const struct uf_omci_retry *last;
 	const unsigned char *m = flush_copy(data, len);
 	unsigned int ext = len > 3 && m[3] == 11, consumed = l->consumed, code, crc, revision;
 	int intact, err;
 
-	/* Clause 11.2 and annex A. A zero CRC means the MAC has checked it. */
+	/* Clause 11.2 and annex A. Compare every MIC, including zero. */
 	crc = len < 14 ? 0 : (unsigned int)m[len - 4] << 24 | m[len - 3] << 16 | m[len - 2] << 8 | m[len - 1];
 	if (ext)
 		intact = len >= 14 && len <= 1980 && m[8] * 256U + m[9] + 14 == len && ch->profile.extended &&
 			 crc == uf_omci_crc_n(m, len - 4);
 	else
 		intact = len == 48 && m[3] == 10 && !m[42] && m[43] == 40 &&
-			 (!crc || crc == uf_omci_crc_n(m, 44));
+			 crc == uf_omci_crc_n(m, 44);
 	remember(ch, &before);
 	revision = ch->revision;
 	memset(&reply, 0xee, sizeof(reply));
@@ -569,8 +568,14 @@ static void omci_take(struct line *l, const unsigned char *data, unsigned int le
 	}
 	assert(intact && !wrong);
 	tally.answered++;
-	assert(reply.len >= 14 && reply.len <= sizeof(reply.bytes) && reply.bytes[2] == ((m[2] & 0x1f) | 0x20));
-	assert(!memcmp(reply.bytes, m, 2) && !memcmp(reply.bytes + 3, m + 3, 5));
+	assert(reply.len >= 14 && reply.len <= sizeof(reply.bytes) && !memcmp(reply.bytes, m, 2));
+	last = &before.retry[ext ? 2 : m[0] >> 7];
+	if (last->valid && !memcmp(last->reply.bytes, m, 2)) {
+		assert(!memcmp(&last->reply, &reply, sizeof(reply)));
+		assert(!memcmp(&before, &after, sizeof(after)));
+	} else {
+		assert(reply.bytes[2] == ((m[2] & 0x1f) | 0x20) && !memcmp(reply.bytes + 3, m + 3, 5));
+	}
 	assert(ext ? reply.bytes[8] * 256U + reply.bytes[9] + 14 == reply.len : reply.len == 48);
 	crc = uf_omci_crc_n(reply.bytes, reply.len - 4);
 	assert(uf_be32(reply.bytes + reply.len - 4) == crc);
@@ -578,7 +583,8 @@ static void omci_take(struct line *l, const unsigned char *data, unsigned int le
 	code = reply.bytes[ext ? 10 : 8];
 	assert((ch->revision != revision) == !(ch->profile.tconts ? uf_path_same : uf_path_equal)
 	       (&before.path, &after.path));
-	if (((m[2] >= 0x44 && m[2] <= 0x48) || m[2] == 0x49 || m[2] == 0x5a) && code && code != 9) {
+	if (((reply.bytes[2] >= 0x24 && reply.bytes[2] <= 0x29) || reply.bytes[2] == 0x3a) &&
+	    code && code != 9) {
 		assert(!memcmp(&before.path, &after.path, sizeof(after.path)) && ch->revision == revision);
 		assert(!memcmp(&before.links, &after.links, sizeof(after.links)));
 		assert(!memcmp(&before.bridge, &after.bridge, sizeof(after.bridge)));
@@ -783,6 +789,17 @@ static void fuzz_line(unsigned int rounds, unsigned int mode, unsigned int *acte
 		seen |= 1U << l->onu.phase;
 		if (!takes) {
 			assert(uf_channel_ignored(err));
+			/* A consumed message can increment one diagnostic counter.
+			 * Keep every other byte, including the rest of the report,
+			 * in the unchanged-state comparison. */
+			if (before.automatic && entered == UF_OPERATION && m[0] == was.id) {
+				unsigned int *count = m[1] == 8 ? &before.report.ignored_modes :
+					m[1] == 9 ? &before.report.asked :
+					err == -EOPNOTSUPP ? &before.report.others : NULL;
+
+				if (count && *count < 9999)
+					(*count)++;
+			}
 			assert(!memcmp(&before, &l->ch, sizeof(before)) && !memcmp(&was, &l->a, sizeof(was)));
 			assert(!memcmp(&l->did, &zero, sizeof(zero)));
 			(*ignored)++;
@@ -851,6 +868,15 @@ static void fuzz_full(void)
 			l->word[i] = m[2 * i] << 8 | m[2 * i + 1];
 		memcpy(&before, &l->ch, sizeof(before));
 		l->did = zero;
+		/* The O5 report counts the decoded request even when there
+		 * is no room for an ACK. clock_read advances by 100. */
+		if (type == 0 && before.report.allocs < 9999)
+			before.report.allocs++;
+		if (type == 2 && before.report.configs < 9999) {
+			if (!before.report.configs)
+				before.report.first_config = l->clock + 100;
+			before.report.configs++;
+		}
 		err = uf_channel_rx(&l->ch, &l->a);
 		assert(err == -EAGAIN && !memcmp(&before, &l->ch, sizeof(before)) && !memcmp(&l->did, &zero, sizeof(zero)));
 		held++;
@@ -1110,11 +1136,21 @@ static void fuzz_edges(void)
 
 		for (i = 0; i < 7; i++)
 			a.overhead[i] = rnd(256);
-		uf_mac_header(&a, &h);
-		i = h.setup & 255;
-		assert(h.bytes >= 4 && h.bytes <= 12 && h.setup < 0x1000 && h.setup >> 8 == h.bytes - 4 &&
-		       i >= h.bytes && i <= 252);
-		assert(!memcmp(h.byte + h.bytes - 3, a.overhead + 4, 3));
+		err = uf_mac_header(&a, &h);
+		if (err) {
+			const struct uf_mac_burst empty = {0};
+
+			assert(err == -ERANGE && !memcmp(&h, &empty, sizeof(h)));
+		} else {
+			unsigned int prefix = a.overhead[0] + a.overhead[1] + a.overhead[2];
+			unsigned int extra = a.phase == UF_OPERATION ? a.preamble_after : a.preamble_before;
+
+			i = h.setup & 255;
+			assert(h.bytes >= 4 && h.bytes <= 12 && h.setup < 0x1000 &&
+			       h.setup >> 8 == h.bytes - 4 && i >= h.bytes && i <= 128);
+			assert(a.extended ? 8 * (i - 3) == prefix + 8 * extra : i == 12 && prefix <= 72);
+			assert(!memcmp(h.byte + h.bytes - 3, a.overhead + 4, 3));
+		}
 		err = uf_mac_delay(&a, &word);
 		bits = (a.phase == UF_OPERATION ? a.eqd_bits : a.pre_delay * 256ULL) + 37120;
 		assert((!err) == (bits < 8 * 155520ULL));

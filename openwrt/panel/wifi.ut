@@ -10,6 +10,9 @@ const quoted = (text) => entityencode('' + (text ?? ''), true);
 const sent = http.formvalue('action') ?? '', refused = suggested || (feedback && !feedback[0]);
 const again = (action, name, value) => quoted(refused && (sent === action || sent === 'suggest' + (action === 'guest' ? '-guest' : '')) ? http.formvalue(name) ?? value : value);
 const guest = wifi.guest, daily = wifi.hours, limits = { '1': _('1 hour'), '4': _('4 hours'), '24': _('24 hours') };
+// Poll at startup, then only as the displayed minute changes or the time runs out.
+const guestLive = guest.starting ? ' data-live' : guest.left > 0 ?
+    sprintf(' data-live="%d"', guest.left < 60 ? guest.left : guest.left % 60 + 1) : '';
 const kinds = { wpa2: _('WPA2 · every device'), both: _('WPA2 and WPA3 · new devices use WPA3'), wpa3: _('WPA3 only · the strongest') };
 const homeKind = again('home', 'kind', wifi.protection), guestKind = again('guest', 'kind', guest.protection);
 const guestHours = again('guest', 'hours', guest.hours);
@@ -74,7 +77,7 @@ include('header');
 </section>
 {% if (wifi.radio && wifi.name): %}
 <section class="cbi-section" id="uf-guests" data-part>
-<h3>{{ _('Guest network') }}<span class="label{{ guest.on ? ' success' : '' }}">{{ guest.text }}</span></h3>
+<h3 id="uf-guest-state"{{ guestLive }}>{{ _('Guest network') }}<span class="label{{ guest.on ? ' success' : '' }}">{{ guest.text }}</span></h3>
 <p>{{ _('A second network for visitors. They only reach the internet: not your devices, not this panel, and not each other. No forwarded port leads to them.') }}</p>
 {% if (!guest.whole): %}<div class="alert-message warning">{{ _('This network was changed on the Wireless page and no longer keeps guests apart. Turn it on here to set it up again.') }}</div>{% endif %}
 <form action="{{ url }}" method="post" autocomplete="off">
@@ -94,12 +97,12 @@ include('header');
 </select></div>
 </div>
 <div class="uf-buttons">
-<button class="btn cbi-button-apply important" name="action" value="guest">{{ guest.on ? _('Save') : _('Turn on') }}</button>
+<button id="uf-guest-save"{{ guestLive }} class="btn cbi-button-apply important" name="action" value="guest">{{ guest.on ? _('Save') : _('Turn on') }}</button>
 <button class="btn ic i-lock" name="action" value="suggest-guest" data-suggest="guest-password" formnovalidate>{{ _('Suggest a password') }}</button>
 <small>{{ _('A time starts when you press the button. It also ends with a restart. Without one, the guest network comes back after a restart.') }}</small></div>
 </form>
 {% if (guest.name): %}
-<div class="uf-danger uf-buttons">
+<div id="uf-guest-actions"{{ guestLive }} class="uf-danger uf-buttons">
 <form action="{{ url }}" method="post"><input type="hidden" name="token" value="{{ ctx.authtoken }}"><input type="hidden" name="which" value="guest">
 <button class="btn ic i-eye" name="action" value="show">{{ _('Show password and QR code') }}</button></form>
 {% if (guest.on): %}<form action="{{ url }}" method="post"><input type="hidden" name="token" value="{{ ctx.authtoken }}">

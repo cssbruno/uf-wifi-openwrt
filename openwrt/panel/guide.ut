@@ -4,6 +4,9 @@
 -#}
 {% const steps = require('luci.controller.ufguide').steps(); %}
 <div id="uf-guide" class="uf" data-live>
+{% if (http.formvalue('guide') === 'save-failed'): %}
+<div class="alert-message error" role="status">{{ _('Could not save your choice to hide First steps. Try again.') }}</div>
+{% endif %}
 {% if (steps): %}
 <section class="cbi-section">
 <h3 class="ic i-form">{{ _('First steps') }}</h3>

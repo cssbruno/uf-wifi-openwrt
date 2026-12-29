@@ -29,6 +29,8 @@ struct uf_rx_gate {
 	bool starting;
 	/* A failed command requires an observed close before any new open. */
 	bool uncertain;
+	/* Under RTNL. The cleanup may read a different enable bit. */
+	const char *open_step;
 };
 
 /* All eight priority fields must match the owner's allocation, including
@@ -61,15 +63,16 @@ static inline int uf_gate_binding(const struct uf_rx_gate *g)
 static inline int uf_gate_audit_locked(const struct uf_rx_gate *g)
 {
 	const struct uf_ring2 *q = g->ring;
+	enum uf_rx1_mode mode = READ_ONCE(q->port->rx1);
 	unsigned int value = 0, i;
 	int rc;
 
-	if (!uf_gate_route_valid(g))
+	if ((mode != UF_RX1_NORMAL && mode != UF_RX1_CONFIRMED) || !uf_gate_route_valid(g))
 		return -ESTALE;
 	rc = uf_ring2_read(q, UF_GATE_IO1, &value);
 	if (rc)
 		return rc;
-	if ((value & (UF_GMAC_IO1_MASK | UF_GATE_MULTI)) != (UF_GMAC_IO1_REQUIRED | UF_GATE_MULTI))
+	if ((value & (uf_rx1_mask(mode) | UF_GATE_MULTI)) != (uf_rx1_expected(mode) | UF_GATE_MULTI))
 		return -ESTALE;
 	value = 0;
 	rc = uf_ring2_read(q, UF_GMAC_CONFIG, &value);
@@ -88,10 +91,9 @@ static inline int uf_gate_audit_locked(const struct uf_rx_gate *g)
 	return 0;
 }
 
-/* A damaged map must not prevent a close, so a close skips the audit. The
- * enable bit must always agree with the driver's own record of it. */
+/* A close skips the route audit, but still checks the IO1 readback mode. */
 static inline int uf_gate_sample_locked(const struct uf_rx_gate *g, bool audit,
-					struct uf_rx_state *out)
+					struct uf_rx_state *out, const char **step)
 {
 	const struct uf_ring2 *q = g->ring;
 	const struct uf_gmac_omcc_rx *r = q->port->rx;
@@ -102,10 +104,15 @@ static inline int uf_gate_sample_locked(const struct uf_rx_gate *g, bool audit,
 	if (!r)
 		return -ESTALE;
 	rc = audit ? uf_gate_audit_locked(g) : 0;
-	if (!rc)
-		rc = uf_ring2_enabled(q, r->running);
+	if (!rc) {
+		if (step)
+			*step = "rx2-read";
+		rc = uf_ring2_enabled(q, r->running, step);
+	}
 	if (rc)
 		return rc;
+	if (step)
+		*step = "rx-mask";
 	rc = uf_rx_source_masked(q->source);
 	if (rc < 0)
 		return rc;
@@ -123,7 +130,7 @@ static inline int uf_gate_state_locked(const struct uf_rx_gate *g, struct uf_rx_
 		return -EINVAL;
 	if (g->uncertain)
 		return -EIO;
-	return uf_gate_sample_locked(g, true, out);
+	return uf_gate_sample_locked(g, true, out, NULL);
 }
 
 /* A close can run before the first grant, or during optical halt with IRQ
@@ -135,21 +142,25 @@ static inline int uf_gate_shut_locked(struct uf_rx_gate *g)
 	const struct uf_ring2 *q = g->ring;
 	struct uf_gmac_omcc_rx *r = q->port->rx;
 	struct uf_rx_state state;
-	unsigned int io;
+	unsigned int io = 0;
 	int rc;
 
 	lockdep_assert_held(q->source->lock);
 	g->admitted = false;
 	g->uncertain = true;
 	if (g->starting && r) {
-		/* An enable that never arrived leaves the ring as it was. */
+		/* A zero on the command-only GMAC cannot establish a stop.
+		 * Keep the allocation pinned after an uncertain first write. */
 		rc = uf_ring2_read(q, UF_GATE_IO1, &io);
 		if (rc)
 			return rc;
+		if (r->running && !(io & UF_GATE_RX2) &&
+		    READ_ONCE(q->port->rx1) == UF_RX1_CONFIRMED)
+			return -EIO;
 		r->running = !!(io & UF_GATE_RX2);
 		g->starting = false;
 	}
-	rc = uf_gate_sample_locked(g, false, &state);
+	rc = uf_gate_sample_locked(g, false, &state, NULL);
 	if (rc)
 		return rc;
 	g->uncertain = false;
@@ -206,6 +217,41 @@ static inline int uf_gate_ready_locked(const struct uf_rx_gate *g,
 	return rc > 0 && !r->running ? -EBUSY : rc < 0 ? rc : 0;
 }
 
+/* Only the first command on a GMAC that proved RX1 with a LAN frame
+ * can select this mode. Require both complete observations to agree. */
+static inline int uf_gate_first_readback(const struct uf_ring2 *q, struct uf_gmac_omcc_rx *r)
+{
+	unsigned int first = ~0U, second = ~0U;
+	int rc = uf_ring2_read(q, UF_GATE_IO1, &first);
+
+	if (!rc)
+		rc = uf_ring2_read(q, UF_GATE_IO1, &second);
+	if (rc)
+		return rc;
+	if (((first ^ second) & UF_RX1_START_MASK) ||
+	    (first & (UF_RX1_START_MASK & ~UF_GATE_RX2)) != (UF_RX1_START & ~UF_GATE_RX1))
+		return -EIO;
+	r->no_echo = !(first & UF_GATE_RX2);
+	return 0;
+}
+
+/* No-echo mode needs a live layout and space for at least one new
+ * completion. Do not wait for traffic under RTNL. With the IRQ still
+ * masked, the controller will quarantine old completions at cutover.
+ * NAPI must then validate a new descriptor before a reply can be posted. */
+static inline int uf_gate_rx2_space(const struct uf_gmac_omcc_rx *r)
+{
+	unsigned int i;
+	int rc = uf_gmac_omcc_rx_ready(r);
+
+	if (rc)
+		return rc;
+	for (i = 0; i < r->count; i++)
+		if (READ_ONCE(r->desc[i].opts1) & BIT(31))
+			return 0;
+	return -EBUSY;
+}
+
 /* Only the owner calls this after the controller's post-ACK switch,
  * service, descriptor and NAPI checks. Never rewrite the priority map. */
 static inline int uf_gate_open(struct uf_rx_gate *g, struct uf_controller *owner, u64 epoch)
@@ -218,6 +264,8 @@ static inline int uf_gate_open(struct uf_rx_gate *g, struct uf_controller *owner
 	int rc = uf_gate_binding(g);
 
 	ASSERT_RTNL();
+	if (g)
+		g->open_step = "rx-binding";
 	if (rc)
 		return rc;
 	q = g->ring;
@@ -232,34 +280,68 @@ static inline int uf_gate_open(struct uf_rx_gate *g, struct uf_controller *owner
 		return rc;
 	/* RTNL serializes grants. Check before touching descriptor memory,
 	 * then revalidate after the unlocked scan and before writing IO1. */
+	g->open_step = "rx-ready";
 	spin_lock_irqsave(&p->lock, flags);
 	rc = uf_gate_ready_locked(g, r, owner, epoch);
 	spin_unlock_irqrestore(&p->lock, flags);
-	if (!rc)
+	if (!rc) {
+		g->open_step = "descriptors";
 		rc = uf_gmac_omcc_rx_ready(r);
+	}
 	if (rc)
 		return rc;
+	g->open_step = "rx-recheck";
 	spin_lock_irqsave(&p->lock, flags);
 	rc = uf_gate_ready_locked(g, r, owner, epoch);
 	if (rc)
 		goto out;
-	g->admitted = true;
 	if (!r->running) {
-		/* From here on the device may own the memory, whatever the
-		 * write reports. Only a full stop or a readback of zero ends it. */
+		unsigned int enable = UF_GATE_RX2;
+
+		/* A read/modify/write would otherwise withdraw the ring 1
+		 * request on hardware that reads that command bit as zero. */
+		if (READ_ONCE(q->port->rx1) == UF_RX1_CONFIRMED)
+			enable |= UF_GATE_RX1;
+		/* From here on the device may own the memory. */
 		g->uncertain = g->starting = r->running = true;
-		rc = regmap_update_bits(q->source->map, UF_GATE_IO1, UF_GATE_RX2, UF_GATE_RX2);
+		g->open_step = "rx2-write";
+		rc = regmap_update_bits(q->source->map, UF_GATE_IO1, enable, enable);
 		if (rc > 0)
 			rc = -EIO;
+		if (!rc && (enable & UF_GATE_RX1)) {
+			g->open_step = "rx2-read";
+			rc = uf_gate_first_readback(q, r);
+			if (!rc)
+				g->starting = g->uncertain = false;
+		}
 	}
-	if (!rc)
-		rc = uf_gate_sample_locked(g, true, &state);
+	if (!rc && r->no_echo) {
+		g->open_step = "descriptors";
+		spin_unlock_irqrestore(&p->lock, flags);
+		rc = uf_gate_rx2_space(r);
+		spin_lock_irqsave(&p->lock, flags);
+		if (rc == -EBUSY)
+			g->open_step = "rx2-full";
+		if (!rc) {
+			g->open_step = "rx2-confirm";
+			rc = uf_gate_ready_locked(g, r, owner, epoch);
+			if (!rc && !uf_supervision_current(owner))
+				rc = -ETIMEDOUT;
+		}
+	}
+	if (!rc) {
+		g->admitted = true;
+		g->open_step = "rx-route";
+		rc = uf_gate_sample_locked(g, true, &state, &g->open_step);
+	}
 	if (!rc && (!state.gate_open || !state.irq_masked))
 		rc = -EIO;
 	if (rc)
 		uf_gate_shut_locked(g);
-	else
+	else {
 		g->uncertain = g->starting = false;
+		g->open_step = NULL;
+	}
 out:
 	spin_unlock_irqrestore(&p->lock, flags);
 	return rc;

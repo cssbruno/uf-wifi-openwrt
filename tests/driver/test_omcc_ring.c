@@ -607,7 +607,9 @@ static void check_kept(struct uf_controller *c)
 	uf_gmac_omcc_rx_free(r);
 	assert(warned == 1 && !freed);
 	/* A stop with an owner left releases the hardware, not the ring. */
+	r->no_echo = true;
 	assert(uf_gmac_omcc_rx_stopped(r) == -EBUSY && !r->running && r->owner == c);
+	assert(!r->no_echo);
 	uf_gmac_omcc_rx_free(r);
 	assert(warned == 2 && !freed);
 	assert(!uf_omcc_retire_rx(c) && !r->sweep.queued && !r->owner && !r->head);

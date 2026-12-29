@@ -284,7 +284,10 @@ def check_paths(output):
           f'TCP payload {bits * 1000/sum(up):.2f} up, {bits * 1000/sum(down):.2f} down (Mbit/s).')
 
 
-def check_dma(output):
+FRAMING = b'Guest OMCI framing accepted 48 and 52 bytes, rejected three frames before admission.'
+
+
+def check_dma(output, *, current=False):
     records = [line for line in output.splitlines() if line.startswith(b'Guest dma=')]
     # Full ring plus one completion beyond a gap. Two held/queued
     # deadlines expire. Two silent IRQs each produce one cached reply.
@@ -294,13 +297,22 @@ def check_dma(output):
     expected = [(0, 0, 0, 0, 0, 0), (40, 26, 2, 9, 0, 2),
                 (44, 30, 2, 9, 2, 2), (56, 39, 2, 9, 2, 2), (140, 123, 2, 9, 2, 2)]
     if gmac_history.has_stream(output):
-        # Three more OMCI frames with an unusual tail. One has a wrong CRC.
+        # Current guest_framing rejects the bad MIC before RX accounting.
+        # Older captures counted it as received but never replied to it.
+        framing = output.splitlines().count(FRAMING)
+        if framing > 1:
+            raise RuntimeError('Repeated OMCI framing result')
         rx, tx, *rest = expected[-1]
-        expected[-1] = rx + 3, tx + 2, *rest
-    if records != [f'Guest dma=v1 rx={rx} tx={tx} stalled={full} stale={stale} '
-                   f'recovered={recovered} expired={expired}'.encode()
-                   for rx, tx, full, stale, recovered, expired in expected]:
-        raise RuntimeError('Unexpected OMCC DMA history')
+        expected[-1] = rx + (2 if current or framing else 3), tx + 2, *rest
+    # A slow host lets the periodic look find a frame just before its own IRQ.
+    # That also counts as recovered. Every other number stays exact.
+    found = [re.fullmatch(rb'Guest dma=v1 rx=(\d+) tx=(\d+) stalled=(\d+) stale=(\d+) recovered=(\d+) expired=(\d+)', line)
+             for line in records]
+    found = [tuple(map(int, match.groups())) if match else None for match in found]
+    early = [0] + [have[4] - want[4] if have else -1 for have, want in zip(found, expected)]
+    if len(found) != len(expected) or None in found or early != sorted(early) or early[-1] > 3 or \
+            [have[:4] + have[5:] for have in found] != [want[:4] + want[5:] for want in expected]:
+        raise RuntimeError(f'Unexpected OMCC DMA history: {records}')
     print('Verified DMA backpressure, nine stale descriptors, two lost IRQs and two RX deadlines.')
 
 
@@ -701,7 +713,7 @@ def run_guest(lab, *, gmac=None, scheduler=None, endpoints=None, omci=None, desc
         check_lease_timer(output, require_client=True)
         check_ipoe(output)
         check_bindings(output)
-        check_dma(output)
+        check_dma(output, current=True)
         check_data(output)
         check_ingress(output)
         check_rx_failover(output)

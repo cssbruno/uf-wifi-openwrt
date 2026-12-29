@@ -445,6 +445,12 @@ class Lives(Lab):
             self.assertEqual([re.findall(r'\b[io]if \S+', rule) for rule in passing],
                              [['iif 2', 'oif @live'], ['iif @live', 'oif 2']] +
                              [['iif @live', 'oif 2'], ['iif @guests', 'oif @live'], ['iif @live', 'oif @guests']]*owned(kind))
+            # A pause takes the internet from a device in every network, and nothing at home.
+            pauses = [rule for rule in chain if 'ether saddr @quiet' in rule]
+            self.assertEqual([rule.split(' ether ')[0] for rule in pauses],
+                             [text for text in ('iif 2 oifname != { "br-smart", "wg-home" }', 'iif @guests', 'iifname "br-smart" oif @live')
+                              for _ in range(2)]*owned(kind))
+            self.assertTrue(all(chain.index(rule) < chain.index(passing[0]) for rule in pauses))
             self.assertEqual([rule for rule in passing if ' daddr 192.168.58.2-' in rule and 'ip saddr != 192.168.58.0/24' not in rule], [])
             # The forward chain drops what has no permission before this rule.
             translate, *more = (line for line in lines if 'masquerade' in line)
@@ -621,6 +627,48 @@ class Lives(Lab):
             self.assertEqual(lab.start({**calls, 104: 'hangup 19', 170: CALL, 176: 'hangup 16', 196: 'stop'}), 0, lab.describe())
             said = re.findall(r'PPPoE session ended \((\w+)\)', lab.read('log'))
             self.assertEqual(said, ['retry', 'auth', 'retry'], lab.describe())
+
+    def test_pending_gem_at_restart_and_recovery(self):
+        """One confirmed observation followed by an unknown one cannot start a client."""
+        pending = (OPENWRT/'examples/onu.status').read_text().split(' encrypted=')[0] + ' encrypted=? untagged=0 vlans=600\n'
+        idle = '[ ! -e "$W/client" ] && [ ! -s "$W/routes" ] || broken "active at $tick"'
+        for kind in ('dhcp', 'pppoe'):
+            lab = board(self, kind)
+            lab.args = 'await', '600'
+            life = {1: idle, 2: 'grant 9', 3: "grant 9 '?'", 4: idle, 5: 'grant 9', 6: idle,
+                    9: SHORT[kind][2], 14: 'grant 0', 16: "grant 10 '?'", 18: idle,
+                    19: 'grant 10 1', 22: SHORT[kind][2], 26: 'stop'}
+            self.assertEqual(lab.start(life, binding=pending), 0, lab.describe())
+            self.assertEqual((lab.read('broken'), lab.leftovers()), ('', []), lab.describe())
+            self.assertEqual(lab.read('log').count('installed on'), 2, lab.describe())
+
+    def test_olt_config_for_each_generation(self):
+        """No independent sample. Only the explicit order checked on this grant can authorize the WAN."""
+        pending = (OPENWRT/'examples/onu.status').read_text().split(' encrypted=')[0] + ' encrypted=? untagged=0 vlans=600\n'
+        idle = '[ ! -e "$W/client" ] && [ ! -s "$W/routes" ] || broken "active at $tick"'
+        for kind in ('dhcp', 'pppoe'):
+            lab = board(self, kind)
+            lab.args = 'await', 'auto'
+            # Start with 9 pending. A repeated 8 is stale even before
+            # the first connection. After loss the new order can arrive
+            # on a later revision, with a generation of its own.
+            life = {1: "grant 8 '?' 0", 4: idle, 5: "grant 9 '?' 0", 6: idle, 9: SHORT[kind][2],
+                    14: "grant 9 '?'", 16: idle, 17: "grant 9 '?' 0", 19: idle,
+                    20: "grant 11 '?'", 22: 'grant 0', 23: "grant 10 '?' 0", 25: idle,
+                    26: "grant 12 '?' 1", 29: SHORT[kind][2],
+                    # Only the check that ends session 12 sees pending 14.
+                    # Its immediate retry already sees a delayed 13.
+                    33: """grant 13 '?' 0; command mv "$W/binding" "$W/next-binding"; grant 14 '?'""",
+                    37: idle, 38: "grant 14 '?' 0", 41: SHORT[kind][2], 45: 'stop'}
+            self.assertEqual(lab.start(life, binding=pending), 0, lab.describe())
+            self.assertEqual((lab.read('broken'), lab.leftovers()), ('', []), lab.describe())
+            self.assertEqual(lab.read('log').count('installed on'), 3, lab.describe())
+            lab.args = 'watch', '600'
+            for bad in (pending.rstrip()+' olt_config=2', pending.rstrip()+' olt_config=1 olt_config=1',
+                        pending.replace('encrypted=?', 'encrypted=1').rstrip()+' olt_config=0',
+                        pending.replace('gem=1724', 'gem=427').rstrip()+' olt_config=1'):
+                self.assertEqual(lab.start({3: 'stop'}, binding=bad+'\n'), 1, lab.describe())
+                self.assertEqual((lab.read('broken'), lab.leftovers()), ('', []), lab.describe())
 
     def test_driver_that_is_busy_without_light(self):
         """A start of the laser holds the driver for some seconds. Who only waits for a grant goes on waiting."""
@@ -967,19 +1015,20 @@ def lease(ip, subnet, router, dns, seconds):
     if not re.fullmatch('[1-9][0-9]{0,9}', seconds, re.A) or int(seconds) > 0xffffffff or not usable(ip):
         return None
     try:
-        mask = int(ipaddress.IPv4Address(subnet))
+        mask = int(ipaddress.IPv4Address(subnet or '255.255.255.255'))
     except ValueError:
         return None
     prefix = bin(mask).count('1')
-    if not 1 <= prefix <= 30 or mask != 0xffffffff << 32 - prefix & 0xffffffff:
+    if not 1 <= prefix or mask != 0xffffffff << 32 - prefix & 0xffffffff:
         return None
     net = ipaddress.ip_network(f'{ip}/{prefix}', strict=False)
-    ends = {net.network_address, net.broadcast_address}
+    # RFC 3021: a pair of addresses has no reserved ends, and nor has a single one.
+    ends = {net.network_address, net.broadcast_address} if prefix < 31 else set()
     host, routers = usable(ip), router.split()
     if ipaddress.IPv4Address('192.168.58.1') in net or host in ends or not routers:
         return None
     gateway = usable(routers[0])
-    if not gateway or gateway not in net or gateway in ends or gateway == host:
+    if not gateway or gateway in ends or gateway == host:
         return None
     return ' '.join([str(int(seconds)+1000), f'{ip}/{prefix}', routers[0], *name_servers(dns.split(), {host, *ends})])
 
@@ -1031,6 +1080,15 @@ class Offers(Lab):
             self.assertEqual(got.split() if wanted else got, wanted.split() if wanted else 'invalid\n', case)
             accepted += wanted is not None
         self.assertGreater(accepted, 0 if APPLETS else 15)
+
+    def test_gateway_outside_the_network(self):
+        lab = self.prepare('dhcp')
+        given = dict(ip='203.0.113.9', router='100.64.0.1', dns='203.0.113.53', lease='60')
+        for subnet, prefix in (('255.255.255.255', 32), ('', 32), ('255.255.255.254', 31), ('255.255.255.0', 24)):
+            self.assertEqual(self.event(lab, 'bound', interface='pon0.600', subnet=subnet, **given),
+                             f'1060 203.0.113.9/{prefix} 100.64.0.1 203.0.113.53 \n')
+        for router in ('203.0.113.9', '192.168.58.1', '0.0.0.0', ''):
+            self.assertEqual(self.event(lab, 'bound', interface='pon0.600', subnet='255.255.255.255', **{**given, 'router': router}), 'invalid\n')
 
     def test_ppp(self):
         lab = self.prepare('pppoe')

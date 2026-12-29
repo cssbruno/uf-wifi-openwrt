@@ -20,21 +20,24 @@ Each group of four status bytes uses one nonblocking segment acquisition.
 The locked transfer is fixed to SMBus byte-data reads. A busy segment,
 positive completion code, inconsistent sample or negative result aborts
 the attempt. The inhibit and supply callbacks must never access the bus.
-The controller does not retry, probe or scan. The owner's timing budget
+The router build can repeat a failed bus read up to four times with a
+fresh guard check on each try. It never retries an inconsistent sample.
+The owner's timing budget
 must cover adapter timeouts and arbitration retries within a transaction.
 The build checks the object imports and the fixed read command and sequence.
-On the UF-WIFI the masters remain disabled and no
-client is provided. The host tests use a synthetic status source. The
+The passive UF-WIFI image leaves the masters disabled. The fiber image
+reserves the status client on I²C0. The host tests use a synthetic status source. The
 guest registers a virtual Linux I²C adapter and a dummy client. Its SMBus
 callback rejects writes, other addresses, reordered commands and reads
 while the IRQ route is open or the transport is running. It checks four
 invalid bindings, contention during acquisition and each of the six
 status passes, 24 invalid byte completions and four short stages.
 
-Both masks must match before and after staging. Inconsistent samples return
-EAGAIN. A bus failure preserves the underlying error. These are startup
-indicators only. They cannot identify the chip, verify optical output or
-substitute for the independent lock and TX inhibit checks.
+Both readiness masks must match before and after staging. The [SDK readiness routine](https://github.com/cubieb/2PORTONT/blob/60dcf39dcc630eb72d2652ccdfebdbcff8a97f05/sdk/linux-2.6.x/drivers/net/rtl86900/sdk/src/module/europa_drv/rtl8290_api.c#L412-L445) tests STATUS_2 bits 7–5 for `110` and R1 bit 7 for `1`.
+The [board trace](../bench/RESULTS.md#rtl8290-readiness-trace-cf8d590d) showed that loss of received light can change within one group.
+The driver requires identical R1 bytes. It also requires identical STATUS_2 bytes except when the only change is RX_LOS (bit 2) and TX_DIS (bit 3) is asserted in both readings.
+The [readiness test](../../tests/driver/test_ready.c) covers all 256 possible differences for each byte. Any other change returns `-EAGAIN`.
+The receiver still checks signal and framing before registration. These startup checks do not measure optical output.
 
 ## Optional I²C0 status client
 
@@ -136,16 +139,15 @@ synthetic NOR, injects inhibit loss during each of eight status reads on
 successive attempts, then corrupts the final APC byte. A separate attempt
 changes the last byte of A0 between the two scans. The guest checks
 that the conduit stays detached and start fails, then retries with clean
-readback before running the IRQ and traffic tests. The physical UF-WIFI
-still lacks a transceiver backend. Neither test qualifies laser output.
+readback before running the IRQ and traffic tests. The UF-WIFI fiber image
+uses the [board adapter](LASER.md#rtl8290-settings-readback). Neither test qualifies laser output.
 
 ## Optional volatile calibration adapter
 
 The [calibration adapter](../../openwrt/gpon/rtl8290_calibration.h) implements `uf_eu_target` for
-a revision whose owner has confirmed a byte-preserving layout with independent
-readback. A board requiring arithmetic conversion, undocumented writes or
-nonvolatile programming needs a different backend. No physical layout is
-provided. The kernel contains no instance of this adapter.
+a logical profile with independent readback. The UF-WIFI [fiber driver](../../openwrt/gpon/rtl9607c_fiber.c)
+maps the four parts to the chip and checks the physical bytes before reporting
+their logical values. The adapter never changes the factory data in flash.
 
 1. Under exclusive ownership, call `uf_cal_bind` on a zeroed adapter and a
    zeroed target before binding the status client. Keep both alive through

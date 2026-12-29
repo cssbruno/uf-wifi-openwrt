@@ -34,24 +34,38 @@ struct uf_links {
 	} tags[UF_LINK_TAGS];
 };
 
+static inline unsigned int uf_links_owner(const struct uf_links *l, unsigned int alloc)
+{
+	unsigned int i;
+
+	for (i = 0; i < UF_TCONT_LIMIT; i++)
+		if (l->tcont[i].assigned && l->tcont[i].alloc == alloc)
+			break;
+	return i;
+}
+
 /* The instance a command names, and the T-CONT it belongs to. */
 struct uf_link_view {
 	struct uf_path path;
 	unsigned int tcont, slot;
 };
 
-/* The n-th T-CONT takes the n-th PLOAM assignment until the OLT sets it.
- * See uf_path_bind(). */
+/* The n-th T-CONT can take the n-th PLOAM assignment unless the OLT
+ * already assigned it to a different T-CONT. See uf_path_bind(). */
 static inline void uf_links_bind(const struct uf_mib_profile *p, const struct uf_assignments *set,
 				 struct uf_links *l)
 {
 	unsigned int i;
 
+	for (i = 0; i < p->tconts && i < UF_TCONT_LIMIT; i++)
+		if (!l->tcont[i].chosen)
+			l->tcont[i].assigned = 0;
 	for (i = 0; i < p->tconts && i < UF_TCONT_LIMIT; i++) {
 		if (l->tcont[i].chosen)
 			continue;
-		l->tcont[i].assigned = i < set->count;
-		l->tcont[i].alloc = i < set->count ? set->order[i] : 0;
+		l->tcont[i].assigned = i < set->count &&
+					uf_links_owner(l, set->order[i]) == UF_TCONT_LIMIT;
+		l->tcont[i].alloc = l->tcont[i].assigned ? set->order[i] : 0;
 	}
 }
 
@@ -209,6 +223,17 @@ static inline int uf_links_request(const struct uf_mib_profile *p, const struct 
 		return -ENOENT;
 	switch (entity) {
 	case 262:
+		/* G.984.3 5.5.4. Reject a second explicit mapping. A fallback
+		 * yields to the first Set and waits for another assignment. */
+		if (v->path.assigned) {
+			unsigned int owner = uf_links_owner(l, v->path.alloc);
+
+			if (owner < UF_TCONT_LIMIT && owner != v->slot) {
+				if (l->tcont[owner].chosen)
+					return -EINVAL;
+				l->tcont[owner].assigned = l->tcont[owner].alloc = 0;
+			}
+		}
 		l->tcont[v->slot].assigned = v->path.assigned;
 		l->tcont[v->slot].chosen = v->path.chosen;
 		l->tcont[v->slot].alloc = v->path.alloc;

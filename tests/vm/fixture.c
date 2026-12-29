@@ -1512,7 +1512,9 @@ static int irq_write(unsigned int reg, unsigned int value)
 			break;
 		}
 		if (!line.held || (value & 0xff00) != line.upstream ||
-		    (value & 15) != (line.state & 15) + 1)
+		    ((value & 15) != (line.state & 15) + 1 &&
+		     !((line.state & 15) == UF_POPUP &&
+		       ((value & 15) == UF_RANGING || (value & 15) == UF_OPERATION))))
 			return -EPROTO;
 		if (line.commit_fault == 3 && value == 0x2a04)
 			return -EIO;
@@ -1843,12 +1845,15 @@ static int qualify(struct uf_controller *c)
 static int hold_line(struct uf_controller *c, const struct uf_activation *prev,
 		     const struct uf_activation *next)
 {
-	if (line.held != (prev->phase == UF_STANDBY) || !line.active || !c->io.staged ||
-	    (next->phase != prev->phase + 1 &&
+	bool popup = prev->phase == UF_POPUP;
+
+	if (line.held != (prev->phase == UF_STANDBY || popup) || !line.active || !c->io.staged ||
+	    (popup ? (next->phase != UF_RANGING && next->phase != UF_OPERATION) :
+	     next->phase != prev->phase + 1 &&
 	     (next->phase != prev->phase || prev->extended || !next->extended)) ||
 	    line.state != ((prev->id << 8) | prev->phase) ||
 	    (next->phase == UF_SERIAL && next->pre_delay != 7) ||
-	    (next->phase >= UF_RANGING && (!prev->requested || next->id != 42)) ||
+	    (next->phase >= UF_RANGING && ((!popup && !prev->requested) || next->id != 42)) ||
 	    (next->phase == UF_OPERATION && next->eqd_bits != 0x12345))
 		return -EPROTO;
 	if (next->phase == UF_OPERATION && line.expire == TO1_O5_HOLD)
@@ -1866,6 +1871,7 @@ static int resume_line(struct uf_controller *c)
 	 * bits of response time per 128, less 128 below the frame. */
 	if (mac_burst.delay != (c->state.phase == UF_OPERATION ? 0x0001b445 : 0x00009800) ||
 	    (!c->state.extended && (mac_burst.setup != 0x80c || mac_burst.byte[0] != 0xaa ||
+				    mac_burst.byte[4] != 0xff || mac_burst.byte[5] != 0 ||
 				    mac_burst.byte[9] != 0xb6 || mac_burst.byte[10] != 0xab ||
 				    mac_burst.byte[11] != 0x31)))
 		return -EPROTO;
@@ -3694,13 +3700,14 @@ static int guest_extended(void)
 		unsigned int len = i ? UF_OMCI_MAX : 16, crc;
 		const u8 *r = management.reply.bytes;
 
-		/* For the long Get, change the reported scheduler count after
-		 * the first answer. Recomputing the duplicate would now differ. */
+		/* Change both the scheduler count and the trailing request byte
+		 * on retry. The original response must still be sent verbatim. */
 		if (i == 1) {
 			wire[10] = expected[11] = 0x02;
 			expected[17] = schedulers;
 		} else if (i == 2) {
 			ctl->gtc.profile.schedulers = schedulers ^ 1;
+			wire[len - 5] ^= 1;
 		}
 		wire[1] = i ? 0xdd : 0xdc;
 		uf_put16(wire + 8, len - 14);
@@ -3711,8 +3718,8 @@ static int guest_extended(void)
 			wire[len - 1] ^= 1;
 		meta.opts1 = 0x30000000 | len;
 		if (guest_supply_len(guest_rx->head, &meta, wire, len) ||
-		    guest_raise(GUEST_MGMT) || guest_wait_poll(GUEST_ARMED) || ctl->queues.rx_count != 1 ||
-		    ctl->drain_omcc(ctl) != (i == 3 ? -EBADMSG : 0))
+		    guest_raise(GUEST_MGMT) || guest_wait_poll(GUEST_ARMED) || ctl->queues.rx_count != (i < 3) ||
+		    ctl->drain_omcc(ctl) != (i == 3 ? -EAGAIN : 0))
 			goto out;
 		if (i == 3)
 			break;
@@ -3732,24 +3739,22 @@ out:
 	return err;
 }
 
-/* What the chip delivers after the 44 bytes of a baseline message is
- * unknown. Accept a message without a CRC and one with four more bytes,
- * but never a wrong CRC. The last frame has the priority of OMCI and not
- * its reason: ring 2 also gets such frames, and they must disappear. */
+/* Accept intact 48 and 52 byte frames. Damaged or cleared MICs and
+ * frames trapped for a different reason must stay out of the queue. */
 static int guest_framing(void)
 {
 	struct uf_omcc_queues *q = &ctl->queues;
 	const u8 *r = management.reply.bytes;
 	unsigned int i, before = guest_kicks;
 
-	for (i = 0; i < 4; i++) {
+	for (i = 0; i < 5; i++) {
 		u8 wire[64] = { 0, 0x70 + i, 0x49, 10, 0, 2, 0, 0, 0x80 };
 		unsigned int len = i == 1 ? UF_OMCI_SIZE + 4 : i == 3 ? sizeof(wire) : UF_OMCI_SIZE;
 		struct uf_gmac_rx meta = mgmt_rx;
 		u32 n = guest_rx->head;
 
 		uf_omci_finish(wire);
-		if (!i)
+		if (i == 4)
 			memset(wire + 44, 0, 4);
 		else if (i == 1)
 			memset(wire + UF_OMCI_SIZE, 0xa5, 4);
@@ -3760,7 +3765,7 @@ static int guest_framing(void)
 			meta.opts2 = 0x9940000a;
 		if (guest_supply_len(n, &meta, wire, len) || guest_raise(GUEST_MGMT) ||
 		    guest_wait_poll(GUEST_ARMED) || guest_rx->head != (n + 1) % guest_rx->count ||
-		    q->rx_count != (i < 3) || ctl->drain_omcc(ctl) != (i == 3 ? -EAGAIN : i == 2 ? -EBADMSG : 0)) {
+		    q->rx_count != (i < 2) || ctl->drain_omcc(ctl) != (i < 2 ? 0 : -EAGAIN)) {
 			pr_err("Guest framing %u left %u frames, head %u\n", i, q->rx_count, guest_rx->head);
 			return -EPROTO;
 		}

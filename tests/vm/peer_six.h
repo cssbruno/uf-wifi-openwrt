@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /* IPv6 for test_pppoe_peer.c: the provider's side with IPV6CP, router
  * advertisements and DHCPv6, and a LAN station. With "plain 1" the provider
- * delivers DHCP without PPPoE. All prefixes are from the documentation range. */
+ * delivers DHCP without PPPoE, and with "plain 2" an address without a network. All prefixes are from the documentation range. */
 static unsigned int six;	/* 0 refuse IPV6CP, 1 a /56, 2 no prefix, 3 another one, a /64 */
 static unsigned int plain;
 static u8 probe_address[16];
@@ -312,6 +312,8 @@ static void plain4(const u8 *f, unsigned int n)
 	r[0] = 2;
 	put32(r + 16, offers[0][0]);
 	memcpy(r + 240, "\x35\1\2\x36\4\x64\x40\0\1\x33\4\0\0\2\x58\1\4\xff\xff\0\0\3\4\x64\x40\0\1\6\4\xcb\0\x71\x35\xff", 34);
+	if (plain == 2)		/* A lone address, with its gateway outside */
+		put32(r + 257, 0xffffffff);
 	if (kind == 3)
 		r[242] = 5;
 	put16(a + 20, 67);

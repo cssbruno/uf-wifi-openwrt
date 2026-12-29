@@ -14,6 +14,19 @@ const names = [
     'label', 'vlans', 'devices', 'forwards', 'dns', 'restart', 'guide', 'six', 'guard', 'known', 'extras', 'saved'
 ];
 
+const files = [ 'system', 'luci', 'wireless' ];
+
+// uf-keep keeps an oversized file on the filesystem. In that case "get all"
+// can still contain the older version, and presenting it as current loses data.
+function copy_problem() {
+    for (let name in files)
+        if (fs.stat('/etc/config/' + name)?.size > 3069)  // 4092 bytes in base64
+            return _('Some Wi-Fi or system settings are too long for a backup. Shorten long notes, lists or scheduled tasks before downloading a copy.');
+    if (fs.readfile('/tmp/uf-keep/missed'))
+        return _('Some changes have not been saved. Resolve the warnings above before downloading a copy.');
+    return null;
+}
+
 function everything() {
     let from = fs.popen('uf-settings get all 2>/dev/null', 'r');
     let text = from?.read('all') ?? '';
@@ -67,6 +80,24 @@ function locks() {
     };
 }
 
+// An edited file can have the same reference as the incoming copy, e.g. if
+// the edited version was too long to fit in the store. Tell uf-keep to apply
+// the copy even then. Only replace a reference after the save was confirmed.
+function prepare_files(fields) {
+    let good = true, mark = 'restore\n';
+    for (let name in files) {
+        let note = '/etc/uf-keep/' + name, part = note + '.restore';
+        if (!fs.stat(note)) continue;
+        let code = fields[name] ?? '';
+        if (name !== 'system' && fs.readfile(note) !== digest.sha256(code) + '\n') continue;
+        if (fs.writefile(part, mark) === length(mark) && fs.readfile(part) === mark && fs.rename(part, note)) continue;
+        fs.unlink(part);
+        system(['logger', '-t', 'uf-keep', '-p', 'daemon.err', 'restore_reference_failed', 'file=' + name]);
+        good = false;
+    }
+    return good;
+}
+
 // What the file does not have is erased, so that the router ends up exactly
 // as it was. uf-settings checks all of it before it writes anything.
 function restore() {
@@ -75,7 +106,10 @@ function restore() {
     if (type(fields) == 'string') return [false, fields + ' ' + _('Nothing was changed.')];
     delete fields.saved;	// The router writes down its own time
     let lock = locks();
-    if (!lock?.(fields) || !saved.save(fields)) return [false, _('The router refused this file. Nothing was changed.')];
+    let done = lock?.(fields) ? saved.save(fields) : false;
+    if (done === null) return [false, _('The router could not confirm the save. Check the settings before trying again.')];
+    if (!done) return [false, _('The router refused this file. Nothing was changed.')];
+    if (!prepare_files(fields)) return [false, _('The settings were saved, but the router could not prepare all files for the restart. Restore the copy again before restarting.')];
     return [true, restart.later(_('Settings restored. Restart the router now to use them. The panel password is then the one from when the copy was made.'))];
 }
 
@@ -94,10 +128,16 @@ function date(seconds) {
 }
 
 function before(raw) {
-    let from = fs.popen('uf-settings previous 2>/dev/null', 'r'), text = from?.read('all') ?? '';
-    from?.close();
+    // Exit 1 without a diagnostic means there is no older record. An I/O
+    // error also exits 1, but carries a diagnostic on stderr.
+    let from = fs.popen('uf-settings previous 2>&1', 'r'), text = from?.read('all') ?? '';
+    let status = from?.close();
+    if (status === 1 && text === '') return null;
     let x = match(text, /^previous=v1 generation=([1-9][0-9]{0,9}) saved=(none|[0-9]{10}) before=(none|[0-9]{10}) changes=([a-z,+-]*)\n$/);
-    if (!x) return null;
+    if (status !== 0 || !x) {
+        system(['logger', '-t', 'uf-saved', '-p', 'daemon.err', 'action=previous', 'result=unavailable']);
+        return { problem: _('The router could not read the previous settings. Try again.') };
+    }
     let changes = map(x[4] === '' ? [] : split(x[4], ','), item => {
         let sign = match(item, /^[+-]/)?.[0] ?? '', name = substr(item, length(sign));
         if (raw) return { name, sign };
@@ -110,9 +150,12 @@ function before(raw) {
 function undo() {
     if (http.formvalue('sure') !== 'yes') return [false, _('Tick the confirmation to go back.')];
     let old = before(true);
+    if (old?.problem) return [false, old.problem, old];
     if (!old || http.formvalue('seen') !== old.seen) return [false, _('Something else was saved in the meantime. Look at the list again. Nothing was changed.')];
     let lock = locks();
-    if (!lock || !saved.undo(old.seen)) return [false, _('Could not go back. The current settings were kept.')];
+    let undone = lock ? saved.undo(old.seen) : false;
+    if (undone === null) return [false, _('The router could not confirm the save. Check the settings before trying again.')];
+    if (!undone) return [false, _('Could not go back. The current settings were kept.')];
     let kept = lock();
     let changed = {}, wait = false, run = (command) => { if (system(command)) wait = true; };
     for (let item in old.changes) changed[item.name] = item.sign || '=';
@@ -129,6 +172,8 @@ function undo() {
 function download() {
     let problem = access.refused(http.formvalue('password'), _('The password does not match.'));
     if (problem) return [false, problem];
+    problem = copy_problem();
+    if (problem) return [false, problem];
     let text = everything();
     if (text == null) return [false, _('Router memory not responding.')];
     if (text === '') return [false, _('Nothing is saved on the router yet.')];
@@ -141,7 +186,7 @@ function download() {
 }
 
 return {
-    before,
+    before, copy_problem,
     apply: function() {
         let action = http.formvalue('action');
         let feedback = action === 'download' ? download() : action === 'restore' ? restore() :

@@ -120,7 +120,7 @@ static void setup(void)
 static void teardown(bool freed)
 {
 	sim.remove(sim.panel);
-	assert(!sim.file && !sim.mutex && !sim.rtnl && sim.freed == freed);
+	assert(!sim.reboot && !sim.file && !sim.mutex && !sim.rtnl && sim.freed == freed);
 	if (!freed)
 		free(sim.panel);
 	/* Everything is given back, or nothing. */
@@ -188,6 +188,54 @@ static void check_reading(void)
 	teardown(true);
 }
 
+static void check_shutdown(void)
+{
+	static const char on[] = "laser-on vlan=600\n";
+	const unsigned long events[] = { SYS_RESTART, SYS_HALT, SYS_POWER_OFF };
+	struct uf_panel *p;
+	unsigned int i;
+
+	memset(&owner, 0, sizeof(owner));
+	sim.no_notifier = true;
+	rtl9607c_panel_debugfs(&sw, &sw);
+	assert(!sim.reboot && !sim.file && !sim.remove && !pbo.held);
+	assert(pbo.block.gets == pbo.block.puts && pbo.clock.gets == pbo.clock.puts);
+	memset(&sim, 0, sizeof(sim));
+	setup();
+	assert(sim.reboot->notifier_call(sim.reboot, SYS_RESTART, NULL) == NOTIFY_DONE);
+	assert(order(on) == -ENODEV && !owner.opens && !owner.offs && !owner.closes);
+	teardown(true);
+	for (i = 0; i < sizeof(events) / sizeof(*events); i++) {
+		setup();
+		p = sim.panel;
+		assert(sim.reboot->notifier_call(sim.reboot, 99, NULL) == NOTIFY_DONE);
+		assert(!order(on));
+		p->fiber.line.session.phase = UF_S_RUN;
+		assert(sim.reboot->notifier_call(sim.reboot, events[i], NULL) == NOTIFY_DONE);
+		assert(!p->open && p->gone && pbo.held && !sim.freed);
+		assert(order(on) == -ENODEV && owner.opens == 1);
+		assert(sim.reboot->notifier_call(sim.reboot, events[i], NULL) == NOTIFY_DONE);
+		teardown(true);
+		assert(owner.offs == 1 && owner.closes == 1);
+	}
+	/* A failed close must retain the claim, even through device removal. */
+	setup();
+	p = sim.panel;
+	assert(!order(on));
+	owner.close_error = -ETIMEDOUT;
+	assert(sim.reboot->notifier_call(sim.reboot, SYS_RESTART, NULL) == NOTIFY_DONE);
+	assert(p->gone && p->open && pbo.held && !sim.freed && owner.closes == 1);
+	assert(order(on) == -ENODEV);
+	teardown(false);
+	setup();
+	owner.stage_left = true;
+	owner.open_error = -EIO;
+	assert(order(on) == -EIO);
+	assert(sim.reboot->notifier_call(sim.reboot, SYS_RESTART, NULL) == NOTIFY_DONE);
+	assert(!owner.ons && !owner.offs && owner.closes == 1);
+	teardown(true);
+}
+
 static void check_switch(void)
 {
 	static const char on[] = "laser-on vlan=600\n", off[] = "laser-off\n";
@@ -200,7 +248,7 @@ static void check_switch(void)
 	/* Failed publication releases both resets and the packet buffer. */
 	sim.no_file = true;
 	rtl9607c_panel_debugfs(&sw, &sw);
-	assert(sim.freed && !sim.remove && !sim.file && !pbo.held);
+	assert(sim.freed && !sim.reboot && !sim.remove && !sim.file && !pbo.held);
 	assert(pbo.block.gets == pbo.block.puts && pbo.clock.gets == pbo.clock.puts);
 	memset(&sim, 0, sizeof(sim));
 	/* Reading and stopping never open anything. */
@@ -335,6 +383,7 @@ int main(void)
 	}
 	assert(passed == 8 + 9 + 9 + 20 * 15);
 	check_switch();
+	check_shutdown();
 	check_reading();
 	printf("Laser switch: 2 orders, %u other texts refused\n", (unsigned int)(sizeof(bad) / sizeof(*bad)));
 	return 0;

@@ -60,6 +60,33 @@ class TestImage(unittest.TestCase):
     def test_channel(self):
         self.run_protocol_test('channel')
 
+    def test_channel_alarm_display(self):
+        """The sampler separates LOM from the LOS/LOF pair before sysfs prints it."""
+        source = (HERE/'rtl9607c_onu.c').read_text()
+        start = source.index('sysfs_emit(buf, "channel=sampled ')
+        emit = source[start:source.index(';', start) + 1]
+        header = (HERE/'rtl9607c_channel.h').read_text()
+        start = header.index('struct uf_channel_sample {')
+        sample = header[start:header.index('};', start) + 2]
+        code = f'''#include <stdio.h>
+            #define sysfs_emit(buf, ...) printf(__VA_ARGS__)
+            #define uf_tx_allowed(ch, sample) 0U
+            {sample}
+            int main(void) {{
+                for (unsigned int i = 0; i < 8; ++i) {{
+                    struct uf_channel_sample s = {{ .alarms = i & 3, .lom = i >> 2 }};
+                    {emit}
+                }}
+            }}'''
+        with tempfile.TemporaryDirectory() as folder:
+            binary = Path(folder)/'alarms'
+            subprocess.run(['cc', '-std=c11', '-Wall', '-Werror', '-x', 'c', '-', '-o', binary],
+                           input=code, text=True, check=True)
+            rows = subprocess.check_output([binary], text=True).splitlines()
+        self.assertEqual(len(rows), 8)
+        for i, row in enumerate(rows):
+            self.assertIn(f' los={i & 1} lof={(i >> 1) & 1} lom={i >> 2} ', row)
+
     def test_keys(self):
         self.run_protocol_test('keys')
 
@@ -123,7 +150,7 @@ class TestImage(unittest.TestCase):
                 self.assertEqual((node.read_bytes(), node.stat().st_mtime_ns), (record, before))
 
     def test_dma_history(self):
-        from test_vm import check_dma
+        from test_vm import FRAMING, check_dma
 
         rows = [
             b'Guest dma=v1 rx=0 tx=0 stalled=0 stale=0 recovered=0 expired=0',
@@ -137,6 +164,18 @@ class TestImage(unittest.TestCase):
         output = b'\r\n'.join(rows)
         with redirect_stdout(io.StringIO()):
             check_dma(output)
+            old = b'txstream=v1\n' + output.replace(b'rx=140 tx=123', b'rx=143 tx=125')
+            new = old.replace(b'rx=143', b'rx=142')
+            check_dma(old)
+            check_dma(new, current=True)
+            check_dma(new + b'\n' + FRAMING)
+            with self.assertRaises(RuntimeError):
+                check_dma(old, current=True)
+            with self.assertRaises(RuntimeError):
+                check_dma(new)
+            with self.assertRaises(RuntimeError):
+                check_dma(old + b'\n' + FRAMING)
+            check_dma(output.replace(b'recovered=2', b'recovered=3'))	# A look just before the IRQ
         for n in (38, 40, 41, 42):
             with self.subTest(tx=n), self.assertRaises(RuntimeError):
                 check_dma(output.replace(b'tx=39', f'tx={n}'.encode()))
@@ -148,7 +187,8 @@ class TestImage(unittest.TestCase):
                     output.replace(b'tx=30', b'tx=29'),
                     output.replace(b'stalled=2', b'stalled=1'),
                     output.replace(b'stale=9', b'stale=8'),
-                    output.replace(b'recovered=2', b'recovered=3'),
+                    output.replace(b'recovered=2', b'recovered=1'), output.replace(b'recovered=2', b'recovered=6'),
+                    output.replace(b'rx=44 tx=30 stalled=2 stale=9 recovered=2', b'rx=44 tx=30 stalled=2 stale=9 recovered=3'),
                     output.replace(b'expired=2', b'expired=0')):
             with self.subTest(log=bad), self.assertRaises(RuntimeError):
                 check_dma(bad)
@@ -413,6 +453,12 @@ int main(void)
     def test_gmac_ring2(self):
         self.run_host_test('rx_ring')
 
+    def test_omcc_ring(self):
+        self.run_host_test('omcc_ring')
+
+    def test_omcc_duplex(self):
+        self.run_host_test('omcc_duplex')
+
     def test_omcc_gate(self):
         self.run_host_test('omcc_gate')
 
@@ -449,6 +495,8 @@ int main(void)
 
     def test_burst_timing(self):
         self.run_host_test('mac')
+        subprocess.run([sys.executable, '-B', TESTS/'factory/check_mac.py', '--timing-only', '--count', '1000'],
+                       check=True, timeout=15)
 
     def test_line_owner(self):
         self.run_host_test('uplink')
@@ -497,6 +545,12 @@ int main(void)
             if name in ('qmap', 'gem', 'rx_ring'):
                 from test_shared import service_types
                 service_types(Path(tmp))
+            if name == 'omcc_ring':
+                from test_shared import omcc_rx_code
+                omcc_rx_code(Path(tmp))
+            if name == 'omcc_duplex':
+                from test_shared import omcc_duplex_code
+                omcc_duplex_code(Path(tmp))
             if name == 'uplink':
                 from test_shared import uplink_code
                 uplink_code(Path(tmp))

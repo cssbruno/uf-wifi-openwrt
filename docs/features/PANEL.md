@@ -31,11 +31,11 @@ The driver cannot measure the optical power and has no BIP or FEC count. The pan
 
 **System → Lights** decides what the six lights on the front show. Until you choose something, they stay as the boot loader set them.
 
-- **What they show** — One choice by day and another at night, such as all off. The hours need the time from the internet.
-- **Profiles** — Up to six of your own. Each light can be off, on or blinking, or follow the internet, the Wi-Fi, the guest network, a VPN or the second connection. **Try it** shows a profile for some seconds.
-- **Which is which** — Nobody has checked on the board which light is which. **Show** lets one blink alone, and then you give it a name.
+- Under **What they show**, choose the day and night settings. The schedule needs the time from the internet. **Internet status blink speed** controls both internet indicators, including those in custom profiles. Select **The state of the internet** by day to use the built-in indicators.
+- Under **Profiles**, choose **Blink slowly** or **Blink quickly** for each light. You can mix both speeds in one profile. Other choices include off, on, internet, Wi-Fi, guests, VPN and the second connection. Save up to six profiles. **Try it** previews one for 20 seconds.
+- Under **Which is which**, **Show** makes one light blink slowly so you can name it.
 
-The hardware has one brightness, one color per light and one blinking speed. The lights of the sockets do not change.
+Slow is the default for existing blinking lights. It alternates one second on and one second off. Fast alternates 250 ms on and 250 ms off. The page preview uses the same intervals unless your browser requests reduced motion. The LAN socket lights, colors and brightness stay unchanged.
 
 ## Languages
 

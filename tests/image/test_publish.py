@@ -8,8 +8,11 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import common
+import bank
 import publish
 import router
+import fiber_bank
+import wan
 
 
 class Publication(unittest.TestCase):
@@ -67,6 +70,26 @@ class Publication(unittest.TestCase):
         with self.assertRaises(ValueError):
             publish.install(self.folder, router.FILENAME, b'new', b'tree', b'bad')
         self.assertEqual(self.contents(), self.old)
+
+    def test_installer_uses_the_verified_bytes(self):
+        for profile in (fiber_bank, wan):
+            with self.subTest(profile=profile.NAME), profile.identity():
+                self.install(b'first')
+                def finish_check(blob, tree):
+                    self.assertEqual((blob, tree), (b'first', b'firsttree'))
+                    self.install(b'second')
+                    return b'kernel', {}
+                with patch.dict(profile.OWN, check_router=finish_check):
+                    blob = profile.verified_image(self.folder)
+                    self.assertEqual(blob, b'first')
+                self.assertEqual((self.folder/profile.FILENAME).read_bytes(), b'second')
+                class Sender:
+                    def send(self, path):
+                        self.path, self.sent = path, path.read_bytes()
+                sender = Sender()
+                bank.send_verified(sender, blob, profile.FILENAME)
+                self.assertEqual((sender.path.name, sender.sent), (profile.FILENAME, b'first'))
+                self.assertFalse(sender.path.exists())
 
 
 if __name__ == '__main__':

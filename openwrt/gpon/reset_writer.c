@@ -46,8 +46,6 @@ static unsigned long long uf_cutoff(const struct uf_reset_guard *guard, enum uf_
 
 static int uf_clock_confirm(const struct uf_reset_tx *tx, struct regmap *map);
 
-#define UF_TX_ENABLES 0x1800U	/* BEN_OE and TXDIS_OE in UF_DIG18 */
-
 /* The bench state: override selected, value 0, output enables clear. The
  * recorded image packages a RAM test without this sequence. Drop the define
  * from build_reset.sh when recording the next image.
@@ -171,7 +169,7 @@ int uf_reset_mac(struct uf_reset_tx *tx, struct regmap *map,
 		return uf_stop(f, err ? err : -EAGAIN);
 	if (state.soft_rst)
 		return uf_stop(f, -EBUSY);
-	/* On the board DONE follows the lane mode. The assertion readback
+	/* DONE may still reflect the previous start. The assertion readback
 	 * below must show it cleared, so the later DONE is a new one. */
 	if (state.rst_done && !uf_burst_held(tx))
 		return uf_stop(f, -EALREADY);
@@ -374,14 +372,27 @@ int uf_init_mac(struct uf_reset_tx *tx, struct regmap *map,
 	err = uf_startup_read(map, uf_map_read, &s);
 	if (err)
 		return uf_stop(f, err);
+#ifdef UF_PACKAGED_TEST
 	if (s.soft_rst || s.rst_done)
 		return uf_stop(f, s.soft_rst ? -EBUSY : -EALREADY);
+#else
+	if (s.soft_rst)
+		return uf_stop(f, -EBUSY);
+#endif
 	/* Never take over a lane already assigned to another protocol. */
 	if (s.mode != UF_MODE_GPON && s.mode != UF_MODE_OFF)
 		return uf_stop(f, -EBUSY);
 	err = uf_tx_pair(map, uf_map_read, &tx->tx_expected);
 	if (err)
 		return uf_stop(f, err);
+	/* In mode OFF a completed reset can remain latched across attempts.
+	 * Only the isolated, gated sequence may start there. Never use this
+	 * bit as completion: uf_reset_mac still requires DONE low with the
+	 * request asserted, followed by a new DONE after release. */
+#ifndef UF_PACKAGED_TEST
+	if (s.rst_done && (s.mode != UF_MODE_OFF || !uf_burst_held(tx)))
+		return uf_stop(f, -EALREADY);
+#endif
 	if ((tx->tx_expected.force & UF_BEN_MODE) && !uf_burst_held(tx))
 		return uf_stop(f, -EPERM);
 	tx->tx_captured = 1;

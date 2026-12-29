@@ -111,6 +111,7 @@ static int olt_orders(void)
 	static const u16 disable[] = { 0xff06, 0xff4c, 0x6162, 0x5301, 0xab00, 0xff00 };
 	static const u16 overhead[] = { 0xff01, 0x2008, 0x08aa, 0xb6ab, 0x3120, 7 };
 	static const u16 extended[] = { 0xff14, 0x1010, 0, 0, 0, 0 };
+	static const u32 burst[] = { 0xaa, 0xaa, 0xaa, 0xaa, 0xff, 0, 0xaa, 0xaa, 0xaa, 0xb6, 0xab, 0x31 };
 	const u32 activations = ctl->io.activations;
 	unsigned int i = 0, step = 0;
 
@@ -120,7 +121,8 @@ static int olt_orders(void)
 	head = overhead;
 	head_next = extended;
 	if (deliver(0x400, 0) || head || head_next || !ctl->io.running ||
-	    ctl->state.phase != UF_SERIAL || !ctl->state.extended || ctl->io.backlog)
+	    ctl->state.phase != UF_SERIAL || !ctl->state.extended || ctl->io.backlog ||
+	    mac_burst.setup != 0x819 || memcmp(mac_burst.byte, burst, sizeof(burst)))
 		goto out;
 	step++;
 	if (cut_retimed())

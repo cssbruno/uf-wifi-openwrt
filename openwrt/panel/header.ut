@@ -97,12 +97,14 @@
 			</noscript>
 
 			{# uf-keep leaves this file after a change that did not reach flash. #}
-			{% const missed = require('fs').readfile('/tmp/uf-keep/missed'); if (missed): %}
+			{% const issues = trim(require('fs').readfile('/tmp/uf-keep/missed') ?? ''); if (issues): %}
 			<div class="alert-message warning" role="status">
+				{% for (let missed in split(issues, '\n')): %}
 				<p>{{ sprintf(match(missed, /restart/) ?
 					_('The last change on %s works now, but was not saved. The router first needs a restart, because you brought back or erased settings. Then make the change again.') :
 					_('The last change on %s works now, but the router could not save it, and a restart may undo it. Long notes and long lists may not fit. Shorten them, or save again.'),
 					match(missed, /wireless/) ? (match(missed, /system|luci/) ? _('Wi-Fi and System') : 'Wi-Fi') : _('System')) }}</p>
+				{% endfor %}
 			</div>
 			{% endif %}
 
@@ -117,11 +119,11 @@
 
 			{# The image in RAM may be the only one that works, see uf-update. #}
 			{% const image = ctx.authtoken && require('fs').stat('/tmp/uf-update/state') ? require('luci.controller.ufupdate').state() : null;
-			const held = image in [ 'writing', 'broken' ];
+			const held = image in [ 'writing', 'broken', 'unknown', 'unreadable' ];
 			if (held && ctx.request_path[2] != 'update'): %}
-			<div class="alert-message {{ image === 'broken' ? 'error' : 'warning' }}" role="status">
-				<p>{{ image === 'broken' ?
-					_('The update did not end, and the flash holds no whole image now. Do not turn the router off and do not restart it. Open the Update page and try again.') :
+			<div class="alert-message {{ image === 'writing' ? 'warning' : 'error' }}" role="status">
+				<p>{{ image !== 'writing' ?
+					_('The router could not confirm the image in flash. Do not turn it off or restart it. Open the Update page.') :
 					_('The router is updating. Do not unplug it. It restarts by itself at the end.') }} <a href="{{ dispatcher.build_url('admin/system/update') }}">{{ _('Update') }}</a></p>
 			</div>
 			{% endif %}

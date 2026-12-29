@@ -2,18 +2,69 @@ One doorbell for up to eight frames from the fiber to the LAN, for the router
 images only. The receive loop sends them itself, and each one rang alone: an
 uncached write behind a barrier that waits for the ones before it. The loop now
 rings after every eighth frame that it takes from the ring, and at its end.
+Report sustained RX allocation failures and a stalled Ethernet TX descriptor
+from the existing poll loop. Neither check touches the hardware.
 ---
 --- a/rtl960x_gmac.c
 +++ b/rtl960x_gmac.c
-@@ -104,6 +104,7 @@ struct rtl960x_gmac {
+@@ -102,6 +102,12 @@
  	dma_addr_t rx_buf_dma[RX_RING_SIZE];
  	u32 rx_head;
  	u32 rx_seed;			/* of the connection hash */
 +	int rx_cpu;			/* inside the receive loop, or -1 */
++	u32 rx_lost, rx_map_failed, rx_skb_failed; /* NAPI only */
++	unsigned long rx_last_report;
++	bool rx_reported;
++	unsigned long tx_since;		/* Ethernet at the tail, under tx_lock */
++	bool tx_watching, tx_reported;
  
  	/* TX ring */
  	struct uf_gmac_tx_ring tx;
-@@ -410,6 +411,7 @@ static int rtl960x_gmac_rx(struct rtl960
+@@ -172,6 +178,25 @@
+ 	regmap_write(priv->map32, GMAC_RCR, rcr);
+ }
+ 
++/* Count consecutive failures on valid frames. Report one window of 64
++ * losses at most once a minute, even if the ring keeps turning. */
++static void rtl960x_gmac_rx_loss(struct rtl960x_gmac *priv)
++{
++	unsigned long now;
++
++	if (++priv->rx_lost < 64)
++		return;
++	now = jiffies;
++	if (!priv->rx_reported || now - priv->rx_last_report >= msecs_to_jiffies(60000)) {
++		priv->rx_reported = true;
++		priv->rx_last_report = now;
++		netdev_err(priv->dev, "GMAC RX 64 consecutive drops: buffer=%u dma=%u skb=%u\n",
++			   priv->rx_lost - priv->rx_map_failed - priv->rx_skb_failed,
++			   priv->rx_map_failed, priv->rx_skb_failed);
++	}
++	priv->rx_lost = priv->rx_map_failed = priv->rx_skb_failed = 0;
++}
++
+ /* The ring holds bare buffers. The skb is built on arrival, from the per-CPU
+  * cache of freed ones. Attached here, it would wait a whole lap of the ring
+  * and leave the data cache long before its frame came. */
+@@ -188,6 +213,8 @@
+ 	*dma = dma_map_page(priv->dma_dev, virt_to_page(buf), offset_in_page(buf) + RX_HEADROOM,
+ 			    RX_BUF_SIZE, DMA_FROM_DEVICE);
+ 	if (unlikely(dma_mapping_error(priv->dma_dev, *dma))) {
++		if (napi)
++			priv->rx_map_failed++;
+ 		skb_free_frag(buf);
+ 		return NULL;
+ 	}
+@@ -198,6 +225,8 @@
+ {
+ 	int i;
+ 
++	priv->rx_lost = priv->rx_map_failed = priv->rx_skb_failed = 0;
++	priv->tx_watching = false;
+ 	for (i = 0; i < RX_RING_SIZE; i++) {
+ 		if (!priv->rx_buf[i])
+ 			continue;
+@@ -358,6 +387,7 @@
  	LIST_HEAD(ready);
  	int done = 0;
  
@@ -21,7 +72,28 @@ rings after every eighth frame that it takes from the ring, and at its end.
  	while (done < budget) {
  		u32 index = priv->rx_head;
  		void *buf = priv->rx_buf[index], *new_buf;
-@@ -480,11 +482,14 @@ rearm:
+@@ -381,6 +411,7 @@
+ 		new_buf = rtl960x_gmac_rx_alloc(priv, true, &new_dma);
+ 		if (unlikely(!new_buf)) {
+ 			dev->stats.rx_dropped++;
++			rtl960x_gmac_rx_loss(priv);
+ 			goto rearm;
+ 		}
+ 
+@@ -397,8 +428,12 @@
+ 		if (unlikely(!skb)) {
+ 			skb_free_frag(buf);
+ 			dev->stats.rx_dropped++;
++			priv->rx_skb_failed++;
++			rtl960x_gmac_rx_loss(priv);
+ 			goto rearm;
+ 		}
++		if (unlikely(priv->rx_lost))
++			priv->rx_lost = priv->rx_map_failed = priv->rx_skb_failed = 0;
+ 		skb_reserve(skb, RX_HEADROOM + RX_SHIFT);	/* HW wrote the frame at buf + 2 */
+ 		__skb_put(skb, len);
+ 		/* The transmit path then knows what the CPU left alone. */
+@@ -428,11 +463,14 @@
  			INIT_LIST_HEAD(&ready);
  			batch = 0;
  		}
@@ -37,7 +109,56 @@ rings after every eighth frame that it takes from the ring, and at its end.
  	if (packets)
  		rtl960x_gmac_rx_count(dev, packets, bytes);
  
-@@ -652,8 +657,14 @@ static netdev_tx_t rtl960x_gmac_start_xm
+@@ -465,8 +503,10 @@
+ 		bytes += skb->len;
+ 		__skb_queue_tail(finished, skb);
+ 	}
+-	if (packets)
++	if (packets) {
++		priv->tx_watching = false;
+ 		dev_sw_netstats_tx_add(priv->dev, packets, bytes);
++	}
+ }
+ 
+ /* Caller holds tx_lock. The timer polls on CPU 0, where the interrupt does,
+@@ -484,6 +524,7 @@
+ 	struct rtl960x_gmac *priv = container_of(napi, struct rtl960x_gmac, napi);
+ 	struct sk_buff_head finished;
+ 	struct sk_buff *skb;
++	u32 stalled = 0;
+ 	int done;
+ 
+ 	/* Reclaim finished TX descriptors. */
+@@ -492,9 +533,27 @@
+ 	rtl960x_gmac_tx_reclaim(priv, &finished);
+ 	/* An empty ring leaves the timer alone. It runs out once, unless the
+ 	 * next frame uses it. */
+-	if (priv->tx.tail != priv->tx.head)
++	if (priv->tx.tail != priv->tx.head) {
++		const struct uf_gmac_tx_slot *slot = &priv->tx.slot[priv->tx.tail];
++
+ 		rtl960x_gmac_arm_timer(priv);
++		/* Reclaim also runs on the sender. It cancels this watch on
++		 * progress, even if the tail wraps between two polls. */
++		if (!slot->cookie && !slot->generation && priv->io_cmd) {
++			if (!priv->tx_watching) {
++				priv->tx_watching = true;
++				priv->tx_reported = false;
++				priv->tx_since = jiffies;
++			} else if (!priv->tx_reported &&
++				   jiffies - priv->tx_since >= msecs_to_jiffies(2000)) {
++				priv->tx_reported = true;
++				stalled = (priv->tx.head - priv->tx.tail) & (TX_RING_SIZE - 1);
++			}
++		}
++	}
+ 	spin_unlock(&priv->tx_lock);
++	if (unlikely(stalled))
++		netdev_err(priv->dev, "GMAC TX no Ethernet completion for 2s, pending=%u\n", stalled);
+ 	while ((skb = __skb_dequeue(&finished)))
+ 		napi_consume_skb(skb, budget);
+ 
+@@ -608,8 +667,14 @@
  	if (!full) {
  		tx_empty = priv->tx.tail == priv->tx.head;
  		err = uf_gmac_tx_place(&priv->tx, skb, dma, NULL, 0, 0);
@@ -53,7 +174,7 @@ rings after every eighth frame that it takes from the ring, and at its end.
  	}
  	spin_unlock(&priv->tx_lock);
  	while ((old = __skb_dequeue(&finished)))
-@@ -942,6 +953,7 @@ static int rtl960x_gmac_probe(struct pla
+@@ -873,6 +938,7 @@
  	dev->priv_flags |= IFF_NO_QUEUE;
  	spin_lock_init(&priv->tx_lock);
  	priv->rx_seed = get_random_u32();

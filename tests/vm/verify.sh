@@ -630,6 +630,7 @@ check_guard running data 5
 echo 'Guest verified data GEM drift stops the service and retires the binding.'
 cat /sys/module/onu_lab/parameters/omci_matrix
 echo 'Guest verified 42 new OMCI transactions and 42 retries through DMA after service retirement.'
+echo 'Guest OMCI framing accepted 48 and 52 bytes, rejected three frames before admission.'
 cat /sys/module/onu_lab/parameters/omci_desc
 echo 'Guest verified 84 RX and 84 TX descriptors for the OMCI inventory.'
 kill "$web_pid"

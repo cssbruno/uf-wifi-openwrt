@@ -22,7 +22,9 @@ WPA2, WPA2 with WPA3, or WPA3 only. With WPA2 someone can record a device joinin
 
 ## Hours
 
-They need the time from the internet. During them the panel needs a LAN cable. **Turn on now** or a restart brings the Wi-Fi back until the next time. After a planned restart it goes off again.
+They need the time from the internet. During them the panel needs a LAN cable. **Turn on now** or a manual restart brings the Wi-Fi back until the next time, even if you restart at the scheduled minute.
+
+After a planned restart, the radio goes off again once the clock synchronizes. The scheduler saves the plan and the time it requested the restart in a small file in flash. The next start consumes that file. If the request cannot be confirmed, Wi-Fi stays available for the rest of those hours and the history shows an ordinary start.
 
 If a saved Wi-Fi does not start, the original network comes back.
 

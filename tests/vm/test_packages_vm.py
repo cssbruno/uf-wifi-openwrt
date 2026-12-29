@@ -45,8 +45,8 @@ reload_service() {
 '''
 INSTALL = '''#!/bin/sh
 . /lib/functions.sh
-export root="" pkgname="hello"
-default_postinst
+export root="" pkgname="{}"
+{}
 '''
 MENU = '{"admin/status/hello": {"title": "Hello", "order": 90, "action": {"type": "view", "path": "hello"}, "depends": {"acl": ["luci-app-hello"]}}}'
 ACL = '{"luci-app-hello": {"description": "Hello", "read": {"uci": ["hello"]}, "write": {"uci": ["hello"]}}}'
@@ -58,6 +58,12 @@ PACKAGES = {
     'luci-app-hello': (('luci-base', 'hello'), {
         'usr/share/luci/menu.d/luci-app-hello.json': MENU, 'usr/share/rpcd/acl.d/luci-app-hello.json': ACL,
         'www/luci-static/resources/view/hello.js': "'use strict'; 'require view'; return view.extend({ render: () => 'hello' });\n"}),
+    # What wget-ssl does: another program takes over the name that apk calls.
+    'other-get': ((), {'usr/libexec/other-get': '#!/bin/sh\necho used > /tmp/other-get\nexit 1\n',
+                       'lib/apk/packages/other-get.alternatives': '300:/usr/bin/wget:/usr/libexec/other-get\n'}),
+    # A service of the old kind stays a child of the installer.
+    'old-style': ((), {'etc/init.d/old-style': '#!/bin/sh /etc/rc.common\nSTART=99\nstart() {\n\tsleep 100000 </dev/null >/dev/null 2>&1 &\n}\n',
+                       'etc/hotplug.d/iface/90-old-style': ': first\n'}),
     'module-user': (('kmod-tun',), {}),
     'wants-kernel': (('kernel=6.12.112~abc-r1',), {}),
     'replaces': ((), {'usr/bin/uf-ap': 'other\n'}),
@@ -76,12 +82,18 @@ def server(folder):
     out.mkdir()
     sp.run(['openssl', 'ecparam', '-name', 'prime256v1', '-genkey', '-noout', '-out', key], check=True, capture_output=True)
     sp.run(['openssl', 'ec', '-in', key, '-pubout', '-out', public], check=True, capture_output=True)
-    script = folder/'postinst'
-    script.write_text(INSTALL)
     for name, (needs, files) in PACKAGES.items():
         root = folder/'root'/name
         root.mkdir(parents=True)
         files = dict(files)
+        scripts = []
+        if name in ('other-get', 'old-style'):
+            files[f'lib/apk/packages/{name}.list'] = ''.join(f'/{path}\n' for path in files)
+        for when, work in (('post-install', 'default_postinst'), ('pre-deinstall', 'default_prerm')):
+            if name in ('hello', 'other-get', 'old-style') and (name != 'hello' or when == 'post-install'):
+                script = folder/f'{name}.{when}'
+                script.write_text(INSTALL.format(name, work))
+                scripts += ['--script', f'{when}:{script}']
         if name == 'hello':
             files['lib/apk/packages/hello.list'] = ''.join(f'/{path}\n' for path in files)
             digest = sp.check_output(['sha256sum'], input=files['etc/config/hello'].encode()).split()[0].decode()
@@ -93,7 +105,7 @@ def server(folder):
             (root/path).chmod(0o755 if body.startswith(b'#!') else 0o644)
         tool('mkpkg', '--sign-key', key, '--files', root, *(arg for need in [f'name:{name}', 'version:1.0-r1', 'arch:mips_24kc',
              f'description:Test of {name} <b>', *([f'depends:{" ".join(needs)}'] if needs else [])] for arg in ('--info', need)),
-             *(['--script', f'post-install:{script}'] if name == 'hello' else []), '--output', out/f'{name}-1.0-r1.apk')
+             *scripts, '--output', out/f'{name}-1.0-r1.apk')
     kernel = folder/'root/kernel'
     kernel.mkdir()
     # The same names as in the image: nothing of it may be replaced by a newer one.
@@ -230,6 +242,20 @@ def scenes(folder):
         assert 'medium is installed' in answer, answer
         answer = software(guest, 'remove', name='medium')
         assert 'medium is no longer' in answer, answer
+        # Neither a program that replaces wget, nor its removal, keeps the next ones away.
+        assert 'other-get is installed' in software(guest, 'install', name='other-get')
+        assert guest.ok('readlink /usr/bin/wget') == '/usr/libexec/other-get\n'
+        assert 'medium is installed' in software(guest, 'install', name='medium')
+        assert 'no longer' in software(guest, 'remove', name='medium') and guest.run('[ -e /tmp/other-get ]')[0] == 1
+        assert 'no longer' in software(guest, 'remove', name='other-get')
+        assert guest.ok('readlink /usr/bin/wget') == '/bin/uclient-fetch\n'
+        # Nor does a service that never lets go of what it was started with.
+        assert 'old-style is installed' in software(guest, 'install', name='old-style')
+        guest.ok('pidof sleep > /dev/null && [ -e /etc/hotplug.d/iface/90-old-style ]')
+        assert guest.run("ls -l /proc/[0-9]*/fd 2>/dev/null | grep -E 'uf-packages/lock|uf-luci/order'")[0] == 1
+        answer = software(guest, 'remove', name='old-style')
+        assert 'no longer' in answer, answer
+        say('a program that replaces wget and a service of the old kind are no obstacle')
         generation = guest.ok('uf-settings status')
         say('settings that are too long, a server without one of the lists and too little flash are told apart')
     finally:

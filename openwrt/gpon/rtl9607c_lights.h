@@ -9,7 +9,8 @@
 
 #define UF_LIGHTS	6U
 #define UF_LIGHTS_LINE	(UF_LIGHTS + 2)
-/* Two bits per light: 0 is off, 1 on and 2 blinking. */
+/* Two bits per light. Use only the steady levels, never the hardware flasher. */
+#define UF_LIGHTS_TICK_MS 250U
 #define UF_LIGHTS_LOW	0x1e054U
 #define UF_LIGHTS_HIGH	0x1e058U
 #define UF_LIGHTS_LOW_MASK	0x3c000fc0U
@@ -46,9 +47,32 @@ static inline int uf_lights_parse(const char *line)
 	unsigned int i;
 
 	for (i = 0; i < UF_LIGHTS; i++)
-		if (line[i] < '0' || line[i] > '2')
+		if (line[i] < '0' || line[i] > '3')
 			return -EINVAL;
 	return strcmp(line + i, "\n") ? -EINVAL : 0;
+}
+
+/* A full slow cycle takes eight ticks. Return the number of ticks to the
+ * next edge, or zero to stop the timer. All lights start in phase. */
+static inline unsigned int uf_lights_frame(const char *state, unsigned int tick, char *frame)
+{
+	unsigned int i, step = 0;
+
+	for (i = 0; i < UF_LIGHTS; i++) {
+		if (state[i] == '3') {
+			frame[i] = tick & 1 ? '0' : '1';
+			step = 1;
+		} else if (state[i] == '2') {
+			frame[i] = tick & 4 ? '0' : '1';
+			if (!step)
+				step = 4;
+		} else {
+			frame[i] = state[i];
+		}
+	}
+	frame[i] = '\n';
+	frame[i + 1] = '\0';
+	return step;
 }
 
 /* 'update' changes the bits of the mask, like regmap_update_bits(). */
@@ -58,6 +82,9 @@ static inline int uf_lights_set(void *ctx, int (*update)(void *ctx, unsigned int
 	unsigned int i, low = 0, high = 0;
 	int err = 0;
 
+	for (i = 0; i < UF_LIGHTS; i++)
+		if (state[i] != '0' && state[i] != '1')
+			return -EINVAL;
 	for (i = 0; !ready && !err && i < ARRAY_SIZE(uf_lights_setup); i++)
 		err = update(ctx, uf_lights_setup[i].reg, uf_lights_setup[i].mask, uf_lights_setup[i].value);
 	for (i = 0; i < UF_LIGHTS; i++) {

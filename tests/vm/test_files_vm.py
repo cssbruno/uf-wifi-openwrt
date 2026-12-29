@@ -104,6 +104,17 @@ def bad_starts(board):
     guest = board.start()
     try:
         tell(guest, ('/root/note', 'mine\n'))
+        guest.until('/usr/libexec/uf-root ready')
+        # Leave the HTTPS listener alone. Neither a missing DHCP owner nor
+        # a missing dispatcher should allow the boot counter to clear.
+        for path, status in (('/tmp/uf-router/dnsmasq.pid', 2), ('/www/cgi-bin/luci', 3)):
+            guest.ok(f'mv {path} /tmp/held')
+            try:
+                assert guest.run('/usr/libexec/uf-root good')[0] == status
+                assert guest.ok('cat /overlay/tries') == '1\n'
+            finally:
+                guest.ok(f'mv /tmp/held {path}')
+        guest.until('/usr/libexec/uf-root ready')
         assert guest.ok('cat /overlay/tries') == '1\n'
         guest.shutdown()
     finally:

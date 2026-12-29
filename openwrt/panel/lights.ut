@@ -7,6 +7,7 @@ const url = dispatcher.build_url('admin/system/lights/apply');
 const sent = feedback && !feedback[0] ? http.formvalue('action') : null;
 const typed = (action, name, value) => sent === action ? http.formvalue(name) ?? '' : value ?? '';
 const hour = (name, value) => entityencode('' + typed('lights', name, substr(value ?? '', 0, 2) + ':' + substr(value ?? '', 2)), true);
+const fast = typed('lights', 'blink', now.blink) === 'fast';
 const own = {};
 for (let look in now.list) own[look.id] = look.name;
 const by_day = { '': _('As the hardware does it'), on: _('The state of the internet'), ...own, off: _('Nothing, all off') };
@@ -16,7 +17,7 @@ const form = edit ?? (sent === 'look' ? { id: http.formvalue('look') ?? '', name
 const row = (show) => {
     let says = join(', ', map(now.lamps, (name, i) => `${name}: ${now.meanings[substr(show, i, 1)]}`));
     return `<span class="uf-lamps" role="img" aria-label="${entityencode(says, true)}" title="${entityencode(says, true)}">` +
-        join('', map(split(show, ''), c => `<i class="${({ '0': 'off', '1': 'on', '2': 'blink' })[c] ?? 'own'}"></i>`)) + '</span>';
+        join('', map(split(show, ''), c => `<i class="${({ '0': 'off', '1': 'on', '2': 'blink', '3': 'blink fast' })[c] ?? 'own'}"></i>`)) + '</span>';
 };
 include('header');
 %}
@@ -28,10 +29,14 @@ include('header');
 {% if (now.broken): %}
 <p>{{ _('Router memory not responding.') }}</p>
 {% else %}
-{% if (!now.there): %}<div class="alert-message warning">{{ _('The driver of the lights does not answer. Your choice is kept, but has no effect now.') }}</div>{% endif %}
+<div id="uf-light-status" data-live role="status">
+{% if (!now.there): %}<div class="alert-message warning">{{ _('The driver of the lights does not answer. Your choice is kept, but has no effect now.') }}</div>
+{% elif (now.failed): %}<div class="alert-message warning">{{ _('The router could not apply the light pattern. It will try again.') }}</div>{% endif %}
+{% if (now.preview_failed && !(sent === 'show' || sent === 'try')): %}<div class="alert-message warning">{{ _('The last light preview failed. Try again.') }}</div>{% endif %}
+</div>
 <section class="cbi-section" id="uf-show" data-part>
 <h3>{{ _('What they show') }}</h3>
-<p id="uf-now" data-live>{% if (now.now): %}{{ _('Now') }}: {{ row(now.now) }}{% else %}{{ _('The six lights on the front are as the hardware set them.') }}{% endif %}</p>
+<p id="uf-now" data-live>{% if (now.now): %}{{ _('Now') }}: {{ row(now.now) }}{% elif (now.there): %}{{ _('The six lights on the front are as the hardware set them.') }}{% else %}{{ _('No reading') }}{% endif %}</p>
 <form action="{{ url }}" method="post">
 <input type="hidden" name="token" value="{{ ctx.authtoken }}">
 <div class="uf-pair"><div><label for="mode">{{ _('By day') }}</label><select id="mode" name="mode">
@@ -42,6 +47,11 @@ include('header');
 </select></div>
 <div><label for="from">{{ _('The night begins') }}</label><input id="from" name="from" type="time" value="{{ hour('from', now.from) }}"></div>
 <div><label for="to">{{ _('And ends') }}</label><input id="to" name="to" type="time" value="{{ hour('to', now.to) }}"></div></div>
+<div class="uf-pair"><div><label for="blink">{{ _('Internet status blink speed') }}</label>
+<select id="blink" name="blink">
+<option value="slow"{{ fast ? '' : ' selected' }}>{{ _('Slow (1 second on, 1 second off)') }}</option>
+<option value="fast"{{ fast ? ' selected' : '' }}>{{ _('Fast (0.25 seconds on, 0.25 seconds off)') }}</option>
+</select></div></div>
 <div class="uf-buttons"><button class="btn cbi-button-apply important" name="action" value="lights">{{ _('Save') }}</button>
 <small>{{ _('The lights of the LAN sockets are part of the sockets and do not change.') }}{{ now.clock ? '' : ' ' + _('The router does not have the time from the internet yet. Until then it is day.') }}</small></div>
 </form>
@@ -76,7 +86,7 @@ include('header');
 </div>
 <div class="uf-buttons"><button class="btn cbi-button-apply important" name="action" value="look">{{ _('Save') }}</button>
 {% if (form.id): %}<a class="btn" href="{{ dispatcher.build_url('admin/system/lights') }}#uf-looks">{{ _('Cancel') }}</a>{% endif %}
-<small>{{ _('The hardware has one brightness, one color per light and one blinking speed.') }}</small></div>
+<small>{{ _('Slow blinks once every two seconds. Fast blinks twice per second.') }}</small></div>
 </form>
 {% endif %}
 </section>

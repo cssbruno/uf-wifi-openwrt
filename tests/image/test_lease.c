@@ -49,7 +49,7 @@ static uint64_t live_ms;
 static const char *records[3];
 static unsigned int calls, broken, busy, questions, changed, index_now, opened, written, record_reads;
 static struct answer change;
-static const char *own, *netmask;
+static const char *own, *netmask, *router;
 static uint32_t asked, sequence;
 static char question[64];
 static size_t question_size;
@@ -277,8 +277,8 @@ static size_t dump(char *out)
 
 static ssize_t fake_recvfrom(int fd, void *data, size_t size, int flags, void *from, socklen_t *length)
 {
-	int near = !((ntohl(asked) ^ ntohl(ipv4("198.51.100.0"))) & 0xffffff00);
-	struct answer say = { 8, "198.51.100.20", near ? NULL : "198.51.100.1" };
+	int near = !((asked ^ ipv4("198.51.100.20")) & ipv4(netmask));
+	struct answer say = { 8, "198.51.100.20", near ? NULL : router };
 	struct nlmsghdr header = { .nlmsg_type = RTM_NEWROUTE, .nlmsg_seq = sequence, .nlmsg_pid = PORT };
 	struct rtmsg route = { .rtm_family = AF_INET, .rtm_dst_len = 32, .rtm_table = RT_TABLE_MAIN, .rtm_type = RTN_UNICAST };
 	size_t n = NLMSG_LENGTH(sizeof(route));
@@ -420,6 +420,35 @@ static void reset(void)
 	list[1][1] = (struct row){ 3, 24, 0, RT_TABLE_MAIN, RTN_UNICAST, NULL, NULL };
 	own = "198.51.100.20";
 	netmask = "255.255.255.0";
+	router = "198.51.100.1";
+}
+
+/* The default route itself leads to a router outside the subnet. */
+static void outside(void)
+{
+	static const char *const cases[][3] = {
+		{ "198.51.100.20/32", "255.255.255.255", "100.64.0.1" }, { "198.51.100.20/31", "255.255.255.254", "198.51.100.21" },
+		{ "198.51.100.20/24", "255.255.255.0", "100.64.0.1" },
+	};
+
+	for (unsigned int i = 0; i < 3; i++) {
+		const char *list_it[] = { "uf-lease", "pon0.600", "8", cases[i][0], cases[i][2], "203.0.113.53", NULL };
+
+		reset();
+		netmask = cases[i][1];
+		list[1][0].other = router = cases[i][2];
+		assert(!run(list_it) && questions == 4);
+		for (changed = 1; changed <= 4; changed++) {
+			change = (struct answer){ 8, "198.51.100.20", "198.51.100.3" };
+			assert(run(list_it) == 1);
+			change = (struct answer){ 9, "198.51.100.20", router };
+			assert(run(list_it) == 1);
+		}
+		changed = 0;
+		list[1][0].other = "198.51.100.3";
+		assert(run(list_it) == 1);
+	}
+	printf("Lease routers: 3 outside the usual subnet accepted, 27 wrong routes refused\n");
 }
 
 static void paths(void)
@@ -596,9 +625,9 @@ static void arguments(void)
 		{ "1", "pon0.600 " }, { "1", "pon0.-1" }, { "1", "pon0.600.1" }, { "1", "pon0.6000000000000000000000" },
 		{ "1", "pon0.600\n" }, { "1", "pon1" }, { "2", "" }, { "2", "0" }, { "2", "-8" }, { "2", "+8" }, { "2", " 8" },
 		{ "2", "8x" }, { "2", "2147483648" }, { "2", "99999999999999999999" }, { "3", "" }, { "3", "198.51.100.20" },
-		{ "3", "/24" }, { "3", "198.51.100.20/" }, { "3", "198.51.100.20/0" }, { "3", "198.51.100.20/31" },
+		{ "3", "/24" }, { "3", "198.51.100.20/" }, { "3", "198.51.100.20/0" }, { "3", "198.51.100.20/33" },
 		{ "3", "198.51.100.20/24/8" }, { "3", "198.51.100.20/24 " }, { "3", "0.0.0.0/24" }, { "3", "198.51.100/24" },
-		{ "3", "198.51.100.020/24" }, { "3", "198.51.100.1/24" }, { "4", "" }, { "4", "0.0.0.0" }, { "4", "203.0.113.1" },
+		{ "3", "198.51.100.020/24" }, { "3", "198.51.100.1/24" }, { "4", "" }, { "4", "0.0.0.0" },
 		{ "4", "198.51.100.20" }, { "4", "$(reboot)" }, { "4", "::1" }, { "5", "" }, { "5", "198.51.100.20" },
 		{ "5", "0.0.0.0" }, { "5", "203.0.113.53;reboot" }, { "6", "" }, { "6", "203.0.113.256" }, { "6", "203.0.113.54 1.1.1.1" },
 	};
@@ -660,6 +689,7 @@ static void status(void)
 int main(void)
 {
 	paths();
+	outside();
 	lists();
 	permission();
 	arguments();

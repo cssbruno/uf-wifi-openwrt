@@ -14,12 +14,14 @@
  * back what the router did before, and that system cannot write to flash, so
  * only the serial cable leads here again.
  *
- * Returns 1 if nothing was written, and 3 if the flash now holds no whole image.
+ * Returns 1 for a refusal or a verified unchanged image, and 3 when the
+ * replacement could not be confirmed. Neither proves a failed boot.
  */
 #include "../wan/flash.h"
 
 #define HEAD 64U
 #define FIRST (4 * UF_BLOCK)		/* bank.py compares blocks of this size */
+#define PREPARE "UF-WIFI PREPARE"	/* Last sector until the first marker is complete */
 #define TRIES 3
 #ifndef FIRST_SIZE			/* the image of bank 0, as in bank.py */
 #define FIRST_SIZE 4110823U
@@ -106,10 +108,14 @@ static int read_flash(int fd, unsigned int room, struct file *f)
 	f->data = malloc(f->size);
 	if (!f->data)
 		return -ENOMEM;
-	if (whole(fd, 0, f->data, f->size, 0))
+	if (whole(fd, 0, f->data, f->size, 0) || memcmp(head, f->data, HEAD))
 		return -EIO;
 	f->crc = uf_crc(f->data, f->size);
-	return uf_crc(f->data + HEAD, f->size - HEAD) == uf_get32(f->data + 24) ? 0 : -ENOENT;
+	if (uf_crc(f->data + HEAD, f->size - HEAD) == uf_get32(f->data + 24))
+		return 0;
+	/* Only the running fiber image's own intact header identifies a bank
+	 * that can be repaired without a record of an interrupted write. */
+	return memcmp(head + 32, UF_IMAGE_NAME, sizeof(UF_IMAGE_NAME)) ? -ENOENT : -EBADMSG;
 }
 
 static unsigned char now[UF_BLOCK], next[UF_BLOCK];
@@ -154,35 +160,56 @@ static void take(const struct file *f, unsigned int at)
 	memset(next + n, 0xff, UF_BLOCK - n);
 }
 
-/* From the end to the start. What follows the image becomes empty. The lock is
- * for the first block only, so that the settings can be read during the rest.
+/* Do not erase the first sector until a second marker has been read back.
+ * The regular reverse pass replaces that marker with data or erased padding,
+ * by then the first one is complete. Keep the lock across this handover.
  */
-static int replace(int fd, int lock, unsigned int room, const struct file *f)
+static int replace(int fd, int lock, unsigned int room, const struct file *f, const struct file *old)
 {
 	unsigned int all = room / UF_BLOCK + 4, done = 0;
 	struct file back = { 0 };
 	int err = 0;
 
-	/* This much of it tells everyone that the image is not whole. */
-	for (unsigned int at = 0; !err && at < FIRST; at += UF_BLOCK) {
+	/* On a retry with the header already gone, leave any surviving marker
+	 * alone until the first one is back. A restored bank 0 has its own
+	 * recognizable contents and must keep its exact erased padding. */
+	if (old->data && !memcmp(old->data + 32, UF_IMAGE_NAME, sizeof(UF_IMAGE_NAME))) {
+		memset(next, 0xff, UF_BLOCK);
+		memcpy(next, PREPARE, sizeof(PREPARE));
+		err = renew(fd, room - UF_BLOCK);
+	}
+	/* Preparation and marking the first sector count as one step. */
+	for (unsigned int at = 0; at < FIRST; at += UF_BLOCK) {
 		memset(next, 0xff, UF_BLOCK);
 		if (!at)
 			memcpy(next, MARK, sizeof(MARK));
-		err = renew(fd, at);
-		if (!at)
-			flock(lock, LOCK_UN);
+		if (!err)
+			err = renew(fd, at);
+		if (!at && flock(lock, LOCK_UN))
+			return 3;
+		if (err) {
+			/* A failed preparation can leave a marker in the padding.
+			 * Only a full read can confirm the previous image itself. */
+			if (!at && old->data && !read_flash(fd, room, &back) && back.size == old->size &&
+			    !memcmp(back.data, old->data, old->size))
+				return 1;
+			return 3;
+		}
 		printf("%u %u\n", ++done, all);
 		fflush(stdout);
 	}
 	for (unsigned int at = room; !err && at; at -= UF_BLOCK) {
 		take(f, at - UF_BLOCK);
-		if (at == UF_BLOCK)
-			flock(lock, LOCK_EX);
+		if (at == UF_BLOCK && flock(lock, LOCK_EX))
+			return 3;
 		err = renew(fd, at - UF_BLOCK);
+		if (err)
+			break;
 		printf("%u %u\n", ++done, all);
 		fflush(stdout);
 	}
-	flock(lock, LOCK_UN);
+	if (flock(lock, LOCK_UN))
+		return 3;
 	if (!err)
 		err = read_flash(fd, room, &back);
 	return !err && back.size == f->size && !memcmp(back.data, f->data, f->size) ? 0 : 3;
@@ -219,15 +246,21 @@ int main(int argc, char **argv)
 		if (check)
 			printf(" file=%s size=%u", crc, new.size);
 		if (state)
-			printf(" flash=broken%s\n", check && new.size == FIRST_SIZE && new.crc == FIRST_CRC ? " bank=0" : "");
+			printf(" flash=%s", state == -EBADMSG ? "broken" : "unknown");
 		else
-			printf(" flash=%08x%s\n", (unsigned int)old.crc, check && new.size == FIRST_SIZE && new.crc == FIRST_CRC ? " bank=0" : "");
+			printf(" flash=%08x", (unsigned int)old.crc);
+		puts(check && new.size == FIRST_SIZE && new.crc == FIRST_CRC ? " bank=0" : "");
 		return fflush(stdout) ? 1 : 0;
 	}
 	if (state && !again)
 		return fail("The flash does not hold the image that this router started from. Nothing was written.");
-	if (!state && old.crc == new.crc && old.size == new.size)
+	if (!state && old.crc == new.crc && old.size == new.size) {
+		/* After a failed final read, the flash may already be complete.
+		 * Retry only the verification, never erase an identical image. */
+		if (again && !memcmp(old.data, new.data, new.size))
+			return 0;
 		return fail("The flash already holds this image. Nothing was written.");
+	}
 	/* A save or a restart that has begun comes first. The caller has already
 	 * told the others to wait. Without the image's first block the settings
 	 * refuse every change by themselves.
@@ -235,8 +268,10 @@ int main(int argc, char **argv)
 	lock = open_mtd("/dev/mtd1", O_RDONLY, 2 * UF_BLOCK, 1);
 	if (lock < 0 || flock(lock, LOCK_EX))
 		return fail("The flash did not answer as expected. Nothing was written.");
-	state = replace(fd, lock, size.bank, &new);
+	state = replace(fd, lock, size.bank, &new, &old);
+	if (state == 1)
+		return fail("The flash did not take the image. The previous image is intact.");
 	if (state)
-		fail("The flash did not take the image.");
+		fail("Could not confirm the image in flash.");
 	return state;
 }

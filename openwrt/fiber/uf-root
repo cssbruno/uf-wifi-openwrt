@@ -42,7 +42,8 @@ update() (
         while read -r path; do
             path=${path#/}
             case "$path" in
-                etc/init.d/*) rm -f -- "$path" || exit 1 ;;
+                # The new version of these comes back, and both would run.
+                etc/init.d/*|etc/hotplug.d/*) rm -f -- "$path" || exit 1 ;;
                 ''|etc/*|*..*) ;;
                 *) [ -d "$path" ] || rm -f -- "$path" || exit 1 ;;
             esac
@@ -64,6 +65,15 @@ update() (
         esac
     done
 )
+
+# Read only metadata, never the 192 KiB of random bytes.
+reserve_full() {
+    [ -n "$(find "$flash/spare" -maxdepth 0 -type f -size "${spare}c" -print 2>/dev/null)" ]
+}
+
+refill() {
+    rm -f "$flash/spare" && head -c "$spare" /dev/urandom > "$flash/spare" && reserve_full
+}
 
 # Prints the word for /etc/uf-files.
 open() {
@@ -97,12 +107,12 @@ open() {
         keep image "$new" || { umount "$flash"; echo other; return; }
     fi
     join || { rm -f "$flash/spare"; join; } || { umount "$flash"; echo other; return; }
-    # Check only the file metadata. Reading the reserve would fetch 192 KiB
-    # from flash at every boot.
-    if [ -z "$(find "$flash/spare" -maxdepth 0 -type f -size "${spare}c" -print)" ]; then
-        rm -f "$flash/spare"
-        head -c "$spare" /dev/urandom > "$flash/spare"
-    fi 2>/dev/null
+    # A missing reserve should not hide the owner's working file system.
+    # The log service starts later. Leave its notice in the RAM root.
+    if ! reserve_full && ! refill 2>/dev/null; then
+        say 'reserve_write_failed'
+        echo 1 > "$low/etc/uf-reserve-failed" || say 'reserve_notice_failed'
+    fi
     echo flash
 }
 
@@ -144,10 +154,107 @@ start() {
     choose_root
 }
 
-# The start-up is good once the panel answers.
+# There is always a home socket. No cable is needed, but a connected
+# socket needs a path through the bridge. The internet can still be down.
+lan_ready() {
+    net=/sys/class/net
+    bridge=$net/br-lan
+    # The GMAC's fixed link to the switch comes up even with no cable.
+    # The virtual board has independent ports and no such link.
+    if [ -d "$net/eth0" ]; then
+        [ "$(cat "$net/eth0/carrier")" = 1 ] || return 1
+    fi
+    flags=$(cat "$bridge/flags") && [ "$((flags & 1))" = 1 ] || return 1
+    index=$(cat "$bridge/ifindex") && uf-lease only "$index" 192.168.58.1/24 || return 1
+    present= linked= unknown=
+    for port in lan1 lan2 lan3 lan4; do
+        [ -d "$bridge/brif/$port" ] || continue
+        case "$(cat "$net/$port/carrier")" in
+            0) present=1 ;;
+            1) linked=1
+               [ "$(cat "$bridge/brif/$port/state")" != 3 ] || return 0 ;;
+            *) unknown=1 ;;
+        esac
+    done
+    [ -n "$present" ] && [ -z "$linked$unknown" ]
+}
+
+# Other dnsmasq instances can serve guests, the smart home or only DNS.
+leases_ready() {
+    read -r pid < /tmp/uf-router/dnsmasq.pid || return 1
+    case "$pid" in ''|0*|1|*[!0-9]*) return 1 ;; esac
+    [ "$(cat "/proc/$pid/comm")" = dnsmasq ] || return 1
+    netstat -lunp | awk -v owner="$pid/dnsmasq" '
+        $1 == "udp" && ($4 == "0.0.0.0:67" || $4 == "192.168.58.1:67") && $NF == owner { ok=1 }
+        END { exit !ok }'
+}
+
+# Both services may fail in the same boot. Check each even if the other
+# failed, but only contact the web server once its address belongs to us.
+ready() {
+    missing=lan
+    lan_ready || return 1
+    missing=
+    leases_ready || missing=leases
+    /usr/libexec/uf-check-page || missing="${missing:+$missing }https"
+    case "$missing" in leases*) return 2 ;; https) return 3 ;; esac
+    return 0
+}
+
+# A failed device claim can leave the LAN down after a transient GMAC
+# error. Ask netifd to claim it again only if it still wants this bridge.
+retry_lan() {
+    status=$(ubus -t 3 call network.interface.lan status |
+        jsonfilter -e '@.device' -e '@.autostart' -e '@.available' -e '@.up' -e '@.pending') || return 1
+    [ "$status" = 'br-lan
+true
+true
+false
+false' ] || return 1
+    ubus -t 3 call network.interface.lan up
+}
+
+# Six checks at most. Give a delayed bridge and procd respawns time to
+# settle. Act once per service, after two consecutive failures of the same
+# process. Only good() may clear the boot counter.
+recover() {
+    previous= retried=
+    for delay in 5 10 10 10 10; do
+        sleep "$delay" || return 1
+        ready 2>/dev/null && return 0
+        current=
+        for instance in $missing; do
+            case " $retried " in *" $instance "*) continue ;; esac
+            id=$instance
+            if [ "$instance" != lan ]; then
+                pid=$(ubus -t 3 call service list '{"name":"uf-luci"}' |
+                    jsonfilter -e "@['uf-luci'].instances.$instance.pid") || continue
+                case "$pid" in ''|0*|1|*[!0-9]*) continue ;; esac
+                id=$instance/$pid
+            fi
+            current="$current $id"
+            case " $previous " in *" $id "*) ;; *) continue ;; esac
+            if [ "$instance" = lan ]; then
+                retry_lan || continue
+                logger -t uf-root 'Asked netifd to bring up the LAN again'
+            else
+                ubus -t 3 call service signal "{\"name\":\"uf-luci\",\"instance\":\"$instance\",\"signal\":15}" || continue
+                logger -t uf-root "Requested a restart of uf-luci/$instance"
+            fi
+            retried="$retried $instance"
+        done
+        previous=$current
+    done
+    # Confirm the result even when the last pass requested the restart.
+    sleep 10 || return 1
+    ready 2>/dev/null && return 0
+    logger -t uf-root -p daemon.err "Still unavailable after startup checks: $missing"
+    return 1
+}
+
 good() {
     [ -e "$flash/tries" ] || return 0
-    netstat -ltn 2>/dev/null | grep -q '192.168.58.1:443 ' && rm -f "$flash/tries"
+    ready 2>/dev/null && rm -f "$flash/tries"
 }
 
 # The next start-up does the work.
@@ -163,7 +270,9 @@ erase() {
 
 case "$#:${1:-}" in
     2:start) start "$2" ;;
+    1:ready) ready ;;
+    1:recover) recover ;;
     1:good) good ;;
     1:erase) erase ;;
-    *) echo 'Usage: uf-root good | erase' >&2; exit 2 ;;
+    *) echo 'Usage: uf-root ready | recover | good | erase' >&2; exit 2 ;;
 esac

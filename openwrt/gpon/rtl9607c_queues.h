@@ -10,8 +10,8 @@
  *   SDK    only in the public Realtek code for a sister board
  *   GUESS  a deduction that no source states
  *
- * No value was measured on a board. A value here does not enable anything:
- * a complete board profile must still ask for each part. */
+ * The bench trace in docs/bench/RESULTS.md covers only shared settings
+ * before ring 2 activation. A board profile must still request each part. */
 
 /* GMAC words shared with the LAN, relative to the GMAC block. */
 #define UF_GMAC_CONFIG        0x4cU		/* STOCK */
@@ -20,7 +20,46 @@
 #define UF_GMAC_IO_CMD        0x1434U		/* STOCK */
 #define UF_GATE_IO1           0x1438U		/* STOCK: IO_CMD1 */
 #define UF_GATE_MULTI         (1U << 25)	/* STOCK: use more than one receive ring */
+#define UF_GATE_RX1           (1U << 16)	/* Request ring 1 even when it reads zero */
 #define UF_GATE_RX2           (1U << 17)	/* STOCK: enable ring 2 */
+
+/* On the bench UF-WIFI, IO_CMD1 reads 32000000 immediately after a
+ * successful write of 32010000. Qualify this mode only during GMAC open.
+ * A late loss of bit 16 must still stop a port that read it back as one. */
+#define UF_GMAC_IO1_MASK      (0x70000000U | UF_GATE_RX1)
+#define UF_GMAC_IO1_REQUIRED  (0x30000000U | UF_GATE_RX1)
+#define UF_RX1_START_MASK     (0x703f0000U | UF_GATE_MULTI)
+#define UF_RX1_START          (UF_GMAC_IO1_REQUIRED | UF_GATE_MULTI)
+
+enum uf_rx1_mode {
+	UF_RX1_NORMAL,
+	UF_RX1_WAIT_FRAME,
+	UF_RX1_CONFIRMED,
+	UF_RX1_FAULT,
+};
+
+static inline enum uf_rx1_mode uf_rx1_start(unsigned int requested, unsigned int seen)
+{
+	if (requested != UF_RX1_START)
+		return UF_RX1_FAULT;
+	switch (seen & UF_RX1_START_MASK) {
+	case UF_RX1_START: return UF_RX1_NORMAL;
+	case UF_RX1_START & ~UF_GATE_RX1: return UF_RX1_WAIT_FRAME;
+	default: return UF_RX1_FAULT;
+	}
+}
+
+/* Keep multi-ring mode and unused rings 3..6 in the comparison on this
+ * board. Ring 2 has its own check against the management owner's state. */
+static inline unsigned int uf_rx1_mask(enum uf_rx1_mode mode)
+{
+	return mode == UF_RX1_NORMAL ? UF_GMAC_IO1_MASK : UF_RX1_START_MASK & ~UF_GATE_RX2;
+}
+
+static inline unsigned int uf_rx1_expected(enum uf_rx1_mode mode)
+{
+	return mode == UF_RX1_NORMAL ? UF_GMAC_IO1_REQUIRED : UF_RX1_START & ~UF_GATE_RX1;
+}
 
 /* Receive ring 2. Four words, 16 bytes per ring from ring 2 to ring 6. */
 #define UF_RING2_BASE           0x1390U		/* STOCK */

@@ -4,30 +4,36 @@ The optional [lane adapter](../../openwrt/gpon/rtl9607c_lane.c) connects the con
 
 The [PC and MIPS test](../../tests/driver/test_lane.c) exercises the adapter, the controller's supply check and the real writer with a RAM regmap. Each build rejects ten faults at each of 28 observations and four faults at each of six hook calls. With the burst gate held and no lock evidence, it repeats the same faults at 26 observations and six hook calls. The tests check the effect of retrying the stopped transaction, the limit passed to each hook and all 16 MAC state codes. In the Linux guest, seven faults are injected at each of four points, after the clock update, assertion, release and final GTC read. The guest checks the recorded clock and reset effects and rejects a separate O1 result. The [replay check](../../tests/vm/test_vm.py) requires a single ordered `laneguard=v1` summary.
 
-The diskless [guest](../../tests/vm/guest_lane.h) runs the writer on a separate memory-backed Linux regmap during `prepare_lane`. It checks power feedback, reference and lock, the clock update and both MAC reset writes. It injects a lost supply acknowledgement, failed readback, reference loss, failure at each write and missing lock after a positive poll. It also tests the two IRQ preconditions and a lost shutdown acknowledgement followed by a rejected attachment. It expires each of the five phase deadlines independently, including a deadline with reset asserted. The virtual controller must cut power, withhold the epoch and refuse a second start on the same attachment. Only the guest module links this implementation to the controller.
+The diskless [guest](../../tests/vm/guest_lane.h) runs the writer on a separate memory-backed Linux regmap during `prepare_lane`. It checks power feedback, reference and lock, the clock update and both MAC reset writes. It injects a lost supply acknowledgement, failed readback, reference loss, failure at each write and missing lock after a positive poll. It also tests the two IRQ preconditions and a lost shutdown acknowledgement followed by a rejected attachment. It expires each of the five phase deadlines independently, including a deadline with reset asserted. The virtual controller must cut power, withhold the epoch and refuse a second start on the same attachment.
 
 The [writer](../../openwrt/gpon/reset_writer.c) implements the 125 MHz override release and the MAC reset with Linux regmap calls. The [build](../../openwrt/build.sh) compiles the source against the pinned MIPS kernel headers as a separate object. It also compiles the lane adapter separately and rejects a kernel without the laser that contains `uf_lane_prepare`, `uf_init_mac`, `uf_clock_handoff` or `uf_reset_mac`. There is no register editor, boot hook or ubus reset method.
 
 All readers using [uf_word](../../openwrt/gpon/rtl9607c_gpon.h) require a zero return and a fresh word. Each read starts with the invalid all-ones sentinel. The caller receives a value only after a successful check. The [host and MIPS tests](../../tests/driver/test_core.c) inject empty reads and positive return codes at all 75 positions across three sequences, including the last read of the assignment check.
 
-The [memory test](../../tests/driver/test_reset.c) compiles the **same writer** with a [memory-backed regmap](../../tests/driver/test_regmap.h). It starts at the observed `RST_DONE=0`, `SOFT_RST=0` combination. Only the test supplies the board-specific lane preparation, wait and finish callbacks. It simulates an off lane followed by GPON selection, a positive observation on the second poll, a separately confirmed lane lock, clock override release and MAC reset completion. The controller verifies mode before entering the poll, during the poll, before reset and after downstream decoding. It returns a sample only after the final interlock check succeeds.
+The [memory test](../../tests/driver/test_reset.c) compiles the **same writer** with a [memory-backed regmap](../../tests/driver/test_regmap.h). It starts at the observed `RST_DONE=0`, `SOFT_RST=0` combination. The test supplies simulated lane preparation, wait and finish callbacks. It simulates an off lane followed by GPON selection, a positive observation on the second poll, a separately confirmed lane lock, clock override release and MAC reset completion. The controller verifies mode before entering the poll, during the poll, before reset and after downstream decoding. It returns a sample only after the final interlock check succeeds.
 
-There is no physical implementation of the lane callbacks. The test never writes the shared switch reset, analog configuration, transmitter pins or I²C bus. The live startup check never reads the analog poll register. The simulated lane flag is a control-flow input and cannot establish clock lock.
+The [UF-WIFI line owner](../../openwrt/gpon/rtl9607c_uplink.c) provides the lane callbacks for the fiber image. The memory test never writes the shared switch reset, analog configuration, transmitter pins or I²C bus. The simulated lane flag is a control-flow input and cannot establish clock lock.
 
 ## Startup with the burst gate held
 
 The board starts with the burst override selected and its value 0. On 23 December 2026 a test on the board completed the MAC reset in that state. The writer now accepts it and follows the same register sequence.
 
 - It keeps the 125 MHz override selected. The only updates it makes are setting and clearing `SOFT_RST`.
-- `RST_DONE` may already be set after lane 0 enters GPON mode. The reset request must clear it, and a new completion must follow.
+- `RST_DONE` can rise on entry to GPON mode or remain set in OFF mode after an earlier attempt. The reset request must clear it, and a new completion must follow.
 - Lane lock is not required for the MAC reset. The writer records this waiver itself and rejects an observer that supplies it. The [receiver check](../../openwrt/gpon/rtl9607c_receiver.c) still requires reference and lock before an epoch.
 - Both output enables must be clear. Any change to the transmitter fields or the clock word stops the attempt.
 
 A selected override with value 1 is always refused. With the override off, the lock requirement and clock handoff described below still apply. Isolation, transmitter inhibition and a verified reference are required in both cases.
 
-The [board-state test](../../tests/driver/test_held.c) covers this sequence with the real writer and a RAM regmap. The self-test in the image predates it. `UF_PACKAGED_TEST` in [build_reset.sh](../../openwrt/gpon/build_reset.sh) keeps that binary unchanged.
+### Starting again after an earlier completion
 
-This sequence has not run on the board through this writer. There is still no physical implementation of the lane callbacks.
+The [board trace](../bench/RESULTS.md#pon-mac-and-retry-trace-503fc938) recorded `0x100` in GPON_RESET after the lane returned to OFF. The [register fields](https://github.com/jf-xf/BPI-RT2/blob/74fcf31586353515e1f41eaa1dadc6d0b6405af6/rtk_openwrt/target/linux/realtek_bb/files-5.10/drivers/net/ethernet/realtek/rtl86900/sdk/src/hal/chipdef/rtl9607c/rtk_rtl9607c_regField_list.c#L41989-L42018) distinguish reset completion (bit 8) from the reset request (bit 0).
+
+When the word remains `0x100`, the owner checks for an unresolved reset write, confirms TX inhibition, reads OFF mode and the running forced clock, then checks the burst override and both output enables with two scans. It reads the reset word and TX inhibition again. Closing the line still requires the separate shutdown checks for the pins and optical chip.
+
+At the start of a new transaction, an existing completion is admissible only with OFF mode and the burst gate held. The [writer](../../openwrt/gpon/reset_writer.c) requires a fresh assertion, two confirmations that DONE cleared, release, and completion under the original deadlines. The [held reset test](../../tests/driver/test_held.c) checks a stale completion, a missing new completion, an active reset request and missing gate feedback.
+
+The [RAM validation](../bench/RESULTS.md#pon-mac-and-retry-validation-c8465488) on the UF-WIFI observed both a fresh reset and a retry with a previous completion still set. The owner closed the line without a power cycle. The [board-state test](../../tests/driver/test_held.c) covers this sequence with the real writer and a RAM regmap. The self-test in the image predates it. `UF_PACKAGED_TEST` in [build_reset.sh](../../openwrt/gpon/build_reset.sh) keeps that binary unchanged.
 
 ## Run the tests
 
@@ -41,7 +47,7 @@ This sequence has not run on the board through this writer. There is still no ph
 | --- | --- | --- |
 | Preparation | Expected model and MAC revision, isolation, transmitter inhibition, verified clock, mode and lane observations, monotonic time within deadline | Stop before writing if a prerequisite is missing |
 | Lane preparation | Start from off or GPON. Confirm GPON selection, observe the poll flag before the last attempt and run the completion hook | Refuse takeover of other lane modes, failed hooks, mode drift and late responses before touching the MAC reset bit |
-| Assertion | Only the software reset bit changes. Readback confirms assertion and cleared completion | Reject pre-existing reset, already-ready hardware, lost writes and stale completion |
+| Assertion | Only the software reset bit changes. Readback confirms assertion and cleared completion | Reject active reset requests, lost writes and failure to clear the previous completion |
 | Release | The same bit clears. Subsequent reads show reset released | Stop on a failed transaction, contradictory readback or lost interlock |
 | Completion | A fresh completion arrives within the poll and time limits | Reject all-ones responses, backward time, read errors and timeout |
 | Downstream | The decoder reports a coherent synthetic state, loss inputs and superframe counter | The test fails if the decoder reads downstream data before readiness |

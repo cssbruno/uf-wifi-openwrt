@@ -549,6 +549,9 @@ struct uf_pon_provider {
 	int (*reserve)(void *ctx, const struct uf_pon_service *, struct uf_table_lease *);
 	int (*read_queues)(void *ctx, struct uf_queue_sample *);
 	int (*read_encryption)(void *ctx, struct uf_encryption_sample *);
+	/* Board opt-in for reporting an explicit OLT order matched against
+	 * the installed decoder. This is separate from read_encryption. */
+	bool allow_olt_config;
 	int (*publish)(void *ctx, const struct uf_pon_service *);
 	int (*quiesce)(void *ctx, const struct uf_pon_service *);
 	void (*release)(void *ctx, const struct uf_pon_service *, bool quarantine);

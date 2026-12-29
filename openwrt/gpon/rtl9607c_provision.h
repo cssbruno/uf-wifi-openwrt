@@ -16,9 +16,8 @@ struct uf_provision {
 	struct uf_rx2 *rx2;
 	const struct uf_mib_profile *inventory;
 	struct uf_data_plan plan;
-	/* The queue profile has a qualified reader of the port encryption.
-	 * The offer then states what the OLT ordered, and the controller
-	 * confirms it. Otherwise the state remains unknown. */
+	/* Only with a qualified reader can the controller confirm the
+	 * effective port policy. Otherwise the state remains unknown. */
 	bool reader;
 	unsigned int settle_ms;		/* quiet time after a revision */
 	unsigned int retry_ms, retries;	/* new generations per round */

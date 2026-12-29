@@ -70,6 +70,10 @@ def parse_binding(raw):
     """Decode one complete kernel snapshot. Never merge separate sysfs reads."""
     line = raw.decode('ascii').removesuffix('\n').removesuffix('\r')
     tokens = line.split(' ')
+    # A matched OLT order is configuration evidence only. Keep the
+    # engine measurement unknown in offline service comparisons.
+    if len(tokens) == 17 and tokens[13] == 'encrypted=?' and tokens[-1] in ('olt_config=0', 'olt_config=1'):
+        tokens.pop()
     version = ['binding', 'epoch', 'revision', 'generation', *RANGES,
                'omci', 'encrypted', 'untagged', 'vlans']
     fields = [token.partition('=') for token in tokens]

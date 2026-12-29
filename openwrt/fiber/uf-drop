@@ -87,13 +87,13 @@ load() {
     return "$result"
 }
 
-# "answer" is 0 for a new list, 1 for one that is none, and 2 for silence.
+# "answer" is 0 for a new list, 1 for one that is none, 2 for silence, and 3 for no space.
 fetch() {
     answer=2
     mkdir -p /etc/uf-drop || return
     for kind in 4 6; do
         [ "$kind" = 4 ] || sleep 5
-        wget -q -T 20 --ca-certificate=/etc/ssl/certs/uf-wifi.crt \
+        uclient-fetch -q -T 20 --ca-certificate=/etc/ssl/certs/uf-wifi.crt \
             -O - "https://www.spamhaus.org/drop/drop_v$kind.json" 2>/dev/null | head -c 1000000 > /tmp/uf-router/drop.raw
         [ ! -s /tmp/uf-router/drop.raw ] || answer=1
         checked "$kind" < /tmp/uf-router/drop.raw > "/tmp/uf-router/drop.$kind"
@@ -103,10 +103,10 @@ fetch() {
     done
     # First whole in flash, then in place of the old one.
     for kind in 4 6; do
-        cat "/tmp/uf-router/drop.$kind" > /etc/uf-drop/new && mv -f /etc/uf-drop/new "/etc/uf-drop/$kind" || return
+        cat "/tmp/uf-router/drop.$kind" > /etc/uf-drop/new && mv -f /etc/uf-drop/new "/etc/uf-drop/$kind" || { rm -f /etc/uf-drop/new; answer=3; return; }
         : > "/tmp/uf-router/drop.$kind"
     done
-    date +%s > /etc/uf-drop/new && mv -f /etc/uf-drop/new /etc/uf-drop/at || return
+    date +%s > /etc/uf-drop/new && mv -f /etc/uf-drop/new /etc/uf-drop/at || { rm -f /etc/uf-drop/new; answer=3; return; }
     answer=0
 }
 
@@ -117,16 +117,18 @@ keep() {
         # A clock that was wrong must not stop this for years.
         moment /etc/uf-drop/at; [ "$at" -le "$now" ] || at=0
         due=$((at + day))
-        moment /tmp/uf-router/drop.next; [ "$at" -le $((now + 3700)) ] || at=0
+        moment /tmp/uf-router/drop.next; [ "$at" -le $((now + day)) ] || at=0
         if [ "$now" -ge "$due" ] && [ "$now" -ge "$at" ]; then
             fetch
             case "$answer" in
                 0) logger -t uf-drop 'New list of dangerous networks.' ;;
                 1) logger -t uf-drop -p daemon.warn 'The list of dangerous networks came damaged. The last one stays.' ;;
+                3) logger -t uf-drop -p daemon.warn 'No space for the list of dangerous networks. The last one stays.' ;;
             esac
             # Never twice in an hour. Silence did not cost the server anything.
             wait=3700
             [ "$answer" != 2 ] || wait=300
+            [ "$answer" != 3 ] || wait=$day
             echo $((now + wait)) > /tmp/uf-router/drop.next
             load || logger -t uf-drop -p daemon.err 'The list of dangerous networks could not be used.'
         fi

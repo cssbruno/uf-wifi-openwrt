@@ -18,6 +18,8 @@ static struct {
 	unsigned char reg[4][256];	/* 0x50, 0x51, 0x54, 0x55 */
 	unsigned int calls, fail, guards, refuse, waited, puts, on, offsets, heat;
 	bool held, trace, stuck;
+	bool project_fault2;
+	unsigned char fault2_read, fault2_write;
 	int error;
 } lab;
 
@@ -76,6 +78,10 @@ static int put(void *ctx, unsigned int dev, unsigned int reg, unsigned char valu
 	assert(dev != 0x50 || reg < 0x80);
 	assert(dev != 0x51 || reg < 0x60);
 	*cell(dev, reg) = value;
+	if (lab.project_fault2 && dev == 0x54 && reg == 0x63) {
+		lab.fault2_write = value;
+		*cell(dev, reg) = lab.fault2_read;
+	}
 	lab.puts++;
 	if (dev == 0x55 && reg == 0x99 && !lab.stuck && !lab.trace) {
 		memset(lab.reg[2], 0, 256);
@@ -246,6 +252,55 @@ static void test_flow(void)
 	assert(*cell(0x54, 0x36) == 0x10 && *cell(0x54, 0x37) == 0x15 && *cell(0x54, 0x45) == 0x13);
 }
 
+static void test_fault2_readback(void)
+{
+	struct uf_ldd_ops board = ops;
+	unsigned int i;
+
+	board.uf_wifi_rev0 = true;
+	for (i = 0; i < 256; i++) {
+		setup();
+		lab.l.ops = &board;
+		lab.p.a4[0x63] = 0xff;
+		lab.project_fault2 = true;
+		lab.fault2_read = i;
+		if (i == 0x07 || i == 0xff) {
+			assert(!load() && !check() && !check());
+			assert(lab.l.image[0x63] == i && lab.p.a4[0x63] == 0xff);
+			/* Even a switch to the other form must fail on subsequent scans. */
+			*cell(0x54, 0x63) ^= 0xf8;
+			assert(check() == -EIO && lab.l.bad == 0x5463);
+		} else {
+			assert(load() == -EIO && !lab.l.loaded && lab.l.bad == 0x5463);
+		}
+		assert(lab.fault2_write == 0xff && !lab.on);
+	}
+	setup();
+	lab.p.a4[0x63] = 0xff;
+	lab.project_fault2 = true;
+	lab.fault2_read = 7;
+	assert(!load() && check() == -EIO && lab.l.bad == 0x5463);
+	lab.l.ops = &board;
+	lab.p.a4[0x63] = 0x0f;
+	assert(!load() && check() == -EIO && lab.l.bad == 0x5463);
+	lab.p.a4[0x63] = 0xff;
+	lab.p.a4[0x62] = 0xff;
+	assert(!load() && !check());
+	*cell(0x54, 0x62) = 7;
+	assert(check() == -EIO && lab.l.bad == 0x5462);
+	for (i = 1; i <= 2; i++) {
+		assert(!uf_ldd_begin(&lab.l, &lab.p));
+		lab.fail = lab.calls + i;
+		assert(uf_ldd_load(&lab.l, UF_EU_A4, 0x63) == -EIO);
+		assert(lab.l.bad == 0x5463 && !lab.l.loaded && !lab.on);
+	}
+	lab.fail = 0;
+	assert(!whole() && !check() && lab.l.started);
+	*cell(0x54, 0x63) = 0xff;
+	assert(check() == -EIO && lab.l.bad == 0x5463);
+	assert(!uf_ldd_stop(&lab.l) && !lab.l.started);
+}
+
 static void test_faults(void)
 {
 	unsigned int i, calls, guards, n;
@@ -344,6 +399,7 @@ int main(int argc, char **argv)
 	if (argc > 1 && !strcmp(argv[1], "trace"))
 		return trace();
 	test_flow();
+	test_fault2_readback();
 	test_faults();
 	puts("Laser chip: load, start, both loops, temperature, shutdown and every failed access checked.");
 	return 0;

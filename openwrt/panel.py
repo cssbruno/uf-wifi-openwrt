@@ -168,8 +168,10 @@ function hand_over() {
         }
         sleep(100);
     }
-    let fd = lock.fileno();
-    let to = popen((fd ? `exec 9>&${fd}${fd < 9 ? ` ${fd}>&-` : ''}; ` : '') + 'trap "" HUP PIPE; UF_ORDER=1 exec setsid /www/cgi-bin/luci', 'w');
+    // Every program that outlives its order closes 9. The shell cannot close a
+    // number above that, and then the next order waits for that program.
+    if (lock.fileno() != 9 && (!dup2(lock.fileno(), 9) || !lock.close())) exit(1);
+    let to = popen('trap "" HUP PIPE; UF_ORDER=1 exec setsid /www/cgi-bin/luci', 'w');
     to.write(text);
     to.close();
     exit(0);
@@ -181,7 +183,7 @@ let req = request("""
 def guard(body):
     # The standard pages add a version or a number to their addresses, and apply
     # a change with an empty POST. A login never goes there.
-    return edited(body, ("import { stdin, stdout } from 'fs';", "import { open, popen, stdin, stdout } from 'fs';"),
+    return edited(body, ("import { stdin, stdout } from 'fs';", "import { dup2, open, popen, stdin, stdout } from 'fs';"),
                   ('let req = request(', ORDERS),
                   ('function read(len) {\n', "let form = null;\n\nfunction read(len) {\n\tif (form != null) {\n\t\tlet part = substr(form, 0, input_bufsize);\n"
                    "\t\tform = substr(form, length(part));\n\n\t\treturn length(part) ? part : null;\n\t}\n\n"),

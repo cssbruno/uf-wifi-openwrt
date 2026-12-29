@@ -62,7 +62,12 @@ slid() {
 # The other VLANs, for their worker: the mode and the numbers in one line, then
 # "number:priority" of each. Names stay in flash. Only the panel reads them.
 vlans() (
-    kept=$(uf-settings get vlans 2>/dev/null) || exit 0
+    kept=$(uf-settings get vlans 2>&1) || {
+        # Only a clean "not set" is normal at boot. A save always writes a mode.
+        [ "$?" = 1 ] && [ -z "$kept" ] && [ "${1:-}" != apply ] && exit 0
+        exit 2
+    }
+    [ -n "$kept" ] || exit 2
     private_dir /tmp/uf-luci || exit 1
     set -f
     IFS=,
@@ -101,6 +106,12 @@ wait_test() {
     ! grep -qs '^receive=not-run' "$test"
 }
 
+# Capture only the tool's diagnostic. The fiber image adds the timestamp
+# and the undo input to this command. Keep the values on stdin.
+change() {
+        uf-settings "$1" > /dev/null
+}
+
 case "$#:${1:-}" in
     1:boot)
         publish
@@ -108,12 +119,32 @@ case "$#:${1:-}" in
         vlans || complain 'VLAN list not restored.'
         identity || complain 'The driver did not take the saved serial or MAC.' ;;
     1:login) login ;;
-    1:vlans) vlans ;;
+    1:vlans)
+        vlans apply || {
+            case "$?" in 2) step=read ;; *) step=publish ;; esac
+            complain "action=vlans result=failed step=$step"
+            exit 1
+        } ;;
     1:set|1:erase)
-        wait_test || exit 1
-        uf-settings "$1" > /dev/null
+        wait_test || { complain "action=$1 result=refused reason=busy"; exit 1; }
+        detail=$(change "$1" 2>&1)
         result=$?
-        publish
+        if [ "$result" != 0 ] && { [ "$result" != 1 ] || [ -n "$detail" ]; }; then
+            # Only explicit refusals guarantee the current record stayed in
+            # place. Even checking the bank can fail after programming it.
+            case "$result:$detail" in
+                '1:uf-settings: Refused values. Nothing was written.') why=invalid ;;
+                '1:uf-settings: There is nothing to go back to. Nothing was written.') why=stale ;;
+                '1:uf-settings: The flash blocks hold unknown data. Nothing was written.') why=unknown_data ;;
+                '1:uf-settings: The flash did not confirm the operation.') why=flash; result=2 ;;
+                '1:uf-settings: The flash did not show this image where expected. Nothing was written.') why=bank; result=2 ;;
+                *) why=tool; result=2 ;;
+            esac
+            outcome=refused
+            [ "$result" != 2 ] || outcome=unconfirmed
+            complain "action=$1 result=$outcome reason=$why" 2>/dev/null
+        fi
+        publish || complain "action=$1 result=status_unavailable" 2>/dev/null
         exit "$result" ;;
     *) echo 'Usage: uf-saved boot | login | vlans | set | erase' >&2; exit 2 ;;
 esac

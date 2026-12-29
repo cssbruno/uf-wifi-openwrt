@@ -6,7 +6,7 @@
 #include "rtl9607c_channel.h"
 
 #define ENCRYPT(port)     { 0x2a08, 0x0300 | (port) >> 4, ((port) & 15) << 12 }
-#define CLEAR(port)       { 0x2a08, 0x0100 | (port) >> 4, ((port) & 15) << 12 }
+#define CLEAR(port)       { 0x2a08, 0x0200 | (port) >> 4, ((port) & 15) << 12 }
 #define ALLOC(id)         { 0x2a0a, (id) << 4, 0x0100 }
 #define WITHDRAW(id)      { 0x2a0a, (id) << 4, 0xff00 }
 
@@ -178,13 +178,48 @@ static int create(struct bench *b, unsigned int gem)
 
 static const unsigned int management[6] = { 0x2a0e, 0x0112, 0x3000 };
 
+/* G.984.3 9.2.3.8, octet 3, including all values of the six don't-care bits.
+ * Use wire values independently of the decoder and the helper macros. */
+static void test_port_octet(void)
+{
+	struct bench b;
+	unsigned int v;
+
+	for (v = 0; v <= 255; v++) {
+		const unsigned int request[6] = { 0x2a08, (v << 8) | 0x12, 0x3000 };
+		const unsigned int initial[6] = ENCRYPT(0x123);
+		int err;
+
+		begin(&b);
+		assert(!take(&b, management));
+		if ((v % 4) < 2) {
+			/* An ignored command must preserve even a live encrypted port. */
+			assert(!take(&b, initial) && b.on && b.sent == 1);
+			err = take(&b, request);
+			assert(err == -EINVAL && b.sent == 1 && b.decrypts == 1 && b.on);
+			assert(uf_port_encrypted(&b.ch.oam.ports, 0x123));
+		} else {
+			assert(!take(&b, request) && b.sent == 1 && b.decrypts == 1);
+			assert(b.on == (v % 4 == 3) && b.port == 0x123);
+			assert(b.msg.data[0] == 0x2a09 && b.msg.data[1] == 0x082a &&
+			       b.msg.data[2] == (0x0800 | v) && b.msg.data[3] == 0x1230);
+			assert(!take(&b, request) && b.sent == 2 && b.decrypts == 1);
+		}
+		assert(!b.ch.fault && b.ch.operational && b.ch.revision == 1);
+		assert(b.ch.report.configs == 1 && b.ch.report.first_config == 1000);
+		assert(b.ch.report.modes == (v % 4 < 2 ? 1U : 2U));
+		assert(b.ch.report.ignored_modes == (v % 4 < 2));
+	}
+	puts("Encrypted_Port-ID: 256 octets, ignored commands preserve state, copies acknowledged");
+}
+
 static void test_encryption(void)
 {
 	static const unsigned int on[6] = ENCRYPT(0x555), off[6] = CLEAR(0x555), omcc[6] = ENCRYPT(0x123),
 		stop[6] = { 0x2a05 };
 	static const unsigned int refused[][6] = {
 		{ 0x2b08, 0x0355, 0x5000 }, { 0xff08, 0x0355, 0x5000 }, /* another ONU, broadcast */
-		{ 0x2a08, 0x0255, 0x5000 }, { 0x2a08, 0x0355, 0x5001 << 8 & 0xffff }, /* bit b, padding */
+		{ 0x2a08, 0x0155, 0x5000 }, { 0x2a08, 0x0355, 0x5100 }, /* bit b, padding */
 	};
 	struct uf_port_security *p;
 	struct bench b;
@@ -239,6 +274,8 @@ static void test_encryption(void)
 	assert(take(&b, on) == -EOPNOTSUPP && b.sent == i + 1 && !uf_port_encrypted(p, 0x555));
 	assert(!take(&b, stop) && b.a.phase == UF_STANDBY && !uf_port_stated(p, 0x555) &&
 	       !uf_port_stated(p, 0x123));
+	assert(b.ch.report.stopped == 1000 && !b.ch.report.broadcast && !b.ch.report.pending);
+	assert(b.ch.report.configs == 1 && b.ch.report.allocs == 1);
 
 	for (i = DECRYPT; i <= SEND; i++) {
 		static const unsigned int alloc[6] = ALLOC(256);
@@ -257,6 +294,28 @@ static void test_encryption(void)
 	b.ch.oam_ops = (struct uf_oam_ops){0};
 	assert(take(&b, on) == -EOPNOTSUPP && !b.ch.fault);
 	puts("Port encryption before and after OMCI, management in place, copies, refusals and faults passed");
+}
+
+static void test_retained_port(void)
+{
+	static const unsigned int alloc[6] = ALLOC(256), other[6] = ALLOC(257);
+	static const unsigned int on[6] = ENCRYPT(0x555), off[6] = CLEAR(0x555);
+	struct bench b;
+	unsigned int revision;
+
+	begin(&b);
+	assert(!take(&b, management) && !take(&b, alloc) && !create(&b, 0x555));
+	b.ch.popup_revision = revision = b.ch.revision;
+	assert(!take(&b, off) && b.ch.popup_revision == revision + 1);
+	assert(!take(&b, off) && b.ch.popup_revision == revision + 1);
+	assert(!take(&b, on) && b.ch.popup_revision == revision + 2);
+	/* A different assignment ends the exception. A mode change cannot revive it. */
+	assert(!take(&b, other) && !b.ch.popup_revision);
+	assert(!take(&b, off) && !b.ch.popup_revision);
+	b.ch.popup_revision = b.ch.revision;
+	b.fail = MAP;
+	b.code = -EIO;
+	assert(take(&b, on) == -EIO && b.ch.fault && !b.ch.popup_revision);
 }
 
 static void test_errors(void)
@@ -350,7 +409,9 @@ static void test_order(void)
 
 int main(void)
 {
+	test_port_octet();
 	test_encryption();
+	test_retained_port();
 	test_errors();
 	test_order();
 	return 0;

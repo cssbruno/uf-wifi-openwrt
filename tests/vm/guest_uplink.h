@@ -372,6 +372,8 @@ static int up_sessions(struct uf_uplink_config *cfg, bool fiber)
 		trips = ctl->io.trips;
 		up_lab.frames = false;
 		alarm_bits = 1;
+		/* Prolonged loss, already beyond the O6 recovery window. */
+		ctl->io.light_ns = 1;
 		if (deliver(1, 0) || ctl->io.running || !line.held || lane.supply ||
 		    ctl->io.last_trip != UF_TRIP_SIGNAL || ctl->io.trips != trips + 1)
 			goto out;

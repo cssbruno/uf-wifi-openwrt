@@ -35,15 +35,26 @@ struct uf_channel_sample {
 	unsigned int us_fec, normal_empty, urgent_empty, suppression, lom;
 };
 
+/* Only for an automatic start. Keep the failing sample across shutdown.
+ * No ONU-ID or payload. Each control field is a difference mask relative
+ * to the existing checks below. It never participates in authorization. */
+struct uf_start_check {
+	const char *step;
+	unsigned int state, unassigned, alarms, clock, burst, optical, iface;
+	unsigned int ds_config, ds_ploam, us_config, us_ploam, proc;
+};
+
 /* Do not poll a lane that has not left reset. Read the sequence in both
  * directions to reject changes during a snapshot. Hardware overwrites
  * and laser overrides are vetoes, not controls exposed to callers.
  */
 #ifdef UF_REGS_SHARED
-int uf_channel_sample(void *ctx, uf_read_fn read, struct uf_channel_sample *out);
+int uf_channel_read(void *ctx, uf_read_fn read, struct uf_channel_sample *out,
+		    struct uf_start_check *why);
 #endif
 #ifdef UF_REGS
-UF_REGS int uf_channel_sample(void *ctx, uf_read_fn read, struct uf_channel_sample *out)
+UF_REGS int uf_channel_read(void *ctx, uf_read_fn read, struct uf_channel_sample *out,
+			    struct uf_start_check *why)
 {
 	enum { clk, burst, opt, iface, ds, state, dc, dp, uc, up, proc, us, count };
 	static const struct { unsigned int reg, mask; } fields[count] = {
@@ -60,17 +71,25 @@ UF_REGS int uf_channel_sample(void *ctx, uf_read_fn read, struct uf_channel_samp
 	unsigned int v[count], i, check, frame;
 	int err;
 
+	if (why)
+		*why = (struct uf_start_check){ .step = "sample" };
 	err = uf_startup_read(ctx, read, &s);
 	if (err)
 		return err;
-	if (s.mode != UF_MODE_GPON || !s.rst_done || s.soft_rst)
+	if (s.mode != UF_MODE_GPON || !s.rst_done || s.soft_rst) {
+		if (why)
+			why->step = s.mode != UF_MODE_GPON ? "mode" : "reset";
 		return -ENOLINK;
+	}
 	for (i = 0; i < count; i++) {
 		err = uf_word(ctx, read, fields[i].reg, &v[i]);
 		if (err)
 			return err;
-		if (i == clk && (v[i] & 1))
+		if (i == clk && (v[i] & 1)) {
+			if (why)
+				why->step = "clock";
 			return -ENOLINK;
+		}
 	}
 	err = uf_word(ctx, read, UF_SUPERFRAME, &frame);
 	if (err)
@@ -111,19 +130,39 @@ UF_REGS int uf_channel_sample(void *ctx, uf_read_fn read, struct uf_channel_samp
 	out->auto_ready = out->tx_ready && (v[up] & 1) && (v[dc] & 0x400) &&
 			  (v[dp] & 0x300) == 0x300;
 	out->tx_ready = out->tx_ready && !(v[up] & 1);
+	if (why) {
+		*why = (struct uf_start_check){
+			.step = "controls", .state = out->state, .unassigned = out->id == UF_UNASSIGNED,
+			.alarms = v[ds] & (UF_DS_LOSS | UF_DS_LOM), .clock = v[clk] & UF_CLOCK_FORCED,
+			.burst = v[burst] & 1, .optical = v[opt] & UF_OPT_FORCED, .iface = !!(v[iface] & 0x2000),
+			.ds_config = (v[dc] ^ 0x600) & 0xef1, .ds_ploam = (v[dp] ^ 0x700) & 0x700,
+			.us_config = v[uc] & 0xca01, .us_ploam = (v[up] ^ 3) & 0x13, .proc = v[proc] & 2,
+		};
+	}
 	return 0;
 }
 #endif
 
+static inline int uf_channel_sample(void *ctx, uf_read_fn read, struct uf_channel_sample *out)
+{
+	return uf_channel_read(ctx, read, out, NULL);
+}
+
 /* A harmless edge, such as FEC turning on, fails one comparison. Repeat
  * the complete sample, so a real alarm or a changed ID is still seen. */
-static inline int uf_channel_stable(void *ctx, uf_read_fn read, struct uf_channel_sample *out)
+static inline int uf_channel_retry(void *ctx, uf_read_fn read, struct uf_channel_sample *out,
+				   struct uf_start_check *why)
 {
 	int i, err = -EAGAIN;
 
 	for (i = 0; i < 3 && err == -EAGAIN; i++)
-		err = uf_channel_sample(ctx, read, out);
+		err = uf_channel_read(ctx, read, out, why);
 	return err;
+}
+
+static inline int uf_channel_stable(void *ctx, uf_read_fn read, struct uf_channel_sample *out)
+{
+	return uf_channel_retry(ctx, read, out, NULL);
 }
 
 /* No raw register address, power setting or laser enable in the transport.
@@ -146,6 +185,20 @@ struct uf_registration_ops {
 	int (*queue)(void *ctx, unsigned long long epoch, const struct uf_ploam_words *reply,
 		     unsigned int copies);
 };
+
+/* One automatic O5 session, under RTNL. No identifiers or message bytes.
+ * Use the existing FIFO samples. Never read a latch for diagnostics. */
+struct uf_o5_report {
+	unsigned long long began, first_config, stopped;
+	unsigned int configs, allocs, modes, ignored_modes, others, acks;
+	unsigned int asked, answered, pending, broadcast, reason;
+};
+
+static inline void uf_o5_count(unsigned int *n)
+{
+	if (*n < 9999)
+		(*n)++;
+}
 
 struct uf_channel {
 	void *ctx;
@@ -179,8 +232,6 @@ struct uf_channel {
 	struct uf_mib_profile profile;
 	struct uf_omci_frame response;
 	struct uf_omci_retry retry[3]; /* two baseline priorities and one extended */
-	unsigned char extended_request[UF_OMCI_MAX];
-	unsigned int extended_len;
 	struct uf_registration_ops registration;
 	struct uf_key_ops keys;
 	struct uf_key_state key;
@@ -194,14 +245,18 @@ struct uf_channel {
 	unsigned int last_frame;
 	enum uf_onu_phase granted;
 	unsigned int automatic;
+	unsigned int popup_fresh; /* An empty receive FIFO was witnessed in O6. */
+	unsigned int popup_revision; /* Retained data path while OMCC awaits its first new RX. */
+	unsigned int expires_to2; /* Which timeout to report while an O5 proposal is being committed. */
+	struct uf_start_check startup;
+	struct uf_o5_report report;
 	int fault, operational;
 };
 
 static inline void uf_channel_clear_mib(struct uf_channel *ch)
 {
 	memset(ch->retry, 0, sizeof(ch->retry));
-	memset(ch->extended_request, 0, sizeof(ch->extended_request));
-	ch->extended_len = 0;
+	ch->popup_revision = 0;
 	ch->path_format = 0;
 	memset(&ch->mib, 0, sizeof(ch->mib));
 	memset(&ch->table, 0, sizeof(ch->table));
@@ -244,6 +299,7 @@ static inline int uf_channel_revise(struct uf_channel *ch)
 	if (ch->revision == ~0U)
 		return uf_channel_fail(ch, -EOVERFLOW);
 	uf_channel_flag(&ch->operational, 0);
+	ch->popup_revision = 0;
 #ifdef __KERNEL__
 	WRITE_ONCE(ch->revision, ch->revision + 1);
 #else
@@ -406,10 +462,10 @@ static inline int uf_channel_bridge(struct uf_channel *ch, const struct uf_activ
 	return code;
 }
 
-/* G.988 A.1 and B.2. Stop-and-wait is independent for each priority.
- * RTNL serializes both with PLOAM changes. A retransmission gets the
- * original result even if another transaction has since changed the ME.
- * Never execute a different command with a still outstanding TCI.
+/* G.988 11.2.1 and B.2.2. After frame and session checks the last TCI
+ * alone identifies a retry within each priority. The saved response
+ * carries that TCI. Return it unchanged even if the request or the ME
+ * has changed. RTNL serializes these transactions with PLOAM changes.
  */
 static inline int uf_channel_dispatch(struct uf_channel *ch, const struct uf_activation *a,
 				   unsigned long long epoch, unsigned int revision,
@@ -450,9 +506,10 @@ static inline int uf_channel_dispatch(struct uf_channel *ch, const struct uf_act
 	entity = uf_be16(m + 4);
 	err = ext ? 0 : uf_omci_check(wire, len);
 	other |= err == -EOPNOTSUPP;
-	/* With a complete inventory every intact request gets a result code.
-	 * Only those that ask for one. A foreign format stays unanswered. */
-	if (err && !(other && bridged))
+	/* Baseline Create, Delete and Set have a result for unknown classes
+	 * even on a profile without a subscriber bridge. Format and MIC
+	 * must still be valid. A foreign format stays unanswered. */
+	if (err && !(other && (bridged || m[2] == 0x44 || m[2] == 0x46 || m[2] == 0x48)))
 		return err;
 	if (other && ((m[3] != 10) || (m[2] & 0xe0) != 0x40))
 		return -EOPNOTSUPP;
@@ -460,11 +517,7 @@ static inline int uf_channel_dispatch(struct uf_channel *ch, const struct uf_act
 	if (err)
 		return uf_channel_fail(ch, err);
 	last = &ch->retry[ext ? 2 : m[0] >> 7];
-	if (last->valid && uf_be16(last->request) == uf_be16(m)) {
-		if (ext ? ch->extended_len != len || memcmp(ch->extended_request, wire, len) :
-		    memcmp(last->request, m, sizeof(last->request)))
-			return -EPROTO;
-	} else {
+	if (!last->valid || uf_be16(last->reply.bytes) != uf_be16(m)) {
 		unsigned char *content = ext ? response->bytes + 10 : r + 8;
 		const struct uf_me_class *me = bridged ? uf_me_class(entity) : NULL;
 		const struct uf_bridge_mib *bridge = &ch->bridge;
@@ -604,7 +657,6 @@ static inline int uf_channel_dispatch(struct uf_channel *ch, const struct uf_act
 			     (!r[8] || (me && r[8] == 9 && (uf_be16(m + 8) & ~ch->refused)))))
 				ch->mib.sync = uf_mib_increment(ch->mib.sync);
 		}
-		memcpy(last->request, m, sizeof(last->request));
 		if (ext) {
 			unsigned int crc;
 
@@ -626,8 +678,6 @@ static inline int uf_channel_dispatch(struct uf_channel *ch, const struct uf_act
 			uf_put16(content + body, crc >> 16);
 			uf_put16(content + body + 2, crc);
 			response->len = 14 + body;
-			memcpy(ch->extended_request, wire, len);
-			ch->extended_len = len;
 		} else {
 			uf_omci_finish(r);
 			memcpy(response->bytes, r, UF_OMCI_SIZE);
@@ -677,17 +727,19 @@ static inline int uf_channel_begin(struct uf_channel *ch, struct uf_activation *
 	if (!serial->present || !ch->read || !ch->now || !ch->dequeue || !ch->prepare ||
 	    (!!ch->submit == !!ch->automatic))
 		return -ENODATA;
-	err = uf_channel_stable(ch->ctx, ch->read, &s);
+	err = uf_channel_retry(ch->ctx, ch->read, &s, ch->automatic ? &ch->startup : NULL);
 	if (err)
 		return err;
 	if (s.alarms || !s.rx_crc || (ch->automatic && !s.auto_ready) ||
 	    s.state != UF_STANDBY || s.id != UF_UNASSIGNED)
 		return -ENOLINK;
+	ch->startup.step = NULL;
 	err = uf_activation_init(a, serial);
 	if (err)
 		return err;
 	uf_activation_sync(a, 1);
 	ch->epoch = epoch;
+	ch->report = (struct uf_o5_report){0};
 	uf_channel_clear_mib(ch);
 	memset(&ch->assignments, 0, sizeof(ch->assignments));
 	memset(&ch->path, 0, sizeof(ch->path));
@@ -695,6 +747,8 @@ static inline int uf_channel_begin(struct uf_channel *ch, struct uf_activation *
 	memset(&ch->oam, 0, sizeof(ch->oam));
 	ch->revision = 0;
 	ch->last_ticket = ch->expires = 0;
+	ch->popup_fresh = 0;
+	ch->expires_to2 = 0;
 	ch->granted = UF_INITIAL;
 	uf_channel_flag(&ch->operational, 0);
 	uf_channel_flag(&ch->fault, 0);
@@ -819,6 +873,7 @@ static inline int uf_oam_answer(struct uf_channel *ch, const struct uf_activatio
 {
 	struct uf_port_security *ports = &ch->oam.ports;
 	unsigned long long epoch = ch->epoch;
+	unsigned int retained = 0;
 	struct uf_channel_sample s;
 	int err;
 
@@ -846,6 +901,10 @@ static inline int uf_oam_answer(struct uf_channel *ch, const struct uf_activatio
 			return uf_channel_fail(ch, err);
 		uf_port_state(ports, req->port, req->encrypted);
 		if (ch->path.created && ch->path.gem == req->port) {
+			/* Encrypted_Port-ID can be the first order after POPUP.
+			 * Only the decoder changes. The OLT need not repeat OMCI
+			 * for the retained GEM, Alloc-ID and bridge. */
+			retained = ch->popup_revision && ch->popup_revision == ch->revision;
 			err = uf_channel_revise(ch);
 			if (!err)
 				err = ch->map_path(ch->ctx, epoch, ch->revision, &ch->path);
@@ -855,7 +914,11 @@ static inline int uf_oam_answer(struct uf_channel *ch, const struct uf_activatio
 	}
 	err = ch->oam_ops.send(ch->ctx, epoch, &req->ack, 1, 1);
 	/* The OLT sends three copies. One missing reply is harmless. */
-	return err && err != -ENOSPC ? uf_channel_fail(ch, err) : 0;
+	if (err && err != -ENOSPC)
+		return uf_channel_fail(ch, err);
+	if (retained)
+		ch->popup_revision = ch->revision;
+	return 0;
 }
 
 /* Results of a consumed message that changed nothing. An OLT sends each
@@ -932,6 +995,11 @@ static inline int uf_channel_rx(struct uf_channel *ch, struct uf_activation *a)
 	 */
 	next = *a;
 	parsed = uf_activation_rx(&next, &words, 1);
+	/* A loss interrupt may have overtaken an old POPUP in the FIFO.
+	 * Still honor a disable or deactivation while draining the backlog. */
+	if (!parsed && ch->automatic && a->phase == UF_POPUP && !ch->popup_fresh &&
+	    (next.phase == UF_RANGING || next.phase == UF_OPERATION))
+		parsed = -EAGAIN;
 	if (parsed == -EOPNOTSUPP && a->phase == UF_OPERATION)
 		parsed = uf_o5_decode(a, &ch->assignments, &words, &change);
 	if (parsed == -EOPNOTSUPP && a->phase == UF_OPERATION && ch->keys.send)
@@ -951,6 +1019,34 @@ static inline int uf_channel_rx(struct uf_channel *ch, struct uf_activation *a)
 		err = ch->dequeue(ch->ctx, ch->epoch, 1);
 	if (err)
 		return uf_channel_fail(ch, err);
+	if (ch->automatic && a->phase == UF_OPERATION) {
+		struct uf_o5_report *r = &ch->report;
+		unsigned int type = words.data[0] & 255;
+
+		if (!parsed && next.phase == UF_STANDBY && type == 5) {
+			r->stopped = start;
+			r->broadcast = (words.data[0] >> 8) == UF_UNASSIGNED;
+			r->pending = !after.urgent_empty;
+			/* G.984.3 Amd.2 9.2.3.5, G Suppl.84 table 8-1.
+			 * Older OLTs leave octets 3-4 unspecified. Never retain
+			 * unlisted values or use them to change the transition. */
+			r->reason = words.data[1] <= 16 ? words.data[1] : 17;
+		} else if ((words.data[0] >> 8) == a->id) {
+			if (!parsed && change.type == UF_CONFIG_PORT && change.enable) {
+				if (!r->configs)
+					r->first_config = start;
+				uf_o5_count(&r->configs);
+			} else if (!parsed && change.type == UF_ASSIGN_ALLOC) {
+				uf_o5_count(&r->allocs);
+			} else if (type == UF_ENCRYPTED_PORT) {
+				uf_o5_count(parsed ? &r->ignored_modes : &r->modes);
+			} else if (type == 9) {
+				uf_o5_count(&r->asked);
+			} else if (parsed == -EOPNOTSUPP) {
+				uf_o5_count(&r->others);
+			}
+		}
+	}
 	if (parsed == -EOPNOTSUPP && a->phase == UF_OPERATION && (words.data[0] & 255) == 9) {
 		if ((words.data[0] >> 8) != a->id || a->id >= UF_SN_ALLOC)
 			return -ENOENT;
@@ -967,6 +1063,8 @@ static inline int uf_channel_rx(struct uf_channel *ch, struct uf_activation *a)
 			return -EOPNOTSUPP;
 		if (err)
 			return uf_channel_fail(ch, err);
+		if (ch->automatic)
+			uf_o5_count(&ch->report.answered);
 		parsed = 0;
 	}
 	if (!parsed && key.type) {
@@ -1036,6 +1134,7 @@ static inline int uf_channel_rx(struct uf_channel *ch, struct uf_activation *a)
 		    start > ~0ULL - (unsigned long long)next.remaining_us * 1000)
 			return uf_channel_fail(ch, -ETIMEDOUT);
 		ch->expires = start + (unsigned long long)next.remaining_us * 1000;
+		ch->expires_to2 = 0;
 		end = ch->now(ch->ctx);
 		if (end < start || end >= ch->expires)
 			return uf_channel_fail(ch, -ETIMEDOUT);
@@ -1050,11 +1149,21 @@ static inline int uf_channel_rx(struct uf_channel *ch, struct uf_activation *a)
 		return uf_channel_fail(ch, -ETIMEDOUT);
 	if (parsed)
 		return parsed;
-	/* Automatic ranging proposes O5. Only the hardware commit can
-	 * end TO1. An explicit-grant owner finishes in this parser. */
+	/* POPUP broadcast replaces the still-live TO2 with a fresh TO1.
+	 * A directed POPUP keeps its deadline through the hardware commit. */
+	if (a->phase == UF_POPUP && (next.phase == UF_RANGING || next.phase == UF_OPERATION)) {
+		if (!ch->expires)
+			return uf_channel_fail(ch, -ETIMEDOUT);
+		if (next.phase == UF_RANGING) {
+			if (start > ~0ULL - (unsigned long long)UF_TO1_US * 1000)
+				return uf_channel_fail(ch, -ETIMEDOUT);
+			ch->expires = start + (unsigned long long)UF_TO1_US * 1000;
+			ch->expires_to2 = 0;
+		}
+	}
 	if (next.remaining_us && !ch->expires)
 		return uf_channel_fail(ch, -ETIMEDOUT);
-	if (!next.remaining_us && !(ch->automatic && a->phase == UF_RANGING &&
+	if (!next.remaining_us && !(ch->automatic && (a->phase == UF_RANGING || a->phase == UF_POPUP) &&
 				    next.phase == UF_OPERATION))
 		ch->expires = 0;
 	if (next.phase != a->phase)

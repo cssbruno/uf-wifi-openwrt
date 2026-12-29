@@ -261,7 +261,8 @@ ip() (
                 case "$*" in *"dev ppp-wan "*) [ -e "$W/sys/class/net/ppp-wan" ] || exit 1 ;; esac
                 echo "$*" >> "$W/routes"
             else
-                without "$W/routes" "$*" || exit 1
+                # As in the kernel, which does not compare this flag.
+                without "$W/routes" "$*" || without "$W/routes" "$* onlink" || exit 1
             fi
             routes ;;
         'route get '*)
@@ -318,7 +319,7 @@ uf_lease() (
                 [ "$kind $peer" = "peer $4/32" ] || exit 1
                 route="default dev $1 metric 600"
             else
-                route="default via $4 dev $1 metric 600"
+                route="default via $4 dev $1 metric 600 onlink"
             fi
             { read -r found && ! read -r _; } < "$W/routes" && [ "$found" = "$route" ]
             exit ;;
@@ -335,6 +336,8 @@ uf_lease() (
         while read -r _; do count=$((count + 1)); done < "$W/addr/$LINK"
     fi
     echo "handoffs=v1 $generation ${LINK#*.}:$index:$up:$up:$count:0"
+    # A second binding can turn up between the first check and its retry.
+    if [ -e "$W/next-binding" ]; then command mv "$W/next-binding" "$W/binding"; fi
 )
 
 # A client waits in the background until it is stopped. This is the process
@@ -417,7 +420,7 @@ hangup() {
 
 grant() {
     if [ "$1" = 0 ]; then echo binding=unavailable; else
-        echo "binding=v1 epoch=2 revision=4 generation=$1 state=5 onu_id=42 omcc_gem=427 alloc_id=1451 tcont=32769 gem=1724 queue_us=32770 queue_ds=35 omci=basic encrypted=0 untagged=0 vlans=${LINK#*.}"
+        echo "binding=v1 epoch=2 revision=4 generation=$1 state=5 onu_id=42 omcc_gem=427 alloc_id=1451 tcont=32769 gem=1724 queue_us=32770 queue_ds=35 omci=basic encrypted=${2:-0} untagged=0 vlans=${LINK#*.}${3:+ olt_config=$3}"
     fi > "$W/binding"
 }
 stop() { command kill -TERM $$; }

@@ -30,24 +30,6 @@ the router images only, applied after frame-sync.patch.
  	return err == -ENOSPC ? 0 : err;
  }
  
-@@ -1383,7 +1388,7 @@
- 	r->next_ns = ktime_get_ns();
- 	WRITE_ONCE(r->period_ns, max_t(u64, (u64)interval * UF_FRAME_NS, UF_REPORT_FLOOR_NS));
- 	r->next_ns += r->period_ns;
--	schedule_delayed_work(&r->work, nsecs_to_jiffies(r->period_ns));
-+	schedule_delayed_work(&r->work, nsecs_to_jiffies(r->period_ns + TICK_NSEC - 1));
- 	return 0;
- }
- 
-@@ -1442,7 +1447,7 @@
- 		uf_rxtx_stop(c);
- 		goto out;
- 	}
--	schedule_delayed_work(&r->work, max(1UL, (unsigned long)nsecs_to_jiffies(r->next_ns - now)));
-+	schedule_delayed_work(&r->work, nsecs_to_jiffies(r->next_ns - now + TICK_NSEC - 1));
- out:
- 	rtnl_unlock();
- }
 @@ -1759,7 +1764,7 @@
  	/* Detach and replacement cancel synchronously while holding RTNL. */
  	if (!rtnl_trylock()) {

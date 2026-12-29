@@ -86,7 +86,7 @@ static bool chip_ready(void)
  * guest, because these belong to other models. */
 static int guest_fiber_config(struct uf_uplink_config *cfg)
 {
-	const struct uf_fiber_board board = {
+	struct uf_fiber_board board = {
 		.dev = root, .lower = gmac, .lane = up_lab.lane, .channel = cfg->status.channel,
 		.reference = &guest_reference, .packet = &pbo_lab.owner,
 	};
@@ -107,6 +107,12 @@ static int guest_fiber_config(struct uf_uplink_config *cfg)
 	    uf_fiber_describe(&guest_fiber, ctl, &board, &service, own) != -EINVAL)
 		goto out;
 	service.vid = 600;
+	/* Exercise the board description only. The uplink model below
+	 * has no independent GEM source of its own. */
+	board.gem = guest_data_gem;
+	if (uf_fiber_describe(&guest_fiber, ctl, &board, &service, own) != -EINVAL)
+		goto out;
+	board.gem_interval_ns = 5ULL * NSEC_PER_SEC;
 	err = uf_fiber_describe(&guest_fiber, ctl, &board, &service, own);
 	if (err)
 		goto out;
@@ -115,6 +121,7 @@ static int guest_fiber_config(struct uf_uplink_config *cfg)
 	uf_provision_row(&provision, own->scheduler.tcont, &route, &pair);
 	err = -EPROTO;
 	if (uf_uplink_missing(own) || !uf_inventory_valid(own->scheduler.inventory) ||
+	    own->queues.gem != board.gem || own->queues.interval_ns != board.gem_interval_ns ||
 	    !uf_subscriber_tcont(own->scheduler.inventory, own->scheduler.tcont) ||
 	    !uf_qmap_profile_valid(&route, &pair, 1, own->scheduler.tcont,
 				   uf_tcont_count(own->scheduler.inventory), own->management.sid) ||

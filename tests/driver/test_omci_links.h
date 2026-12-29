@@ -39,7 +39,7 @@ static int many_drop(struct lab *l, unsigned int entity, unsigned int id)
 
 static void many_alloc(struct lab *l, unsigned int id, unsigned int type)
 {
-	const unsigned int message[] = { 0x2a0a, id << 4, type << 8, 0, 0, 0 };
+	const unsigned int message[] = { (l->b.a.id << 8) | UF_ASSIGN_ALLOC, id << 4, type << 8, 0, 0, 0 };
 
 	l->b.message = message;
 	assert(!attempt(&l->b, 0));
@@ -267,6 +267,62 @@ static void test_many_binding(struct lab *l)
 	many_alloc(l, MANY_ALLOC(1), 1);
 	assert(l->b.ch.revision == revision + 1);
 	many_expect(l, 1);
+}
+
+/* Same ACK checks as the 42 fixture, with ONU-ID zero. */
+static int many_configure_zero(void *ctx, unsigned long long epoch, const struct uf_change *c)
+{
+	struct bench *b = ctx;
+
+	assert(epoch == 11 && !b->low && b->rx && !b->a.id && c->type == UF_ASSIGN_ALLOC);
+	assert(c->ack.data[0] == 9 && c->ack.data[1] == (UF_ASSIGN_ALLOC << 8));
+	b->acks++;
+	return 0;
+}
+
+/* G.984.3 5.5.4. The first explicit Set owns the Alloc-ID until released.
+ * lab_send retries both successful and failed requests and checks MIB sync. */
+static void test_many_exclusive(struct lab *l)
+{
+	const struct uf_links *links = &l->b.ch.links;
+	unsigned int maps, revision;
+
+	many_open(l, MANY_VID(0), MANY);
+	many_all(l);
+	assert(!LAB(l, SET, 262, 0x8001, 0x80, 0, W(MANY_ALLOC(0))));
+	maps = l->b.maps;
+	revision = l->b.ch.revision;
+	assert(LAB(l, SET, 262, 0x8002, 0x80, 0, W(MANY_ALLOC(0))) == 3);
+	assert(l->b.maps == maps && l->b.ch.revision == revision);
+	assert(!links->tcont[1].chosen && links->tcont[1].alloc == MANY_ALLOC(1));
+	many_expect(l, 0);
+	assert(!LAB(l, SET, 262, 0x8001, 0x80, 0, W(MANY_ALLOC(0))));
+	assert(!LAB(l, SET, 262, 0x8001, 0x80, 0, W(0xffff)));
+	assert(!LAB(l, SET, 262, 0x8002, 0x80, 0, W(MANY_ALLOC(0))));
+
+	/* An explicit Set takes precedence over the assignment-order fallback. */
+	many_open(l, MANY_VID(2), 1);
+	assert(!LAB(l, SET, 262, 0x8002, 0x80, 0, W(MANY_ALLOC(0))));
+	assert(!links->tcont[0].assigned && !links->tcont[0].chosen);
+	many_alloc(l, MANY_ALLOC(1), 1);
+	assert(!links->tcont[0].assigned || links->tcont[0].alloc != MANY_ALLOC(0));
+	assert(links->tcont[1].assigned && links->tcont[1].alloc == MANY_ALLOC(0));
+	assert(LAB(l, SET, 262, 0x8001, 0x80, 0, W(MANY_ALLOC(0))) == 3);
+
+	/* Zero is the default Alloc-ID of ONU 0. Both unbind values must stay
+	 * unbound when an unrelated additional grant causes a fresh lookup. */
+	many_open(l, MANY_VID(2), 0);
+	l->b.a.id = 0;
+	l->b.ch.configure = many_configure_zero;
+	assert(!LAB(l, SET, 262, 0x8001, 0x80, 0, W(0)));
+	assert(!LAB(l, SET, 262, 0x8002, 0x80, 0, W(0xff)));
+	assert(!LAB(l, SET, 262, 0x8003, 0x80, 0, W(0xffff)));
+	many_alloc(l, MANY_ALLOC(0), 1);
+	assert(links->tcont[0].assigned && !links->tcont[0].alloc);
+	assert(!links->tcont[1].assigned && !links->tcont[2].assigned);
+	assert(LAB(l, SET, 262, 0x8002, 0x80, 0, W(0)) == 3);
+	assert(!LAB(l, GET, 262, 0x8001, 0x80, 0) && !uf_be16(l->r + (l->ext ? 7 : 3)));
+	assert(!LAB(l, GET, 262, 0x8002, 0x80, 0) && uf_be16(l->r + (l->ext ? 7 : 3)) == 0xffff);
 }
 
 /* The Alloc-IDs of the services come and go one by one. */
@@ -688,6 +744,18 @@ static void test_many_automatic(struct lab *l)
 		many_some(l, 0, services);
 		many_closed(l);
 	}
+	/* Two VLANs on one connection must not make the other look unique. */
+	many_some(l, 0, 2);
+	assert(!many_drop(l, 84, 3) && !lab_filter(l, 3, 0x10, 2, two));
+	many_closed(l);
+	assert(!many_drop(l, 84, 3));
+	many_expect(l, 1);
+	many_some(l, MANY_VID(0), 2);
+	assert(!many_drop(l, 84, 3) && !lab_filter(l, 3, 0x10, 2, two));
+	many_expect(l, 0);
+	many_some(l, MANY_VID(1), 2);
+	assert(!many_drop(l, 84, 3) && !lab_filter(l, 3, 0x10, 2, two));
+	many_expect(l, 1);
 	/* The filter lets untagged frames through and the tables drop them. */
 	many_some(l, 0, 1);
 	assert(!many_drop(l, 84, 3) && !lab_filter(l, 3, 0x03, 1, one));
@@ -695,6 +763,9 @@ static void test_many_automatic(struct lab *l)
 	/* Untagged frames come before a VLAN. */
 	many_some(l, 0, 2);
 	assert(!lab_rule(l, 2, &bare) && !many_drop(l, 84, 3) && !lab_filter(l, 3, 0x03, 0, NULL));
+	assert(l->b.ch.path.ctp == MANY_CTP(0));
+	lab_expect(l, UF_HANDOFF_EXACT, 1, 0, NULL);
+	assert(!many_drop(l, 84, 4) && !lab_filter(l, 4, 0x10, 2, two));
 	assert(l->b.ch.path.ctp == MANY_CTP(0));
 	lab_expect(l, UF_HANDOFF_EXACT, 1, 0, NULL);
 	/* The tables let another VLAN through than the filter. */
@@ -865,6 +936,7 @@ static void test_many_model(void)
 		RUN(test_many_services(&l));
 		RUN(orders += test_many_orders(&l, 60));
 		RUN(test_many_binding(&l));
+		RUN(test_many_exclusive(&l));
 		RUN(test_many_rows(&l));
 		RUN(test_many_choice(&l));
 		RUN(test_many_limits(&l));

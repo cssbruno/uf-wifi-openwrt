@@ -2,6 +2,16 @@
 const fs = require('fs');
 const node = '/sys/kernel/debug/uf_fiber';
 
+// A fresh read of the shared Ethernet rings. Older drivers only give the
+// result. Never include an address or an unknown field in a download.
+function gmac() {
+    let paths = fs.glob('/sys/class/net/*/uf_gmac_rings');
+    if (length(paths) != 1) return null;
+    let line = trim(fs.readfile(paths[0], 4096) ?? '');
+    if (match(line, /^gmac=v1 shared=(matched|waiting_rx|down|layout|unavailable|mismatch( field=(rx_base|tx_base))?)$/)) return line;
+    return match(line, /^gmac=v1 shared=mismatch field=(io_cmd1?|cmd|cputagcr|rx_size|rx_num) seen=[0-9a-f]{8} expected=[0-9a-f]{8}$/) ? line : null;
+}
+
 // "last" is what stopped the line last. A driver without it is fine.
 function status() {
     let m = match(fs.readfile(node) ?? '', /^fiber=v1 state=([a-z]+) error=(-?[0-9]{1,4}) ended=(-?[0-9]{1,4}) restarts=([0-9]{1,10}) releases=([0-9]{1,10}) registration=([0-7])( last=([a-z0-9_]+))?\n$/);
@@ -10,7 +20,8 @@ function status() {
         off: 'Off',
         waiting: 'Waiting for the next attempt',
         receiving: 'Receiving. Checking the fiber signal',
-        running: +m[6] == 5 ? 'Registered with the OLT' : +m[6] == 7 ? 'Blocked by the provider' : 'Receiving. Registration in progress',
+        running: +m[6] == 5 ? 'Registered with the OLT' : +m[6] == 6 ? 'Recovering the GPON connection' :
+            +m[6] == 7 ? 'Blocked by the provider' : 'Receiving. Registration in progress',
         ended: 'Attempts ended. Laser blocked',
         stuck: 'Stop not confirmed. Laser blocked. Turn it off again or reboot the ONU'
     }[m[1]];
@@ -54,11 +65,19 @@ function order(action, vid, secret, ready, priority) {
     }
     if (!now) return [false, 'Fiber driver busy or unavailable. Refresh the page.'];
     // Another order came first. The laser is on, as asked.
-    if (action === 'laser-on' && now.on && now.error == -16) return [true, 'The laser is already on.'];
+    if (action === 'laser-on' && now.error == -16) {
+        if (now.state == 'off') return [false, 'A resource is busy (error 16). GPON has not started. The router will retry automatically.'];
+        if (now.state != 'ended' && now.state != 'stuck') return [true, 'The laser is already on.'];
+    }
+    if (action === 'laser-on' && now.state == 'off' && now.error == -11 && gmac() == 'gmac=v1 shared=waiting_rx')
+        return [false, 'Waiting for the first Ethernet frame. Connect a device to a LAN port. The router will retry automatically.'];
+    // ESTALE on MIPS can have other causes. Require a matching GMAC reading.
+    if (action === 'laser-on' && now.state == 'off' && now.error == -151 && match(gmac() ?? '', / shared=mismatch( |$)/))
+        return [false, 'Ethernet controller settings do not match the driver (error 151). Laser blocked before GPON registration.'];
     if (now.error) return [false, 'The driver refused the order (error ' + -now.error + '). Laser blocked.'];
     if (action === 'laser-off')
         return now.on ? [false, 'Stop not confirmed.'] : [true, 'Laser off, checked on the chip.'];
     return now.on ? [true, 'Order accepted. Registration with the OLT can take a few seconds.'] : [false, 'The laser is still off.'];
 }
 
-return { status, order };
+return { status, order, gmac };

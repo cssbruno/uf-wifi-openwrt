@@ -144,6 +144,17 @@ class Pins(unittest.TestCase):
         before = body[:body.index('rtl9607c_gmac_data_port(')]
         self.assertGreater(before.rindex('rtnl_lock();'), before.rfind('rtnl_unlock();'))
 
+    def test_gem_reader_and_deadline(self):
+        body = function('uf_fiber_describe')
+        self.assertLess(body.index('!!board->gem != !!board->gem_interval_ns'), body.index('uf_fiber_pins(f)'))
+        queues = body.split('.queues = {', 1)[1].split('\n\t\t},', 1)[0]
+        self.assertIn('.gem = board->gem,', queues)
+        self.assertIn('.interval_ns = board->gem_interval_ns,', queues)
+        opening = function('uf_fiber_open')
+        enabled = opening.index('c->net.allow_olt_config = !board->gem;')
+        self.assertLess(opening.index('uf_uplink_open('), enabled)
+        self.assertGreater(opening.rindex('rtnl_lock();', 0, enabled), opening.rindex('rtnl_unlock();', 0, enabled))
+
     def test_bus_end_and_missing_answer(self):
         """BUSY shows late, and a reading clears FAIL. Neither may pass for a good transfer."""
         patch = (GPON/'i2c.patch').read_text().split('\n@@', 1)[1].split('\n')[1:]

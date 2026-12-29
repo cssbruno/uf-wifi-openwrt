@@ -58,7 +58,12 @@ function steps() {
 return {
     steps, mark,
     hide: function() {
-        if (saved.save({ guide: 'off' })) over();
-        http.redirect(dispatcher.build_url('admin/status/overview'));
+        const page = dispatcher.build_url('admin/status/overview');
+        if (!saved.save({ guide: 'off' })) {
+            system('logger -t uf-guide -p daemon.err hide_failed stage=store');
+            return http.redirect(page + '?guide=save-failed');
+        }
+        over();
+        http.redirect(page);
     }
 };

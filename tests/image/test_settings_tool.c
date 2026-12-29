@@ -69,6 +69,7 @@ static struct board {
 	unsigned char header[UF_BLOCK], store[2 * UF_BLOCK], data[DATA_SIZE];
 	char table[1024];
 	int no_table, no_device, no_lock, report;
+	int fail_read, fail_verify;
 	struct mtd_info_user info[3];
 	int slow;			/* Give way inside every operation */
 	int kill;			/* Writes and erases until the process dies, or -1 */
@@ -184,6 +185,10 @@ static ssize_t flash_read(int fd, void *to, size_t n, off_t at)
 
 	RULE(fd >= 0 && locked && fd == device[which]);
 	RULE(n && at >= 0 && at + n <= size[which]);
+	if (which == 1 && (board->fail_read || (board->fail_verify && board->writes))) {
+		errno = EIO;
+		return -1;
+	}
 	if (got > 0)
 		memcpy(to, from[which] + at, got);
 	__atomic_add_fetch(count[which], 1, __ATOMIC_SEQ_CST);
@@ -521,6 +526,32 @@ static int undo(const char *text)
 	return finish(start(text, strlen(text), "undo", NULL));
 }
 
+/* The panel can distinguish absence, refusal and a failed confirmation.
+ * A complete new record may survive the last one, even on undo. */
+static void confirmation(void)
+{
+	static const char io[] = "uf-settings: The flash did not confirm the operation.\n";
+
+	fresh();
+	CHECK(!set("restart=7f0500\n"));
+	CHECK(run("previous", NULL) == 1 && !*out && !*err);
+	CHECK(set("restart=7f2500\n") == 1 && !strcmp(err, "uf-settings: Refused values. Nothing was written.\n"));
+	board->writes = 0;
+	board->fail_verify = 1;
+	CHECK(set("restart=7f0400\n") == 1 && !*out && !strcmp(err, io));
+	board->fail_verify = 0;
+	CHECK(gives("restart", "7f0400"));
+	board->fail_read = 1;
+	CHECK(run("previous", NULL) == 1 && !*out && !strcmp(err, io));
+	board->fail_read = 0;
+	CHECK(!run("previous", NULL) && strstr(out, "changes=restart\n"));
+	board->writes = 0;
+	board->fail_verify = 1;
+	CHECK(undo("2 \n") == 1 && !*out && !strcmp(err, io));
+	board->fail_verify = 0;
+	CHECK(gives("restart", "7f0500"));
+}
+
 /* The page asks first, and then names what it saw. */
 static void undoing(void)
 {
@@ -736,7 +767,7 @@ int main(void)
 {
 	static void (*const part[])(void) = { commands, inputs, layouts, contents, waiting, sharing, killed,
 #ifdef UF_FILES
-		undoing, wiping,
+		undoing, confirmation, wiping,
 #endif
 	};
 

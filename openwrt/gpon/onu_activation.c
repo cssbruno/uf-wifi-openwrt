@@ -40,6 +40,7 @@ void uf_activation_sync(struct uf_activation *a, int synchronized)
 			a->phase = UF_STANDBY;
 	} else if (a->phase == UF_OPERATION) {
 		a->phase = UF_POPUP;
+		a->requested = a->fresh = 0;
 		a->remaining_us = UF_TO2_US;
 	} else if (a->phase != UF_POPUP && a->phase != UF_STOP) {
 		forget_assignment(a, UF_INITIAL);
@@ -109,6 +110,8 @@ static int uf_ploam_payload(struct uf_activation *a, const unsigned char m[12])
 			return -EAGAIN;
 		if (m[0] != UF_UNASSIGNED)
 			return -EINVAL;
+		/* The first grant allows one extension, even if it repeats the old lengths. */
+		a->fresh = 0;
 		a->extended = 1;
 		a->preamble_before = m[2];
 		a->preamble_after = m[3];

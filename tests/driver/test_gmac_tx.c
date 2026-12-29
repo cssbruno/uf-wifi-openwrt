@@ -41,6 +41,7 @@ typedef int netdev_tx_t;
 #define TX_RING_SIZE 2048
 #define TX_MIN_LEN ETH_ZLEN
 #define TX_TIMER_DELAY 1
+#define msecs_to_jiffies(ms) ((ms) / 10)
 #define DMA_TO_DEVICE 1
 #define DMA_ATTR_SKIP_CPU_SYNC 32
 #define NSEC_PER_MSEC 1000000ULL
@@ -225,7 +226,17 @@ struct rtl960x_gmac {
 	spinlock_t tx_lock;
 	struct timer_list tx_timer;
 	int rx_cpu;
+	unsigned long tx_since;
+	bool tx_watching, tx_reported;
 };
+static unsigned int warnings;
+static char message[128];
+#define netdev_err(dev, ...) do { \
+	assert(!((struct rtl960x_gmac *)netdev_priv(dev))->tx_lock); \
+	warnings++; \
+	snprintf(message, sizeof(message), __VA_ARGS__); \
+} while (0)
+
 /* Nothing here sends from the receive loop. test_rings.py does. */
 #define smp_processor_id() 1
 static void writel(u32 value, void *at);
@@ -569,11 +580,50 @@ static void backstop(void)
 	printf("backstop sent=%llu longest=%u\n", (unsigned long long)eth.packets, longest);
 }
 
+static void stalled(void)
+{
+	/* Start across a tick wrap. An ordinary slow completion must cancel the
+	 * watch even when the ring does not empty. */
+	jiffies = ~0UL - 100;
+	lan(1522, false);
+	lan(1522, false);
+	tick();
+	poll();
+	for (unsigned int i = 0; i < 199; i++) {
+		tick();
+		poll();
+	}
+	assert(!warnings && mappings == 2);
+	transmit(1);
+	tick();
+	poll();
+	assert(!warnings && mappings == 1 && eth.packets == 1);
+	for (unsigned int i = 0; i < 600; i++) {
+		tick();
+		poll();
+		assert(warnings == (i >= 199));
+	}
+	assert(strstr(message, "GMAC TX") && strstr(message, "pending=1"));
+	assert(mappings == 1 && G->tx_timer.pending);
+	settle();
+	lan(1522, false);
+	for (unsigned int i = 0; i < 202; i++) {
+		tick();
+		poll();
+	}
+	assert(warnings == 2);
+	settle();
+	assert(eth.packets == 3 && !eth.stats.tx_dropped && !eth.stats.tx_errors);
+	puts("GMAC TX: one warning per stall and all three frames reclaimed");
+}
+
 int main(int argc, char **argv)
 {
 	assert(argc == 2);
 	setup();
-	if (!strcmp(argv[1], "backstop")) {
+	if (!strcmp(argv[1], "stall")) {
+		stalled();
+	} else if (!strcmp(argv[1], "backstop")) {
 		backstop();
 	} else {
 		trace();

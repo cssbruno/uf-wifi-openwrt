@@ -60,7 +60,8 @@ loop.init();
 const conn = require('ubus').connect();
 conn.publish('system', { board: { args: {}, call: () => ({ hostname: 'UF-WIFI' }) } });
 conn.publish('service', { list: { args: { name: '', verbose: true }, call: () => ({ 'uf-ipoe': { instances: { wan: {
-    running: true, command: [ '/usr/libexec/uf-online', 'await', '600' ], env: { UF_IPOE_ACCESS: 'pppoe' } } } } }) } });
+    running: true, command: [ '/usr/libexec/uf-online', 'await', require('fs').readfile('/tmp/test-selection') ?? '600' ],
+    env: { UF_IPOE_ACCESS: require('fs').readfile('/tmp/test-access') ?? 'pppoe' } } } } }) } });
 // The radio, as the test wrote it down.
 const radio = (what) => ({ args: { device: '' }, call: (req) => json(require('fs').readfile('/tmp/radio/' + what + '.' + req.args.device) ?? '{}') });
 conn.publish('iwinfo', { assoclist: radio('assoclist'), scan: radio('scan') });
@@ -108,6 +109,7 @@ case "$1" in
             for name in devices forwards dns; do printf '%s\n' "$(cat "$name" 2>/dev/null)"; done
             exit 0
         fi
+        [ "$2" != slid-raw ] || { [ -s slid-raw ] && cat slid-raw; exit; }
         [ "$2" = all ] || { [ -s "$2" ] && echo "$(cat "$2")"; exit; }
         for name in $(cat names); do [ ! -s $name ] || echo "$name=$(cat $name)"; done ;;
     previous) [ -s before/info ] && cat before/info ;;
@@ -182,6 +184,10 @@ def unpack():
     write('etc/config/rpcd', panel.login(login), 0o600)
 
 
+def kept_text(path):
+    return base64.b64decode(path.read_text()).decode()
+
+
 @unittest.skipUnless(PROGRAMS.exists(), 'Build the programs first with openwrt/stack/build.sh')
 class Panel(unittest.TestCase):
     """The panel with a session, for this file and for test_connection.py."""
@@ -245,6 +251,8 @@ class Panel(unittest.TestCase):
         source = (OPENWRT/'wan/settings.h').read_text()
         names = re.findall(r'"([a-z]+)"', source.split('uf_names[F_COUNT] = {')[1].split('};')[0])
         (flash/'names').write_text(' '.join(names))
+        # Match the ten stored bytes advertised by STATE's slid=1.
+        (flash/'slid-raw').write_bytes(b'lab-only\0\0')
         for name, value in fields.items():
             (flash/name).write_text(value)
         write('usr/bin/uf-settings', STORE, 0o755)
@@ -284,6 +292,18 @@ class Panel(unittest.TestCase):
         text = body.split('<table', 1)[1].split('</table>')[0]
         return [[html.unescape(re.sub(r'<[^>]*>', '', cell.replace('<small>', ' '))).strip() for cell in re.findall('<td[^>]*>(.*?)</td>', row, re.S)][:-1]
                 for row in text.split('<tr class="tr">')[1:]]
+
+    def capture_service_log(self):
+        """Only the simulated board's logger. Keep the original applet for other tests."""
+        program = GUEST/'usr/bin/logger'
+        original = GUEST/'tmp/flash/original-logger'
+        if program.exists() or program.is_symlink():
+            program.rename(original)
+            self.addCleanup(original.rename, program)
+        write('usr/bin/logger', '#!/bin/sh\necho "$*" >> /tmp/flash/service-log\n', 0o755)
+        self.addCleanup(program.unlink, True)
+        trace = GUEST/'tmp/flash/service-log'
+        return lambda: trace.read_text().splitlines() if trace.exists() else []
 
     def keep(self, action):
         """The real uf-keep, as the start-up and the triggers of the standard pages run it."""
@@ -497,8 +517,30 @@ class SignIn(Panel):
         self.clock(self.now + 6)
         self.assertNotIn('Too many', self.post('/admin/system/backup', action='download', password='lab-only')[2])
 
+    def test_new_password_ends_other_sessions(self):
+        self.store()
+        self.addCleanup(write, 'etc/config/rpcd', (GUEST/'etc/config/rpcd').read_bytes(), 0o600)
+        text = self.page('/admin/network/wan', {'luci_username': 'admin', 'luci_password': 'lab-only'}, cookie='', address='192.168.58.66')
+        other = 'sysauth_https=' + re.search('sysauth_https=([0-9a-f]{32});', text)[1]
+        inside = lambda cookie: 'name="token"' in self.page('/admin/system/admin', cookie=cookie, address='192.168.58.66')
+        self.assertTrue(inside(other))
+        self.post('/admin/system/admin', action='password', current='wrong', next='lab-other-1', again='lab-other-1')
+        self.assertTrue(inside(other))
+        self.assertTrue(self.post('/admin/system/admin', action='password', current='lab-only', next='lab-other-1', again='lab-other-1')[0])
+        self.assertFalse(inside(other))
+        self.assertTrue(inside(self.cookie))
+        # rpcd goes on, and answers the pages of whoever stayed.
+        self.assertIn('headline', json.loads(self.run_guest('/bin/ubus', 'call', 'uf-panel', 'summary')))
+
 
 class PanelPages(Panel):
+    def connected(self):
+        # A live session also needs an address on its own interface.
+        self.assertEqual(socket.if_nameindex(), [(1, 'lo')])
+        sp.run(['ip', 'link', 'add', 'ppp-wan', 'type', 'dummy'], check=True)
+        self.addCleanup(sp.run, ['ip', 'link', 'del', 'ppp-wan'], check=True)
+        sp.run(['ip', 'addr', 'add', '100.64.7.20/32', 'dev', 'ppp-wan'], check=True)
+
     def test_software(self):
         """The page only shows and orders. uf-packages does the work, see tests/vm/test_packages_vm.py."""
         flash, page, work, home = self.store(), '/admin/system/packages', GUEST/'tmp/uf-packages', GUEST/'etc/uf-packages'
@@ -657,7 +699,7 @@ class PanelPages(Panel):
 
     def test_scheduled_tasks(self):
         """The page's file goes to flash with the system settings, and a start-up brings it back."""
-        self.store()
+        flash = self.store()
         self.addCleanup(shutil.rmtree, GUEST/'tmp/uf-keep')
         self.addCleanup(shutil.rmtree, GUEST/'etc/uf-keep', True)
         original = (GUEST/'etc/config/system').read_text()
@@ -672,13 +714,31 @@ class PanelPages(Panel):
         # A missing file must not clear the saved schedule. An empty file can.
         before = (GUEST/'etc/config/system').read_text()
         path.unlink()
-        self.assertEqual(self.keep('tasks')[0], 1)
+        self.assertEqual(self.keep('tasks'), (1, 'uf-keep: tasks_save_failed reason=file_read\n'))
         self.assertEqual((GUEST/'etc/config/system').read_text(), before)
+        # The live system file still holds the tasks. A missing crontab is not an edit.
+        self.assertEqual((self.keep('boot'), path.read_text()), ((0, ''), text))
+        path.unlink()
+        path.mkdir()
+        try:
+            from unittest.mock import patch
+            write('tmp/flash/logger', '#!/bin/sh\necho "$*" >> /tmp/flash/log\n', 0o755)
+            with patch.dict(os.environ, PATH='/tmp/flash:/usr/sbin:/usr/bin:/sbin:/bin'):
+                self.assertEqual(self.keep('boot'), (1, 'uf-keep: tasks_restore_failed reason=file_read\n'))
+            self.assertEqual((flash/'log').read_text(), '-t uf-keep -p daemon.err tasks_restore_failed reason=file_read\n')
+            self.assertEqual((GUEST/'etc/config/system').read_text(), before)
+        finally:
+            path.rmdir()
         # A start-up from the store alone.
         write('etc/config/system', original)
         shutil.rmtree(GUEST/'tmp/uf-keep')
         shutil.rmtree(GUEST/'etc/uf-keep')
         self.assertEqual((self.keep('boot'), path.read_text()), ((0, ''), text))
+        # A real empty file is an explicit deletion, even across a restart.
+        path.write_text('')
+        self.assertEqual(self.keep('boot'), (0, 'uf-keep: saved system\n'))
+        self.assertNotIn('tasks', kept_text(flash/'system'))
+        self.assertEqual((self.keep('boot'), path.read_text()), ((0, ''), ''))
         # Too long for the store: it is only in the file, and a start-up leaves it alone.
         long = '# ' + 'x'*4000 + '\n'
         path.write_text(long)
@@ -725,6 +785,7 @@ class PanelPages(Panel):
     @unittest.skipUnless(translation.SOURCE.exists(), "Needs LuCI's own texts")
     def test_two_languages(self):
         """Every page in both languages, the sign-in too. Only the owner's choice changes the language."""
+        self.connected()
         paths = ('status/overview', 'status/connection', 'network/wan', 'network/gpon', 'network/devices', 'network/forwards',
                  'network/security', 'network/wifi', 'system/admin', 'system/backup', 'system/reboot', 'network/network', 'system/system')
         asked = {f'/admin/{path}': None for path in paths} | {'/admin/nothing': None}
@@ -764,6 +825,7 @@ class PanelPages(Panel):
             self.assertIn(f'<html lang="{lang}"', self.page('/admin/network/wan', browser=browser))
 
     def test_pages_from_bytecode(self):
+        self.connected()
         paths = ('/', '/admin/network/wan', '/admin/status/connection', '/admin/network/gpon', '/admin/system/admin', '/admin/status/overview',
                  '/admin/network/wireless', '/admin/menu', '/admin/nothing')
         def visit():
@@ -831,6 +893,9 @@ for (let step in json(fs.readfile('/tmp/orders.json'))) {
                  (on('600', 'abc', 'yes', '5'), going, True, good, 'laser-on vlan=600 priority=5 password=61626300000000000000\n'),
                  (on(), state('off', -61), False, 'The driver refused the order (error 61)', 'laser-on vlan=0\n'),
                  (on(), state('off'), False, 'The laser is still off', 'laser-on vlan=0\n'),
+                 (on(), state('off', -16, 0), False, 'A resource is busy (error 16)', 'laser-on vlan=0\n'),
+                 (on(), state('stuck', -16), False, 'The driver refused the order (error 16)', 'laser-on vlan=0\n'),
+                 (on(), state('ended', -16), False, 'The driver refused the order (error 16)', 'laser-on vlan=0\n'),
                  (on(), state('running', -16, 5), True, 'The laser is already on', 'laser-on vlan=0\n'),
                  (off, state('off'), True, 'Laser off', 'laser-off\n'),
                  (off, state('stuck', -5), False, 'The driver refused the order (error 5)', 'laser-off\n'),
@@ -848,6 +913,7 @@ for (let step in json(fs.readfile('/tmp/orders.json'))) {
 
     def test_summary_without_a_program(self):
         """rpcd answers with what the page shows, and only to a session."""
+        self.connected()
         now = json.loads(self.run_guest('/bin/ubus', 'call', 'uf-panel', 'summary'))
         self.assertEqual((now['level'], now['headline'], [step['level'] for step in now['steps']]),
                          ('good', 'Connected to the internet', ['good']*4))
@@ -882,6 +948,7 @@ for (let step in json(fs.readfile('/tmp/orders.json'))) {
 
     def test_faults_that_stay(self):
         """What does not end by itself has its own words. "Connecting" is only for what does."""
+        self.connected()
         nodes = {name: GUEST/name for name in ('sys/kernel/debug/uf_fiber', 'tmp/uf-ipoe/state')}
         nodes['guard'] = GUEST/'sys/class/net/pon0/onu_guard'
         failed = GUEST/'tmp/uf-laser.failed'
@@ -901,10 +968,11 @@ for (let step in json(fs.readfile('/tmp/orders.json'))) {
                 self.assertIn(html.escape(step['text'], quote=False), html.escape(html.unescape(text), quote=False))
             return now['level'], now['headline'], [step['level'] for step in now['steps']]
 
-        blocked = 'bad', 'Blocked by the provider', ['good', 'good', 'bad', 'idle']
-        dark = 'bad', 'No light on the fiber', ['good', 'good', 'bad', 'idle']
+        blocked = 'bad', 'Blocked by the provider', ['good', 'idle', 'bad', 'idle']
+        dark = 'bad', 'GPON synchronization failed', ['good', 'good', 'bad', 'idle']
         trying = 'busy', 'Connecting', ['good', 'good', 'busy', 'idle']
         self.assertEqual(summary('running', phase=7, guard='disabled'), blocked)
+        self.assertIn('Transmission blocked', self.page('/admin/network/wan'))
         self.assertIn('class="uf-pill bad">Blocked by the provider<', self.page('/admin/network/gpon'))
         for state in 'waiting', 'receiving':
             self.assertEqual(summary(state), dark, state)
@@ -957,7 +1025,8 @@ for (let step in json(fs.readfile('/tmp/orders.json'))) {
         write('proc/uptime', '100.00 100.00\n')
         self.assertEqual(internet(), waiting)
         self.assertEqual(internet('110,120'), told)
-        self.assertEqual(internet('110', 'untagged'), ('bad', 'The provider uses VLAN 110. Save the internet VLAN.'))
+        self.assertEqual(internet('110', 'untagged'), waiting)
+        self.assertEqual(internet('110,120', 'untagged'), ('bad', 'The provider uses VLAN 110, 120. Save the internet VLAN.'))
         self.assertEqual(internet(','.join(map(str, range(101, 116))))[1],
                          'The provider does not offer VLAN 600. It uses VLAN ' + ', '.join(map(str, range(101, 113))) + ' and 3 more.')
         for quiet in (dict(vlans='-'), dict(vlans='110,600'), dict(vlans='110', count=1), dict(vlans='<b>'), dict(vlans='110', phase=4)):
@@ -1124,7 +1193,8 @@ for (let step in json(fs.readfile('/tmp/orders.json'))) {
         self.assertEqual(len(new()), 3)
         shutil.rmtree(folder)
         folder.symlink_to('/tmp/flash')
-        self.assertEqual(self.post(page, action='known')[0], True)
+        self.assertFalse(self.post(page, action='known')[0])
+        self.assertEqual(len(new()), 3)
         self.assertFalse((flash/'known').exists() or (flash/'seen').exists())
         folder.unlink()
 
@@ -1489,6 +1559,67 @@ for (let step in json(fs.readfile('/tmp/orders.json'))) {
         self.assertIn('Status: 403', self.page('/admin/network/devices/apply', {'file': 'x'*5000}))
         self.assertIn('Status: 403', self.page('/admin/system/backup/apply', {'file': 'x'*50000}))
 
+    def test_backup_io_errors(self):
+        """A read can fail after the new plan has reached the flash."""
+        flash = self.store(restart='7f0500')
+        page = '/admin/system/backup'
+        logger = GUEST/'usr/sbin/logger'
+        if logger.exists() or logger.is_symlink():
+            logger.rename(flash/'original-logger')
+            self.addCleanup((flash/'original-logger').rename, logger)
+        write('usr/sbin/logger', '#!/bin/sh\necho "$*" >> /tmp/flash/log\n', 0o755)
+        self.addCleanup(logger.unlink, True)
+        write('tmp/flash/store', STORE, 0o755)
+        tool = '''#!/bin/sh
+cd /tmp/flash || exit 1
+case "$1" in
+    previous) [ -e read-failed ] || exec ./store "$@" ;;
+    set|undo)
+        if [ -e write-failed ]; then
+            cat >/dev/null
+            echo 'uf-settings: Refused values. Nothing was written.' >&2
+            exit 1
+        fi
+        ./store "$@" || exit 1 ;;
+    *) exec ./store "$@" ;;
+esac
+echo 'uf-settings: The flash did not confirm the operation.' >&2
+exit 1
+'''
+        write('usr/bin/uf-settings', tool, 0o755)
+        self.addCleanup(write, 'usr/bin/uf-settings', STORE, 0o755)
+        missing = 'The router could not read the previous settings. Try again.'
+        uncertain = 'The router could not confirm the save. Check the settings before trying again.'
+        self.assertIn('There is no earlier save', self.page(page))
+        self.assertFalse((flash/'log').exists())
+        (flash/'before').mkdir()
+        (flash/'before/info').write_text('previous=v1 generation=7 saved=none before=none changes=restart\n')
+        (flash/'before/restart').write_text('7f0300')
+        (flash/'read-failed').touch()
+        self.assertIn(missing, self.page(page))
+        done, message, body = self.post(page, action='undo', sure='yes', seen='7')
+        self.assertEqual((done, message, body.count(missing)), (False, missing, 1))
+        self.assertNotIn('There is no earlier save', body)
+        self.assertFalse((flash/'undone').exists())
+        (flash/'read-failed').unlink()
+        self.assertEqual(self.post(page, action='undo', sure='yes', seen='7')[:2], (False, uncertain))
+        self.assertEqual((flash/'restart').read_text(), '7f0300')
+        body = 'UF-WIFI settings 1\nrestart=7f0400\n'
+        text = body + 'sha256=' + hashlib.sha256(body.encode()).hexdigest() + '\n'
+        (flash/'write-failed').touch()
+        self.assertIn('Nothing was changed.', self.post(page, action='restore', sure='yes', file=text)[1])
+        self.assertEqual((flash/'restart').read_text(), '7f0300')
+        (flash/'write-failed').unlink()
+        self.assertEqual(self.post(page, action='restore', sure='yes', file=text)[:2], (False, uncertain))
+        self.assertEqual((flash/'restart').read_text(), '7f0400')
+        self.assertEqual(self.post('/admin/system/reboot', action='plan', on='1', at='04:30', day0='1')[:2],
+                         (False, uncertain))
+        self.assertEqual((flash/'restart').read_text(), '010430')
+        self.assertEqual((flash/'log').read_text().splitlines(), ['-t uf-saved -p daemon.err ' + line for line in (
+            'action=previous result=unavailable', 'action=previous result=unavailable',
+            'action=undo result=unconfirmed reason=flash', 'action=set result=refused reason=invalid',
+            'action=set result=unconfirmed reason=flash', 'action=set result=unconfirmed reason=flash')])
+
     def test_undo(self):
         """Back to the save before. The page tells what changes and never a value."""
         page, waiting = '/admin/system/backup', GUEST/'tmp/uf-restart.needed'
@@ -1543,7 +1674,8 @@ for (let step in json(fs.readfile('/tmp/orders.json'))) {
             if name == 'saved':
                 continue
             for sign in ('', '-'):
-                older(sign + name)
+                # An undo restoring a list makes its value available to the worker.
+                older(sign + name, **({'vlans': 'manual,700:5:5456'} if sign + name == 'vlans' else {}))
                 self.assertNotIn(f'<strong>{name}<', self.page(page))
                 self.assertTrue(self.post(page, action='undo', sure='yes', seen='7')[0])
                 self.assertEqual(waiting.exists(), name not in ('devices', 'forwards', 'dns', 'guard', 'known', 'restart', 'guide', 'label') and sign + name != 'vlans', sign + name)
@@ -1557,14 +1689,85 @@ for (let step in json(fs.readfile('/tmp/orders.json'))) {
             self.addCleanup(path.unlink, True)
         state.parent.mkdir(exist_ok=True)
         waiting.touch()
-        for stage in ('writing 0', 'broken'):
+        for stage in ('writing 0', 'broken', 'unknown', 'unreadable'):
             state.write_text(stage+'\n')
             for page in ('/admin/network/devices', '/admin/system/reboot'):
                 shown = self.page(page)
-                self.assertIn('Open the Update page' if stage == 'broken' else 'The router is updating.', shown)
+                self.assertIn('The router is updating.' if stage == 'writing 0' else 'Open the Update page', shown)
                 self.assertNotIn('value="restart"', shown)
         state.unlink()
         self.assertIn('value="restart"', self.page('/admin/network/devices'))
+
+    def test_update_recovery(self):
+        self.store()
+        page = '/admin/system/update'
+        work = GUEST/'tmp/uf-update'
+        work.mkdir(exist_ok=True)
+        self.addCleanup(shutil.rmtree, work, True)
+        for path in ('usr/bin/uf-image', 'usr/libexec/uf-update'):
+            if (GUEST/path).exists():
+                self.addCleanup(write, path, (GUEST/path).read_bytes(), 0o755)
+            else:
+                self.addCleanup((GUEST/path).unlink, True)
+        write('usr/bin/uf-image', '''#!/bin/sh
+flash=$(cat /tmp/uf-update/flash)
+if [ "$1" = running ]; then echo "image=v1 flash=$flash"; exit; fi
+[ -s "$2" ] && ! grep -q bad "$2" || { echo incomplete >&2; exit 1; }
+echo "image=v1 file=22222222 size=$(wc -c < "$2") flash=$flash"
+''', 0o755)
+        write('usr/libexec/uf-update', '#!/bin/sh\necho "$*" > /tmp/uf-update/order\n', 0o755)
+        (work/'flash').write_text('11111111')
+        self.assertIn('11111111', self.page(page))
+        (work/'state').write_text('unreadable\n')
+        (work/'flash').write_text('')
+        self.assertIn('Check the image again', self.page(page))
+        self.assertNotIn('value="restart"', self.page('/admin/system/reboot'))
+        (work/'flash').write_text('33333333')
+        self.assertIn('33333333', self.page(page))
+        self.assertEqual((work/'state').read_text(), 'refused\n')
+        (work/'flash').write_text('broken')
+        (work/'part00').write_bytes(b'A'*524288)
+        shown = self.post(page, action='check', parts='1')[2]
+        self.assertIn('No whole image', shown)
+        self.assertIn('value="write"', shown)
+        self.assertEqual((work/'state').read_text(), 'broken\n')
+        self.assertNotIn('value="restart"', self.page('/admin/system/reboot'))
+        for count, data in (('0', b''), ('2', b'B'*524288), ('2', b'B'*200), ('1', b'bad')):
+            (work/'part00').write_bytes(data)
+            good, message, shown = self.post(page, action='check', parts=count)
+            self.assertFalse(good)
+            self.assertIn('incomplete' if data == b'bad' else 'did not arrive', message)
+            self.assertEqual((work/'image').read_bytes(), b'A'*524288)
+            self.assertIn('value="write"', shown)
+        (work/'part00').write_bytes(b'C'*300)
+        self.assertIn('value="write"', self.post(page, action='check', parts='1')[2])
+        self.assertEqual((work/'image').read_bytes(), b'C'*300)
+        self.assertIn('data-state="writing"', self.post(page, action='write', crc='22222222', sure='yes')[2])
+        time.sleep(1)
+        self.assertEqual((work/'order').read_text(), 'write 22222222 again\n')
+        for name in ('state', 'order', 'image'):
+            (work/name).unlink()
+        (work/'flash').write_text('unknown')
+        shown = self.page(page)
+        self.assertIn('Use the serial console', shown)
+        self.assertNotIn('value="write"', shown)
+        self.assertEqual((work/'state').read_text(), 'unknown\n')
+        self.assertNotIn('value="restart"', self.page('/admin/system/reboot'))
+
+    def test_update_verification_progress(self):
+        """Completion requires the full readback, even after the last block."""
+        self.store()
+        directory = GUEST/'tmp/uf-update'
+        directory.mkdir(exist_ok=True)
+        state, progress = directory/'state', directory/'progress'
+        for path in (state, progress):
+            self.addCleanup(path.unlink, True)
+        progress.write_text('77 78\n78 78\n')
+        for stage, percent in (('writing 0', 99), ('done', 100)):
+            state.write_text(stage + '\n')
+            page = self.page('/admin/system/update')
+            self.assertIn(f'title="{percent}%"', page)
+            self.assertIn('id="uf-status-lost" hidden', page)
 
     def test_restart(self):
         """The button, the plan, and the notice after a change that waits for a restart."""
@@ -1664,6 +1867,7 @@ for (let step in json(fs.readfile('/tmp/orders.json'))) {
 
     def test_first_steps(self):
         """What a new router still needs, until it is done or hidden. Nothing private is on the page."""
+        self.connected()
         flash, mark, start = self.store(), GUEST/'tmp/uf-guide', GUEST/'tmp/uf-start'
         node, wireless = GUEST/'sys/kernel/debug/uf_fiber', GUEST/'etc/config/wireless'
         for path in (mark, start, wireless, GUEST/'tmp/refused'):
@@ -1719,8 +1923,21 @@ for (let step in json(fs.readfile('/tmp/orders.json'))) {
         self.assertFalse((flash/'guide').exists())
         token = re.search('name="token" value="([0-9a-f]+)"', self.page('/admin/system/admin'))[1]
         (flash/'refuse').touch()
-        self.page('/admin/status/guide', {'token': token})
+        logger = GUEST/'usr/sbin/logger'
+        if logger.exists() or logger.is_symlink():
+            logger.rename(flash/'original-logger')
+            self.addCleanup((flash/'original-logger').rename, logger)
+        write('usr/sbin/logger', '#!/bin/sh\necho "$*" >> /tmp/flash/log\n', 0o755)
+        self.addCleanup(logger.unlink, True)
+        failed = self.page('/admin/status/guide', {'token': token})
+        self.assertRegex(failed, r'(?i)Location: \S*/admin/status/overview\?guide=save-failed\s')
+        self.assertEqual((flash/'log').read_text(), '-t uf-guide -p daemon.err hide_failed stage=store\n')
         saved(True)
+        overview = self.run_guest('/usr/bin/ucode', '/www/cgi-bin/luci', input=b'', env=dict(
+            PATH='/usr/sbin:/usr/bin:/sbin:/bin', REMOTE_ADDR='192.168.58.100', SERVER_NAME='192.168.58.1',
+            SERVER_PORT='443', HTTPS='on', SCRIPT_NAME='/cgi-bin/luci', PATH_INFO='/admin/status/overview',
+            HTTP_COOKIE=self.cookie, REQUEST_METHOD='GET', QUERY_STRING='guide=save-failed')).decode()
+        self.assertIn('Could not save your choice to hide First steps. Try again.', overview)
         self.assertEqual(shown(), state(0, 1, 1, 0))
         (flash/'refuse').unlink()
         self.assertRegex(self.page('/admin/status/guide', {'token': token}), r'(?i)Location: \S*/admin/status/overview\s')
@@ -1792,6 +2009,256 @@ for (let step in json(fs.readfile('/tmp/orders.json'))) {
         (flash/'refuse').unlink()
         self.assertEqual(self.keep('store')[0], 0)
         self.assertNotIn(notice, self.page('/admin/network/wan'))
+
+    def test_wifi_file_without_a_copy(self):
+        """A file too long for the store survives a radio that failed once, and so does the owner's first file."""
+        flash, original = self.store(), (OPENWRT/'wifi/wireless').read_text()
+        write('etc/config/wireless', original)
+        path, failed = GUEST/'etc/config/wireless', GUEST/'etc/uf-keep/failed'
+        self.addCleanup(write, 'etc/config/wireless', original)
+        for name in ('etc/uf-keep', 'tmp/uf-keep', 'rom/etc'):
+            self.addCleanup(shutil.rmtree, GUEST/name, True)
+        files = (GUEST/'etc/uf-files').read_text() if (GUEST/'etc/uf-files').exists() else None
+        self.addCleanup(lambda: write('etc/uf-files', files) if files is not None else (GUEST/'etc/uf-files').unlink(missing_ok=True))
+        write('etc/uf-files', 'flash\n')
+        write('rom/etc/config/wireless', original)
+        network = lambda name, more='': f"config wifi-device 'radio0'\n\toption type 'mac80211'\n\nconfig wifi-iface 'home'\n\toption ssid '{name}'\n{more}"
+        coded = lambda text: base64.b64encode(text.encode()).decode()
+        long = network('Long', ''.join(f"\tlist maclist '02:00:00:00:00:{i:02x}'\n" for i in range(120)))
+        def give_up():						# As uf-start does
+            self.assertEqual(self.keep('failed')[0], 0)
+            shutil.rmtree(GUEST/'tmp/uf-keep')
+            (GUEST/'etc/uf-keep/wireless').unlink()
+            write('etc/config/wireless', original)
+
+        (flash/'wireless').write_text(coded(network('Short')))
+        self.assertEqual(self.keep('wireless')[0], 0)
+        give_up()
+        self.assertFalse(failed.exists())			# The store has it
+        self.assertEqual(self.keep('wireless')[0], 0)
+        self.assertEqual(path.read_text(), network('Short'))
+        write('etc/config/wireless', long)
+        self.assertEqual(self.keep('store')[0], 0)
+        give_up()
+        for _ in range(2):
+            self.assertEqual(self.keep('wireless')[0], 0)
+            self.assertEqual((path.read_text(), failed.exists()), (long, False))
+        self.assertEqual(kept_text(flash/'wireless'), network('Short'))
+        # What the owner saved or brought back since then counts more.
+        give_up()
+        (flash/'wireless').write_text(coded(network('Other')))
+        self.assertEqual(self.keep('wireless')[0], 0)
+        self.assertEqual((path.read_text(), failed.exists()), (network('Other'), False))
+
+        # The power went before the first file of the owner reached the store.
+        for name in ('etc/uf-keep', 'tmp/uf-keep'):
+            shutil.rmtree(GUEST/name)
+        (flash/'wireless').unlink()
+        for text in (original, '# Managed by uf-ap\n' + network('UFiber-AP'), 'config {'):
+            write('etc/config/wireless', text)
+            self.assertEqual(self.keep('wireless')[0], 1)
+            self.assertEqual((path.read_text(), (flash/'wireless').exists()), (text, False))
+        write('etc/config/wireless', network('First'))
+        self.assertEqual(self.keep('wireless')[0], 0)
+        self.assertEqual((path.read_text(), kept_text(flash/'wireless')), (network('First'), network('First')))
+
+    def keep_store(self, **fields):
+        """A guest with both the settings store and the owner's writable files."""
+        for name in ('etc/config/system', 'etc/config/wireless', 'etc/crontabs/root', 'etc/uf-files', 'tmp/uf-restart.needed'):
+            path = GUEST/name
+            if path.exists():
+                self.addCleanup(write, name, path.read_bytes())
+            else:
+                self.addCleanup(path.unlink, True)
+        for folder in ('tmp/uf-keep', 'etc/uf-keep', 'rom/etc'):
+            self.addCleanup(shutil.rmtree, GUEST/folder, True)
+        write('etc/uf-files', 'flash\n')
+        write('etc/crontabs/root', '')
+        return self.store(**{name: base64.b64encode(body.encode()).decode() for name, body in fields.items()})
+
+    def test_keep_read_errors(self):
+        """Failed reads do not erase a timezone, a crontab or the Wi-Fi file."""
+        from unittest.mock import patch
+        schedule = '# planned task'
+        zone = "config system\n\toption timezone 'BRT3'\n"
+        system = zone + f"config tasks 'tasks'\n\toption text '{schedule}'\n"
+        radio = "config wifi-device 'radio0'\n\toption channel '6'\n"
+        flash = self.keep_store(system=system, wireless=radio)
+        write('rom/etc/config/system', "config system\n\toption timezone 'UTC'\n")
+        write('rom/etc/config/wireless', "config wifi-device 'radio0'\n")
+        write('rom/etc/config/luci', (OPENWRT/'panel/luci.conf').read_bytes())
+        self.assertEqual(self.keep('boot'), (0, ''))
+        self.assertEqual(self.keep('wireless'), (0, ''))
+        self.assertEqual((GUEST/'etc/crontabs/root').read_text(), schedule+'\n')
+        notes = {name: (GUEST/'etc/uf-keep'/name).read_bytes() for name in ('system', 'wireless')}
+        write('tmp/flash/uf-settings', '''#!/bin/sh
+case "$*" in
+    'get system'|'get wireless') echo 'read error' >&2; exit 1 ;;
+esac
+exec /usr/bin/uf-settings "$@"
+''', 0o755)
+        write('tmp/flash/logger', '#!/bin/sh\necho "$*" >> /tmp/flash/log\n', 0o755)
+        with patch.dict(os.environ, PATH='/tmp/flash:/usr/sbin:/usr/bin:/sbin:/bin'):
+            self.assertEqual(self.keep('boot'), (1, 'uf-keep: settings_read_failed file=system\n'
+                                                     'uf-keep: tasks_restore_failed reason=settings_read\n'))
+            self.assertEqual(self.keep('wireless'), (2, 'uf-keep: settings_read_failed file=wireless\n'))
+            self.assertEqual(self.keep('failed')[0], 1)
+        self.assertEqual((GUEST/'etc/crontabs/root').read_text(), schedule+'\n')
+        for name, body in (('system', system), ('wireless', radio)):
+            self.assertEqual((GUEST/'etc/config'/name).read_text(), body)
+            self.assertEqual((GUEST/'etc/uf-keep'/name).read_bytes(), notes[name])
+            self.assertFalse((GUEST/'tmp/uf-keep'/name).exists())
+            self.assertIn('settings_read_failed file='+name, (flash/'log').read_text())
+        self.assertNotIn('read error', (flash/'log').read_text())
+        self.assertFalse((GUEST/'etc/uf-keep/failed').exists())
+        self.assertFalse((flash/'given').exists())
+        self.assertEqual(self.keep('boot'), (0, ''))
+        self.assertEqual(self.keep('wireless'), (0, ''))
+        # A pending copy must survive a failed get even if the previous field was empty.
+        (flash/'wireless').unlink()
+        self.assertEqual(self.keep('wireless')[0], 1)
+        self.assertEqual(self.keep('mark')[0], 0)
+        (flash/'wireless').write_bytes(base64.b64encode(radio.encode()))
+        write('etc/config/wireless', radio.replace("'6'", "'11'"))
+        with patch.dict(os.environ, PATH='/tmp/flash:/usr/sbin:/usr/bin:/sbin:/bin'):
+            self.assertEqual(self.keep('store'), (1, 'uf-keep: settings_read_failed file=wireless\n'))
+        self.assertEqual(kept_text(flash/'wireless'), radio)
+        self.assertEqual(self.keep('store')[0], 3)
+
+    def test_keep_reference_failure(self):
+        """Undo is still protected if the RAM copy of the last save could not be written."""
+        name = "config system\n\toption hostname '{}'\n".format
+        flash = self.keep_store(system=name('First'))
+        work = GUEST/'tmp/uf-keep'
+        self.assertEqual(self.keep('boot'), (0, ''))
+        (work/'system.flash.new').mkdir()
+        write('etc/config/system', name('Second'))
+        self.assertIn('settings_reference_failed file=system', self.keep('store')[1])
+        self.assertEqual(kept_text(flash/'system'), name('Second'))
+        self.assertFalse((work/'system.flash').exists())
+        (work/'system.flash.new').rmdir()
+        (flash/'system').write_bytes(base64.b64encode(name('First').encode()))
+        write('etc/config/system', name('Third'))
+        self.assertEqual(self.keep('store')[0], 3)
+        self.assertEqual(kept_text(flash/'system'), name('First'))
+        self.assertEqual((work/'missed').read_text(), 'restart system\n')
+        # A second undo restores the last known value and the next save repairs the mark.
+        (flash/'system').write_bytes(base64.b64encode(name('Second').encode()))
+        self.assertEqual(self.keep('store')[0], 0)
+        self.assertEqual(kept_text(flash/'system'), name('Third'))
+        self.assertEqual((work/'system.flash').read_bytes(), (flash/'system').read_bytes())
+
+    def test_backup_local_settings(self):
+        """A stale copy is not downloadable. An intentional restore can replace a larger local file."""
+        first = "config system\n\toption hostname 'First'\n"
+        large = "config system\n\toption hostname 'Second'\n\toption notes '" + 'x'*3100 + "'\n"
+        flash = self.keep_store(system=first)
+        page = '/admin/system/backup'
+        self.assertEqual(self.keep('boot'), (0, ''))
+        write('etc/config/system', large)
+        self.assertIn('only in their own file', self.keep('store')[1])
+        self.assertEqual(kept_text(flash/'system'), first)
+        self.assertIn('too long for a backup', self.page(page))
+        done, message, body = self.post(page, action='download', password='lab-only')
+        self.assertFalse(done)
+        self.assertIn('too long for a backup', message)
+        self.assertNotIn('attachment;', body)
+        body = 'UF-WIFI settings 1\nsystem=' + (flash/'system').read_text() + '\n'
+        text = body + 'sha256=' + hashlib.sha256(body.encode()).hexdigest() + '\n'
+        blocked = GUEST/'etc/uf-keep/system.restore'
+        blocked.mkdir()
+        self.assertIn('could not prepare', self.post(page, action='restore', sure='yes', file=text)[1])
+        blocked.rmdir()
+        self.assertTrue(self.post(page, action='restore', sure='yes', file=text)[0])
+        write('etc/config/system', first + '# another edit\n')
+        self.assertEqual(self.keep('store')[0], 3)
+        write('etc/config/system', large)
+        write('etc/crontabs/root', '# previous edit\n')
+        shutil.rmtree(GUEST/'tmp/uf-keep')
+        # Neither a failed install nor a stale crontab can consume this restore.
+        for name, reason in (('etc/config/system.new', 'settings_install'), ('etc/crontabs/root.new', 'file_write')):
+            blocked = GUEST/name
+            blocked.mkdir()
+            try:
+                status, message = self.keep('boot')
+                self.assertEqual(status, 1)
+                self.assertIn('tasks_restore_failed reason=' + reason, message)
+                self.assertEqual((GUEST/'etc/crontabs/root').read_text(), '# previous edit\n')
+                self.assertEqual(kept_text(flash/'system'), first)
+                self.assertEqual((GUEST/'etc/uf-keep/system').read_text(), 'restore\n')
+            finally:
+                blocked.rmdir()
+            shutil.rmtree(GUEST/'tmp/uf-keep')
+        self.assertEqual(self.keep('boot'), (0, ''))
+        self.assertEqual((GUEST/'etc/config/system').read_text(), first)
+        self.assertEqual((GUEST/'etc/crontabs/root').read_text(), '')
+        self.assertNotIn('too long for a backup', self.page(page))
+        self.assertIn('system=' + (flash/'system').read_text(), self.post(page, action='download', password='lab-only')[2])
+
+    def test_keep_mixed_notices(self):
+        """Both kinds of unsaved changes must remain visible, including on a refused write."""
+        first = "config system\n\toption hostname 'First'\n"
+        radio = "config wifi-device 'radio0'\n\toption channel '{}'\n".format
+        flash = self.keep_store(system=first, wireless=radio(1))
+        write('etc/uf-files', 'none\n')
+        self.assertEqual(self.keep('boot'), (0, ''))
+        self.assertEqual(self.keep('wireless'), (0, ''))
+        (flash/'wireless').write_bytes(base64.b64encode(radio(6).encode()))
+        write('etc/config/wireless', radio(11))
+        (flash/'refuse').touch()
+        for size, status in ((3100, 3), (1, 1)):
+            write('etc/config/system', first + "\toption notes '" + 'x'*size + "'\n")
+            self.assertEqual(self.keep('store')[0], status)
+            self.assertEqual((GUEST/'tmp/uf-keep/missed').read_text(), 'system\nrestart wireless\n')
+            page = self.page('/admin/system/admin')
+            self.assertIn('change on System works now, but the router could not save it', page)
+            self.assertIn('change on Wi-Fi works now, but was not saved', page)
+        self.assertIn('Some changes have not been saved.', self.page('/admin/system/backup'))
+        self.assertEqual(kept_text(flash/'system'), first)
+        self.assertEqual(kept_text(flash/'wireless'), radio(6))
+
+    def test_luci_read_error_keeps_language(self):
+        """A failed get followed by a successful status is not a cleared preference."""
+        from unittest.mock import patch
+        path = GUEST/'etc/config/luci'
+        work, note = GUEST/'tmp/uf-keep', GUEST/'etc/uf-keep/luci'
+        self.addCleanup(write, 'etc/config/luci', path.read_bytes())
+        for folder in (work, note.parent, GUEST/'rom/etc'):
+            self.addCleanup(shutil.rmtree, folder, True)
+        original = (OPENWRT/'panel/luci.conf').read_text()
+        language = original.replace("option lang 'en'", "option lang 'pt_br'")
+        self.assertNotEqual(language, original)
+        code = base64.b64encode(language.encode()).decode()
+        flash = self.store(luci=code)
+        write('rom/etc/config/luci', original)
+        self.assertEqual(self.keep('boot'), (0, ''))
+        self.assertEqual(path.read_text(), language)
+        old = note.read_bytes()
+        write('tmp/flash/uf-settings', '''#!/bin/sh
+if [ "$*" = "get luci" ]; then
+    echo 'uf-settings: The flash did not confirm the operation.' >&2
+    exit 1
+fi
+exec /usr/bin/uf-settings "$@"
+''', 0o755)
+        write('tmp/flash/logger', '#!/bin/sh\necho "$*" >> /tmp/flash/log\n', 0o755)
+        pending = language + '# local edit\n'
+        path.write_text(pending)
+        failure = (1, 'uf-keep: settings_read_failed file=luci\n')
+        with patch.dict(os.environ, PATH='/tmp/flash:/usr/sbin:/usr/bin:/sbin:/bin'):
+            self.assertEqual(self.keep('store'), failure)
+            self.assertEqual(self.keep('boot'), failure)
+        self.assertEqual((flash/'log').read_text(), '-t uf-keep -p daemon.err settings_read_failed file=luci\n')
+        self.assertEqual((path.read_text(), note.read_bytes()), (pending, old))
+        self.assertFalse((work/'luci').exists())
+        self.keep('store')
+        self.assertFalse((flash/'given').exists())
+        self.assertEqual((flash/'luci').read_text(), code)
+        # An actual deletion still brings the image's own language back.
+        (flash/'luci').unlink()
+        self.assertEqual(self.keep('boot'), (0, ''))
+        self.assertEqual(path.read_text(), original)
+        self.assertFalse(note.exists())
 
     def test_retry_original_settings(self):
         """An interrupted return to the image defaults must be retried at the next boot."""

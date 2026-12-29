@@ -38,9 +38,12 @@ function put(path, text, mode) {
     fs.unlink(part);
     let out = fs.open(part, 'wx', mode ?? 0600);
     if (!out) return false;
-    let done = out.write(text) === length(text);
+    // Without "flush" a full disk is no error for a short text.
+    let done = out.write(text) === length(text) && out.flush();
     // Whatever the caller's umask says.
-    return out.close() && done && fs.chmod(part, mode ?? 0600) && fs.rename(part, path);
+    if (out.close() && done && fs.chmod(part, mode ?? 0600) && fs.rename(part, path)) return true;
+    fs.unlink(part);
+    return false;
 }
 
 // Flash wears out, and a program that watches a file starts again for nothing.
@@ -64,6 +67,7 @@ function output(command, input) {
 }
 
 const nft = (text) => output('nft -f - 2>/dev/null', text);
+
 const link = (name) => !!fs.stat(net + name);
 
 function folders() {
@@ -140,11 +144,20 @@ const elements = (list) => length(list) ? ' elements = { ' + join(', ', list) + 
 function guard_rules(o) {
     let names = extra.resolves(o), first = load(dir + 'roles'), outside = {};
     for (let ports in [ o.ports, first?.ports ])
-        for (let name, role in ports) if (role == 'spare' || role == 'tv') outside[name] = true;
+        for (let name, role in ports) {
+            if (role == 'spare' || role == 'tv') outside[name] = true;
+            // What comes in through a port of a bridge has the bridge's name.
+            if (role == 'tv') outside['br-tv'] = true;
+        }
     let spare = join('', map(sort(keys(outside)), name => `, "${name}"`));
     let out = 'table ip uf_extra\ndelete table ip uf_extra\n';
-    if (!o.smart && !first?.smart && !o.home.on && !o.tunnel.on && !spare) return out;
     out += 'table ip uf_extra {\n chain input {\n  type filter hook input priority filter - 10; policy accept;\n';
+    // The rules of the session need its address, so they come a moment after it
+    // and go a moment before. These are always there.
+    out += '  iifname "pon0*" ct state established,related accept\n  iifname "pon0*" udp sport 67 udp dport 68 accept\n';
+    if (o.home.on) out += `  iifname "pon0*" udp dport ${o.home.port} accept\n`;
+    out += '  iifname "pon0*" drop\n';
+    if (!o.smart && !first?.smart && !o.home.on && !o.tunnel.on && !spare) return out + ' }\n}\n';
     out += '  iifname { "br-smart", "wg-out"' + spare + ' } ct state established,related accept\n';
     out += '  iifname "br-smart" udp sport 68 udp dport 67 accept\n';
     if (names) out += '  iifname "br-smart" meta l4proto { tcp, udp } th dport 53 ip daddr 192.168.56.1 accept\n';
@@ -211,7 +224,7 @@ function meter_rules(o) {
     let own = own_macs();
     let devices = '{ ' + join(', ', map(filter(sockets, name => o.ports[name] != 'spare' && o.ports[name] != 'tv'), name => `"${name}"`)) + ' }';
     out += `table netdev uf_meter {\n set own { type ether_addr;${own ? ` elements = { ${own} };` : ''} }\n`;
-    for (let way in [ 'up', 'down' ]) out += ` set ${way} { type ether_addr; size 256; flags dynamic; counter; }\n`;
+    for (let way in [ 'up', 'down' ]) out += ` set ${way} { type ether_addr; size 256; flags dynamic,timeout; timeout 1d; counter; }\n`;
     for (let i, way in [ 'up', 'down' ]) {
         let who = i ? 'daddr' : 'saddr', self = i ? 'saddr' : 'daddr';
         out += ` chain ${way} {\n  type filter hook ${i ? 'egress' : 'ingress'} devices = ${devices} priority filter - 10; policy accept;\n`;
@@ -227,31 +240,89 @@ function meter_rules(o) {
     return out + '}\n';
 }
 
+// prepare runs again for unrelated changes. Remember only the failed operation
+// in RAM, never rules, addresses or output from the commands.
+function traffic_result(name, step) {
+    let path = dir + name + '.fault', last = read(path);
+    if (step !== last) {
+        if (step) put(path, step);
+        else fs.unlink(path);
+        say(name + (step ? ' state=failed step=' + step : ' state=recovered'));
+    }
+    return !step;
+}
+
+// prepare holds the lock also taken by meter_sample(). Only a successful
+// replacement starts new counters, including when another option changed.
+const meter_epoch = dir + 'meter-epoch';
+function apply_meter(o) {
+    if (!nft(meter_rules(o))) return traffic_result('meter',
+        length(o.limits) ? 'apply_limits' : o.meter ? 'apply_counters' : 'remove_rules');
+    if (o.meter && !put(meter_epoch, sprintf('%d', +read(meter_epoch) + 1)))
+        return traffic_result('meter', 'save_epoch');
+    return traffic_result('meter', '');
+}
+
+function refresh_own(macs) {
+    let own = own_macs();
+    if (own === macs) return macs;
+    let step = !own ? 'no_address' :
+        nft(`flush set netdev uf_meter own\nadd element netdev uf_meter own { ${own} }\n`) ? '' : 'refresh_own';
+    // A failed attempt is retried even if the old addresses come back.
+    return traffic_result('meter_refresh', step) ? own : null;
+}
+
 // A line that is full makes everything wait in the provider's equipment. A
 // little below its speed the queue is here, and here nobody has to wait for
 // someone else's download.
 function shape(o) {
-    let rules = 'table netdev uf_queue\ndelete table netdev uf_queue\n', on = o.queue.on && link('pon0');
-    if (!on) {
-        nft(rules);
-        if (link('uf-down')) run('uf-link plain pon0; ip link del uf-down');
-        return true;
+    let rules = 'table netdev uf_queue\ndelete table netdev uf_queue\n';
+    let present = link('pon0'), down = link('uf-down'), step = '';
+    // The two queues can disappear independently. Only remove an upload
+    // queue we installed on this device, even when retrying a partial removal.
+    let mark = dir + 'queue-up', device = read(net + 'pon0/ifindex');
+    let installed = read(mark), up = present && !!device && installed === device;
+    if (o.queue.on) {
+        if (!present || !device) step = 'missing_link';
+        else if (!down && !run('uf-link add uf-down ifb')) step = 'create_ifb';
+        else if (!run('ip link set uf-down up')) step = 'start_ifb';
+        else if (!run(`uf-link shape uf-down ${o.queue.down * 1000} down`)) step = 'cake_down';
+        // Never install a queue we could lose track of if rollback fails.
+        else if (!renew(mark, device, 0600)) step = 'save_state';
+        else if (!run(`uf-link shape pon0 ${o.queue.up * 1000} up`)) step = 'cake_up';
+        else {
+            up = true;
+            // After the queue a packet comes in once more. By its mark it goes on then.
+            if (!nft(rules + 'table netdev uf_queue {\n chain down {\n  type filter hook ingress device "pon0" priority filter - 20; policy accept;\n' +
+                `  meta mark ${queue_mark} meta mark set 0 accept\n  meta mark set ${queue_mark} fwd to "uf-down"\n }\n}\n`)) step = 'redirect';
+            else return traffic_result('queue', '');
+        }
     }
-    if (!link('uf-down') && !run('uf-link add uf-down ifb')) return false;
-    // After the queue a packet comes in once more. By its mark it goes on then.
-    let good = run(`ip link set uf-down up && uf-link shape uf-down ${o.queue.down * 1000} down && uf-link shape pon0 ${o.queue.up * 1000} up`) &&
-        nft(rules + 'table netdev uf_queue {\n chain down {\n  type filter hook ingress device "pon0" priority filter - 20; policy accept;\n' +
-            `  meta mark ${queue_mark} meta mark set 0 accept\n  meta mark set ${queue_mark} fwd to "uf-down"\n }\n}\n`);
-    if (!good) {
-        nft(rules);
-        run('uf-link plain pon0; ip link del uf-down');
-    }
-    return good;
+    let failed = [];
+    if ((down || installed) && !nft(rules)) push(failed, 'remove_redirect');
+    if (installed && present && !device) push(failed, 'read_ifindex');
+    else if (up && !run('uf-link plain pon0')) push(failed, 'remove_cake');
+    else fs.unlink(mark);
+    // Keep the redirect target until the redirect itself is gone.
+    if (index(failed, 'remove_redirect') < 0 && link('uf-down') && !run('ip link del uf-down'))
+        push(failed, 'remove_ifb');
+    let cleanup = join(',', failed);
+    return traffic_result('queue', step ? step + ' cleanup=' + (cleanup || 'ok') : cleanup);
+}
+
+// New settings make the tunnel forget where its other end is, and that one only
+// notices after a while. So the same ones are not set again.
+function set_tunnel(name, text, always) {
+    let sum = require('digest').sha256(text), note = dir + name;
+    if (!always && fs.readfile(note) === sum) return true;
+    fs.unlink(note);
+    return output(`uf-link set ${name} 2>/dev/null`, text) && !!fs.writefile(note, sum);
 }
 
 function add_tunnel(name, address, mtu, text) {
-    if (!link(name) && !run(`uf-link add ${name} wireguard`)) return false;
-    return output(`uf-link set ${name} 2>/dev/null`, text) &&
+    let old = link(name);
+    if (!old && !run(`uf-link add ${name} wireguard`)) return false;
+    return set_tunnel(name, text, !old) &&
         run(`ip addr replace ${address} dev ${name} && ip link set ${name} mtu ${mtu} up`);
 }
 
@@ -275,10 +346,22 @@ function lookup(name) {
     let after = false;
     for (let line in split(output(`nslookup -type=a ${name}`) ?? '', '\n')) {
         if (match(line, /^Name:/)) after = true;
-        let x = after && match(line, /^Address(?: [0-9]+)?: *([0-9.]+)$/) || after && match(line, /^Address[^:]*: *([0-9.]+)$/);
+        let x = after ? match(line, /^Address[^:]*: *([0-9.]+)$/) : null;
         if (x && extra.is_address(x[1])) return x[1];
     }
     return null;
+}
+
+function out_text(t, keys, at) {
+    return `key ${keys.tunnel}\npeer ${t.peer}\n${keys.shared ? `secret ${keys.shared}\n` : ''}` +
+        (at ? `endpoint ${at} ${t.port}\n` : '') + 'keepalive 25\nallow 0.0.0.0 0\n';
+}
+
+// Where the name led the last time also counts while nobody answers.
+function endpoint(host) {
+    let at = lookup(host), last = load(dir + 'endpoint');
+    if (at) store(dir + 'endpoint', { host, at });
+    return at ?? (last?.host === host ? last.at : null);
 }
 
 function out_tunnel(o, keys) {
@@ -288,26 +371,25 @@ function out_tunnel(o, keys) {
         drop_link('wg-out');
         return !t.on;
     }
-    let at = lookup(t.host), text = `key ${keys.tunnel}\npeer ${t.peer}\n${keys.shared ? `secret ${keys.shared}\n` : ''}`;
-    text += (at ? `endpoint ${at} ${t.port}\n` : '') + 'keepalive 25\nallow 0.0.0.0 0\n';
-    let good = add_tunnel('wg-out', t.address + '/32', 1420, text) && run(`ip route add default dev wg-out table ${tunnel_table}`);
+    let good = add_tunnel('wg-out', t.address + '/32', 1420, out_text(t, keys, endpoint(t.host))) && run(`ip route add default dev wg-out table ${tunnel_table}`);
     // Without the tunnel the packets end here instead of taking the usual way.
     run(`ip route add unreachable default metric 4096 table ${tunnel_table}`);
     return run(`ip rule add pref 87 fwmark ${tunnel_mark} lookup ${tunnel_table}`) && good;
 }
 
 // uf-vlans makes the device a little later, and again after a change.
-function attach(o) {
-    let name = 'pon0.' + o.tv, index = read(net + 'br-tv/ifindex');
+function attach(o, index) {
+    let name = 'pon0.' + o.tv;
     // The internet comes first if both have the same one.
-    if (match(read('/tmp/uf-ipoe/state'), /(^| )vid=([0-9]+)( |\n|$)/)?.[2] === '' + o.tv) return;
-    if (!index || !link(name)) return;
+    if (match(read('/tmp/uf-ipoe/state'), /(^| )vid=([0-9]+)( |\n|$)/)?.[2] === '' + o.tv) return 'internet_vlan';
+    if (!link(name)) return '';
     if (read(net + name + '/master/ifindex') !== index) {
-        fs.writefile(`/proc/sys/net/ipv6/conf/${name}/disable_ipv6`, '1');
-        run(`ip link set ${name} master br-tv`);
+        if (!fs.writefile(`/proc/sys/net/ipv6/conf/${name}/disable_ipv6`, '1')) return 'vlan_ipv6';
+        if (!run(`ip link set ${name} master br-tv`) || read(net + name + '/master/ifindex') !== index) return 'attach_vlan';
     }
     // The driver closes it with the line, and opens it only with a grant.
     if (read(net + 'pon0/carrier') === '1' && !(+read(net + name + '/flags') & 1)) output(`ip link set ${name} up 2>/dev/null`);
+    return '';
 }
 
 // The television's own bridge: one socket, and the VLAN of the provider. The
@@ -315,41 +397,90 @@ function attach(o) {
 function television(o) {
     let port = null;
     for (let name, role in o.ports) if (role == 'tv') port = name;
-    put(dir + 'tv', (port ? o.tv : '') + '\n', 0644);
+    let result = step => traffic_result('television', step);
+    if (!renew(dir + 'tv', (port ? o.tv : '') + '\n', 0644)) return result('publish_vlan');
     if (!port) {
         drop_link('br-tv');
-        return;
+        return result(link('br-tv') ? 'remove_bridge' : '');
     }
-    if (!link('br-tv')) run('ip link add name br-tv type bridge');
-    fs.writefile('/proc/sys/net/ipv6/conf/br-tv/disable_ipv6', '1');
-    run(`ip link set br-tv up; ip link set ${port} master br-tv; ip link set ${port} up`);
-    attach(o);
+    if (!link('br-tv') && !run('ip link add name br-tv type bridge')) return result('create_bridge');
+    let index = read(net + 'br-tv/ifindex'), ipv6 = '/proc/sys/net/ipv6/conf/br-tv/disable_ipv6';
+    if (!index) return result('read_bridge');
+    if (read(ipv6) !== '1' && !fs.writefile(ipv6, '1')) return result('bridge_ipv6');
+    let up = name => !!(+read(net + name + '/flags') & 1) ||
+        run(`ip link set ${name} up`) && !!(+read(net + name + '/flags') & 1);
+    if (!up('br-tv')) return result('open_bridge');
+    if (read(net + port + '/master/ifindex') !== index &&
+        (!run(`ip link set ${port} master br-tv`) || read(net + port + '/master/ifindex') !== index)) return result('attach_port');
+    if (!up(port)) return result('open_port');
+    return result(attach(o, index));
 }
 
 const listed = dir + 'list';
 
 // The name server of the home. The addresses come from another dnsmasq, which
 // stays as it is, so a fault here never costs a device its address.
-function names_file(o) {
+function names_file(o, servers) {
     // The router itself asks here too while the fiber gives it no name server.
     let out = [ 'port=53', 'bind-dynamic', 'interface=lo', 'interface=br-lan', 'interface=wg-home', 'interface=br-smart', 'user=nobody',
         'no-hosts', `addn-hosts=${dir}hosts`, 'expand-hosts', 'domain=lan', 'local=/lan/', 'domain-needed', 'bogus-priv', 'cache-size=4000', 'local-ttl=60',
         `pid-file=${dir}names.pid`, 'no-negcache', 'dns-forward-max=400' ];
     if (o.dns.secure) push(out, 'no-resolv', 'server=127.0.0.1#5453');
     else {
-        let own = split(trim(output('uf-settings get dns') ?? ''), ',');
+        let own = split(trim(servers ?? ''), ',');
         if (own[0]) push(out, 'no-resolv', ...map(own, at => 'server=' + at));
         else push(out, `resolv-file=${dir}resolv`);
     }
     // The longest name counts, so an exception works inside a blocked name.
     for (let name in o.dns.block) push(out, `local=/${name}/`);
+    for (let name in o.dns.allow) if (index(o.dns.block, name) < 0) push(out, `server=/${name}/#`);
     if (o.dns.ads) {
         // Firefox asks this name whether it may go around the router.
         push(out, 'local=/use-application-dns.net/');
-        for (let name in o.dns.allow) if (index(o.dns.block, name) < 0) push(out, `server=/${name}/#`);
         if (fs.stat(listed)) push(out, 'conf-file=' + listed);
     }
     return join('\n', out) + '\n';
+}
+
+const dns_failures = {};
+function dns_result(step, ok) {
+    if (!ok && !dns_failures[step]) {
+        dns_failures[step] = true;
+        say('dns state=failed step=' + step);
+    } else if (ok && dns_failures[step]) {
+        delete dns_failures[step];
+        say('dns state=recovered step=' + step);
+    }
+    return ok;
+}
+
+// The services file selects a resolver configuration and its companion, if any.
+// Until the complete list is published, do not overwrite the selected file.
+function prepare_dns(o, servers, services) {
+    if (!extra.resolves(o)) return true;
+    let old = fs.readfile(dir + 'services');
+    if (old == null && fs.stat(dir + 'services')) return dns_result('read_services', false);
+    for (let name, initial in { resolv: '', hosts: '192.168.58.1 router uf-wifi\n' }) {
+        let file = dir + name, found = fs.stat(file);
+        if (!dns_result(name, found ? found.type == 'file' : put(file, initial, 0644))) return false;
+    }
+    let selected = match(old ?? '', /(^|\n)names [^ \n]+( alt)?\n/);
+    let alt = !!selected?.[2], text = names_file(o, servers);
+    let file = () => dir + (alt ? 'dns.conf.alt' : 'dns.conf');
+    if (!selected || fs.readfile(file()) !== text) {
+        if (selected) alt = !alt;
+        if (!dns_result('dns.conf', put(file(), text, 0644))) return false;
+    }
+    let file_info = o.dns.ads ? fs.stat(listed) : null;
+    let tag = require('digest').sha256(text + (file_info ? file_info.mtime + '/' + file_info.inode : ''));
+    push(services, 'names ' + tag + (alt ? ' alt' : ''));
+    if (o.dns.secure) push(services, `dot ${extra.secure[o.dns.secure][1]} ${extra.secure[o.dns.secure][2]}`);
+    return true;
+}
+
+function publish_services(services, wrong) {
+    return dns_result('wrong', store(dir + 'wrong', wrong)) &&
+        dns_result('services', put(dir + 'services', join('\n', services) + '\n'));
 }
 
 // The language of the panel, which a guest reads too.
@@ -370,10 +501,10 @@ const active = dir + 'guests', codes = keep + 'codes';
 // A guest without a code gets as far as this page. The names work, because a
 // phone looks for one before it opens the page, but only from one server: port
 // 53 of any other could carry everything. Everyone else is sent here.
-function portal_rules(o) {
+function portal_rules(o, servers) {
     let out = 'table ip uf_portal\ndelete table ip uf_portal\n';
     if (!o.portal) return out;
-    let now = uptime(), list = [], server = split(trim(output('uf-settings get dns') ?? ''), ',')[0];
+    let now = uptime(), list = [], server = split(trim(servers ?? ''), ',')[0];
     if (!extra.is_address(server)) server = '1.1.1.1';
     for (let mac, until in load(active) ?? {}) if (extra.is_mac(mac) && until > now) push(list, `${colons(mac)} timeout ${until - now}s`);
     out += `table ip uf_portal {\n set inside { type ether_addr; flags timeout; size 512;${elements(list)} }\n`;
@@ -405,13 +536,25 @@ function portal_files(o) {
 
 function prepare() {
     folders();
-    let o = extra.load(), keys = extra.keys(), wrong = [];
+    let o = extra.load(), keys = extra.keys(), servers = extra.servers(), wrong = [];
+    for (let i = 0; i < 2 && (o == null || keys == null || servers == null); i++) {
+        sleep(1000);
+        o = extra.load();
+        keys = extra.keys();
+        servers = extra.servers();
+    }
     // Without an answer from the flash everything stays as it is.
-    if (o == null || keys == null) exit(1);
+    if (o == null || keys == null || servers == null) {
+        say('The flash did not answer. The options stay as they were.');
+        exit(1);
+    }
     let check = (name, good) => { if (!good) push(wrong, name); };
-    let lock = fs.open(dir + 'prepare', 'w', 0600);
-    lock?.lock('x');
-    store(dir + 'options', o);
+    let lock = fs.open(dir + 'prepare', 'w', 0600), services = [ 'watch' ];
+    if (!dns_result('prepare_lock', lock?.lock('x')) || !prepare_dns(o, servers, services)) exit(1);
+    if (!store(dir + 'options', o)) {
+        say('No space in memory. The options stay as they were.');
+        exit(1);
+    }
     fs.writefile(dir + 'changed', uptime() + '\n');
     // Only what a job needs later, in RAM and only for root.
     store(dir + 'keys', { ddns: keys.ddns, tunnel: keys.tunnel, shared: keys.shared });
@@ -420,27 +563,20 @@ function prepare() {
     check('tunnel', nft(tunnel_rules(o)));
     check('home', home_tunnel(o, keys));
     check('tunnel', out_tunnel(o, keys));
-    check('meter', nft(meter_rules(o)));
+    check('meter', apply_meter(o));
     check('queue', shape(o));
-    check('portal', nft(portal_rules(o)));
-    television(o);
+    check('portal', nft(portal_rules(o, servers)));
+    check('television', television(o));
     portal_files(o);
-    let services = [ 'watch' ], spare = extra.spare(o);
+    let spare = extra.spare(o);
     // The rules above only know IPv4, and the other router may offer IPv6.
     if (spare) check('spare', !!fs.writefile(`/proc/sys/net/ipv6/conf/${spare}/disable_ipv6`, '1'));
-    if (extra.resolves(o)) {
-        if (!fs.stat(dir + 'resolv')) put(dir + 'resolv', '', 0644);
-        if (!fs.stat(dir + 'hosts')) put(dir + 'hosts', '192.168.58.1 router uf-wifi\n', 0644);
-        put(dir + 'dns.conf', names_file(o), 0644);
-        push(services, 'names ' + require('digest').sha256((fs.readfile(dir + 'dns.conf') ?? '') + (fs.stat(listed)?.mtime ?? '')));
-        if (o.dns.secure) push(services, `dot ${extra.secure[o.dns.secure][1]} ${extra.secure[o.dns.secure][2]}`);
-    }
     if (o.smart) push(services, 'smart ' + (extra.resolves(o) ? '192.168.56.1' : '1.1.1.1,9.9.9.9'));
     if (spare) push(services, 'spare ' + spare);
     if (o.portal) push(services, 'portal');
-    put(dir + 'services', join('\n', services) + '\n');
-    store(dir + 'wrong', wrong);
-    if (length(wrong)) say('These options could not be used: ' + join(', ', wrong));
+    if (!publish_services(services, wrong)) exit(1);
+    let others = filter(wrong, name => name != 'queue' && name != 'meter' && name != 'television');
+    if (length(others)) say('These options could not be used: ' + join(', ', others));
     lock?.close();
 }
 
@@ -478,32 +614,55 @@ function wake_leases(names) {
     }
 }
 
-// The way through the other connection.
-function no_way(port) {
-    let good = nft('table ip uf_spare\ndelete table ip uf_spare\n');
-    run(`ip rule del pref 40000; ip route flush table ${spare_table}`);
-    return (!port || forwarding(port, false)) && good;
+// A repeated release, or the first takeover, can find no rule at all.
+function spare_rule_gone() {
+    if (run(`ip rule del pref 40000 lookup ${spare_table}`)) return true;
+    let rules = output('ip rule');
+    if (rules == null) return false;
+    for (let line in split(rules, '\n'))
+        if (+match(line, /^40000:.*[ \t](lookup|table)[ \t]+([0-9]+)/)?.[2] === spare_table) return false;
+    return true;
+}
+
+function clear_spare(failed) {
+    if (!spare_rule_gone()) push(failed, 'remove_rule');
+    if (!run(`ip route flush table ${spare_table}`)) {
+        // A table which never had a route may not exist yet.
+        let routes = output('ip route show table all');
+        if (routes == null || length(filter(split(routes, '\n'), line =>
+            +match(line, /[ \t]table[ \t]+([0-9]+)/)?.[1] === spare_table))) push(failed, 'flush_routes');
+    }
+}
+
+function no_way(port, failed) {
+    if (!nft('table ip uf_spare\ndelete table ip uf_spare\n')) push(failed, 'remove_filter');
+    clear_spare(failed);
+    if (port && !forwarding(port, false)) push(failed, 'close_port');
 }
 
 // The session's rules and these never exist together, see "release" and "watch".
 // Everything closes first here, too.
-function let_go() {
-    let state = load(held), good = true;
-    for (let name in [ ...sides, 'br-guest' ]) good = forwarding(name, false) && good;
-    good = no_way(state?.port) && good;
+function let_go(fiber) {
+    let state = load(held), failed = [];
+    // If the session is already up it owns the inside interfaces and options.
+    if (!fiber) for (let name in [ ...sides, 'br-guest' ])
+        if (!forwarding(name, false)) push(failed, 'close_' + name);
+    no_way(state?.port, failed);
     // What the session's owner had told the devices. It compares every letter.
-    if (state?.told != null) for (let name in [ 'options', 'options-guest' ])
-        if (state.told[name] != null) good = put(opts + name, state.told[name], 0644) && good;
-    if (good) {
-        fs.unlink(held);
+    if (!fiber && state?.told != null) for (let name in [ 'options', 'options-guest' ])
+        if (state.told[name] != null && !put(opts + name, state.told[name], 0644)) push(failed, 'restore_' + name);
+    if (!length(failed) && fs.stat(held) && !fs.unlink(held)) push(failed, 'remove_state');
+    if (!length(failed) && !fiber) {
         fs.writefile(dir + 'released', uptime() + '\n');
         if (state?.told != null) wake_leases([ 'dnsmasq.pid', 'guest.pid' ]);
     }
-    return good;
+    return traffic_result('spare_release', join(',', failed));
 }
 
 function release() {
-    exit(alone(() => !fs.stat(held) || let_go()) ? 0 : 1);
+    let done = alone(() => !fs.stat(held) || let_go());
+    if (done == null) traffic_result('spare_release', 'lock');
+    exit(done ? 0 : 1);
 }
 
 // The other connection, as its DHCP client wrote it down.
@@ -511,6 +670,21 @@ function other() {
     let x = match(fs.readfile(lease) ?? '', /^(lan[1-4]) ([0-9.]+) ([0-9.]+) ([0-9.]*)\n$/);
     if (!x || !extra.is_address(x[2]) || !extra.is_address(x[3]) || read(net + x[1] + '/carrier') !== '1') return null;
     return { port: x[1], address: x[2], gateway: x[3], dns: extra.is_address(x[4]) ? x[4] : null };
+}
+
+// Its client keeps the address for hours, even with another modem at the cable.
+let plugged = null;
+function new_cable(o) {
+    let port = extra.spare(o), now = port && read(net + port + '/carrier') === '1' ? port + read(net + port + '/carrier_changes') : plugged;
+    if (plugged != null && now !== plugged) {
+        let pid = read(dir + 'spare.pid');
+        if (match(pid, /^[1-9][0-9]*$/) && read(`/proc/${pid}/comm`) === 'udhcpc') {
+            // Give the old one back, and ask again.
+            fs.unlink(lease);
+            run(`kill -USR2 ${pid}; kill -USR1 ${pid}`);
+        }
+    }
+    plugged = now;
 }
 
 // What a device hears with its address meanwhile. At home the router also leads
@@ -539,8 +713,14 @@ function hold(o, way, off) {
     let lan = '192.168.58.2-192.168.58.254';
     let inner = [ 'br-lan', ...(o.smart ? [ 'br-smart' ] : []), ...(o.home.on ? [ 'wg-home' ] : []), ...(o.tunnel.on && way ? [ 'wg-out' ] : []) ];
     if (way) push(inner, 'br-guest');
-    let out = 'table ip uf_spare\ndelete table ip uf_spare\ntable ip uf_spare {\n chain route {\n  type filter hook forward priority filter; policy drop;\n';
-    if (way && length(off)) out += `  iifname { "br-lan", "br-guest" } oifname { "${way.port}", "wg-out" } ether saddr { ${join(', ', off)} } drop\n`;
+    let out = 'table ip uf_spare\ndelete table ip uf_spare\ntable ip uf_spare {\n';
+    // What still arrives for a paused device ends by the address that it used.
+    out += ' set still { type ipv4_addr; size 256; flags dynamic,timeout; timeout 2m; }\n';
+    out += ' chain route {\n  type filter hook forward priority filter; policy drop;\n';
+    if (way && length(off)) {
+        out += `  iifname { "br-lan", "br-guest", "br-smart" } oifname { "${way.port}", "wg-out" } ether saddr { ${join(', ', off)} } update @still { ip saddr } drop\n`;
+        out += `  iifname { "${way.port}", "wg-out" } ip daddr @still drop\n`;
+    }
     out += `  iifname "br-lan" oifname { "br-smart", "wg-home"${way ? ', "wg-out"' : ''} } ip saddr ${lan} accept\n`;
     out += '  iifname "wg-home" oifname { "br-lan", "br-smart" } ip saddr 192.168.57.2-192.168.57.254 accept\n';
     out += '  iifname { "br-smart", "wg-home", "wg-out" } oifname { "br-lan", "wg-home" } ct state established,related accept\n';
@@ -551,32 +731,44 @@ function hold(o, way, off) {
     }
     let old = load(held), told = old?.told ?? {};
     // First the note, so that a session that opens meanwhile waits for "release".
-    let note = () => store(held, { told, port: way?.port ?? old?.port, since: old?.port === way?.port ? old?.since ?? uptime() : uptime() });
-    if (!note() || !nft(out + ' }\n}\n')) return false;
+    let fail = step => traffic_result('spare', step);
+    let note = (active) => store(held, { told, active: !!active, port: way?.port ?? old?.port,
+        since: old?.port === way?.port ? old?.since ?? uptime() : uptime() });
+    if (!note()) return fail('save_state');
+    if (!nft(out + ' }\n}\n')) return fail('filter');
     if (way) {
-        run(`ip route replace ${way.gateway} dev ${way.port} table ${spare_table}`);
-        if (!run(`ip route replace default via ${way.gateway} dev ${way.port} table ${spare_table}`)) return false;
-        run('ip rule del pref 40000');
+        if (!run(`ip route replace ${way.gateway} dev ${way.port} table ${spare_table}`)) return fail('gateway');
+        if (!run(`ip route replace default via ${way.gateway} dev ${way.port} table ${spare_table}`)) return fail('default_route');
+        if (!spare_rule_gone()) return fail('remove_rule');
         // After the usual table: with a way through the fiber this one never counts.
-        if (!run(`ip rule add pref 40000 lookup ${spare_table}`)) return false;
+        if (!run(`ip rule add pref 40000 lookup ${spare_table}`)) return fail('add_rule');
     }
-    else run(`ip rule del pref 40000; ip route flush table ${spare_table}`);
+    else {
+        let failed = [];
+        clear_spare(failed);
+        if (length(failed)) return fail(join(',', failed));
+    }
     for (let name in [ 'options', 'options-guest' ]) {
         let now = fs.readfile(opts + name) ?? (way && name === 'options-guest' ? '3\n6\n58,15\n' : null), text = offer(o, name, way) ?? told[name];
-        // The session's owner may write once more on its way out.
-        if (now != null && now !== offer(o, name, true) && now !== offer(o, name, false)) told[name] = now;
+        // The session's owner may write once more on its way out. The first file is
+        // always its own, even if it looks like one from here.
+        if (now != null && !old) told[name] = now;
+        else if (now != null && now !== offer(o, name, true) && now !== offer(o, name, false)) told[name] = now;
         if (now == null || text == null || now === text) continue;
-        if (!note()) return false;
-        put(opts + name, text, 0644);
+        if (!note()) return fail('save_state');
+        if (!put(opts + name, text, 0644)) return fail('write_' + name);
         wake_leases([ name === 'options' ? 'dnsmasq.pid' : 'guest.pid' ]);
     }
-    for (let name in sides) forwarding(name, index(inner, name) >= 0);
+    for (let name in sides)
+        if (!forwarding(name, index(inner, name) >= 0)) return fail('forward_' + name);
+    if (read(conf + 'br-lan/forwarding') !== '1') return fail('forward_br-lan');
     // Its answers come in there.
-    if (old?.port && old.port !== way?.port) forwarding(old.port, false);
-    if (way) forwarding(way.port, true);
-    if (fs.stat(conf + 'br-guest')) forwarding('br-guest', !!way);
+    if (old?.port && old.port !== way?.port && !forwarding(old.port, false)) return fail('close_port');
+    if (way && (!forwarding(way.port, true) || read(conf + way.port + '/forwarding') !== '1')) return fail('forward_port');
+    if (!forwarding('br-guest', !!way)) return fail('forward_br-guest');
     old = way ? null : { ...(old ?? {}), port: null };
-    return note();
+    if (!note(!!way)) return fail('confirm_state');
+    return traffic_result('spare', '');
 }
 
 const session = () => run('nft list table ip uf_ipoe');
@@ -592,29 +784,49 @@ function look_after(o) {
     if (!wanted && !mine) return null;
     if (session()) {
         // "release" came first, or the session would not be there. Its own rules decide now.
-        if (mine) alone(() => no_way(load(held)?.port) && fs.unlink(held));
+        if (mine && alone(() => !fs.stat(held) || let_go(true)) == null) traffic_result('spare_release', 'lock');
         quiet = through = null;
         holding = '';
         return 'fiber';
     }
     quiet ??= now;
+    // Do not overwrite a failed release with a new provisional note.
+    if (mine && fs.stat(dir + 'spare_release.fault')) {
+        if (alone(() => !fs.stat(held) || let_go(session())) == null) traffic_result('spare_release', 'lock');
+        holding = '';
+        through = null;
+        return 'wait';
+    }
     if (now - +read(dir + 'released') < 30 && +read(dir + 'released')) return 'wait';
     let way = spare && now - quiet >= patience ? other() : null;
+    if (way && way.port !== spare) way = null;
     let off = way ? paused() : [];
     let next = wanted ? sprintf('%J', [ o.smart, o.home.on, o.tunnel.on, way, off ]) : '';
-    let fine = mine && next === holding && read(conf + 'br-lan/forwarding') === '1' && fs.readfile(opts + 'options') === offer(o, 'options', way) &&
+    let fine = mine && next && next === holding && read(conf + 'br-lan/forwarding') === '1' && fs.readfile(opts + 'options') === offer(o, 'options', way) &&
+        (!way || read(conf + way.port + '/forwarding') === '1') &&
         // The guest network can begin later than this.
         (!way || !fs.stat(conf + 'br-guest') || read(conf + 'br-guest/forwarding') === '1' && fs.readfile(opts + 'options-guest') === offer(o, 'options-guest', way));
     if (!fine) {
         let done = alone(() => {
             // The session may have come back while this waited.
-            if (session() || now - +read(dir + 'released') < 30 && +read(dir + 'released')) return null;
-            return next ? hold(o, way, off) : let_go();
+            if (session()) return 'fiber';
+            if (now - +read(dir + 'released') < 30 && +read(dir + 'released')) return 'wait';
+            if (!next) return let_go();
+            if (hold(o, way, off)) return true;
+            // Roll back before letting a returning session take the lock.
+            if (fs.stat(held)) let_go();
+            return false;
         });
-        if (done === false) alone(let_go);
-        if (done && way && way.port !== through) say(`The fiber has no internet. ${way.port} takes over.`);
-        holding = done ? next : '';
-        through = done ? way?.port : null;
+        if (done !== true) {
+            holding = '';
+            through = null;
+            if (done == null) traffic_result(next ? 'spare' : 'spare_release', 'lock');
+            if (done === 'fiber') quiet = null;
+            return done || 'none';
+        }
+        if (way && way.port !== through) say(`The fiber has no internet. ${way.port} takes over.`);
+        holding = next;
+        through = way?.port;
     }
     return way ? 'spare' : 'none';
 }
@@ -622,16 +834,48 @@ function look_after(o) {
 // ------------------------------------------------------------------ usage
 
 const used = keep + 'usage', usage_days = 62, detail_days = 8, detail_most = 40;
-let usage = null, before = {}, saved_at = 0;
+let usage = null, before = {}, save_at = 21600, retry_in = 60;
+const usage_errors = {};
+
+// Log changes only. The names below are fixed, never device or counter values.
+function usage_check(name, ok) {
+    if (!ok && !usage_errors[name]) {
+        usage_errors[name] = true;
+        say('Usage ' + name + ' failed.');
+    } else if (ok && usage_errors[name]) {
+        delete usage_errors[name];
+        say('Usage ' + name + ' recovered.');
+    }
+    return ok;
+}
 
 function date(when) {
     let x = localtime(when ?? time());
     return sprintf('%04d-%02d-%02d', x.year, x.mon, x.mday);
 }
 
+// A missing history is normal on first use. An existing unreadable copy
+// belongs to the owner and must not be replaced with an empty history.
+function history(path, where) {
+    let exists = !!fs.stat(path), value = exists ? load(path) : null;
+    let valid = type(value) == 'object';
+    if (valid) {
+        for (let k in [ 'days', 'months', 'devices', 'guard', 'macs', 'before', 'zero' ])
+            if (value[k] != null && type(value[k]) != 'object') valid = false;
+        if (value.loose != null && type(value.loose) != 'array') valid = false;
+    }
+    usage_check(where + ' read', !exists || valid);
+    return valid ? value : null;
+}
+
+const history_failed = () => !!(usage_errors['RAM read'] || usage_errors['flash read']);
+let waiting_history = false;
+
 function recall() {
-    // The copy in RAM is newer, if only this program started again.
-    usage = load(dir + 'usage') ?? load(used) ?? {};
+    // A failed RAM write can leave an older copy than the one on flash.
+    let ram = history(dir + 'usage', 'RAM'), flash = history(used, 'flash');
+    waiting_history = !ram && !flash && history_failed();
+    usage = ram && flash && flash.boot === ram.boot && flash.at > (ram.at ?? 0) ? flash : ram ?? flash ?? {};
     for (let name in [ 'days', 'months', 'devices', 'guard', 'macs' ]) if (type(usage[name]) != 'object') usage[name] = {};
     if (type(usage.loose) != 'array') usage.loose = [ 0, 0 ];
     before = usage.before ?? {};
@@ -644,6 +888,18 @@ function grown(name, value) {
     let last = before[name];
     before[name] = value;
     return last == null || value < last ? value : value - last;
+}
+
+// A missed reading is not a counter reset. Advance both counters of a
+// direction together so the TV subtraction covers the exact same interval.
+function line_bytes(name, tv) {
+    let path = 'statistics/' + name + '_bytes';
+    let value = read(net + 'pon0/' + path), other = tv ? read(tv + path) : '0';
+    if (!usage_check(name + ' counter', !!match(value, /^[0-9]+$/) && !!match(other, /^[0-9]+$/))) return 0;
+    let bytes = grown(name, +value) - (tv ? grown('tv-' + name, +other) : 0);
+    if (!usage.zero?.[name]) return max(bytes, 0);
+    delete usage.zero[name];
+    return 0;
 }
 
 function forget(list, most) {
@@ -663,37 +919,93 @@ function guard_counts() {
 }
 
 function measured(way) {
-    let all = {};
+    // An empty set is a valid reading. No answer must preserve the baseline.
     try {
-        for (let part in json(output(`nft -j list set netdev uf_meter ${way}`) ?? '{}').nftables)
-            for (let e in part.set?.elem ?? [])
-                if (e.elem?.counter && type(e.elem.val) == 'string') all[plain(e.elem.val)] = e.elem.counter.bytes;
+        for (let part in json(output(`nft -j list set netdev uf_meter ${way}`) ?? '{}').nftables) {
+            let set = part.set, all = {};
+            if (set?.table !== 'uf_meter' || set.name !== way) continue;
+            if (type(set.elem ?? []) != 'array') return null;
+            for (let e in set.elem ?? []) {
+                let mac = e.elem?.val, bytes = e.elem?.counter?.bytes;
+                if (type(mac) != 'string' || !match(mac, /^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$/) ||
+                    type(bytes) != 'int' || bytes < 0) return null;
+                all[plain(mac)] = bytes;
+            }
+            return all;
+        }
     } catch (e) { }
-    return all;
+    return null;
 }
 
 let rates = {}, rates_at = 0, last_guard = 0;
 
+function reset_meter() {
+    for (let name in keys(before))
+        if (match(name, /^[01][0-9a-f]{12}$/)) delete before[name];
+    rates_at = 0;
+    rates = {};
+}
+
+function meter_sample() {
+    let lock = fs.open(dir + 'prepare', 'w', 0600);
+    if (!lock?.lock('x')) return [ null, null ];
+    let epoch = read(meter_epoch), ways = [ null, null ];
+    if (!fs.stat(dir + 'meter.fault') && (epoch || !fs.stat(meter_epoch))) {
+        if ((usage.meter_epoch ?? '') !== epoch) reset_meter();
+        usage.meter_epoch = epoch;
+        ways = [ measured('down'), measured('up') ];
+    }
+    lock.close();
+    return ways;
+}
+
 // The owner starts again from nothing. What the counters show now is the new 0.
-function start_over() {
-    if (!fs.stat(dir + 'forget')) return;
-    fs.unlink(dir + 'forget');
-    usage = { days: {}, months: {}, devices: {}, guard: {}, macs: usage.macs, loose: [ 0, 0 ], boot: usage.boot };
+function start_over(o) {
+    before = {};
+    reset_meter();
+    // If a direction cannot be read yet, its next valid sample is the zero.
+    let zero = { rx: true, tx: true, down: o.meter, up: o.meter };
+    usage = { days: {}, months: {}, devices: {}, guard: {}, macs: usage.macs, loose: [ 0, 0 ], boot: usage.boot, zero };
+}
+
+// Serialize an owner's erase with the sample and shutdown copies. In
+// particular, a late copy of the old history must never undo an erase.
+function with_usage(work) {
+    let lock = fs.open(dir + 'usage.lock', 'w', 0600);
+    if (!usage_check('lock', !!lock?.lock('x'))) return false;
+    work();
+    lock.close();
+    return true;
+}
+
+function save_counters() {
+    if (fs.stat(dir + 'forget') || !fs.stat(dir + 'usage')) return;
+    let last = history(dir + 'usage', 'RAM'), flash = history(used, 'flash');
+    if (!last || history_failed()) exit(1);
+    if (flash && flash.boot === last.boot && flash.at > (last.at ?? 0)) return;
+    if (!fs.stat(dir + 'forget') && !usage_check('flash write', store(used, last))) exit(1);
 }
 
 function keep_counters() {
-    let last = load(dir + 'usage');
-    if (last && !fs.stat(dir + 'forget')) store(used, last);
+    if (!with_usage(save_counters)) exit(1);
 }
 
-function count(o, last) {
-    start_over();
-    let now = uptime(), rx = +read(net + 'pon0/statistics/rx_bytes'), tx = +read(net + 'pon0/statistics/tx_bytes');
+function sample_usage(o, last) {
+    let now = uptime(), reset = !!fs.stat(dir + 'forget');
+    if (waiting_history) recall();
+    else {
+        if (usage_errors['RAM read']) history(dir + 'usage', 'RAM');
+        if (usage_errors['flash read']) history(used, 'flash');
+    }
+    if (waiting_history) {
+        usage_check('rates write', store(dir + 'rates', { at: now, list: {}, ready: [ false, false ], unsaved: true, missing: o.meter }));
+        return;
+    }
+    if (reset) start_over(o);
     // The television on its own VLAN is no use of the internet.
     let tv = `${net}pon0.${o.tv}/`;
     let shown = o.tv && fs.stat(net + 'br-tv') && read(tv + 'master/ifindex') === read(net + 'br-tv/ifindex');
-    let down = max(grown('rx', rx) - (shown ? grown('tv-rx', +read(tv + 'statistics/rx_bytes')) : 0), 0);
-    let up = max(grown('tx', tx) - (shown ? grown('tv-tx', +read(tv + 'statistics/tx_bytes')) : 0), 0), today = clock() ? date() : null;
+    let down = line_bytes('rx', shown && tv), up = line_bytes('tx', shown && tv), today = clock() ? date() : null;
     // Without the date it waits, and counts for the day that the clock names first.
     usage.loose[0] += down;
     usage.loose[1] += up;
@@ -712,23 +1024,42 @@ function count(o, last) {
             forget(usage.months, 13);
         }
     }
+    let ready = [ false, false ];
     if (o.meter) {
-        let ways = [ measured('down'), measured('up') ], next = {}, span = max(now - rates_at, 1), first = !rates_at;
+        let ways = meter_sample(), next = {}, span = max(now - rates_at, 1), first = !rates_at;
         rates_at = now;
-        for (let i, way in ways)
+        for (let i, way in ways) {
+            let name = i ? 'upload meter' : 'download meter';
+            // After a missed sample, the delta covers more than one minute.
+            ready[i] = !first && !usage_errors[name] && way != null;
+            if (!usage_check(name, way != null)) continue;
+            let direction = i ? 'up' : 'down', zero = usage.zero?.[direction];
+            if (zero) delete usage.zero[direction];
             for (let mac, bytes in way) {
                 let more = grown(`${i}${mac}`, bytes);
-                (next[mac] ??= [ 0, 0 ])[i] = first ? 0 : int(more * 8 / span);
+                if (zero) continue;
+                (next[mac] ??= [ 0, 0 ])[i] = ready[i] ? int(more * 8 / span) : null;
                 if (!today || !more) continue;
                 let list = usage.devices[today] ??= {};
                 if (!list[mac] && length(list) >= detail_most) continue;
                 (list[mac] ??= [ 0, 0 ])[i] += more;
             }
+        }
+        // Whom the counters forgot starts again from 0. Phones change their address.
+        for (let name in keys(before)) if (match(name, /^[01][0-9a-f]{12}$/)) {
+            let way = ways[+substr(name, 0, 1)];
+            if (way != null && way[substr(name, 1)] == null) delete before[name];
+        }
         rates = next;
         forget(usage.devices, detail_days);
     }
-    else rates_at = 0;
-    if (today && (now - last_guard >= 600 || last)) {
+    else {
+        reset_meter();
+        if (usage.zero) usage.zero.down = usage.zero.up = false;
+        delete usage_errors['download meter'];
+        delete usage_errors['upload meter'];
+    }
+    if (today && (reset || now - last_guard >= 600 || last)) {
         last_guard = now;
         let entry = usage.guard[today] ??= {};
         for (let name, value in guard_counts()) entry[name] = (entry[name] ?? 0) + grown('guard-' + name, value);
@@ -744,27 +1075,58 @@ function count(o, last) {
         if (length(usage.macs) > 300) usage.macs = {};
         forget(usage.guard, detail_days);
     }
-    // The order may have come while this measured.
-    start_over();
+    if (reset) usage.guard = {};
     usage.before = before;
-    store(dir + 'usage', usage);
-    store(dir + 'rates', { at: now, list: rates });
+    usage.at = now;
+    let published = !usage_errors['RAM read'] && usage_check('RAM write', store(dir + 'usage', usage));
+    if (reset && published) usage_check('reset', !!fs.unlink(dir + 'forget'));
     // Flash wears out: four times a day, and once more on the way out.
-    if (now - saved_at >= 21600 || last) {
-        saved_at = now;
-        store(used, usage);
+    if (!usage_errors['flash read'] && (now >= save_at || last)) {
+        if (usage_check('flash write', store(used, usage))) {
+            save_at = now + 21600;
+            retry_in = 60;
+        } else {
+            save_at = now + retry_in;
+            retry_in = min(1800, retry_in * 2);
+        }
     }
+    usage_check('rates write', store(dir + 'rates', { at: now, list: rates, ready,
+        unsaved: !!(history_failed() || usage_errors['RAM write'] || usage_errors['flash write'] || usage_errors.reset ||
+            usage_errors['rx counter'] || usage_errors['tx counter']),
+        missing: !!(usage_errors['download meter'] || usage_errors['upload meter']) }));
+}
+
+function count(o, last) {
+    with_usage(() => sample_usage(o, last));
 }
 
 // ------------------------------------------------------------------ quality
 
 const pings = dir + 'quality';
 let minute = { sent: 0, lost: 0, sum: 0, worst: 0 }, minute_at = 0;
+// The watcher can remember failures even if the history directory is full.
+const quality_errors = {};
+
+function quality_result(name, step) {
+    if ((quality_errors[name] ?? '') !== step) {
+        quality_errors[name] = step;
+        say(name + (step ? ' state=failed step=' + step : ' state=recovered'));
+    }
+}
 
 // One question in ten seconds to a server on the internet. It says how long an
 // answer takes, and how many get lost.
 function ping() {
-    let text = output('ping -4 -c 1 -W 2 -q 1.1.1.1') ?? '', x = match(text, /= ([0-9.]+)\/([0-9.]+)\/([0-9.]+) ms/);
+    // BusyBox exits with 1 both for a timeout and for local errors. Only its
+    // transmission summary confirms a packet went out and nobody answered.
+    let from = fs.popen('ping -4 -c 1 -W 2 -q 1.1.1.1 2>/dev/null', 'r');
+    let text = from?.read('all') ?? '', status = from?.close();
+    let x = status === 0 && match(text, /= ([0-9.]+)\/([0-9.]+)\/([0-9.]+) ms/);
+    if (!x && !(status === 1 && match(text, /(^|\n)1 packets? transmitted, 0 (packets? )?received, 100% packet loss/))) {
+        quality_result('quality_probe', !from || status === 127 ? 'start' : status ? 'execute' : 'reply');
+        return;
+    }
+    quality_result('quality_probe', '');
     minute.sent++;
     if (!x) minute.lost++;
     else {
@@ -773,17 +1135,26 @@ function ping() {
     }
 }
 
+function append_minute(row) {
+    let out = fs.open(pings, 'a', 0600);
+    let written = out?.write(row) === length(row) && out.flush();
+    if (!out?.close() || !written) return 'append';
+    let size = fs.stat(pings)?.size;
+    if (size == null) return 'stat';
+    if (size <= 60000) return '';
+    // Never replace the only copy with an empty or partial read.
+    let text = fs.readfile(pings);
+    if (text == null || length(text) !== size) return 'read';
+    let lines = split(trim(text), '\n');
+    return put(pings, join('\n', slice(lines, -1440)) + '\n') ? '' : 'compact';
+}
+
 // "seconds sent lost average worst" for each minute of the last day.
 function note_minute(now) {
     if (minute.sent) {
         let good = minute.sent - minute.lost;
-        let out = fs.open(pings, 'a', 0600);
-        out?.write(sprintf('%d %d %d %.1f %.1f\n', now, minute.sent, minute.lost, good ? minute.sum / good : 0, minute.worst));
-        out?.close();
-        if ((fs.stat(pings)?.size ?? 0) > 60000) {
-            let lines = split(trim(fs.readfile(pings) ?? ''), '\n');
-            put(pings, join('\n', slice(lines, -1440)) + '\n');
-        }
+        let row = sprintf('%d %d %d %.1f %.1f\n', now, minute.sent, minute.lost, good ? minute.sum / good : 0, minute.worst);
+        quality_result('quality_history', append_minute(row));
     }
     minute = { sent: 0, lost: 0, sum: 0, worst: 0 };
 }
@@ -802,10 +1173,11 @@ let own_tag = null, own_names = {};
 
 function home_names() {
     let tag = split(fs.readfile(opts + 'lan') ?? '', '\n')[0];
-    if (tag !== own_tag) {
+    let devices = tag === own_tag ? null : extra.devices();
+    if (devices != null) {
         own_tag = tag;
         own_names = {};
-        for (let item in split(trim(output('uf-settings get devices') ?? ''), ',')) {
+        for (let item in split(trim(devices), ',')) {
             let part = split(item, ':'), name = host_name(hexdec(part[2] ?? ''));
             if (name) own_names[part[0]] = { name, at: part[1] ? '192.168.58.' + part[1] : null };
         }
@@ -827,7 +1199,7 @@ function home_names() {
     }
     let text = '192.168.58.1 router uf-wifi\n';
     for (let name in sort(keys(list))) text += `${list[name]} ${name}\n`;
-    if (fs.readfile(dir + 'hosts') === text || !put(dir + 'hosts', text, 0644)) return;
+    if (fs.readfile(dir + 'hosts') === text || !dns_result('hosts', put(dir + 'hosts', text, 0644))) return;
     let pid = read(dir + 'names.pid');
     if (match(pid, /^[1-9][0-9]*$/) && read(`/proc/${pid}/comm`) === 'dnsmasq') system([ 'kill', '-HUP', pid ]);
 }
@@ -839,7 +1211,7 @@ function upstream(way) {
         let at = way === 'spare' ? other()?.dns : null;
         text = `nameserver ${at ?? '1.1.1.1'}\nnameserver 9.9.9.9\n`;
     }
-    renew(dir + 'resolv', text, 0644);
+    dns_result('resolv', renew(dir + 'resolv', text, 0644));
 }
 
 function background(job) {
@@ -848,35 +1220,78 @@ function background(job) {
 
 const one_at_a_time = (job) => {
     let lock = fs.open(dir + job + '.lock', 'w', 0600);
+    if (!lock && job === 'speed') exit(1);
     if (!lock?.lock('xn')) exit(0);
     return lock;
 };
 
 // The free list "oisd small" by Stephan van Ruth, made to break nothing:
 // https://oisd.nl. One domain per line in the end, and nothing else gets through.
-function list() {
-    let lock = one_at_a_time('list'), o = options(), part = dir + 'list.raw', whole = dir + 'list.whole';
+// "head" alone reports success even for a partial response. Reserve one
+// extra byte so the cap itself can never turn a long file into a valid list.
+function fetch_list(part) {
+    let whole = dir + 'list.whole';
     fs.unlink(whole);
-    let good = system(`{ wget -q -T 30 --ca-certificate=${roots} -O - https://small.oisd.nl/dnsmasq2 2>/dev/null && : > ${whole}; } | head -c 8000000 > ${part}`) === 0;
-    // "head" ends well after half a download, too.
-    good = !!fs.unlink(whole) && good;
-    let skip = {}, from = fs.open(part, 'r'), to = fs.open(dir + 'list.new', 'w', 0644), many = 0;
-    for (let name in o.dns.allow) skip[name] = true;
-    for (let line = from?.read('line'); length(line); line = from.read('line')) {
+    let good = system(`{ uclient-fetch -q -T 30 --ca-certificate=${roots} -O - https://small.oisd.nl/dnsmasq2 2>/dev/null && : > ${whole}; } | head -c 8000001 > ${part}`) === 0;
+    return !!fs.unlink(whole) && good && fs.stat(part)?.size <= 8000000;
+}
+
+// Track bytes on both sides. The source can end early and a short final
+// write may first fail at flush. Keep the installed list in either case.
+function filter_list(part, stage, allow) {
+    let skip = {}, bytes = 0, sent = 0, many = 0;
+    for (let name in allow) skip[name] = true;
+    let from = fs.open(part, 'r'), to = fs.open(stage, 'wx', 0644);
+    let failure = !from ? 'read' : !to ? 'write' : '';
+    while (!failure) {
+        let line = from.read('line');
+        if (!length(line)) break;
+        bytes += length(line);
         let name = match(line, /^local=\/([a-z0-9_-]+(\.[a-z0-9_-]+)+)\/\n$/)?.[1];
         if (!name || length(name) > 200 || skip[name]) continue;
-        to.write(`local=/${name}/\n`);
+        let row = `local=/${name}/\n`;
+        if (to.write(row) !== length(row)) { failure = 'write'; break; }
+        sent += length(row);
         many++;
     }
-    from?.close();
-    to?.close();
-    fs.unlink(part);
-    // A page that is no list, or half of one, never replaces the last one.
-    good = good && many >= 10000;
-    if (good) good = fs.chmod(dir + 'list.new', 0644) && fs.rename(dir + 'list.new', listed);
-    else fs.unlink(dir + 'list.new');
-    store(dir + 'list.state', { at: uptime(), good, many: good ? many : load(dir + 'list.state')?.many ?? 0, when: good && clock() ? time() : null });
-    if (good) system([ '/etc/init.d/uf-extra', 'reload' ]);
+    let done = from?.close(), flushed = to?.flush(), closed = to?.close();
+    if (failure) return { failure };
+    if (!done || bytes !== fs.stat(part)?.size) return { failure: 'read' };
+    let file = fs.stat(stage);
+    if (!flushed || !closed || file?.size !== sent) return { failure: 'write' };
+    if (many < 10000) return { failure: 'content' };
+    return { many, when: clock() ? time() : null, inode: file.inode };
+}
+
+function list() {
+    let lock = one_at_a_time('list'), path = dir + 'list.state', part = dir + 'list.raw', stage = dir + 'list.new';
+    let last = load(path), state = { at: uptime(), came: false, good: false, many: last?.many ?? 0, when: last?.when };
+    let next = last?.pending, failure = '';
+    if (!next || next.inode !== fs.stat(listed)?.inode) {
+        fs.unlink(stage);
+        state.came = fetch_list(part);
+        next = state.came ? filter_list(part, stage, options().dns.allow) : { failure: 'fetch' };
+        fs.unlink(part);
+        failure = next.failure ?? '';
+        // Write the retry record first. Only a matching installed file can
+        // be retried after interruption between rename and service reload.
+        if (!failure && !store(path, { ...state, pending: next })) failure = 'save_state';
+        if (!failure && (!fs.chmod(stage, 0644) || !fs.rename(stage, listed))) failure = 'publish';
+        if (failure) fs.unlink(stage);
+    }
+    if (!failure) {
+        state.came = true;
+        if (system([ '/etc/init.d/uf-extra', 'reload' ]) !== 0) {
+            failure = 'reload';
+            state.pending = next;
+        } else {
+            state.good = true;
+            state.many = next.many;
+            state.when = next.when;
+        }
+    }
+    if (!store(path, state)) failure = 'save_state';
+    traffic_result('dns_list', failure);
     lock.close();
 }
 
@@ -899,6 +1314,11 @@ function reachable(address) {
 }
 
 const plain_text = (text) => replace(text, /[^A-Za-z0-9._~-]/g, c => sprintf('%%%02X', ord(c)));
+
+function save_ddns(value) {
+    let ok = store(dir + 'ddns', value);
+    return traffic_result('ddns', ok ? '' : 'save_state');
+}
 
 function ddns() {
     let lock = one_at_a_time('ddns'), o = options().ddns, secret = load(dir + 'keys')?.ddns ?? '', address = outside();
@@ -927,28 +1347,39 @@ function ddns() {
         body = trim(body);
         result = match(body, /^(OK|good|nochg)/) ? 'good' : match(body, /^(KO|badauth|nohost|notfqdn|!donator|abuse)/) ? 'refused' : 'silent';
     }
-    store(dir + 'ddns', { at: uptime(), result, address, of: [ o.kind, o.host, o.user ], when: clock() ? time() : null });
-    if (result === 'good') store(keep + 'ddns', { address, of: [ o.kind, o.host ], when: clock() ? time() : 0 });
+    save_ddns({ at: uptime(), result, address, of: [ o.kind, o.host, o.user ], when: clock() ? time() : null });
+    if (result === 'good') {
+        let kept = store(keep + 'ddns', { address, of: [ o.kind, o.host ], when: clock() ? time() : 0 });
+        traffic_result('ddns_flash', kept ? '' : 'save_state');
+    }
     lock.close();
 }
 
+// The watcher survives the worker, even if RAM is too full to keep its result.
+let attempted = null;
 function renew_address(o) {
     let address = o.kind ? outside() : null, last = load(dir + 'ddns'), kept = load(keep + 'ddns'), now = uptime();
     if (!address) return;
     let same = (a, b) => sprintf('%J', a) === sprintf('%J', b);
     if (!reachable(address)) {
-        if (last?.result !== 'shared' || last?.address !== address) store(dir + 'ddns', { at: now, result: 'shared', address });
+        if (last?.result !== 'shared' || last?.address !== address) save_ddns({ at: now, result: 'shared', address });
         return;
     }
     if (last && last.result !== 'shared' && same(last.of, [ o.kind, o.host, o.user ])) {
         // An answer of "no" stays one until the owner changes something.
         if (last.result === 'refused' && last.at > +read(dir + 'changed')) return;
         if (last.result !== 'good' && now - last.at < 600) return;
-        if (last.result === 'good' && last.address === address && now - last.at < 20 * day) return;
+        if (last.result === 'good' && last.address === address && extra.ddns_fresh(last.at, now)) return;
     }
     // Some services shut out whoever sends the same address after each start.
-    else if (kept?.address === address && same(kept.of, [ o.kind, o.host ]) && clock() && time() - kept.when < 20 * day) return;
-    else if (kept && !clock()) return;
+    else if (kept?.address === address && same(kept.of, [ o.kind, o.host ]) &&
+        (!clock() || kept.when > 0 && extra.ddns_fresh(kept.when, time()))) return;
+    let of = [ o.kind, o.host, o.user ];
+    if (attempted?.address === address && same(attempted.of, of) && now - attempted.at < 600) return;
+    attempted = { at: now, address, of };
+    // Reserve the retry interval before contacting the provider. A worker
+    // that dies or cannot publish the reply must not trigger a request loop.
+    if (!save_ddns({ ...attempted, result: 'pending' })) return;
     background('ddns');
 }
 
@@ -968,42 +1399,113 @@ function best_of(list) {
     return sum / length(fast);
 }
 
-// The line is measured where the fiber comes in, so everyone's traffic counts.
-function speed() {
-    let lock = one_at_a_time('speed'), state = { state: 'down', at: uptime() }, best = {};
-    let count_of = { down: 'rx', up: 'tx' };
-    let tell = (more) => store(speed_state, state = { ...state, ...more });
-    tell({});
-    // wget keeps all of what it still has to send in RAM, so it gets little at a time.
-    run(`dd if=/dev/zero of=${dir}zeros bs=1 count=0 seek=4000000`);
-    for (let way in [ 'down', 'up' ]) {
-        let get = way == 'down' ? `-O /dev/null "http://speed.cloudflare.com/__down?bytes=100000000"` : `-O /dev/null --post-file=${dir}zeros http://speed.cloudflare.com/__up`;
-        tell({ state: way });
-        // Four at once, because one alone waits for the way to the server and back.
-        system(`for i in 1 2 3 4; do
-            ( trap 'kill $w; exit' TERM; while :; do wget -q -T 5 -U ${agent} ${get} & w=$!; wait $w || sleep 1; done ) > /dev/null 2>&1 &
+// Keep the previous results intact on a read or write failure. The current
+// measurement stays in RAM for the owner even when flash is full.
+function finish_speed(best) {
+    if (!(best.down > 0.2 && best.up > 0.05)) {
+        say('speed state=failed step=measurement');
+        return 'failed';
+    }
+    let path = keep + 'speed', old = load(path);
+    let row = [ clock() ? time() : 0, +sprintf('%.1f', best.down), +sprintf('%.1f', best.up) ];
+    let error = type(old) != 'array' && fs.stat(path) ? 'read_history' :
+        store(path, slice([ row, ...(old ?? []) ], 0, 10)) ? '' : 'save_history';
+    return traffic_result('speed_history', error) ? 'done' : 'unsaved';
+}
+
+// A slow line may not finish a 100 MB transfer during the test. Start each
+// stream with a small transfer in the same direction to confirm it works.
+function start_transfers(way, proof) {
+    let down = way === 'down';
+    let small = down ? '"http://speed.cloudflare.com/__down?bytes=16384"' :
+        `--post-file=${dir}zeros.small http://speed.cloudflare.com/__up`;
+    let large = down ? '"http://speed.cloudflare.com/__down?bytes=100000000"' :
+        `--post-file=${dir}zeros http://speed.cloudflare.com/__up`;
+    // Four at once, because one alone waits for the way to the server and back.
+    return system(`command -v uclient-fetch >/dev/null || exit 1
+        for i in 1 2 3 4; do
+            ( trap 'kill "$w"; exit' TERM
+              set -- ${small}
+              while :; do
+                  uclient-fetch -q -T 5 -U ${agent} -O /dev/null "$@" & w=$!
+                  if wait "$w"; then
+                      [ -f ${proof} ] || : > ${proof}
+                      set -- ${large}
+                  else
+                      sleep 1
+                  fi
+              done ) > /dev/null 2>&1 &
             p="$p $!"
         done
-        { sleep 11; kill $p; } > /dev/null 2>&1 &`);
-        let path = net + 'pon0/statistics/' + count_of[way] + '_bytes', last = +read(path), list = [];
-        for (let i = 0; i < 10; i++) {
-            let began = clock_ms();
-            sleep(1000);
-            let now = +read(path), took = clock_ms() - began;
+        { sleep 11; kill $p; } > /dev/null 2>&1 &`) === 0;
+}
+
+function speed_counter(path) {
+    let text = read(path);
+    return match(text, /^[0-9]+$/) ? +text : null;
+}
+
+// Other traffic counts at the fiber too. It cannot by itself confirm a test.
+function speed_way(way, tell) {
+    let proof = speed_state + '.' + way + '.ok';
+    let fail = step => {
+        say('speed state=failed step=' + step + ' direction=' + way);
+        return null;
+    };
+    if (fs.stat(proof) && !fs.unlink(proof)) return fail('reset_transfer');
+    tell({ state: way });
+    if (!start_transfers(way, proof)) return fail('start_transfer');
+    let path = net + 'pon0/statistics/' + (way === 'down' ? 'rx' : 'tx') + '_bytes';
+    let last = speed_counter(path), began = clock_ms(), list = [], skipped = 0;
+    for (let i = 0; i < 10; i++) {
+        sleep(1000);
+        let now = speed_counter(path), end = clock_ms(), took = end - began;
+        // A missing sample is not a zero. After a gap or a reset, establish
+        // another baseline before taking a difference.
+        if (now != null && last != null && now >= last && took > 0) {
             push(list, (now - last) * 8 / (took * 1000.0));
-            last = now;
             tell({ [way]: sprintf('%.1f', best_of(list)) });
+        } else skipped++;
+        last = now;
+        began = end;
+    }
+    sleep(1500);
+    let transferred = fs.stat(proof)?.type === 'file';
+    fs.unlink(proof);
+    if (!transferred) return fail('transfer');
+    if (!length(list)) return fail('counter');
+    if (skipped) say('speed samples_skipped=' + skipped + ' direction=' + way);
+    return best_of(list);
+}
+
+function speed() {
+    let lock = one_at_a_time('speed'), state = { state: 'down', at: uptime() }, best = {};
+    let missed = false;
+    let tell = (more) => {
+        let ok = store(speed_state, state = { ...state, ...more });
+        if (!ok && !missed) say('speed state=failed step=write_progress');
+        if (ok && missed) say('speed progress=recovered');
+        missed = !ok;
+        return ok;
+    };
+    if (!tell({})) exit(1);
+    // uclient-fetch keeps all of what it still has to send in RAM, so it gets little at a time.
+    let ready = run(`dd if=/dev/zero of=${dir}zeros bs=1 count=0 seek=4000000`) &&
+        run(`dd if=/dev/zero of=${dir}zeros.small bs=1 count=0 seek=4096`);
+    if (!ready) {
+        say('speed state=failed step=prepare_upload');
+    } else {
+        for (let way in [ 'down', 'up' ]) {
+            best[way] = speed_way(way, tell);
+            if (best[way] == null) {
+                ready = false;
+                break;
+            }
         }
-        best[way] = best_of(list);
-        sleep(1500);
     }
     fs.unlink(dir + 'zeros');
-    let good = best.down > 0.2 && best.up > 0.05;
-    tell({ state: good ? 'done' : 'failed' });
-    if (good) {
-        let old = load(keep + 'speed');
-        store(keep + 'speed', slice([ [ clock() ? time() : 0, +sprintf('%.1f', best.down), +sprintf('%.1f', best.up) ], ...(type(old) == 'array' ? old : []) ], 0, 10));
-    }
+    fs.unlink(dir + 'zeros.small');
+    if (!tell({ state: ready ? finish_speed(best) : 'failed' })) exit(1);
     lock.close();
 }
 
@@ -1025,39 +1527,84 @@ const in_use = (name) => link(name) && length(filter(split(output('uf-link show 
     return ago != null && +ago >= 0 && +ago <= 200;
 })) > 0;
 
+// The table reserves the fiber for its owner, even before the first permit
+// and while closing. Only a permit in "live" lets the home use it.
+function fiber_live() {
+    try {
+        for (let part in json(output('nft -j list set ip uf_ipoe live') ?? '{}').nftables)
+            if (length(part.set?.elem ?? [])) return true;
+    } catch (e) { }
+    return false;
+}
+
+function light_preview() {
+    let path = dir + 'light', file = fs.lstat(path);
+    if (!file) return null;
+    let tried = file.type === 'file' ? load(path) : null;
+    let valid = type(tried) === 'object' && type(tried.until) === 'int' && extra.is_look(tried.show);
+    let active = valid && uptime() < tried.until;
+    // A newer request may already have replaced this one.
+    if (fs.lstat(path)?.inode !== file.inode) return null;
+    if (!active && !fs.unlink(path) && fs.lstat(path)) {
+        traffic_result('lights_preview', 'remove');
+        return null;
+    }
+    traffic_result('lights_preview', valid ? '' : 'parse');
+    return active ? tried : null;
+}
+
 // Without a choice of the owner the lights stay as the boot loader left them,
 // unless the page was asked to show one.
 function light_up(l, way) {
-    let now = read(lights), tried = load(dir + 'light');
-    if (!now) return;
-    if (tried && !(uptime() < tried.until && extra.is_look(tried.show))) {
-        fs.unlink(dir + 'light');
-        tried = null;
+    let tried = light_preview(), now = read(lights);
+    if (!tried && !l.mode && (!now || now === 'untouched')) {
+        if (now) traffic_result('lights', '');
+        return;
     }
-    if (!tried && !l.mode && now === 'untouched') return;
-    let fiber = null, internet = () => fiber ??= way === 'fiber' || session();
+    if (now !== 'untouched' && !match(now, /^[0-3]{6}$/)) return traffic_result('lights', 'read');
+    let fiber = null, internet = () => fiber ??= fiber_live();
+    let blink = l.blink === 'fast' ? 3 : 2;
     let say_it = {
-        '0': () => 0, '1': () => 1, '2': () => 2,
-        i: () => internet() ? 1 : 2,
-        n: () => internet() || way === 'spare' ? 0 : 2,
+        '0': () => 0, '1': () => 1, '2': () => 2, '3': () => 3,
+        i: () => internet() ? 1 : blink,
+        n: () => internet() || way === 'spare' ? 0 : blink,
         w: () => read(net + 'phy0-ap0/operstate') === 'up' ? 1 : 0,
         g: () => awake('br-guest') ? 1 : 0,
         v: () => in_use('wg-home') || in_use('wg-out') ? 1 : 0,
         b: () => way === 'spare' ? 1 : 0
     };
     let known = {}, want = join('', map(split(tried ? tried.show : look_of(l), ''), c => known[c] ??= say_it[c]()));
-    if (now !== want) fs.writefile(lights, want + '\n');
+    if (now !== want) {
+        let order = want + '\n';
+        if (fs.writefile(lights, order) !== length(order)) return traffic_result('lights', 'write');
+        // The driver reads back the accepted order, not the physical blink edge.
+        if (read(lights) !== want) return traffic_result('lights', 'confirm');
+    }
+    return traffic_result('lights', '');
 }
 
+// Who used up the time of a code is a stranger again. A code that was typed
+// before the clock was right gets its end now. Without one the same device
+// could not type it again after a restart.
 function guests_left() {
-    let list = load(active), now = uptime(), changed = false;
-    if (!list) return;
-    for (let mac, until in list) if (until <= now) {
+    let list = load(active), now = uptime(), over = false;
+    if (!list || !length(list)) return;
+    let open = (all) => clock() ? filter(type(all) == 'array' ? all : [], c => c.mac && !c.until && list[c.mac]) : [];
+    if (!length(filter(keys(list), mac => list[mac] <= now)) && !length(open(load(codes)))) return;
+    // The page of the guests and the one of the owner write here too.
+    let lock = fs.open(dir + 'door.lock', 'w', 0600);
+    if (!lock?.lock('x')) return;
+    list = load(active) ?? {};
+    let all = load(codes), late = open(all);
+    for (let c in late) c.until = time() + list[c.mac] - now;
+    if (length(late)) store(codes, all);
+    for (let mac in keys(list)) if (list[mac] <= now) {
         delete list[mac];
-        changed = true;
+        over = true;
     }
-    if (!changed) return;
-    store(active, list);
+    if (over) store(active, list);
+    lock.close();
+    if (!over) return;
     // An open connection in the fast path does not meet the rule of the door.
     fs.writefile(dir + 'mix', now + '\n');
     run('/usr/libexec/uf-lan');
@@ -1090,20 +1637,23 @@ function door() {
             // After a restart the same device can type it again.
             let left = found.hours * 3600;
             if (found.mac) left = found.mac !== mac ? 0 : found.until ? (clock() ? found.until - time() : 0) : (load(active)?.[mac] ?? 0) - now;
-            if (left > 0 && nft(`add element ip uf_portal inside { ${colons(mac)} timeout ${left}s }\n`)) {
+            // First it is written down whose it is. Else it opens for everyone.
+            let first = left > 0 && !found.mac;
+            if (first) {
+                found.mac = mac;
+                if (clock()) found.until = time() + left;
+            }
+            if (first && !store(codes, list)) answer = 'busy';
+            else if (left > 0 && nft(`add element ip uf_portal inside { ${colons(mac)} timeout ${left}s }\n`)) {
                 let all = load(active) ?? {};
                 all[mac] = now + left;
                 store(active, all);
-                if (!found.mac) {
-                    found.mac = mac;
-                    if (clock()) found.until = time() + left;
-                    store(codes, list);
-                }
                 answer = 'ok';
             }
         }
     }
     let text = answer === 'ok' ? _('Connected. You can use the internet now.') : answer === 'wait' ? _('Too many wrong codes. Try again in a few minutes.') :
+        answer === 'busy' ? _('The router is still busy with another order. Try again in a few seconds.') :
         _('This code does not work. Check it and try again.');
     print('Status: 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n\r\n',
         page(`<p>${text}</p>` + (answer === 'ok' ? '' : `<p><a href="/">${_('Try again')}</a></p>`)));
@@ -1126,7 +1676,10 @@ function watch() {
             holding = '';
             macs = null;
             light_at = 0;
+            // Ten seconds for a new tunnel. Then its name is asked again.
+            tunnel_at = now - 110;
         }
+        new_cable(o);
         let way = look_after(o);
         if (now - light_at >= 9 || fs.stat(dir + 'light')) {
             light_at = now;
@@ -1148,26 +1701,26 @@ function watch() {
                 home_names();
                 upstream(way);
             }
-            if (o.tv) attach(o);
+            if (o.tv || fs.stat(dir + 'television.fault')) television(o);
             if (o.portal) guests_left();
-            if (o.meter || length(o.limits)) {
-                let own = own_macs();
-                if (own !== macs && (!own || nft(`flush set netdev uf_meter own\nadd element netdev uf_meter own { ${own} }\n`))) macs = own;
-            }
+            if (o.meter || length(o.limits)) macs = refresh_own(macs);
+            else fs.unlink(dir + 'meter_refresh.fault');
         }
         if (o.dns.ads && now - list_at >= 60) {
             list_at = now;
             let last = load(dir + 'list.state');
             if (way !== 'none' && outside() || way === 'spare')
-                if (!last || now - last.at >= (last.good ? day : 900)) background('list');
+                if (!last || last.pending || now - last.at >= (last.good ? day : last.came ? day / 4 : 900)) background('list');
         }
-        // The other end may have moved to another address.
-        if (o.tunnel.on && now - tunnel_at >= 120) {
+        // The other end may have moved to another address. Without the internet nobody knows.
+        if (o.tunnel.on && now - tunnel_at >= 120 && (way === 'spare' || outside())) {
             tunnel_at = now;
-            let line = match(output('uf-link show wg-out') ?? '', /^[^ ]+ (-?[0-9]+) /), at = !line || +line[1] < 0 || +line[1] > 200 ? lookup(o.tunnel.host) : null;
-            let keys = load(dir + 'keys');
-            if (at && keys?.tunnel)
-                output('uf-link set wg-out 2>/dev/null', `key ${keys.tunnel}\npeer ${o.tunnel.peer}\n${keys.shared ? `secret ${keys.shared}\n` : ''}endpoint ${at} ${o.tunnel.port}\nkeepalive 25\nallow 0.0.0.0 0\n`);
+            let line = match(output('uf-link show wg-out') ?? '', /^[^ ]+ (-?[0-9]+) /);
+            if (!line || +line[1] < 0 || +line[1] > 200) {
+                let at = endpoint(o.tunnel.host), keys = load(dir + 'keys');
+                if (at && keys?.tunnel) set_tunnel('wg-out', out_text(o.tunnel, keys, at), true);
+                else tunnel_at = now - 110;
+            }
         }
         sleep(3000);
     }

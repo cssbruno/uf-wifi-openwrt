@@ -270,8 +270,8 @@ def verified_files(folder=ROOT):
 
 def verified_image(folder=ROOT):
     import bank
-    verified_files(folder)
-    blob = (folder/FILENAME).read_bytes()
+    with identity():
+        blob, _ = router.verified_contents(folder)
     check(bank.NAME == NAME and len(bank.padded(blob)) <= bank.SIZE, 'Image exceeds the space in bank 1')
     return blob
 

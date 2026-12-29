@@ -26,7 +26,10 @@ function load(name) {
 // Two writers at once cost one look at most, never a broken file.
 function store(name, list) {
     let part = folder + name + '.' + (fs.readlink('/proc/self') ?? 'new'), text = sprintf('%J', list);
-    if (!ready() || fs.writefile(part, text) !== length(text) || !fs.rename(part, folder + name)) fs.unlink(part);
+    if (ready() && fs.writefile(part, text) === length(text) && fs.stat(part)?.size === length(text) && fs.rename(part, folder + name)) return true;
+    fs.unlink(part);
+    system([ 'logger', '-t', 'uf-devices', 'event=write_failed file=' + name ]);
+    return false;
 }
 
 // Who used a bridge in the last minutes, and through which port: 16 bytes
@@ -109,7 +112,7 @@ function know(...macs) {
         known[mac] = 1;
         changed = true;
     }
-    if (changed) store('known', known);
+    return !changed || store('known', known);
 }
 
 // What a device is, from the name that it or its owner uses. The first match counts.

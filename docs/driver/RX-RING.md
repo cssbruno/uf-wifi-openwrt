@@ -98,14 +98,57 @@ The [GMAC overlay](../../openwrt/gpon/gmac.patch) supplies a read-only register 
 
 | Register | Required setting in the pinned driver |
 | --- | --- |
-| IO_CMD, IO_CMD1 | Short descriptors, RX and TX running, Apollo format and RX ring 1 enabled |
+| IO_CMD, IO_CMD1 | Short descriptors, RX and TX running, Apollo format and confirmation of RX ring 1 as described below |
 | CMD, CPUTAGCR | In-band DSA tags preserved, hardware RX tag extraction off |
 | RXFDP, TXFDP1 | Exact RX and TX descriptor bases |
 | RXCDO_AND_SIZE, RXCPU_DES_NUM | Both split encodings of the RX descriptor count minus one |
 
-Moving offsets, poll bits and flow-control settings are outside these masks. A failed read or changed setting blocks use by the PON controller. Checks run at attachment, reservation, service setup and supervision, including both sides of the management ACK. The multi-ring bit and the ring 2 bit of IO_CMD1 are outside these masks too, so a running ring 2 does not disturb this check. These registers say nothing about the state of ring 2.
+Moving offsets, poll bits and flow-control settings are outside these masks. A failed read or changed setting blocks use by the PON controller. Checks run at attachment, reservation, service setup and supervision, including both sides of the management ACK. The ring 2 enable bit has its own check against the management owner's record.
 
-For an explicit diagnostic, `uf-gpon gmac` reads the single `uf_gmac_rings` network attribute. This requires CAP_NET_ADMIN. Only a state is returned, without addresses. The [guest faults](../../tests/vm/guest_shared.h) use simulated registers. The [host and MIPS test](../../tests/driver/test_shared.py) uses the compiled driver's constants and the same adapter with a RAM array.
+The [UF-WIFI bench reading](../bench/RESULTS.md#gmac-ram-diagnostic-0ddbf304) failed the original ring 1 check in all 12 samples. The [startup trace](../bench/RESULTS.md#gmac-startup-trace-626c8dc3) showed IO_CMD1 bit 16 reading zero immediately after the driver requested it, before RX and TX started. A [third RAM test](../bench/RESULTS.md#gmac-ring-1-reception-6c38ae90) observed ring 1 delivering LAN1 frames with bit 16 still zero.
+
+The [Ethernet owner](../../openwrt/gpon/gmac-owner.patch) writes `32010000` as before. Before reporting carrier, it checks both command writes, reads back the short descriptor format and the RX and TX enable bits in IO_CMD, and checks the interrupt unmask operations. A failure returns the error to the caller and runs the same stop and DMA checks as a normal close.
+
+On the UF-WIFI the driver also reads IO_CMD1 on both sides of RX/TX start. To qualify the PON path, both reads must succeed and agree under mask `723f0000`. A failed read, a transition or an unknown initial value leaves the PON path unavailable until a new Ethernet open.
+
+| Initial readings | Requirement for this Ethernet open |
+| --- | --- |
+| Both `32010000` | Bit 16 must stay set. The existing format and ring checks apply. |
+| Both `32000000` | The driver waits for a completed ring 1 packet handed to the LAN stack. The format, multi-ring bit, zero bit 16 and unused rings 3 through 6 must keep matching under mask `723d0000`. |
+
+NAPI counts LAN frames only after validation, buffer replacement and delivery to the stack. A packet claimed by the PON path cannot qualify the ring. The driver clears confirmation after stopping NAPI. On close it checks both command words and both interrupt masks even without RX2. An error or nonzero read retains the TX and RX1 mappings. A later open retries the stop before reusing any descriptor. An RX2 claim left after four zero readings keeps only RX2 reserved. The [stop test](../../tests/driver/test_gmac_stop.c) covers normal close and reopen, not platform removal or a loss of power. Until confirmation the shared comparison returns `-EAGAIN` and the management gate stays closed. When enabling RX2 on this board, the gate includes the RX1 request in the masked write so that reading bit 16 as zero cannot withdraw it.
+
+### RX1 management frames
+
+In [build 5854ce38](../bench/RESULTS.md#luci-update-to-5854ce38) the OMCI and PON RX1 counters advanced in the same sample while RX2 stayed quiet. This suggests checking for in-band management traffic on RX1. The counters cannot identify a frame. [ITU-T G.988, clause 11.2](https://www.itu.int/epublications/ar/publication/itu-t-g-988-2022-11-onu-management-and-control-interface-omci-specification/en) describes the baseline message format. The internal queue and switch tag layout are hardware specific.
+
+Build `a7db3d12` adds an [RX1 check](../../openwrt/gpon/rtl9607c_dma.h) after the supervised RX2 opening on a GMAC with no bit readback. The controller marks completed slots stale before publishing each new assignment under the GMAC lock. A candidate needs confirmed RX1 reception, a fresh CPU-owned descriptor with matching length and end-of-ring flag, and a PON tag. The [controller](../../openwrt/gpon/rtl9607c_controller.c) checks the live session, revision, stream, management port and supervision before inspecting the tag fields. A management trap never enters the LAN.
+
+The log records the highest stage reached in the current binding. `size` includes the eight-byte switch tag and excludes Ethernet FCS. Multiple frames can produce one entry. A missing entry does not prove the queue is empty.
+
+| `GPON RX1 stage` | Observation |
+| --- | --- |
+| 1 | The frame came from the PON port but the reason was not 229. |
+| 2 | The reason matched and the stream ID differed from 127. |
+| 3 | The stream matched but the size differed from 60, 64 and 68 bytes. |
+| 4 | The baseline request header or trailer failed validation after tag removal. |
+| 5 | The CRC over the baseline message did not match the full integrity field. |
+| 6 | The integrity check passed but the management queue refused the copy. |
+| 7 | The queue accepted the request. Check `onu_dma` for completed replies. |
+
+The [duplex test](../../tests/driver/test_omcc_duplex.c) checks the three candidate sizes and 18 invalid or stale cases on the host and emulated MIPS. The real tag, size and delivery path still need to be verified on the line.
+
+### RX2 readback
+
+The [diagnostic build](../bench/RESULTS.md#luci-update-to-044c34b6) reported a clear bit 17 on ten consecutive openings. A GMAC that reports bit 16 set must still report bit 17 set after the RX2 command. On a GMAC that proved RX1 reception with bit 16 clear, the [gate](../../openwrt/gpon/rtl9607c_rx_gate.h) reads IO_CMD1 twice after the first successful command. Under mask `723f0000` both readings must be `32020000` or both must be `32000000`. The observed mode must persist until a full GMAC stop.
+
+With both bits clear, [build 0738625d](../bench/RESULTS.md#luci-update-to-0738625d) separates enabling the empty queue from sending a reply. After the ACK, the gate checks the descriptor layout, available space, current owner, routes, supervision and interrupt mask. The [duplex adapter](../../openwrt/gpon/rtl9607c_rx2.c) verifies the empty upstream stream before and after opening it. It returns without waiting for an inbound packet. This leaves the controller free to process further GPON signalling.
+
+At cutover, the [controller](../../openwrt/gpon/rtl9607c_controller.c) marks every previously completed descriptor stale. It sets `awaiting_rx` before enabling NAPI. Only a fresh completion that passes the mapping, frame, tag, SID, GEM, epoch and revision checks and enters the queue can clear that flag. This same request goes to the OMCI parser. A software copy cannot satisfy the check. The GMAC verifies that the queue is accepting, reception is confirmed and a reply is pending before posting a descriptor. The usual packet integrity, line and service checks still apply. An empty ring leaves the controller waiting, with the normal supervision and interrupt recovery active.
+
+The [ring test](../../tests/driver/test_rx_ring.c) exercises both gates, lost writes and expired supervision. The [duplex test](../../tests/driver/test_omcc_duplex.c) follows the first valid request through the actual parser, reply queue and simulated completion. It includes arrivals on either side of the former 250 ms limit and rejects stale descriptors, invalid metadata, a corrupt message and expired supervision.
+
+For an explicit diagnostic, `uf-gpon gmac` reads the single `uf_gmac_rings` network attribute. This requires CAP_NET_ADMIN. The [reading](../bench/READINGS.md#shared-gmac-rings) names the first field that failed and gives the masked values unless the field is a DMA address. The reservation and diagnostic use the same comparison. The [guest faults](../../tests/vm/guest_shared.h) use simulated registers. The [host and MIPS test](../../tests/driver/test_rings.py) checks [each bit and the diagnostic](../../tests/driver/test_shared.c) with the pinned driver's constants and the same adapter over a RAM array.
 
 The [management ring harness](../../tests/driver/test_omcc_ring.c) extracts the controller functions from the source that matches the compiled overlay. On both CPUs it injects a late completion at each slot of every supported ring size, checks individual readback bits and confirms that device ownership, poller activity or a failed fence prevents reclamation. It verifies the descriptor and buffer contents before and after a successful fence. The memory barrier hooks model ordering points only. Physical ordering and coherence still require tests on the board.
 
@@ -123,15 +166,16 @@ driver and the virtual device both use it. Each value has one label.
 | SDK | Only in the public Realtek code for a sister board |
 | GUESS | A deduction that no source states |
 
-Nobody has measured any of them on a board. The driver starts ring 2 and the
-OMCC only under these conditions. A value here enables nothing by itself.
+The startup trace covers the shared settings before ring 2 opens. The ring 2
+layout, interrupt delivery and priority routing still need hardware tests.
+The driver requires the following conditions before starting ring 2 and the OMCC.
 
 | Condition | What the driver checks | Label |
 | --- | --- | --- |
-| Descriptor format and ring 1 | IO_CMD1 (0x1438) bits 29, 28 and 16 set, bit 30 clear | STOCK |
+| Descriptor format and ring 1 | IO_CMD1 (0x1438) bits 29 and 28 set, bit 30 clear, ring 1 confirmed for the current open | STOCK and [bench readings](#shared-gmac-rings) |
 | More than one ring | IO_CMD1 bit 25 set | STOCK |
 | One interrupt bit per ring | CONFIG (0x4c) bit 24 set | STOCK |
-| Ring 2 enable | IO_CMD1 bit 17 agrees with what the driver did since the last GMAC stop | STOCK |
+| Ring 2 enable | IO_CMD1 bit 17 stays set after the request, or the [RX2 readback](#rx2-readback) checks pass | STOCK command, board-specific checks |
 | Ring 2 interrupt | IMR0 (0xd0) bit 1 and ISR1 (0xd8) bit 1 | STOCK |
 | Ring layout | Base 0x1390, size-1 at 0x1394, CPU number count-1 at 0x1398, thresholds `0x00100030` at 0x139c | STOCK |
 | Priority map | Seven words from 0x1370, all with the same value | STOCK, roles unknown |
@@ -156,8 +200,8 @@ These behaviors rest on deduction, and only a board can confirm them.
   control near the end of the ring.
 - After the interrupt split, LAN events may appear in ISR1 bit 0. The optional
   GMAC handles both places.
-- Bytes 44 to 47 of a received message are the CRC, or zero if the chip
-  removed it.
+- Baseline bytes 44 to 47 must contain the calculated CRC. Whether this
+  chip delivers those bytes intact on both paths still needs measurement.
 - Zero pages in use means that the stream has sent or lost its last frame. The
   driver waits up to 20 ms for that on the OMCC. That limit is our own.
 - Frames that complete before the new session opens are dropped. The OLT may
@@ -201,9 +245,9 @@ memory is leaked with a kernel warning. It is never freed under a ring that
 could still write.
 
 A descriptor whose address or end marker changed stops the worker and keeps
-the ring out of service until the next GMAC stop. A GMAC reset by somebody
-else clears bit 17 behind the driver. The next check sees that, closes the
-session and stays closed until the full stop.
+the ring out of service until the next GMAC stop. If bit 17 was observed set,
+a later loss of that bit closes the session. When bit 17 always reads zero,
+that bit alone cannot detect a reset.
 
 The guest's `--gmac` export has the counters of the same run. Version 9 has
 `txstream` and `rxkept` in place of the status bits of older guests, plus new
@@ -375,11 +419,13 @@ lock the adapter checks the session, the disarmed poller, the IRQ source, the
 ring layout, the mode and the map before scanning descriptors and
 again before opening. RTNL serializes grants across the scan, which
 runs with the poller lock released. The first opening sets the enable bit and
-reads it back with the mode and the map. Later openings find it set and only
-change the driver's own admission.
+checks the [readback mode](#rx2-readback) and the map. Later openings keep
+the same mode and do not rewrite IO_CMD1.
 
 From the write on, the driver treats the ring as running, whatever the write
-reported. Only a readback of zero or the full stop undoes that. Closing never
+reported. On hardware with confirmed RX1 reception and bit 16 clear, a zero
+readback cannot prove a stop. The driver retains the memory until a full
+GMAC stop, even on timeout. Closing never
 writes a register, so it cannot fail to revoke admission. It still reports an
 error if the enable bit disagrees with the driver's record, and that prevents
 reopening. Closing does not depend on the priority map and must precede the

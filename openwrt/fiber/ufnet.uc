@@ -41,13 +41,24 @@ function alone(work) {
 function fault(line, net) {
     if (line?.state == 'off') {
         let why = words.kept(fs.readfile(failure));
+        // The first LAN frame can arrive before the next automatic order.
+        if (line.error == -11 && why == _('Waiting for the first Ethernet frame. Connect a device to a LAN port. The router will retry automatically.') &&
+            laser.gmac() == 'gmac=v1 shared=matched') {
+            line.text = _('Ethernet reception confirmed. The router will retry GPON startup automatically.');
+            return null;
+        }
         return why ? { step: 1, headline: _('The laser did not start'), text: why } : null;
     }
     if (line?.state == 'running' && line.phase == 7)
         return { step: 2, headline: _('Blocked by the provider'), text: _('Blocked by the provider. Check the serial number (O7)') };
+    // The driver remembers the last trip even after a later attempt succeeds.
+    if (line?.state == 'waiting' && line.phase <= 1 && line.cause == 'profile')
+        return { step: 1, headline: _('Optical profile check failed'),
+            text: _('The router could not verify the optical settings. Transmission is blocked before GPON registration.') };
     if ((line?.state == 'waiting' || line?.state == 'receiving') && line.restarts >= 2 &&
         (line.cause ?? match(fs.readfile(guard) ?? '', / last=([a-z0-9_]+) /)?.[1]) == 'signal')
-        return { step: 2, headline: _('No light on the fiber'), text: _('No light on the fiber. Check the plug and the cable') };
+        return { step: 2, headline: _('GPON synchronization failed'),
+            text: _('GPON synchronization is not confirmed. Check the fiber logs. Optical power is not measured.') };
     if (line?.state == 'running' && line.phase == 5 && net.step == 'auth')
         return { step: 3, headline: _('Username or password refused'), text: net.phase };
     return null;
@@ -67,14 +78,22 @@ function problem(net, data) {
         sprintf(_('The provider did not deliver VLAN %s. It delivered %s.'), data.vlan, names || _('no service'));
 }
 
-// Authorized, but no service opened. The driver tells which VLANs the provider
-// configured. That is for this text alone: only a grant opens a VLAN. The
-// provider takes a few seconds for its settings after each registration.
-function unserved(line, net, data) {
-    if (net.grant || line?.state != 'running' || line.phase != 5) return null;
+// A verified OLT configuration can authorize the WAN even while the
+// independent measurement is unknown. Check the whole live binding.
+function gem_pending(line) {
+    return line?.state == 'running' && line.phase == 5 &&
+        !!require('luci.controller.ufgpon').grant()?.encryption_pending;
+}
+
+// No path selected can mean the OLT offered only other VLANs, even with
+// T-CONTs already allocated. Use the same evidence and grace period on GPON.
+function vlan_mismatch(line, data) {
+    if (!data?.vlan || line?.state != 'running' || line.phase != 5) return null;
     let found = match(fs.readfile(named) ?? '', /^offers=v1 [a-z0-9= ]*open=0 vlans=([1-9][0-9]{0,3}(,[1-9][0-9]{0,3})*)( |\n)/)?.[1];
     let vids = split(found ?? '', ',');
-    if (!found || index(vids, data.vlan) >= 0) return null;
+    // A blank internet VLAN selects the sole service automatically. A
+    // single advertised VID is not a reason to ask for a manual change.
+    if (!found || index(vids, data.vlan) >= 0 || (data.vlan == 'untagged' && length(vids) == 1)) return null;
     let up = filter(events.read().list, item => item.code == 'line' && item.args[0] == 'up')[-1];
     if (up && events.uptime() - up.last < 10) return null;
     let more = length(vids) - 12;
@@ -84,23 +103,40 @@ function unserved(line, net, data) {
         sprintf(_('The provider does not offer VLAN %s. It uses %s.'), data.vlan, list);
 }
 
+// Authorized, but no service opened. The driver tells which VLANs the provider
+// configured. That is for this text alone: only a grant opens a VLAN. The
+// provider takes a few seconds for its settings after each registration.
+function unserved(line, net, data) {
+    if (net.grant || line?.state != 'running' || line.phase != 5) return null;
+    if (gem_pending(line))
+        return _('GPON registered. Internet access is on hold because the router cannot confirm the GEM encryption status.');
+    return vlan_mismatch(line, data);
+}
+
 // The way to the internet in the order it happens, for the page and the
 // overview. A level is good, busy, bad or idle.
 function summary(line, data, net, trouble, wrong, get_address) {
-    let lit = !!line?.on, stopped = line?.state == 'ended' || line?.state == 'stuck';
-    let registered = lit && !stopped && line.phase == 5;
-    let online = registered && net.step == 'active';
+    let lit = !!line?.on && wrong?.step != 1, stopped = line?.state == 'ended' || line?.state == 'stuck';
+    let phase = lit && line.state == 'running' ? line.phase : 0;
+    let registered = phase == 5;
+    let active = registered && net.step == 'active';
+    let address = active ? get_address(net) : null;
+    let online = !!address;
     let steps = [
         { name: _('Provider details'), level: !data ? 'bad' : data.vlan ? 'good' : 'idle',
           text: !data ? _('Router memory not responding') : !data.vlan ? _('Nothing saved') :
             (data.login ? 'PPPoE' : 'DHCP') + ', ' + (data.vlan == 'untagged' ? _('automatic VLAN') : 'VLAN ' + data.vlan) +
             ', ' + (data.slid ? _('with GPON password') : _('no GPON password')) },
-        { name: _('Laser'), level: stopped ? 'bad' : lit ? 'good' : line ? 'idle' : 'bad',
-          text: !line ? _('Reading unavailable') : lit && !stopped ? _('On') : line.text },
+        { name: _('Laser'), level: stopped ? 'bad' : phase >= 6 ? 'idle' : lit ? 'good' : line ? 'idle' : 'bad',
+          text: !line ? _('Reading unavailable') : !lit || stopped ? line.text :
+            phase >= 6 ? _('Transmission blocked') :
+            phase < 3 || line.releases == 0 ? _('Startup accepted. Transmission not yet enabled.') : _('On') },
         { name: _('Registration with the provider'), level: registered ? 'good' : lit && !stopped ? 'busy' : 'idle',
-          text: lit && !stopped ? line.text + ' (O' + line.phase + ')' : _('Waits for the laser') },
+          text: lit && !stopped ? line.text + (phase ? ' (O' + phase + ')' : '') : _('Waits for the laser') },
         { name: _('Internet'), level: online ? 'good' : trouble ? 'bad' : registered ? 'busy' : 'idle',
-          text: trouble ?? net.phase ?? (net.service?.running ? _('Starting') : _('Stopped')) }
+          text: trouble ?? (active && !address ? _('Waiting for a confirmed IPv4 address on the current connection.') :
+            !registered && net.step == 'active' ? _('Waiting for GPON registration.') :
+            net.phase ?? (net.service?.running ? _('Starting') : _('Stopped'))) }
     ];
     if (online) wrong = null;
     if (wrong) {
@@ -108,7 +144,7 @@ function summary(line, data, net, trouble, wrong, get_address) {
         steps[wrong.step].text = wrong.text;
     }
     let level = online ? 'good' : wrong || stopped || trouble || !line ? 'bad' : lit ? 'busy' : 'idle';
-    return { steps, level, address: online ? get_address() : null,
+    return { steps, level, address,
         headline: online ? _('Connected to the internet') : wrong ? wrong.headline : trouble ? _('The internet needs attention') :
         stopped ? _('Connection interrupted') : !line ? _('Fiber driver not responding') :
         data && !data.vlan ? _('Not set up yet') : lit ? _('Connecting') : _('Laser off') };
@@ -116,11 +152,26 @@ function summary(line, data, net, trouble, wrong, get_address) {
 
 // The address on the internet side. Two kinds of it cannot be reached from
 // outside: the shared ones of RFC 6598 and the private ones.
-function wan_address() {
+function wan_address(net) {
+    // A PPP address is on the PPP interface. An old address on another
+    // service can survive for a moment while that service is retired.
+    if (!net.service?.running) return null;
+    let dev = 'ppp-wan';
+    if (net.service.access == 'dhcp') {
+        let key = net.service.selected;
+        if (key == 'auto') {
+            if (length(net.grant?.services) != 1) return null;
+            key = net.grant.services[0].key;
+        }
+        dev = key == 'untagged' ? 'pon0' : 'pon0.' + key;
+    } else if (net.service.access != 'pppoe') return null;
     const nl = require('rtnl');
     let found;
     for (let item in nl.request(nl.const.RTM_GETADDR, nl.const.NLM_F_DUMP, { family: 2 }) ?? [])
-        if (item.dev == 'ppp-wan' || (!found && match(item.dev ?? '', /^pon0([.][0-9]+)?$/))) found = item.local ?? item.address;
+        if (item.dev === dev) {
+            found = item.local ?? item.address;
+            break;
+        }
     let x = match(found ?? '', /^([0-9]+)[.]([0-9]+)[.][0-9]+[.][0-9]+/);
     if (!x) return null;
     let a = +x[1], b = +x[2];
@@ -141,17 +192,20 @@ function patient() {
 
 function status() {
     let data = saved.state(), net = require('luci.controller.ufipoe').status(), line = laser.status();
-    if (line?.state == 'stuck') line.text = _('Stop not confirmed. Laser blocked. The router checks again within a minute');
+    if (line?.state == 'stuck') line.text = _('Stop not confirmed. Laser blocked. The router checks again automatically');
     let trouble = data?.vlan ? problem(net, data) ?? unserved(line, net, data) : null;
     return { line, data, net, problem: trouble, summary: summary(line, data, net, trouble, fault(line, net), wan_address) };
 }
 
 // Fixed commands. A value leaves the flash through a pipe, for the driver
 // and for the page of the signed-in owner. It never enters a log.
+// An empty field ends like a failure. Only while the store answers is it empty.
+// A form with fields that were not read would erase them.
+let unread = false;
 function stored(command) {
     let from = fs.popen(command + ' 2>/dev/null', 'r');
     let text = from?.read('all') ?? '';
-    from?.close();
+    if (from?.close() !== 0 && system('uf-settings status >/dev/null 2>&1') !== 0) unread = true;
     return text;
 }
 
@@ -184,13 +238,15 @@ function six() {
     let phase = match(fs.readfile('/tmp/uf-six/state') ?? '', /^six=v1 phase=([a-z]+)\n$/)?.[1];
     return { on: true, text: {
         active: _('On'), asking: _('Asking the provider'), none: _('On, but the provider does not deliver it'),
-        failed: _('Could not start. The router keeps trying')
+        starting: _('Starting'), failed: _('Could not start. The router keeps trying')
     }[phase] ?? _('Waits for the internet') };
 }
 
 // The other VLANs. They stay out of the internet connection.
 function extras() {
-    let list = split(kept('vlans') || 'auto', ',');
+    let text = require('luci.ufextra').vlans();
+    if (text == null) unread = true;
+    let list = split(trim(text ?? '') || 'auto', ',');
     return {
         manual: shift(list) == 'manual',
         list: map(list, item => {
@@ -214,16 +270,18 @@ function offer(net, data) {
     if (!data?.vlan || data.vlan == 'untagged' || length(only) != 1 || !problem(net, data)) return null;
     let key = only[0].key;
     if (key != 'untagged' && (!match(key, /^[1-9][0-9]{0,3}$/) || +key > 4083)) return null;
-    return length(filter(extras().list, item => item.vid === key)) || key === television() ? null : key;
+    return length(filter(extras().list, item => item.vid === key)) || unread || key === television() ? null : key;
 }
 
 function save_extras() {
-    let mode = http.formvalue('policy'), text = mode, seen = [];
+    let mode = http.formvalue('policy'), text = mode, seen = [], before = extras().list;
+    if (unread) return [false, _('Router memory not responding. Nothing was changed.')];
     if (mode !== 'auto' && mode !== 'manual') return [false, _('Invalid VLAN option.')];
     for (let i = 0; i < 8; i++) {
         let vid = http.formvalue('vid' + i), name = label(http.formvalue('name' + i)), rank = priority(http.formvalue('priority' + i) ?? '');
         if (vid == null || vid === '') {
-            if (name) return [false, _('A VLAN with a name needs a number.')];
+            // The line of a saved VLAN goes away with its number.
+            if (name && i >= length(before)) return [false, _('A VLAN with a name needs a number.')];
             continue;
         }
         if (type(vid) != 'string' || !match(vid, /^[1-9][0-9]{0,3}$/) || +vid > 4083)
@@ -235,7 +293,10 @@ function save_extras() {
         push(seen, vid);
         text += ',' + vid + ':' + (rank || '0') + ':' + name;
     }
-    if (!saved.save({ vlans: text }) || system([store, 'vlans'])) return [false, _('Could not save. The previous list was kept.')];
+    let saved_list = saved.save({ vlans: text });
+    if (saved_list === null) return [false, _('The router could not confirm the save. Check the settings before trying again.')];
+    if (!saved_list) return [false, _('Could not save. The previous list was kept.')];
+    if (system([store, 'vlans'])) return [false, _('The VLAN list was saved but could not be applied. Save again to retry.')];
     return [true, _('VLANs saved. The interfaces follow within five seconds.')];
 }
 
@@ -251,9 +312,15 @@ function password() {
 function identity() {
     let now = match(fs.readfile(in_use) ?? '', /^([!-~]+) ([0-9a-f:]{17})\n$/);
     let key = password(), slid = '';
-    if (key) {
-        slid = hexdec(replace(key, /(00)+$/, ''));
-        if (!match(slid, /^[!-~]+$/)) slid = key;
+    if (!key && saved.state()?.slid) {
+        // A failed field read can leave the settings summary readable.
+        // Never offer a blank value that would erase a saved SLID.
+        unread = true;
+        slid = null;
+    } else if (key) {
+        // In hex, because a zero byte ends the text for a pattern.
+        let text = replace(key, /(00)+$/, '');
+        slid = match(text, /^(2[1-9a-f]|[3-6][0-9a-f]|7[0-9a-e])+$/) ? hexdec(text) : key;
     }
     return {
         serial: now?.[1] == '-' ? '' : now?.[1], mac: now?.[2], slid,
@@ -314,16 +381,25 @@ function light() {
 
 // One try of uf-laser, which holds the lock. A line that ended is closed first,
 // which also checks again that it is dark. The driver never opens one that is
-// not.
+// not. Return an exit status to the service. A failed close or missing
+// second reading means startup was never attempted.
 function power_on() {
-    let line = laser.status(), result = [false, say('Fiber driver busy or unavailable.')];
-    if (line && line.on && line.state != 'ended' && line.state != 'stuck') return true;
-    if (line) {
-        if (line.on) result = laser.order('laser-off');
-        if (!line.on || result[0]) result = light();
+    let line = laser.status();
+    if (!line) {
+        print(words.english(say('Fiber driver busy or unavailable.')), '\n');
+        return 43;
     }
+    if (line.on) {
+        if (line.state != 'ended' && line.state != 'stuck') return 0;
+        let stop = laser.order('laser-off');
+        if (!stop[0]) {
+            print(words.english(stop[1]), '\n');
+            return 42;
+        }
+    }
+    let result = light();
     print(words.english(result[1]), '\n');
-    return result[0];
+    return result[0] ? 0 : 1;
 }
 
 // PPPoE closes its session while the line still works, or some operators
@@ -380,6 +456,7 @@ function save() {
     // That list would go on giving its priority to the internet.
     if (length(filter(extras().list, item => item.vid === vlan)))
         return [false, sprintf(_('VLAN %s is in the list of extra VLANs. Remove it on the GPON page first.'), vlan)];
+    if (unread) return [false, _('Router memory not responding. Nothing was changed.')];
     if (vlan === television())
         return [false, sprintf(_('VLAN %s carries the television. Change that on the Networks page first.'), vlan)];
     let fields = { vlan, user: '', secret: '' };
@@ -464,7 +541,7 @@ function answer(page, feedback) {
 }
 
 return {
-    answer, status, identity, power_on, uses, internet, six, extras, save_extras, reconnect,
+    answer, status, gem_pending, vlan_mismatch, unread: () => unread, identity, power_on, uses, internet, six, extras, save_extras, reconnect,
     offer: (state) => offer(state.net, state.data),
     apply: function() {
         answer('net', alone(() => update(http.formvalue('action'))));

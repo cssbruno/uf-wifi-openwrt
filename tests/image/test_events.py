@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """What the internet client of the fiber image writes down for the history, on the pretend board."""
+import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess as sp
 import sys
 import tempfile
@@ -92,7 +94,7 @@ class Client(Lab):
         self.assertEqual(self.life('dhcp', {2: 'echo nameserver > "$W/tmp/resolv.conf.d/resolv.conf.auto"', 60: 'stop'}, 1), ['line up', 'net fault'])
 
     def test_history_that_cannot_be_written(self):
-        """The connection lives the same whole life, and leaves the same lines in the system log."""
+        """A separate history warning must not change the client's own messages."""
         def folder(lab):
             (lab.root/'tmp/uf-events').mkdir()
             return lab.root/'tmp/uf-events/new'
@@ -106,6 +108,7 @@ class Client(Lab):
             log = None
             for prepare in (None, full, taken, another):
                 lab = board(self, kind)
+                lab.write('usr/libexec/uf-note', lab.read('usr/libexec/uf-note') + '\nlogger() { :; }\n')
                 if prepare:
                     prepare(lab)
                 self.assertEqual(lab.start(KINDS[kind][2]), 0, lab.describe())
@@ -127,7 +130,58 @@ class Client(Lab):
         self.assertEqual(set(tidy(with_notes)), set(tidy(line.split(' ', 1)[1] for line in plain.read('trace').splitlines())))
 
 
+@unittest.skipUnless(shutil.which('ucode'), 'requires host ucode')
+class History(unittest.TestCase):
+    def test_rolling_day(self):
+        """Reload a v1 history before the cutoff moves between and through gaps."""
+        script = (OPENWRT/'fiber/ufevents.uc').read_text().rsplit('return { note,', 1)[0]
+        script += '''
+            let s = fresh(0);
+            found(s, 10, []);
+            for (let t = 100; t <= 20100; t += 200) {
+                lost(s, t, 'fault', []);
+                found(s, t + 10, []);
+            }
+            s = json(sprintf('%J', s));
+            printf('%J', [ valid(s), s.drops, s.offline, sums(s, 86600), sums(s, 86705) ]);
+        '''
+        result = sp.check_output(['ucode', '-e', script], text=True, timeout=10)
+        self.assertEqual(json.loads(result), [True, 101, 1010, {'drops': 100, 'offline': 1000}, {'drops': 99, 'offline': 995}])
+
+
 class Note(unittest.TestCase):
+    def test_append_warning(self):
+        """Writers share one marker. If the folder itself is lost, each writer warns only once."""
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            events, warnings = root/'uf-events', root/'warnings'
+            events.mkdir()
+            (events/'new').symlink_to('/dev/full')
+            text = NOTE.replace('/tmp/', folder+'/') + '''
+set -eu
+warnings="$1"
+logger() { echo "$*" >> "$warnings"; }
+note laser refused
+note line up
+[ "$notes" -eq 0 ]
+wait
+'''
+            def writer():
+                result = sp.run(['bash', '--posix', '-c', text, 'writer', warnings],
+                                capture_output=True, text=True, timeout=5, check=True)
+                self.assertEqual((result.stdout, result.stderr), ('', ''))
+            warning = '-t uf-events event=append_failed history=incomplete\n'
+            writer()
+            writer()
+            self.assertTrue((events/'incomplete').is_dir())
+            self.assertEqual(warnings.read_text(), warning)
+            (events/'new').unlink()
+            (events/'incomplete').rmdir()
+            events.rmdir()
+            events.write_text('unavailable')
+            writer()
+            self.assertEqual(warnings.read_text(), warning * 2)
+
     def test_line_cut_short(self):
         """The next line stands alone, whatever the one before looks like. Every sixteenth calls the collector."""
         with tempfile.TemporaryDirectory() as folder:

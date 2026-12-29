@@ -9,7 +9,7 @@ import image
 from luci.package import LOCAL
 from verify import check
 
-LEASE_SHA256 = '88a5dde78a0a4d4a9212e2c1c5ff9b1e8aa0f37aa2ace4fb520e02da7adeae23'
+LEASE_SHA256 = '922cc667385badd66be680c66e29cf99db2137086802bdc8c93948607c8ee06e'
 PX5G_SHA256 = 'dae32f4634dea2627f3bcb3619a3767c036e263f327f437d9f54a9f2b972e34d'
 IPOE_LUCI = {
     'usr/share/luci/menu.d/uf-ipoe.json': 'ipoe-menu',

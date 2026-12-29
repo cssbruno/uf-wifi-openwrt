@@ -50,16 +50,23 @@ static inline int uf_ring2_read(const struct uf_ring2 *q, unsigned int reg,
 	return rc > 0 ? -EIO : rc;
 }
 
-/* The enable bit must agree with what the driver did since the last full
- * stop. Anything else means that somebody reset or reprogrammed the GMAC. */
-static inline int uf_ring2_enabled(const struct uf_ring2 *q, bool running)
+/* The readback mode is fixed at the first enable until a full GMAC stop.
+ * A later loss of a previously set bit must still fail. */
+static inline int uf_ring2_enabled(const struct uf_ring2 *q, bool running, const char **step)
 {
 	unsigned int io = running ? 0 : UF_GATE_RX2;
 	int rc = uf_ring2_read(q, UF_GATE_IO1, &io);
 
 	if (rc)
 		return rc;
-	return !!(io & UF_GATE_RX2) == running ? 0 : -EIO;
+	if (q->port->rx && q->port->rx->no_echo)
+		return running && READ_ONCE(q->port->rx1) == UF_RX1_CONFIRMED &&
+		       (io & UF_RX1_START_MASK) == (UF_RX1_START & ~UF_GATE_RX1) ? 0 : -EIO;
+	if (!!(io & UF_GATE_RX2) == running)
+		return 0;
+	if (step)
+		*step = running ? "rx2-clear" : "rx2-set";
+	return -EIO;
 }
 
 /* The size, CPU number and threshold fields. Neither the buffer stride nor
@@ -96,7 +103,7 @@ static inline int uf_ring2_cold(const struct uf_ring2 *q)
 	rc = uf_rx_source_masked(q->source);
 	if (rc != 1)
 		return rc < 0 ? rc : -EBUSY;
-	rc = uf_ring2_enabled(q, false);
+	rc = uf_ring2_enabled(q, false, NULL);
 	if (!rc)
 		rc = uf_rx_source_pending(q->source);
 	return rc > 0 ? -EBUSY : rc;
@@ -189,7 +196,7 @@ static inline int uf_ring2_snapshot_locked(const struct uf_ring2 *q, struct uf_r
 	if (!rc)
 		rc = uf_ring2_fields(q, r->count - 1, &offset);
 	if (!rc)
-		rc = uf_ring2_enabled(q, r->running);
+		rc = uf_ring2_enabled(q, r->running, NULL);
 	if (rc)
 		return rc;
 	if (q->port->rx != r || base != r->base || (!r->running && offset))

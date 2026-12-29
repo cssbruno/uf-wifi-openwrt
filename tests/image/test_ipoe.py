@@ -66,7 +66,7 @@ def upstream():
         ip('link', 'add', 'link', 'olt0', 'name', dev, 'type', 'vlan', 'id', vid)
         ip('link', 'set', dev, 'up')
     ip('addr', 'add', '198.51.100.1/24', 'dev', dev)
-    for address in ('198.51.100.3', '203.0.113.53', '203.0.113.54', '203.0.113.7'):
+    for address in ('198.51.100.3', '198.51.100.21', '100.64.0.1', '203.0.113.53', '203.0.113.54', '203.0.113.7'):
         ip('addr', 'add', address+'/32', 'dev', dev)
     OPTIONS.write_text(DEFAULTS)
     command = ['dnsmasq', '--no-daemon', '--no-hosts', '--no-resolv', '--conf-file=/dev/null',
@@ -214,7 +214,7 @@ def offers(env):
     for key, value in (('ip', '127.0.0.1'), ('ip', '198.51.100.0'), ('ip', '198.51.100.255'),
                        ('ip', '192.168.58.2'), ('ip', '198.51.100.999'), ('lease', '0'),
                        ('subnet', '255.0.255.0'), ('subnet', '0.0.0.0'), ('router', '198.51.100.20'),
-                       ('router', '203.0.113.2')):
+                       ('router', '198.51.100.0')):
         event.write_bytes(saved)
         sp.run([LAB/'callback', 'bound'], env=dict(args, **{key:value}), check=True, timeout=5)
         assert event.read_text() == 'invalid\n', key
@@ -228,7 +228,7 @@ def offers(env):
     (folder/'device').unlink()
     folder.rmdir()
     folder.parent.rmdir()
-    print('Validated bound, renew, deconfig, four wrong-interface callbacks 10 invalid lease options and four bad lists of name servers.')
+    print('Validated bound, renew, deconfig, four wrong-interface callbacks, 10 invalid lease options and four bad lists of name servers.')
 
 
 def probe(env):
@@ -280,7 +280,7 @@ def verify_paths():
             (0, 'br-lan', 2), (0, 'pon0.4084', 2), (1, '01', 2),
             (1, str(int(index)+1), 1), (2, '198.51.100.21/24', 1),
             (2, '198.51.100.20/25', 1), (2, '198.51.100.20/33', 2),
-            (3, '198.51.100.3', 1), (3, '203.0.113.2', 2), (5, 'invalid', 2)):
+            (3, '198.51.100.3', 1), (3, '203.0.113.2', 1), (5, 'invalid', 2)):
         invalid = args.copy()
         invalid[position] = value
         check(expected, invalid)
@@ -403,8 +403,8 @@ def watch_test(env, good, server):
         stale = sp.run([LAB/'callback', 'deconfig'], env=dict(env, UF_IPOE_RUN=old, interface=IFACE),
                        capture_output=True, timeout=4)
         assert stale.returncode == 1
-        for n in (8, 9):
-            grant(n)
+        for n, row in ((8, good), (9, good), (10, good.replace('encrypted=0', 'encrypted=?'))):
+            grant(n, row)
             time.sleep(1.6)
             assert owner.poll() is None and sessions.read_text().splitlines() == [old]
             stopped(waiting=True)
@@ -423,6 +423,18 @@ def watch_test(env, good, server):
         online(owner, '198.51.100.3', ('203.0.113.54', '203.0.113.53'))
         assert (LAB/'events').read_text().splitlines() == ['renew']
         assert int((LAB/'client').read_text()) == pid
+        # A lone address, a pair, and a gateway outside a usual network.
+        for mask, length, gateway in (('255.255.255.255', 32, '100.64.0.1'), ('255.255.255.254', 31, '198.51.100.21'),
+                                      ('255.255.255.0', 24, '100.64.0.1')):
+            OPTIONS.write_text(f'1,{mask}\n3,{gateway}\n6,203.0.113.53\n')
+            os.kill(server, signal.SIGHUP)
+            probe(env)
+            os.kill(pid, signal.SIGUSR1)
+            online(owner, gateway)
+            address, = info('-4', 'addr', 'show', 'dev', IFACE)[0]['addr_info']
+            assert (address['local'], address['prefixlen']) == ('198.51.100.20', length)
+            time.sleep(4)
+            assert owner.poll() is None and int((LAB/'client').read_text()) == pid
         OPTIONS.write_text(DEFAULTS)
         os.kill(server, signal.SIGHUP)
         # Fast cutover without a visible unbound interval.
@@ -447,8 +459,8 @@ def watch_test(env, good, server):
             (LAB/IFACE/'ifindex').write_text('99999')
         elif reason == 'vlan':
             grant(10, good.replace('600', '601'))
-        elif reason == 'encryption':
-            grant(10, good.replace('encrypted=0', 'encrypted=?'))
+        elif reason == 'pending-vlan':
+            grant(10, good.replace('600', '601').replace('encrypted=0', 'encrypted=?'))
         elif reason == 'generation':
             grant(10, wan=9)
         elif reason == 'overflow':
@@ -476,7 +488,7 @@ def watch_test(env, good, server):
     guard = LAB/'pon0/onu_guard'
     running = guard.read_text()
     for reason in ('reconnect', 'dhcp', 'route', 'resolver', 'interface', 'vlan',
-                   'encryption', 'generation', 'overflow', 'guard'):
+                   'pending-vlan', 'generation', 'overflow', 'guard'):
         guard.write_text(running)
         sessions.write_text('')
         grant(9)
@@ -516,11 +528,15 @@ def first_grant(env, good):
     state = Path('/tmp/uf-ipoe/state')
     running = guard.read_text()
     waiting = dict(env, UF_IPOE_GENERATION='0')
-    for case in ('stop', 'blocked', 'ambiguous', 'absent', 'resolver', 'online'):
+    for case in ('stop', 'blocked', 'ambiguous', 'absent', 'resolver', 'online', 'restart'):
         binding.write_text('binding=unavailable\n')
         generation.write_text('0\n')
         sessions.write_text('')
         guard.write_text(running.replace('running', 'idle'))
+        if case == 'restart':
+            guard.write_text(running)
+            generation.write_text('9\n')
+            binding.write_text(good.replace('encrypted=0', 'encrypted=?'))
         choice = 'auto' if case == 'ambiguous' else '600'
         cmd = [LAB/'callback', 'await', choice]
         with sp.Popen(cmd, env=waiting, stdout=sp.PIPE, stderr=sp.PIPE, text=True) as owner:
@@ -540,7 +556,7 @@ def first_grant(env, good):
                 else:
                     guard.write_text(running)
                     generation.write_text('9\n')
-                    if case == 'online':
+                    if case in ('online', 'restart'):
                         binding.write_text(good.replace('encrypted=0', 'encrypted=?'))
                         # Give exactly one complete, eligible observation,
                         # then revert to an unknown encryption state. The
@@ -556,7 +572,7 @@ def first_grant(env, good):
                         no_lease()
                         assert owner.poll() is None and not sessions.read_text()
                     binding.write_text(good.replace('600', '601') if case == 'absent' else good)
-                if case == 'online':
+                if case in ('online', 'restart'):
                     assert select.select([owner.stdout], [], [], 25)[0], progress_report()
                     assert owner.stdout.readline().endswith('installed on pon0.600.\n')
                     assert state.read_text().endswith(' mode=watch phase=active\n')

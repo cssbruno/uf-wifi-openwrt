@@ -146,8 +146,8 @@ function devices() {
     }
     // Also the ones that are away, so that the owner can take the permission back.
     for (let mac in may) all[mac] ??= {};
-    let limits = require('luci.ufextra').load()?.limits ?? {};
-    for (let mac in keys(limits)) all[mac] ??= {};
+    let limits = require('luci.ufextra').load()?.limits;
+    for (let mac in keys(limits ?? {})) all[mac] ??= {};
     if (connected) {
         for (let mac, text in signals()) if (all[mac]?.port) all[mac].signal = text;
     }
@@ -157,7 +157,7 @@ function devices() {
         d.guess = seen.guess(d.name, d.says);
         d.kind = type_of(d.type || d.guess);
         d.allowed = index(may ?? [], d.mac) >= 0;
-        d.limited = !!limits[d.mac];
+        d.limited = !!limits?.[d.mac];
         d.waits = list != null && may != null && !d.own && !d.allowed && !(d.guest && !d.now);
         d.fresh = list != null && !d.own && !d.limited && !look.known[d.mac];
         if (d.fresh) fresh++;
@@ -168,7 +168,7 @@ function devices() {
     // The connected ones first, then in the order of their addresses.
     return {
         now: look.now, broken: list == null, own: length(list ?? []), clock: !!fs.stat('/tmp/uf-clock'),
-        fresh, scheduled, waiting: length(filter(rows, d => d.waits)), asks: asking,
+        fresh, scheduled, limits, waiting: length(filter(rows, d => d.waits)), asks: asking,
         list: sort(rows, (a, b) => a.place - b.place || (a.mac < b.mac ? -1 : 1))
     };
 }
@@ -284,7 +284,9 @@ function update_devices() {
     let action = field('action');
     if (action === 'dns') return { feedback: save_servers() };
     if (action === 'known') {
-        seen.know(...map(filter(devices().list, d => d.fresh), d => d.mac));
+        let state = devices();
+        if (state.broken || !seen.know(...map(filter(state.list, d => d.fresh), d => d.mac)))
+            return { feedback: [false, silent()] };
         return { feedback: [true, _('The mark “New” now waits for the next device.')] };
     }
     if (action === 'allow-all') return { feedback: allow(...map(filter(devices().list, d => d.waits), d => d.mac)) };

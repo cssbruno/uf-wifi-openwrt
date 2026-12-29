@@ -24,6 +24,9 @@
 #define UF_EU_BLOCK 4096U
 #define UF_EU_SIZE 1600U
 #define UF_EU_APC 1346U
+/* RTL8290 STATUS_2 at 0x55:0x83. */
+#define UF_EU_TX_DIS 0x08U
+#define UF_EU_RX_LOS 0x04U
 
 struct uf_europa {
 	unsigned char a0[256], a2[256], a4[125];
@@ -192,6 +195,13 @@ static inline int uf_eu_power_on(const struct uf_eu_target *t)
 		if (i < 2)
 			first[i] = value;
 		else if (value != first[3-i]) {
+			/* RX loss is a live input, separate from chip readiness.
+			 * Only STATUS_2 may change, only in RX_LOS, and only
+			 * with TX_DIS asserted in both samples. The receiver
+			 * still has to qualify the line before registration. */
+			if (i == 3 && (value & UF_EU_TX_DIS) &&
+			    (value ^ first[0]) == UF_EU_RX_LOS)
+				continue;
 			rc = -EAGAIN;
 			goto out;
 		}

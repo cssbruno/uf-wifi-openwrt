@@ -8,6 +8,62 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Plural-Forms: nplurals=2; plural=n != 1;\n"
 
+# Service failures and recovery
+
+msgid "Waiting for the service to confirm the address"
+msgstr "Aguardando o serviço confirmar o endereço"
+
+msgid "The router could not apply the blocklist. It will try again."
+msgstr "O roteador não conseguiu aplicar a lista de bloqueio. Ele vai tentar de novo."
+
+msgid "Speed limits could not be read. Saving other changes will keep the current limits."
+msgstr "Não foi possível ler os limites de velocidade. Você pode salvar as outras alterações sem mudar os limites atuais."
+
+msgid "The VLAN list was saved but could not be applied. Save again to retry."
+msgstr "A lista de VLANs foi salva, mas não foi possível aplicá-la. Salve de novo para tentar outra vez."
+
+msgid "Some Wi-Fi or system settings are too long for a backup. Shorten long notes, lists or scheduled tasks before downloading a copy."
+msgstr "Algumas configurações de Wi-Fi ou do sistema são longas demais para o backup. Encurte as notas, listas ou tarefas agendadas antes de baixar uma cópia."
+
+msgid "Some changes have not been saved. Resolve the warnings above before downloading a copy."
+msgstr "Algumas alterações não foram salvas. Resolva os avisos acima antes de baixar uma cópia."
+
+msgid "The settings were saved, but the router could not prepare all files for the restart. Restore the copy again before restarting."
+msgstr "As configurações foram salvas, mas o roteador não conseguiu preparar todos os arquivos para a reinicialização. Restaure a cópia de novo antes de reiniciar."
+
+msgid "No signal on %s"
+msgstr "Sem sinal na %s"
+
+msgid "GPON supervision status unavailable"
+msgstr "Estado da supervisão GPON indisponível"
+
+msgid "GPON supervision status is readable again"
+msgstr "O roteador voltou a ler o estado da supervisão GPON"
+
+msgid "The router could not start the connection test. Try again later."
+msgstr "O roteador não conseguiu iniciar o teste de conexão. Tente de novo mais tarde."
+
+msgid "Could not read the fiber status after several attempts"
+msgstr "Não foi possível ler o estado da fibra após várias tentativas"
+
+msgid "The router can read the fiber status again"
+msgstr "O roteador voltou a ler o estado da fibra"
+
+msgid "The router skipped startup because it could not confirm that the laser was off."
+msgstr "O roteador não tentou ligar o laser porque não conseguiu confirmar que ele estava desligado."
+
+msgid "The router could not apply the light pattern. It will try again."
+msgstr "O roteador não conseguiu aplicar o padrão das luzes. Ele vai tentar de novo."
+
+msgid "The last light preview failed. Try again."
+msgstr "A última prévia das luzes falhou. Tente de novo."
+
+msgid "Could not set the guest network time limit. Nothing was changed."
+msgstr "Não foi possível definir a duração da rede de visitantes. Nada foi alterado."
+
+msgid "The test finished, but the result could not be saved."
+msgstr "O teste terminou, mas não foi possível salvar o resultado."
+
 # Every page
 
 msgid "For viewing only. The local network always uses 192.168.58.1, and the fiber is set up in Network / Internet."
@@ -136,8 +192,23 @@ msgstr "Endereço de internet:"
 msgid "Port forwarding, a server at home or remote access will not work. Browsing is not affected. Ask the provider for a public IP address if you need one."
 msgstr "Encaminhamento de portas, servidor em casa e acesso remoto não vão funcionar. A navegação não muda. Se precisar, peça à operadora um endereço IP público."
 
-msgid "Connect without a VLAN"
-msgstr "Conectar sem VLAN"
+msgid "Use automatic VLAN selection"
+msgstr "Usar seleção automática de VLAN"
+
+msgid "The only service currently offered is untagged. This saves automatic selection and reconnects."
+msgstr "O único serviço oferecido agora vem sem marcação de VLAN. O roteador vai salvar a seleção automática e reconectar."
+
+msgid "Waiting for a confirmed IPv4 address on the current connection."
+msgstr "Aguardando a confirmação do endereço IPv4 na conexão atual."
+
+msgid "Waiting for GPON registration."
+msgstr "Aguardando o registro GPON."
+
+msgid "Recovering the GPON connection"
+msgstr "Recuperando a conexão GPON"
+
+msgid "Recovering the GPON connection (O6). Wait for recovery and test again."
+msgstr "Recuperando a conexão GPON (O6). Aguarde a recuperação e teste de novo."
 
 msgid "Use VLAN %s"
 msgstr "Usar a VLAN %s"
@@ -258,17 +329,23 @@ msgstr "serviço sem VLAN"
 msgid "The laser did not start"
 msgstr "O laser não ligou"
 
+msgid "Optical profile check failed"
+msgstr "Falha na verificação do perfil óptico"
+
+msgid "The router could not verify the optical settings. Transmission is blocked before GPON registration."
+msgstr "O roteador não conseguiu confirmar os ajustes ópticos. A transmissão está bloqueada antes do registro GPON."
+
 msgid "Blocked by the provider"
 msgstr "Bloqueado pela operadora"
 
 msgid "Blocked by the provider. Check the serial number (O7)"
 msgstr "Bloqueado pela operadora. Confira o número de série (O7)"
 
-msgid "No light on the fiber"
-msgstr "Sem luz na fibra"
+msgid "GPON synchronization failed"
+msgstr "Falha de sincronismo GPON"
 
-msgid "No light on the fiber. Check the plug and the cable"
-msgstr "Sem luz na fibra. Confira o conector e o cabo"
+msgid "Startup accepted. Transmission not yet enabled."
+msgstr "Inicialização aceita. Transmissão ainda bloqueada."
 
 msgid "Username or password refused"
 msgstr "Usuário ou senha recusados"
@@ -312,6 +389,9 @@ msgstr "Laser"
 msgid "Reading unavailable"
 msgstr "Leitura indisponível"
 
+msgid "Readings may be out of date"
+msgstr "As leituras podem estar desatualizadas"
+
 msgid "On"
 msgstr "Ligado"
 
@@ -348,8 +428,8 @@ msgstr "Conectando"
 msgid "Laser off"
 msgstr "Laser desligado"
 
-msgid "Stop not confirmed. Laser blocked. The router checks again within a minute"
-msgstr "Desligamento não confirmado. Laser bloqueado. O roteador verifica de novo em até um minuto"
+msgid "Stop not confirmed. Laser blocked. The router checks again automatically"
+msgstr "Desligamento não confirmado. Laser bloqueado. O roteador verifica de novo automaticamente"
 
 msgid "A VLAN name has up to 20 letters, numbers or symbols."
 msgstr "O nome da VLAN tem até 20 letras, números ou símbolos."
@@ -604,6 +684,12 @@ msgstr "Vale até o roteador ser desligado."
 msgid "Full diagnostics"
 msgstr "Diagnóstico completo"
 
+msgid "Download fiber logs"
+msgstr "Baixar logs da fibra"
+
+msgid "Text file with the current GPON status, recent registration attempts and fiber alarms. Download it before restarting. The history is kept in memory."
+msgstr "Arquivo de texto com o estado atual do GPON, as tentativas recentes de registro e os alarmes da fibra. Baixe antes de reiniciar. O histórico fica na memória."
+
 msgid "Factory optical profile"
 msgstr "Perfil óptico de fábrica"
 
@@ -711,6 +797,27 @@ msgstr "Quedas desde que ligou"
 msgid "In the last 24 hours"
 msgstr "Nas últimas 24 horas"
 
+msgid "Some connection events could not be recorded. The totals may be incomplete."
+msgstr "Não foi possível registrar alguns eventos da conexão. Os totais podem estar incompletos."
+
+msgid "The usage totals may be out of date. The router will try to save them again."
+msgstr "Os totais de consumo podem estar desatualizados. O roteador tentará salvá-los novamente."
+
+msgid "Some device counters are unavailable. A dash means the rate could not be measured."
+msgstr "Alguns contadores dos aparelhos estão indisponíveis. Um traço indica que não foi possível medir a taxa."
+
+msgid "Could not save your choice to hide First steps. Try again."
+msgstr "Não foi possível salvar sua escolha de ocultar Primeiros passos. Tente de novo."
+
+msgid "The router could not read the previous settings. Try again."
+msgstr "O roteador não conseguiu ler as configurações anteriores. Tente de novo."
+
+msgid "The router could not confirm the save. Check the settings before trying again."
+msgstr "O roteador não conseguiu confirmar a gravação. Confira as configurações antes de tentar de novo."
+
+msgid "Interruptions %s · Offline %s s"
+msgstr "Quedas %s · Sem internet por %s s"
+
 msgid "Router on for"
 msgstr "Roteador ligado há"
 
@@ -799,11 +906,11 @@ msgstr "A luz da operadora faltou ou não pôde ser lida. As causas comuns são 
 msgid "Check that the green or blue plug is fully in and that the cable has no tight bend. Clean plugs only with proper tools."
 msgstr "Confira se o conector verde ou azul está bem encaixado e se o cabo não tem dobra apertada. Só limpe conectores com ferramentas próprias."
 
-msgid "Laser turned off by its own alarm"
-msgstr "Laser desligado pelo próprio alarme"
+msgid "GPON transmission alarm"
+msgstr "Alarme de transmissão GPON"
 
-msgid "The laser chip reported a problem while sending, so the router turned it off at once."
-msgstr "O chip do laser avisou de um problema durante o envio, e o roteador o desligou na hora."
+msgid "The GPON controller detected a transmission alarm and requested a stop."
+msgstr "O controlador GPON detectou um alarme de transmissão e solicitou a parada."
 
 msgid "Taken off the line by the provider"
 msgstr "Retirado da linha pela operadora"
@@ -871,11 +978,11 @@ msgstr "Internet perdida junto com a fibra"
 msgid "The laser stopped at the same moment. The entry about it has the cause."
 msgstr "O laser parou no mesmo momento. A causa está no evento sobre ele."
 
-msgid "Internet lost, the provider changed the service"
-msgstr "Internet perdida, a operadora mudou o serviço"
+msgid "Internet service interrupted"
+msgstr "Serviço de internet interrompido"
 
-msgid "The laser did not stop, but the internet service of the provider was gone or renewed."
-msgstr "O laser não parou, mas o serviço de internet da operadora sumiu ou foi renovado."
+msgid "The router could not confirm what interrupted the service."
+msgstr "O roteador não conseguiu confirmar o que interrompeu o serviço."
 
 msgid "Internet lost, the address ended"
 msgstr "Internet perdida, o endereço venceu"
@@ -937,20 +1044,26 @@ msgstr "Registrado na operadora"
 msgid "The provider accepted the router on the fiber."
 msgstr "A operadora aceitou o roteador na fibra."
 
-msgid "Registration with the provider lost"
-msgstr "Registro na operadora perdido"
+msgid "Waiting for registration with the provider"
+msgstr "Aguardando o registro na operadora"
 
-msgid "The laser is on and registers again."
-msgstr "O laser está ligado e faz o registro de novo."
+msgid "The driver accepted the laser startup request"
+msgstr "O driver aceitou o pedido de inicialização do laser"
 
-msgid "The router turned on the laser"
-msgstr "O roteador ligou o laser"
+msgid "Laser startup failed"
+msgstr "Falha ao iniciar o laser"
 
-msgid "The laser did not turn on"
-msgstr "O laser não ligou"
+msgid "Earlier GPON stops"
+msgstr "Paradas anteriores do GPON"
 
-msgid "The fiber driver refused the order. The router tries again within a minute."
-msgstr "O driver da fibra recusou a ordem. O roteador tenta de novo em até um minuto."
+msgid "Only the most recent cause was recorded."
+msgstr "Só a causa da última parada foi registrada."
+
+msgid "Fiber alarms"
+msgstr "Alarmes da fibra"
+
+msgid "Enabled"
+msgstr "Ativado"
 
 msgid "The driver could not confirm that the laser is off"
 msgstr "O driver não conseguiu confirmar que o laser está desligado"
@@ -958,11 +1071,14 @@ msgstr "O driver não conseguiu confirmar que o laser está desligado"
 msgid "The laser stopped"
 msgstr "O laser parou"
 
-msgid "The router checks again within a minute."
-msgstr "O roteador verifica de novo em até um minuto."
+msgid "The router checks again automatically."
+msgstr "O roteador verifica de novo automaticamente."
 
-msgid "Laser turned off by a check in the router"
-msgstr "Laser desligado por uma verificação do roteador"
+msgid "A router check stopped GPON"
+msgstr "Uma verificação do roteador interrompeu o GPON"
+
+msgid "%s during GPON recovery (O6)"
+msgstr "%s durante a recuperação do GPON (O6)"
 
 msgid "The check is called \"%s\"."
 msgstr "A verificação se chama \"%s\"."
@@ -1033,8 +1149,8 @@ msgstr "%s. Sem internet há %s."
 msgid "Active now"
 msgstr "Ativo agora"
 
-msgid "No light (LOS)"
-msgstr "Sem luz (LOS)"
+msgid "Loss of signal (LOS)"
+msgstr "Perda de sinal (LOS)"
 
 msgid "No frame (LOF)"
 msgstr "Sem quadro (LOF)"
@@ -1051,20 +1167,23 @@ msgstr "Em uso pela operadora"
 msgid "Not in use"
 msgstr "Sem uso"
 
-msgid "Frames with a wrong checksum"
-msgstr "Quadros com soma de verificação errada"
+msgid "PLOAM CRC filter"
+msgstr "Filtro de CRC das mensagens PLOAM"
 
-msgid "Registrations since power-on"
-msgstr "Registros desde que ligou"
+msgid "Transmission blocked"
+msgstr "Transmissão bloqueada"
 
-msgid "Registrations out of time"
-msgstr "Registros fora do tempo"
+msgid "Entries into O5 since power-on"
+msgstr "Entradas em O5 desde que o roteador ligou"
+
+msgid "TO1 timeouts"
+msgstr "Expirações de TO1"
 
 msgid "Light"
 msgstr "Luz"
 
-msgid "The laser is on and the fiber has a signal."
-msgstr "O laser está ligado e a fibra tem sinal."
+msgid "The GPON receiver reports no signal or frame loss."
+msgstr "O receptor GPON não indica perda de sinal nem de quadros."
 
 msgid "The fiber driver did not answer. Try again in a moment."
 msgstr "O driver da fibra não respondeu. Tente de novo daqui a pouco."
@@ -1072,8 +1191,8 @@ msgstr "O driver da fibra não respondeu. Tente de novo daqui a pouco."
 msgid "The laser is off. The router turns it on by itself."
 msgstr "O laser está desligado. O roteador o liga sozinho."
 
-msgid "No usable light from the provider. Check the fiber plug and the cable. If they look fine, call the provider."
-msgstr "Sem luz utilizável da operadora. Confira o conector da fibra e o cabo. Se parecerem bem, ligue para a operadora."
+msgid "GPON synchronization is not confirmed. Check the fiber logs. Optical power is not measured."
+msgstr "Sincronismo GPON não confirmado. Confira os logs da fibra. O aparelho não mede a potência óptica."
 
 msgid "Registration"
 msgstr "Registro"
@@ -2267,8 +2386,8 @@ msgstr "Registrado na OLT"
 msgid "Receiving. Registration in progress"
 msgstr "Recebendo. Registro em andamento"
 
-msgid "Stopped. The router tries again within a minute"
-msgstr "Parado. O roteador tenta de novo em até um minuto"
+msgid "Stopped. The router tries again automatically"
+msgstr "Parado. O roteador tenta de novo automaticamente"
 
 msgid "Confirm that the provider fiber is connected."
 msgstr "Confirme que a fibra da operadora está conectada."
@@ -2281,6 +2400,18 @@ msgstr "Ordem inválida."
 
 msgid "The driver refused the order (error %d). Laser blocked."
 msgstr "O driver recusou a ordem (erro %d). Laser bloqueado."
+
+msgid "A resource is busy (error 16). GPON has not started. The router will retry automatically."
+msgstr "Um recurso está ocupado (erro 16). O GPON ainda não iniciou. O roteador tentará de novo automaticamente."
+
+msgid "Ethernet reception confirmed. The router will retry GPON startup automatically."
+msgstr "Recepção Ethernet confirmada. O roteador tentará iniciar o GPON de novo automaticamente."
+
+msgid "Waiting for the first Ethernet frame. Connect a device to a LAN port. The router will retry automatically."
+msgstr "Aguardando o primeiro pacote pela rede cabeada. Conecte um dispositivo a uma porta LAN. O roteador tentará de novo automaticamente."
+
+msgid "Ethernet controller settings do not match the driver (error 151). Laser blocked before GPON registration."
+msgstr "A configuração do controlador Ethernet difere da esperada pelo driver (erro 151). Laser bloqueado antes do registro GPON."
 
 msgid "Stop not confirmed."
 msgstr "Desligamento não confirmado."
@@ -2398,14 +2529,14 @@ msgstr "Contador de quadros"
 msgid "Switch isolation"
 msgstr "Isolamento do switch"
 
-msgid "DMA receive"
-msgstr "Recepção do DMA"
+msgid "GPON DMA check failed"
+msgstr "Falha na verificação do DMA GPON"
 
 msgid "OMCC channel"
 msgstr "Canal OMCC"
 
-msgid "Transceiver shutdown"
-msgstr "Desligamento do transceptor"
+msgid "Transceiver shutdown not confirmed"
+msgstr "Desligamento do transceptor não confirmado"
 
 msgid "None recorded"
 msgstr "Nenhuma registrada"
@@ -2439,6 +2570,12 @@ msgstr "Completo"
 
 msgid "Not confirmed"
 msgstr "Não confirmado"
+
+msgid "Enabled by the OLT, checked on the chip"
+msgstr "Ativada pela OLT, configuração conferida no chip"
+
+msgid "Disabled by the OLT, checked on the chip"
+msgstr "Desativada pela OLT, configuração conferida no chip"
 
 msgid "Unavailable"
 msgstr "Indisponível"
@@ -2501,10 +2638,10 @@ msgid "GEM configured, interface inactive"
 msgstr "GEM configurado, interface inativa"
 
 msgid "Entries into O5 %s · TO1 timeouts %s"
-msgstr "Entradas em O5 %s · Limites TO1 %s"
+msgstr "Entradas em O5 %s · Expirações de TO1 %s"
 
-msgid "Events handled by the monitor %s · Interrupt faults %s"
-msgstr "Eventos tratados pelo monitor %s · Falhas de interrupção %s"
+msgid "GTC polling cycles %s · Interrupt faults %s"
+msgstr "Ciclos de consulta do GTC %s · Falhas de interrupção %s"
 
 msgid "RX accepted %s · TX completed %s"
 msgstr "RX aceitos %s · TX concluídos %s"
@@ -2850,8 +2987,17 @@ msgstr "O roteador já tem esta imagem."
 msgid "The file is not the one from before. Choose it again."
 msgstr "O arquivo não é mais o mesmo. Escolha-o de novo."
 
-msgid "The flash did not answer as expected. Restart the router and try again."
-msgstr "A memória flash não respondeu como esperado. Reinicie o roteador e tente de novo."
+msgid "The flash did not answer as expected. Keep the router on and try again."
+msgstr "A memória flash não respondeu como esperado. Mantenha o roteador ligado e tente de novo."
+
+msgid "Check the image again"
+msgstr "Verificar a imagem de novo"
+
+msgid "The router could not read the file. Send it again."
+msgstr "O roteador não conseguiu ler o arquivo. Envie-o de novo."
+
+msgid "The write failed. The previous image is intact."
+msgstr "A gravação falhou. A imagem anterior está intacta."
 
 msgid "Tick the confirmation to update."
 msgstr "Marque a confirmação para atualizar."
@@ -2859,8 +3005,11 @@ msgstr "Marque a confirmação para atualizar."
 msgid "The update did not begin. Try again."
 msgstr "A atualização não começou. Tente de novo."
 
-msgid "The update did not end, and the flash holds no whole image now. The router still works, from its memory. Do not turn it off and do not restart it before an update ends well."
-msgstr "A atualização não terminou, e a flash está sem uma imagem completa. O roteador ainda funciona, pela memória. Não o desligue nem reinicie antes de uma atualização terminar bem."
+msgid "The router could not confirm the image in flash. It is running from memory. Keep it on and do not restart it until the update succeeds."
+msgstr "O roteador não conseguiu confirmar a imagem na flash. Ele está funcionando pela memória RAM. Mantenha-o ligado e não reinicie até a atualização terminar com sucesso."
+
+msgid "The router could not identify the image in bank 1. Do not restart it. Use the serial console for recovery."
+msgstr "O roteador não conseguiu identificar a imagem no banco 1. Não o reinicie. Use o console serial para a recuperação."
 
 msgid "The router is updating"
 msgstr "O roteador está atualizando"
@@ -2870,6 +3019,9 @@ msgstr "Não tire o roteador da tomada."
 
 msgid "Without power now, only the serial cable brings it back. It restarts by itself at the end."
 msgstr "Se faltar energia agora, só o cabo serial o recupera. Ele reinicia sozinho no fim."
+
+msgid "The panel could not confirm that the update finished. Keep the router powered on. Check the Ethernet cable and reopen the panel in two minutes."
+msgstr "O painel não conseguiu confirmar se a atualização terminou. Mantenha o roteador ligado. Confira o cabo Ethernet e abra o painel de novo em dois minutos."
 
 msgid "The file is good"
 msgstr "O arquivo está certo"
@@ -2916,14 +3068,14 @@ msgstr "Enviar e conferir"
 msgid "The file did not arrive. Check the connection to the router and try again."
 msgstr "O arquivo não chegou. Verifique a conexão com o roteador e tente de novo."
 
-msgid "The update did not end, and the flash holds no whole image now. Do not turn the router off and do not restart it. Open the Update page and try again."
-msgstr "A atualização não terminou, e a flash está sem uma imagem completa. Não desligue nem reinicie o roteador. Abra a página Atualização e tente de novo."
+msgid "The router could not confirm the image in flash. Do not turn it off or restart it. Open the Update page."
+msgstr "O roteador não conseguiu confirmar a imagem na flash. Não o desligue nem reinicie. Abra a página Atualização."
 
 msgid "The router is updating. Do not unplug it. It restarts by itself at the end."
 msgstr "O roteador está atualizando. Não o tire da tomada. Ele reinicia sozinho no fim."
 
-msgid "Not now. The update has not ended, and the flash holds no whole image. Open the Update page."
-msgstr "Agora não. A atualização não terminou, e a flash está sem uma imagem completa. Abra a página Atualização."
+msgid "Restart is blocked until the router confirms the image in flash. Open the Update page."
+msgstr "O reinício está bloqueado até o roteador confirmar a imagem na flash. Abra a página Atualização."
 
 msgid "update upgrade firmware image version new flash signature signed original bank"
 msgstr "atualizar atualização firmware imagem versão nova gravar assinatura assinada original banco"
@@ -3956,8 +4108,20 @@ msgstr "Uma VPN está em uso"
 msgid "After “Show” the lights tell the state of the internet until the next restart."
 msgstr "Depois de “Mostrar”, as luzes indicam o estado da internet até o próximo reinício."
 
-msgid "Always blinking"
-msgstr "Sempre piscando"
+msgid "Blink slowly"
+msgstr "Piscar devagar"
+
+msgid "Blink quickly"
+msgstr "Piscar rápido"
+
+msgid "Internet status blink speed"
+msgstr "Velocidade das piscadas do indicador de internet"
+
+msgid "Slow (1 second on, 1 second off)"
+msgstr "Lenta (1 segundo acesa, 1 segundo apagada)"
+
+msgid "Fast (0.25 seconds on, 0.25 seconds off)"
+msgstr "Rápida (0,25 segundo acesa, 0,25 segundo apagada)"
 
 msgid "Always on"
 msgstr "Sempre acesa"
@@ -4040,8 +4204,8 @@ msgstr "A segunda conexão com a internet está em uso"
 msgid "Show light %d"
 msgstr "Mostrar a luz %d"
 
-msgid "The hardware has one brightness, one color per light and one blinking speed."
-msgstr "O hardware tem um só brilho, uma cor por luz e uma só velocidade de piscar."
+msgid "Slow blinks once every two seconds. Fast blinks twice per second."
+msgstr "No modo lento, a luz pisca uma vez a cada dois segundos. No rápido, pisca duas vezes por segundo."
 
 msgid "The night begins"
 msgstr "A noite começa"
@@ -4161,3 +4325,6 @@ msgstr "Esperando a fibra"
 
 msgid "Television"
 msgstr "Televisão"
+
+msgid "GPON registered. Internet access is on hold because the router cannot confirm the GEM encryption status."
+msgstr "Registro GPON concluído. A internet aguarda a confirmação do estado da criptografia GEM pelo roteador."

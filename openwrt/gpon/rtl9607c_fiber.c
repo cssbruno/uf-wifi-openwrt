@@ -95,6 +95,7 @@ static int uf_fiber_guard(void *ctx)
 
 static const struct uf_ldd_ops uf_fiber_chip = {
 	.read = uf_fiber_get, .write = uf_fiber_put, .wait = uf_fiber_wait, .check = uf_fiber_guard,
+	.uf_wifi_rev0 = true, /* uf_cal_guard checks uf_fiber_identity before each chunk */
 };
 
 static int uf_fiber_result(struct uf_fiber *f, const char *what, int err)
@@ -392,6 +393,7 @@ int uf_fiber_describe(struct uf_fiber *f, struct uf_controller *c, const struct 
 	int err;
 
 	if (!f || !c || !c->map || !c->net.pon || !board || !board->dev || !board->lower ||
+	    !!board->gem != !!board->gem_interval_ns ||
 	    !board->packet || !service || !cfg || f->c || f->line.stage || service->vid >= UF_DSA_FIRST_VID)
 		return -EINVAL;
 	*f = (struct uf_fiber){ .c = c, .chip = { .ops = &uf_fiber_chip, .ctx = f } };
@@ -462,6 +464,7 @@ int uf_fiber_describe(struct uf_fiber *f, struct uf_controller *c, const struct 
 		},
 		.queues = {
 			.policy = UF_QMAP_GPON_EXCLUSIVE, .drain = { .poll_us = 100, .timeout_us = 50000 },
+			.gem = board->gem, .interval_ns = board->gem_interval_ns,
 		},
 		.stage_interval_ns = 200 * NSEC_PER_MSEC,
 		.scheduler = {
@@ -542,8 +545,15 @@ int uf_fiber_open(struct uf_fiber *f, struct uf_controller *c, const struct uf_f
 		rtnl_unlock();
 		err = uf_uplink_open(&f->line, c, cfg);
 		/* Keeps everything if the owner could not let go of the board. */
-		if (err)
+		if (err) {
 			uf_fiber_forget(f);
+		} else {
+			/* The rev. A profile has readback of the decoder and GEM.
+			 * A board with an independent reader always requires it. */
+			rtnl_lock();
+			c->net.allow_olt_config = !board->gem;
+			rtnl_unlock();
+		}
 	}
 	kfree(cfg);
 	return err;

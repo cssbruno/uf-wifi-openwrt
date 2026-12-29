@@ -20,8 +20,11 @@ function put(path, body, mode) {
     fs.unlink(path + '.new');
     let out = fs.open(path + '.new', 'wx', mode ?? 0600);
     if (!out) return false;
-    let done = out.write(body);
-    return out.close() && done == length(body) && fs.rename(path + '.new', path);
+    // Without "flush" a full disk is no error for a short text.
+    let done = out.write(body) === length(body) && out.flush();
+    if (out.close() && done && fs.rename(path + '.new', path)) return true;
+    fs.unlink(path + '.new');
+    return false;
 }
 
 function parsed(text) {
@@ -35,15 +38,21 @@ const present = () => map(match(fs.readfile('/lib/apk/db/installed') ?? '', /(^|
 const names = () => filter(split(trim(fs.readfile(wanted) ?? ''), '\n'), name => length(name));
 const named = (name) => type(name) == 'string' && length(name) <= 64 && match(name, label);
 
+// The service of a program starts from here and stays. It must not hold the lock.
+let lock = null;
+
 // Every word that comes here is one of ours or a checked name.
 function piped(errors, ...command) {
-    let from = fs.popen(join(' ', command) + ' 2>' + errors + ' </dev/null 9>&-', 'r'), text = from?.read('all') ?? '';
+    let own = lock?.fileno() < 10 ? ' ' + lock.fileno() + '>&-' : '';	// The shell knows no more
+    let from = fs.popen(join(' ', command) + ' 2>' + errors + ' </dev/null 9>&-' + own, 'r'), text = from?.read('all') ?? '';
     let code = from ? from.close() : -1;
     return { code, text };
 }
 
 const run = (...command) => piped('&1', ...command);
-const apk = (...rest) => run('apk', '--wait', '60', '--no-progress', ...rest);
+// apk downloads with "wget". This one is always the image's own, also while a
+// program brings another that does not know our certificates.
+const apk = (...rest) => run('PATH=/usr/libexec/uf-apk:$PATH', 'apk', '--wait', '60', '--no-progress', ...rest);
 const ask = (...rest) => parsed(piped('/dev/null', 'apk', 'query', '--format', 'json', ...rest).text) ?? [];
 
 function free() {
@@ -255,7 +264,7 @@ function order(what, name, list) {
 // must not keep the others away.
 function restore() {
     let pause = 30, result, failed = {};
-    let lock = fs.open(work + 'lock', 'w', 0600);
+    lock = fs.open(work + 'lock', 'w', 0600);
     if (!lock?.lock('x')) exit(3);
     // What a power cut left behind.
     run("find /overlay/upper -name '.apk.*' -type f -exec rm -f '{}' +");
@@ -354,7 +363,7 @@ case 'install':
 case 'remove':
     let one = action === 'install' || action === 'remove';
     if (one && (!named(name) || name === 'uf-wifi')) exit(2);
-    let lock = fs.open(work + 'lock', 'w', 0600);
+    lock = fs.open(work + 'lock', 'w', 0600);
     if (!lock?.lock(action === 'store' ? 'x' : 'xn')) exit(3);
     if (action === 'store') exit(length(names()) && store() !== 'all' ? 1 : 0);
     let list = one ? names() : null;

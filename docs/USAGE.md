@@ -16,9 +16,13 @@ The panel is in English. **System → System → Language and Style** also has B
 2. If the provider registered the serial number of another modem, set that number and its MAC on **Network → GPON**.
 3. Save, and connect the fiber.
 
-The laser is on from power-on. It sends no light until the provider answers. If a step fails, **Internet** says which one and what to do. The router tries again by itself, as often as it takes.
+The router requests laser startup automatically. Keep unused optical connectors capped and never look into them. See the [UF-WIFI safety instructions](https://dl.ui.com/qsg/UF-WIFI/UF-WIFI_EN.html).
+
+If **Internet** says it is waiting for an Ethernet frame, connect a computer to a LAN port and open the panel over that cable. On the [tested board](bench/RESULTS.md#gmac-ring-1-reception-6c38ae90), the driver needs to receive one valid wired frame after each Ethernet start. A Wi-Fi connection alone cannot complete this check. The router retries automatically.
 
 **Status → Connection** has the history of interruptions, a test of each step, and **Download diagnostics** for a report. Read that file before you send it to someone.
+
+For a fiber test, use **Network → GPON → Full diagnostics → Download fiber logs**. Save `uf-wifi-gpon.txt` before restarting. It includes the GPON readings, recent fiber events and selected messages from the driver. The history stays in RAM and repeated events share one line with a count. A download leaves the connection and settings alone. See [how to interpret the report](features/INTERNET.md#fiber-logs).
 
 ## Everyday tasks
 

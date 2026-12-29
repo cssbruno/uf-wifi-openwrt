@@ -1,6 +1,6 @@
 #!/bin/sh
 # Keep the internet client of the fiber running. It waits for the operator's
-# authorization by itself. The laser only starts on the page.
+# authorization by itself. The driver may be busy during GPON startup.
 set -u
 export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
 binding=/sys/class/net/pon0/onu_binding
@@ -9,11 +9,39 @@ binding=/sys/class/net/pon0/onu_binding
 client= stop=0
 trap 'stop=1; [ -z "$client" ] || kill "$client" 2>/dev/null' HUP INT TERM
 
+# A new client must still require a single service, and it must be the
+# first one that passed the live handoff checks. Keep just that VID (0
+# for untagged) across child exits. Independent offsets let the parent
+# read the child's first report even if the child died immediately.
+unset UF_IPOE_PIN
+if [ "$2" = auto ]; then
+    record=$(mktemp /tmp/uf-online.XXXXXX) || exit 1
+    exec 7< "$record" 8> "$record"
+    rm "$record" || exit 1
+    export UF_IPOE_PIN=auto
+fi
+
 while [ "$stop" = 0 ]; do
     # A client that keeps failing writes lines of its own each time.
     tidy
     # A client that failed in service must join the grant that is there.
-    if [ "$(cat "$binding" 2>/dev/null)" = binding=unavailable ]; then mode=await; else mode=watch; fi
+    # A busy sysfs node gives no information about the current grant.
+    # Retry the read before choosing a mode. uf-ipoe rechecks the grant.
+    if ! current=$(cat "$binding" 2>/dev/null); then
+        sleep 1 &
+        client=$!
+        [ "$stop" = 0 ] || kill "$client" 2>/dev/null
+        wait "$client"
+        client=
+        continue
+    fi
+    # A restart can find a restored GEM before its first confirmed sample.
+    # Let one passive owner keep the request until the grant is eligible.
+    case "$current" in
+        'binding=v1 '*" encrypted=? "*' olt_config='[01]) mode=watch ;;
+        binding=unavailable|'binding=v1 '*" encrypted=? "*) mode=await ;;
+        *) mode=watch ;;
+    esac
     uf-ipoe "$mode" "$2" &
     client=$!
     [ "$stop" = 0 ] || kill "$client" 2>/dev/null
@@ -21,6 +49,10 @@ while [ "$stop" = 0 ]; do
     while kill -0 "$client" 2>/dev/null; do wait "$client"; done
     client=
     [ "$stop" = 0 ] || break
+    if [ "${UF_IPOE_PIN-}" = auto ] && IFS= read -r selected <&7; then
+        UF_IPOE_PIN=$selected
+        exec 7<&- 8>&-
+    fi
     sleep 10 &
     client=$!
     [ "$stop" = 0 ] || kill "$client" 2>/dev/null

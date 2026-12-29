@@ -65,9 +65,42 @@ static int uf_uplink_fields(struct uf_uplink *u, const struct uf_rx_field *f, un
 	return err ?: uf_gpio_inhibited(&u->supply);
 }
 
-/* The state in which the board powers up, and the only one from which the
- * reset may start. A lost signal comes back here with the MAC still awake.
- * The burst signal goes first, so nothing below can reach the laser. */
+static int uf_uplink_read(void *ctx, unsigned int reg, unsigned int *word)
+{
+	return regmap_read(ctx, reg, word);
+}
+
+/* The UF-WIFI can keep the previous RST_DONE after SDS0 reads OFF.
+ * Confirm the quiet lane independently, bracketed by reset samples.
+ * A reset whose last write was never acknowledged cannot be reused. */
+static int uf_uplink_quiet(struct uf_uplink *u)
+{
+	struct regmap *map = u->cfg.lane;
+	struct uf_tx_settings tx;
+	unsigned int clock, mode, last;
+	int err;
+
+	if (u->reset.effect != UF_UNTOUCHED && u->reset.effect != UF_COMPLETION_SEEN)
+		return -EIO;
+	err = uf_gpio_inhibited(&u->supply);
+	if (!err)
+		err = uf_word(map, uf_uplink_read, UF_SDS0, &mode);
+	if (!err)
+		err = uf_word(map, uf_uplink_read, UF_DIG00, &clock);
+	if (!err)
+		err = uf_tx_pair(map, uf_uplink_read, &tx);
+	if (err)
+		return err;
+	if ((mode & UF_MODE_MASK) != UF_MODE_OFF || (clock & (UF_CLOCK_125 | 1)) != UF_CLOCK_125 ||
+	    tx.force != UF_BEN_MODE || (tx.output & UF_TX_ENABLES))
+		return -EPERM;
+	err = uf_word(map, uf_uplink_read, UF_RESET, &last);
+	if (err || last != UF_RST_DONE)
+		return err ?: -EAGAIN;
+	return uf_gpio_inhibited(&u->supply);
+}
+
+/* Keep bursts silent before switching the lane off, including on close. */
 static int uf_uplink_lane_off(struct uf_uplink *u)
 {
 	unsigned int word, tries;
@@ -79,11 +112,12 @@ static int uf_uplink_lane_off(struct uf_uplink *u)
 		err = uf_uplink_field(u, UF_DIG00, UF_CLOCK_125, UF_CLOCK_125);
 	if (!err)
 		err = uf_uplink_field(u, UF_SDS0, UF_MODE_MASK, UF_MODE_OFF);
-	/* RST_DONE follows the lane mode on the board. */
 	for (tries = 0; !err && tries < 20; tries++) {
-		err = regmap_read(u->cfg.lane, UF_RESET, &word);
+		err = uf_word(u->cfg.lane, uf_uplink_read, UF_RESET, &word);
 		if (err || !(word & (UF_RST_DONE | UF_SOFT_RST)))
 			return err;
+		if (word == UF_RST_DONE)
+			return uf_uplink_quiet(u);
 		if (tries + 1 < 20)
 			usleep_range(1000, 1100);
 	}
@@ -423,6 +457,7 @@ unsigned int uf_uplink_missing(const struct uf_uplink_config *p)
 	if (!uf_uplink_timed(p))
 		bits |= UF_UP_NO_TIMES;
 	if (!p->lower || !p->gate || !p->route || !p->scheduler.inventory || !p->stage_interval_ns ||
+	    !!p->queues.gem != !!p->queues.interval_ns ||
 	    !uf_qmap_drain_valid(&p->queues.drain) || !uf_plan_valid(&p->plan, p->scheduler.inventory) ||
 	    !p->packet || !p->packet->up || !p->packet->down)
 		bits |= UF_UP_NO_QUEUES;
@@ -599,6 +634,14 @@ static int uf_uplink_bind(struct uf_uplink *u, const struct uf_supply_config *wi
 int uf_uplink_open(struct uf_uplink *u, struct uf_controller *c,
 		   const struct uf_uplink_config *cfg)
 {
+	/* The stage is the last completed step. Report the operation that
+	 * followed it, before undo discards the evidence. */
+	static const char * const opening[] = {
+		[UF_UP_CLAIMED] = "pins", [UF_UP_PINS] = "chip", [UF_UP_CHIP] = "i2c",
+		[UF_UP_STATUS] = "transceiver", [UF_UP_SUPPLY] = "status",
+		[UF_UP_CLIENT] = "rx2", [UF_UP_RING] = "board", [UF_UP_BOARD] = "plan",
+		[UF_UP_PLAN] = "session",
+	};
 	struct uf_supply_config wiring;
 	unsigned int missing;
 	int err = 0;
@@ -619,8 +662,10 @@ int uf_uplink_open(struct uf_uplink *u, struct uf_controller *c,
 		uf_uplink_line = u;
 	}
 	rtnl_unlock();
-	if (err)
+	if (err) {
+		netdev_err(c->net.pon, "GPON startup busy at owner\n");
 		return err;
+	}
 	/* From here on both laser pins are driven to their off level. */
 	err = uf_ufwifi_claim(&u->pins, cfg->dev, c->map);
 	if (!err) {
@@ -639,6 +684,8 @@ int uf_uplink_open(struct uf_uplink *u, struct uf_controller *c,
 		err = uf_uplink_bind(u, &wiring);
 		rtnl_unlock();
 	}
+	if (err == -EBUSY && u->stage >= UF_UP_CLAIMED && u->stage <= UF_UP_PLAN)
+		netdev_err(c->net.pon, "GPON startup busy at %s\n", opening[u->stage]);
 	if (err && uf_uplink_undo(u))
 		netdev_err(c->net.pon, "Fiber line stays blocked at step %u\n", u->stage);
 	return err;

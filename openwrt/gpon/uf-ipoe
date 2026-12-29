@@ -33,18 +33,24 @@ offer() {
     }
     function addr(s, mask,   v) { v=value(s,mask); if (v<0) exit 1; return v }
     BEGIN {
-        ip=ENVIRON["ip"]; host=addr(ip,0); mask=addr(ENVIRON["subnet"],1)
+        # An address without a mask stands alone, like one with 255.255.255.255.
+        mask=ENVIRON["subnet"]; if (mask=="") mask="255.255.255.255"
+        ip=ENVIRON["ip"]; host=addr(ip,0); mask=addr(mask,1)
         ttl=ENVIRON["lease"]
         if (!number(ttl) || ttl<1 || ttl>4294967295) exit 1
         size=4294967296-mask
-        for (p=30; p>=1 && 2^(32-p)<size; p--) {}
+        for (p=32; p>=1 && 2^(32-p)<size; p--) {}
         if (p<1 || 2^(32-p)!=size) exit 1
         base=int(host/size)*size; last=base+size-1
         mgmt=addr("192.168.58.1",1)
-        if ((base<=mgmt && mgmt<=last) || host<=base || host>=last) exit 1
+        # Networks of one or two addresses have no reserved ends.
+        if (size<=2) { base=-1; last=4294967296 }
+        else if (base<=mgmt && mgmt<=last) exit 1
+        if (host<=base || host>=last) exit 1
         if (!split(ENVIRON["router"],r," ")) exit 1
         gw=addr(r[1],0)
-        if (gw<=base || gw>=last || gw==host) exit 1
+        # The gateway can be outside this network. The route then says "onlink".
+        if (gw==base || gw==last || gw==host) exit 1
         # A name server that cannot work is left out. Without any, public ones
         # are better than no internet.
         n=split(ENVIRON["dns"],d," ")
@@ -124,6 +130,13 @@ read_status() {
     esac
     observed=${records%%"$newline"*} states=${records##*"$newline"} guard=${records#*"$newline"}
     guard=${guard%%"$newline"*}
+    # The read that detects a loss may be the only one to see the newer
+    # grant. Keep its generation through the retry and session cleanup.
+    if [ "${opened:-0}" = 1 ] && [ "$mode" = watch ] &&
+       [ "$observed" != "${binding-}" ] && [ "$observed" != binding=unavailable ] &&
+       seen=$(select_service "$observed" recovery); then
+        grant_ready "$seen" || :
+    fi
 }
 
 # Match all granted VIDs in order, including the native service. A missing
@@ -266,7 +279,7 @@ EOF
     ip -4 addr add "$cidr" dev "$dev"
     address=$cidr
     check_service 1 1 || fail 'Grant changed during address assignment.'
-    ip -4 route add default via "$router" dev "$dev" metric 600
+    ip -4 route add default via "$router" dev "$dev" metric 600 onlink
     gateway=$router
     printf 'nameserver %s\n' "$dns1" > "$session/dns.new"
     if [ -n "$dns2" ]; then printf 'nameserver %s\n' "$dns2" >> "$session/dns.new"; fi
@@ -285,7 +298,7 @@ EOF
 # Never guess which of several services carries internet and never probe
 # VLANs. Automatic selection stays pinned to the initial handoff.
 select_service() {
-    printf '%s\n' "$1" | awk -v request="$request" -v mode="$mode" '
+    printf '%s\n' "$1" | awk -v request="$request" -v mode="${2:-$mode}" '
     function field(s, name, max,   v) {
         if (index(s,name "=")!=1) return 0
         v=substr(s,length(name)+2)
@@ -293,7 +306,8 @@ select_service() {
         return v~/^(0|[1-9][0-9]*)$/ && (length(v)<length(max) ||
                (length(v)==length(max) && ("x" v)<=("x" max)))
     }
-    NF==16 && $1=="binding=v1" && field($2,"epoch","18446744073709551615") && $2!="epoch=0" &&
+    (NF==16 || (NF==17 && $14=="encrypted=?" && $17~/^olt_config=[01]$/)) &&
+    $1=="binding=v1" && field($2,"epoch","18446744073709551615") && $2!="epoch=0" &&
     field($3,"revision","4294967295") && $3!="revision=0" &&
     field($4,"generation","4294967295") && $4!="generation=0" && $5=="state=5" &&
     field($6,"onu_id","253") && field($7,"omcc_gem","4095") && field($8,"alloc_id","4095") &&
@@ -310,14 +324,26 @@ select_service() {
         }
         if (request=="untagged" && native) selected="0"
         if (request=="auto" && n+native==1) selected=native ? "0" : ids[1]
-        if ($14=="encrypted=?") {
-            if (mode!="await") exit 1
+        # The optional last field is a verified OLT order for this data
+        # GEM. It never substitutes for a missing grant or a handoff.
+        if (substr($7,10)==substr($10,5)) exit 1
+        if ($14=="encrypted=?" && NF==16) {
+            if (mode!="await" && mode!="recovery") exit 1
             pending=1
         }
         g=substr($4,12)
     }
     END { if (NR!=1 || !g || !length(selected)) exit 1
-          if (pending) print "pending"; else print g,selected }'
+          print g, selected (pending ? " pending" : "") }'
+}
+
+# select_service returns "generation vid" with an optional "pending".
+# A pending grant can become eligible, but a previous one cannot return.
+grant_ready() {
+    incoming=${1%% *}
+    [ "$incoming" -ge "$latest_generation" ] || return 1
+    latest_generation=$incoming
+    [ "${1##* }" != pending ]
 }
 
 unused() {
@@ -335,10 +361,18 @@ wait_ready() {
 }
 
 first_grant() {
-    [ "${UF_IPOE_GENERATION-0}" = 0 ] && wait_ready &&
-        [ "$binding" = binding=unavailable ] &&
-        [ "$states" = handoffs=unavailable ] && [ "$observed" = "$binding" ] ||
+    latest_generation=0
+    [ "${UF_IPOE_GENERATION-0}" = 0 ] && wait_ready && [ "$observed" = "$binding" ] ||
         fail 'Expected an idle GPON service before waiting.'
+    if [ "$binding" = binding=unavailable ]; then
+        [ "$states" = handoffs=unavailable ] || fail 'Expected idle GPON handoffs.'
+    else
+        # A supervisor restart can meet an unconfirmed grant. It does
+        # not count toward the two matching observations below.
+        initial=$(select_service "$binding") && [ "${initial##* }" = pending ] ||
+            fail 'Expected an idle or unconfirmed GPON service before waiting.'
+        latest_generation=${initial%% *}
+    fi
     printf 'ipoe=pending request=%s\n' "$request" > "$lock/state.new" &&
         mv -f "$lock/state.new" "$lock/state" || return 1
     echo 'uf-ipoe: Waiting for the first GPON grant.'
@@ -353,7 +387,7 @@ first_grant() {
             continue
         fi
         choice=$(select_service "$binding") || fail 'Ineligible or ambiguous initial GPON service.'
-        if [ "$choice" = pending ]; then
+        if ! grant_ready "$choice"; then
             previous=
             continue
         fi
@@ -377,12 +411,14 @@ await_grant() {
         same_link && wait_ready || fail 'Guard, interface, routing or resolver changed during recovery.'
         next=$observed
         if [ "$next" != binding=unavailable ]; then
-            choice=$(select_service "$next") || fail 'Ineligible replacement GPON service.'
-            new=${choice% *}
-            [ "${choice#* }" = "$vid" ] || fail 'GPON handoff changed.'
-            if [ "$new" -gt "$gen" ]; then
+            # A restored GEM can appear before its encryption is known.
+            # Keep the request pinned, with the old session fully retired.
+            choice=$(select_service "$next" recovery) || fail 'Ineligible replacement GPON service.'
+            handoff=${choice#* }
+            [ "${handoff%% *}" = "$vid" ] || fail 'GPON handoff changed.'
+            if grant_ready "$choice" && [ "$latest_generation" -gt "$gen" ]; then
                 binding=$next
-                gen=$new
+                gen=$latest_generation
                 return 0
             fi
         fi
@@ -421,11 +457,12 @@ trap 'stop=1' HUP INT TERM
 if [ "$mode" = await ]; then
     first_grant
 else
-    choice=$(select_service "$binding") || fail "Requires a live O5 service with known encryption and an unambiguous authorized handoff ($request)."
+    choice=$(select_service "$binding") || fail "Requires a live O5 service with verified GEM settings and an unambiguous authorized handoff ($request)."
     [ "${UF_IPOE_GENERATION-${choice% *}}" = "${choice% *}" ] || fail 'Requested GPON generation changed before startup.'
 fi
 [ "$stop" = 0 ] || exit 0
 gen=${choice% *}
+latest_generation=$gen
 vid=${choice#* }
 native=0 dev=pon0.$vid
 if [ "$vid" = 0 ]; then native=1 dev=pon0; fi

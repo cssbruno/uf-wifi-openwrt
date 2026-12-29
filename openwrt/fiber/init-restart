@@ -3,9 +3,45 @@
 START=98
 USE_PROCD=1
 
+# Consume the request once, even if the plan is now absent or unreadable.
+# A later save must not rewrite the reason for this start.
+boot() {
+    local pending=/overlay/uf-restart.pending boot_request= failed=
+    if [ -e "$pending" ]; then
+        read -r boot_request 2>/dev/null < "$pending" || failed=1
+        rm -f "$pending" 2>/dev/null || failed=1
+        if [ -n "$failed" ]; then
+            boot_request=
+            logger -t uf-restart -p daemon.warn 'Could not consume the planned restart request.'
+        fi
+    fi
+    start
+}
+
 # Only with a plan of the owner. The Restart page starts this again after a change.
 start_service() {
-    plan=$(uf-settings get restart 2>/dev/null) || return 0
+    local plan
+    # An unset field returns 1 without any output. A read error can also
+    # return 1, but carries a diagnostic. Never forward that text.
+    plan=$(uf-settings get restart 2>&1) || {
+        [ "$?" = 1 ] && [ -z "$plan" ] && return 0
+        logger -t uf-restart -p daemon.err 'Restart schedule inactive. Could not read the plan.'
+        return 1
+    }
+    case "$plan" in
+        00????|??2[4-9]??) plan= ;;
+        [0-7][0-9a-f][0-2][0-9][0-5][0-9]) ;;
+        *) plan= ;;
+    esac
+    if [ -z "$plan" ]; then
+        logger -t uf-restart -p daemon.err 'Restart schedule inactive. Invalid plan.'
+        return 1
+    fi
+    case "${boot_request:-}" in
+        "$plan "*)
+            printf '%s\n' "$boot_request" 2>/dev/null > /tmp/uf-restart.boot ||
+                logger -t uf-restart -p daemon.warn 'Could not remember the restart request for history and Wi-Fi.' ;;
+    esac
     procd_open_instance
     procd_set_param command /usr/libexec/uf-restart plan "$plan"
     procd_set_param respawn 300 60 0

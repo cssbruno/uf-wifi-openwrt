@@ -16,6 +16,14 @@ function known(password) {
     return true;
 }
 
+// Whoever is signed in elsewhere has to sign in again. rpcd answers with one
+// message for each session.
+function others_out() {
+    for (let session in ubus.call('session', 'list', {}, 'multiple') ?? [])
+        if (session?.data?.username && session.ubus_rpc_session !== ctx.authsession)
+            ubus.call('session', 'destroy', { ubus_rpc_session: session.ubus_rpc_session });
+}
+
 // null, or why this password does not open anything. "text" is for a wrong one.
 function refused(password, text) {
     if (!gate.enter(http)) return gate.refused();
@@ -47,6 +55,7 @@ function change() {
     if (!login) return [false, _('Panel user not found. Nothing changed.')];
     if (!saved.save({ panel: secret })) return [false, _('Could not save. The current password still applies.')];
     if (uci.set('rpcd', login, 'password', secret) && uci.commit('rpcd')) {
+        others_out();
         // SSH, if the owner adds it, asks for the same one.
         system(['/usr/libexec/uf-packages', 'password']);
         return [true, _('Panel password changed.')];
@@ -78,6 +87,7 @@ function finish_steps() {
     o.totp = true;
     if (!extra.store(o, keys)) return { offer: secret, feedback: [false, require('luci.controller.ufmore').unsaved(o)] };
     fs.unlink(offered);
+    others_out();
     return { feedback: [true, _('On. From the next sign-in on, this panel also asks for a code.')] };
 }
 

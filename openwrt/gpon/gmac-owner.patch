@@ -5,12 +5,13 @@
 +#include "rtl9607c_gmac_irq.h"
 +#include "rtl9607c_gmac_rx.h"
  
-@@ -104,2 +106,4 @@
+@@ -104,2 +106,5 @@
  	struct uf_gmac_tx_port management;
 +	struct uf_gmac_irq_owner irq_owner;
 +	struct uf_gmac_rx_owner rx_owner;
++	bool stop_pending;
  	spinlock_t tx_lock;		/* serializes TX producers and reclaim */
-@@ -135,2 +139,42 @@
+@@ -135,2 +140,39 @@
  	usleep_range(10, 20);
 +}
 +
@@ -30,15 +31,12 @@
 +/* After the full stop, with the handlers gone. Stock clears both command
 + * words, both masks and both latches, and lets handlers finish. Then it waits
 + * 10 us and resets its indexes. Only a confirmed stop returns the memory. */
-+static int rtl960x_gmac_retire_ring2(struct rtl960x_gmac *priv)
++static int rtl960x_gmac_confirm_stop(struct rtl960x_gmac *priv)
 +{
-+	struct uf_gmac_omcc_rx *rx = priv->management.rx;
 +	unsigned int io = ~0U, io1 = ~0U, imr = ~0U, imr0 = ~0U;
 +	int err;
 +
 +	ASSERT_RTNL();
-+	if (!rx)
-+		return 0;
 +	usleep_range(10, 20);
 +	err = regmap_read(priv->map32, GMAC_IO_CMD, &io);
 +	if (!err)
@@ -51,40 +49,92 @@
 +		return err;
 +	if (io || io1 || imr || imr0)
 +		return -EIO;
-+	return uf_gmac_omcc_rx_stopped(rx);
++	return 0;
  }
-@@ -239,4 +283,2 @@
+@@ -233,3 +275,34 @@
  
--	rtl960x_gmac_stop_hw(priv);
++/* Observe the command on either side of RX/TX start. The mode is fixed
++ * for this open. Never infer it from a mismatch on a running port. */
++static int rtl960x_gmac_start_rings(struct rtl960x_gmac *priv)
++{
++	struct uf_gmac_tx_port *p = &priv->management;
++	u32 cmd = RTL9607C_IO_CMD1_CONFIG | (p->dedicated_pon ? UF_GATE_MULTI : 0);
++	u32 before = ~cmd, after = ~cmd, running;
++	int err, read1, read2;
++
++	WRITE_ONCE(p->rx1, UF_RX1_FAULT);
++	err = regmap_write(priv->map32, GMAC_IO_CMD1, cmd);
++	if (err)
++		return err;
++	read1 = regmap_read(priv->map32, GMAC_IO_CMD1, &before);
++	err = regmap_write(priv->map32, GMAC_IO_CMD, RTL9607C_IO_CMD_CONFIG |
++			   IO_CMD_RX_ENABLE | IO_CMD_TX_ENABLE);
++	if (err)
++		return err;
++	read2 = regmap_read(priv->map32, GMAC_IO_CMD1, &after);
++	/* IO_CMD has stable enable bits even when IO_CMD1 needs a frame.
++	 * A failure here means no LAN. Qualification of the PON is separate. */
++	err = regmap_read(priv->map32, GMAC_IO_CMD, &running);
++	if (err)
++		return err;
++	if ((running & UF_GMAC_IO_REQUIRED) != UF_GMAC_IO_REQUIRED)
++		return -EIO;
++	if (p->dedicated_pon && !read1 && !read2 && !((before ^ after) & UF_RX1_START_MASK))
++		WRITE_ONCE(p->rx1, uf_rx1_start(cmd, before));
++	return 0;
++}
++
+-static void rtl960x_gmac_init_hw(struct rtl960x_gmac *priv)
++static int rtl960x_gmac_init_hw(struct rtl960x_gmac *priv)
+ {
+@@ -238,4 +311,3 @@
+ 	u8 rx_size_h, threshold_on_h, threshold_off_h;
++	int err;
 -
- 	/*
-@@ -292,3 +334,4 @@
+-	rtl960x_gmac_stop_hw(priv);
+ 
+@@ -292,5 +364,5 @@
  	/* Enable the datapath. */
 -	regmap_write(priv->map32, GMAC_IO_CMD1, RTL9607C_IO_CMD1_CONFIG);
-+	regmap_write(priv->map32, GMAC_IO_CMD1, RTL9607C_IO_CMD1_CONFIG |
-+		     (priv->management.dedicated_pon ? UF_GATE_MULTI : 0));
- 	regmap_write(priv->map32, GMAC_IO_CMD, RTL9607C_IO_CMD_CONFIG |
-@@ -303,2 +346,4 @@
- 	regmap_write(priv->map16, GMAC_IMR, INTR_NAPI);
-+	if (priv->management.dedicated_pon)
-+		regmap_set_bits(priv->map32, UF_RX_IMR0, UF_RING1_EVENT);
+-	regmap_write(priv->map32, GMAC_IO_CMD, RTL9607C_IO_CMD_CONFIG |
+-		     IO_CMD_RX_ENABLE | IO_CMD_TX_ENABLE);
++	err = rtl960x_gmac_start_rings(priv);
++	if (err)
++		return err;
+ 	spin_lock_bh(&priv->tx_lock);
+@@ -303,2 +375,5 @@
+-	regmap_write(priv->map16, GMAC_IMR, INTR_NAPI);
++	err = regmap_write(priv->map16, GMAC_IMR, INTR_NAPI);
++	if (!err && priv->management.dedicated_pon)
++		err = regmap_set_bits(priv->map32, UF_RX_IMR0, UF_RING1_EVENT);
++	return err;
  }
-@@ -309,2 +354,4 @@
+@@ -309,2 +384,4 @@
  	writew(0, priv->base + GMAC_IMR);
 +	if (priv->management.dedicated_pon)
 +		regmap_clear_bits(priv->map32, UF_RX_IMR0, UF_RING1_EVENT);
  }
-@@ -314,2 +361,4 @@
+@@ -314,2 +391,4 @@
  	writew(INTR_NAPI, priv->base + GMAC_IMR);
 +	if (priv->management.dedicated_pon)
 +		regmap_set_bits(priv->map32, UF_RX_IMR0, UF_RING1_EVENT);
  }
-@@ -470,3 +519,3 @@
+@@ -320,3 +399,8 @@
+ 	struct pcpu_sw_netstats *stats = this_cpu_ptr(dev->tstats);
+-
++	struct rtl960x_gmac *priv = netdev_priv(dev);
++
++	/* Only successfully returned ring 1 descriptors passed to the LAN
++	 * stack count. Stale counters from another open cannot qualify it. */
++	if (READ_ONCE(priv->management.rx1) == UF_RX1_WAIT_FRAME && packets)
++		WRITE_ONCE(priv->management.rx1, UF_RX1_CONFIRMED);
+ 	u64_stats_update_begin(&stats->syncp);
+@@ -470,3 +554,3 @@
  	struct rtl960x_gmac *priv = dev_id;
 -	unsigned int status = 0;
 +	unsigned int status = 0, ring1 = 0;
  	bool management = uf_gmac_rx_irq(&priv->management.poller);
-@@ -476,6 +525,13 @@
+@@ -476,6 +560,13 @@
  
 -	if (!status)
 +	/* With one interrupt bit per ring, LAN frames may report only here. */
@@ -100,7 +150,42 @@
 +	if (ring1)
 +		writel(ring1, priv->base + UF_RX_ISR1);
  
-@@ -581,2 +637,9 @@
+@@ -573,6 +664,34 @@
++/* RTNL serializes stop and reopen. ndo_stop cannot veto a close.
++ * Keep all mappings until both engines and interrupt masks read zero,
++ * including on a conduit that never allocated RX2. */
++static int rtl960x_gmac_finish_stop(struct net_device *dev)
++{
++	struct rtl960x_gmac *priv = netdev_priv(dev);
++	int err = rtl960x_gmac_confirm_stop(priv);
++
++	priv->stop_pending = !!err;
++	if (err) {
++		netdev_err(dev, "GMAC stop unconfirmed (%d), retaining DMA rings\n", err);
++		return err;
++	}
++	if (priv->management.rx && uf_gmac_omcc_rx_stopped(priv->management.rx))
++		netdev_err(dev, "GMAC stopped, ring 2 remains claimed\n");
++	uf_gmac_tx_discard_fenced(&priv->tx);
++	rtl960x_gmac_free_rx(priv);
++	return 0;
++}
++
++static int rtl960x_gmac_stop(struct net_device *dev);
++
+ static int rtl960x_gmac_open(struct net_device *dev)
+ {
+ 	struct rtl960x_gmac *priv = netdev_priv(dev);
+ 	int ret;
+ 
++	if (priv->stop_pending) {
++		rtl960x_gmac_stop_hw(priv);
++		ret = rtl960x_gmac_finish_stop(dev);
++		if (ret)
++			return ret;
++	}
+ 	ret = rtl960x_gmac_init_rings(priv);
+@@ -581,2 +700,9 @@
  
 +	/* Establish routing with the engines stopped and no IRQ owner yet. */
 +	rtl960x_gmac_stop_hw(priv);
@@ -110,21 +195,32 @@
 +			goto err_free_rx;
 +	}
  	ret = request_irq(priv->irq, rtl960x_gmac_isr, 0, dev->name, priv);
-@@ -587,2 +650,3 @@
+@@ -587,4 +713,11 @@
  
 +	uf_gmac_irq_opened(&priv->irq_owner, &priv->management, priv->irq);
  	napi_enable(&priv->napi);
-@@ -620,2 +684,4 @@
+-	rtl960x_gmac_init_hw(priv);
++	ret = rtl960x_gmac_init_hw(priv);
++	if (ret) {
++		/* DMA may have started even if the register access failed. */
++		netdev_err(dev, "GMAC start failed (%d)\n", ret);
++		rtl960x_gmac_stop(dev);
++		return ret;
++	}
+ 
+@@ -620,2 +753,4 @@
  
 +	if (uf_gmac_irq_stopping(&priv->irq_owner, &priv->management, priv->irq))
 +		netdev_err(dev, "GMAC IRQ retirement failed, retaining any RX2 claim\n");
  	rtl960x_gmac_stop_hw(priv);
-@@ -628,2 +694,4 @@
+@@ -628,4 +763,4 @@
  
-+	if (rtl960x_gmac_retire_ring2(priv))
-+		netdev_err(dev, "GMAC stop not confirmed, ring 2 stays out of service\n");
- 	uf_gmac_tx_discard_fenced(&priv->tx);
-@@ -679,2 +747,9 @@
+-	uf_gmac_tx_discard_fenced(&priv->tx);
+-	rtl960x_gmac_free_rx(priv);
++	WRITE_ONCE(priv->management.rx1, UF_RX1_FAULT);
++	rtl960x_gmac_finish_stop(dev);
+ 
+@@ -679,2 +814,9 @@
  
 +const struct uf_gmac_irq_owner *rtl9607c_gmac_irq_owner(struct net_device *dev)
 +{
@@ -134,7 +230,7 @@
 +}
 +
  int rtl9607c_gmac_data_submit(struct uf_gmac_tx_port *p, struct net_device *pon,
-@@ -700,3 +775,16 @@
+@@ -700,3 +842,16 @@
  {
 -	return uf_gmac_port_prepare_rx(rtl960x_gmac_port(dev), count, stride, shift, extended);
 +	struct uf_gmac_tx_port *p = rtl9607c_gmac_data_port(dev);

@@ -45,6 +45,7 @@ struct uf_onu {
 	DECLARE_BITMAP(residual_vlans, UF_DSA_FIRST_VID);
 	bool residual_native;
 	unsigned int retired_generation;
+	unsigned int olt_config_generation; /* last successful live table check */
 	unsigned char initial[ETH_ALEN];
 	struct uf_onu_serial serial;
 	bool bench_only;
@@ -348,7 +349,7 @@ static ssize_t onu_channel_show(struct device *dev, struct device_attribute *att
 	else if (!ret)
 		ret = sysfs_emit(buf, "channel=sampled state=%u superframe=%u los=%u lof=%u lom=%u fec=%u rx_crc=%u tx_checks=%u us_fec=%u normal_empty=%u urgent_empty=%u suppression=%u\n",
 				 s.state, s.frame, s.alarms & 1, (s.alarms >> 1) & 1,
-				 (s.alarms >> 3) & 1, s.fec, s.rx_crc,
+				 s.lom, s.fec, s.rx_crc,
 				 uf_tx_allowed(onu->provider->channel, &s), s.us_fec,
 				 s.normal_empty, s.urgent_empty, s.suppression);
 	rtnl_unlock();
@@ -524,7 +525,11 @@ static ssize_t onu_binding_show(struct device *dev, struct device_attribute *att
 		       s->encryption == UF_ENCRYPTION_CLEAR ? "0" : "?", s->vlans.native);
 	for (i = 0; i < s->vlans.count; i++)
 		n += sysfs_emit_at(buf, n, "%s%u", i ? "," : "", s->vlans.vid[i]);
-	n += sysfs_emit_at(buf, n, "%s\n", s->vlans.count ? "" : "-");
+	if (!s->vlans.count)
+		n += sysfs_emit_at(buf, n, "-");
+	if (s->generation && onu->olt_config_generation == s->generation)
+		n += sysfs_emit_at(buf, n, " olt_config=%u", !!(s->queues.traffic & UF_TRAFFIC_DECRYPT));
+	n += sysfs_emit_at(buf, n, "\n");
 	/* An IRQ may invalidate the generation without taking RTNL. */
 	if (!uf_service_live(ndev))
 		n = sysfs_emit(buf, "binding=unavailable\n");
@@ -1042,6 +1047,23 @@ static int uf_service_queues(struct uf_onu *onu, enum uf_queue_phase phase)
 	return phase == UF_QUEUE_STOPPED || p->live(onu->ctx, s->generation) ? 0 : -ENOLINK;
 }
 
+/* Only after uf_tables_data has read RX_ATTR and TX_GEM for this lease.
+ * The order can precede the OMCI creation of the GEM. An unstated port,
+ * including one whose configured default is clear, has no OLT evidence. */
+static bool uf_olt_config_matches(const struct uf_onu *onu)
+{
+	const struct uf_pon_provider *p = onu->provider;
+	const struct uf_channel *ch = p->channel;
+	const struct uf_pon_service *s = &onu->service;
+
+	return p->allow_olt_config && !p->read_encryption && s->encryption == UF_ENCRYPTION_UNKNOWN &&
+	       ch && ch->automatic && ch->operational && !ch->fault && ch->epoch == s->epoch &&
+	       ch->revision == s->revision && ch->path.created && ch->path.gem == s->gem &&
+	       ch->assignments.configured && ch->assignments.omcc != s->gem &&
+	       uf_port_stated(&ch->oam.ports, s->gem) && onu->lease.traffic == s->queues.traffic &&
+	       !!uf_port_encrypted(&ch->oam.ports, s->gem) == !!(s->queues.traffic & UF_TRAFFIC_DECRYPT);
+}
+
 static int uf_service_tables(struct uf_onu *onu)
 {
 	int err = uf_gmac_data_verify(onu->port, onu->provider->pon, &onu->service);
@@ -1052,7 +1074,12 @@ static int uf_service_tables(struct uf_onu *onu)
 		err = uf_vlan_verify(&onu->provider->bank, &onu->service);
 	if (!err)
 		err = uf_service_queues(onu, UF_QUEUE_LIVE);
-	return err ?: uf_service_encryption(onu);
+	if (!err)
+		err = uf_service_encryption(onu);
+	/* RTNL covers publication and every watchdog check. Sysfs never
+	 * launches a register transaction or reuses a retired generation. */
+	onu->olt_config_generation = !err && uf_olt_config_matches(onu) ? onu->service.generation : 0;
+	return err;
 }
 
 int uf_onu_check_service(struct net_device *ndev)
@@ -1073,6 +1100,7 @@ static void uf_onu_release(struct uf_onu *onu, enum uf_table_state state)
 
 	/* Revoke this generation even on a failed open. A newer offer may
 	 * already be online while the old mapping drains under RTNL. */
+	onu->olt_config_generation = 0;
 	p->retire(onu->ctx, onu->service.generation);
 	if (onu->port) {
 		if (uf_gmac_data_unbind(onu->port, p->pon, onu->service.generation))

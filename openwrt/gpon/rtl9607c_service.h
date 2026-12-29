@@ -223,7 +223,6 @@ struct uf_omci_frame {
 };
 
 struct uf_omci_retry {
-	unsigned char request[40];
 	struct uf_omci_frame reply;
 	unsigned int valid;
 };
@@ -245,6 +244,30 @@ static inline unsigned int uf_omci_crc(const unsigned char *p)
 	return uf_omci_crc_n(p, 44);
 }
 
+/* Check the original PDU before it can qualify an RX path. A zero MIC
+ * is still a value to compare. Opcode support is decided by the worker. */
+static inline int uf_omci_integrity(const unsigned char *p, size_t len)
+{
+	unsigned int mic;
+
+	if (!p || len < 14 || len > UF_OMCI_MAX)
+		return -EMSGSIZE;
+	if (p[3] == 11) {
+		if (uf_be16(p + 8) != len - 14)
+			return -EMSGSIZE;
+	} else if (p[3] == 10) {
+		if (len != UF_OMCI_SIZE)
+			return -EMSGSIZE;
+		/* Ignore CPCS-UU and CPI on receive, but include both in the CRC. */
+		if (uf_be16(p + 42) != 40)
+			return -EBADMSG;
+	} else {
+		return -EOPNOTSUPP;
+	}
+	mic = ((unsigned int)uf_be16(p + len - 4) << 16) | uf_be16(p + len - 2);
+	return mic == uf_omci_crc_n(p, len - 4) ? 0 : -EBADMSG;
+}
+
 /* GEM CTP and IW TP have a one-byte option between two-byte pointers.
  * Count only the writable attributes consumed by uf_gem_set(). */
 static inline unsigned int uf_gem_set_size(unsigned int entity, unsigned int mask)
@@ -260,21 +283,22 @@ static inline unsigned int uf_gem_set_size(unsigned int entity, unsigned int mas
 }
 
 /* G.988 11.2 and A.2. Validate the original PDU before extracting the
- * implemented attributes. Unknown optional trailing fields are part of
- * the MIC and of the transaction identity, even when ignored by the ME.
+ * implemented attributes. The MIC covers optional trailing fields even
+ * when the ME ignores them.
  */
 static inline int uf_omci_extended_check(const unsigned char *p, size_t len)
 {
-	unsigned int crc, body, entity, need;
+	unsigned int body, entity, need;
+	int err;
 
 	if (!p || len < 14 || len > UF_OMCI_MAX)
 		return -EMSGSIZE;
-	body = uf_be16(p + 8);
-	if (body != len - 14)
-		return -EMSGSIZE;
-	crc = ((unsigned int)uf_be16(p + len - 4) << 16) | uf_be16(p + len - 2);
-	if (p[3] != 11 || uf_omci_crc_n(p, len - 4) != crc)
+	if (p[3] != 11)
 		return -EBADMSG;
+	err = uf_omci_integrity(p, len);
+	if (err)
+		return err;
+	body = uf_be16(p + 8);
 	entity = uf_be16(p + 4);
 	switch (p[2]) {
 	case 0x44:
@@ -319,20 +343,15 @@ static inline size_t uf_omci_received(const unsigned char *p, size_t raw)
 	return raw == len + UF_OMCI_EXTRA ? len : raw;
 }
 
-/* The chip might check the CRC of a baseline message and remove it. No
- * source says what bytes 44..47 hold then. Four zero bytes mean that no
- * CRC was delivered. Anything else must be the right CRC. */
 static inline int uf_omci_check(const unsigned char *p, size_t len)
 {
-	unsigned int entity, crc;
+	unsigned int entity;
 
 	if (!p || len != UF_OMCI_SIZE)
 		return -EMSGSIZE;
 	if (p[3] != 0x0a)
 		return -EOPNOTSUPP;
-	/* Ignore CPCS-UU and CPI on receive, but include both in the CRC. */
-	crc = ((unsigned int)uf_be16(p + 44) << 16) | uf_be16(p + 46);
-	if (uf_be16(p + 42) != 40 || (crc && crc != uf_omci_crc(p)))
+	if (uf_omci_integrity(p, len))
 		return -EBADMSG;
 	entity = uf_be16(p + 4);
 	if (p[2] == 0x49 || (entity == 2 && p[2] == 0x48) ||

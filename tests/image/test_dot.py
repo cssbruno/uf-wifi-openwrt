@@ -9,6 +9,7 @@ import ssl
 import struct
 import subprocess as sp
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -42,12 +43,18 @@ class Server:
         self.context.load_cert_chain(folder/'cert', folder/'key')
         self.door = socket.create_server(SERVER)
         self.calls, self.questions, self.deaf = 0, [], set()
+        self.picky, self.refused = False, 0
         threading.Thread(target=self.work, daemon=True).start()
 
     def work(self):
         while True:
             link = self.door.accept()[0]
             self.calls += 1
+            # A first message with a "pre_shared_key" brings the ticket of an earlier connection.
+            if self.picky and b'\0\x29' in link.recv(4096, socket.MSG_PEEK):
+                self.refused += 1
+                link.close()
+                continue
             threading.Thread(target=self.serve, args=(link, self.calls), daemon=True).start()
 
     def serve(self, link, number):
@@ -62,6 +69,59 @@ class Server:
                     link.sendall((len(data)+more).to_bytes(2, 'big') + data + b'x'*more)
         except (OSError, EOFError):
             pass
+
+
+class DotLogging(unittest.TestCase):
+    def test_silent_answers(self):
+        """Exercise timeout accounting with a fake clock, no sockets or daemon."""
+        source = (OPENWRT/'more/uf-dot.c').read_text()
+        handling = source[source.index('static void expire_questions('):source.index('static void deliver(')]
+        stub = '''
+            #include <assert.h>
+            #include <stdio.h>
+            #include <time.h>
+            #define WAITING 8
+            #define PATIENCE 8
+            #define syslog(level, text) puts(text)
+            static struct { time_t since; int guest; } asked[WAITING];
+            static unsigned int faults, timeouts;
+            static time_t heard, replied;
+            static int line, waiting;
+            static void hang_up(void) { line = -1; }
+            static void leave(int guest) { (void)guest; }
+        '''
+        main = '''
+            int main(void) {
+                for (int i = 1; i <= 8; i++) {
+                    line = 1;
+                    asked[0].since = heard = i * 10;
+                    asked[0].guest = -1;
+                    waiting = 1;
+                    expire_questions(heard + 8);
+                    assert(waiting == 1 && line == 1);
+                    expire_questions(heard + 9);
+                    assert(!waiting && line == -1 && !faults);
+                }
+                assert(timeouts == 4);
+                heard = 92;
+                note_answer();
+                note_answer();
+                assert(!timeouts);
+                /* Late expirations from before that answer cannot reopen the warning. */
+                for (int i = 0; i < WAITING; i++)
+                    asked[i].since = 91;
+                waiting = WAITING;
+                expire_questions(101);
+                assert(!timeouts && !waiting);
+                return 0;
+            }
+        '''
+        with tempfile.TemporaryDirectory() as folder:
+            test = Path(folder)/'timeouts'
+            sp.run(['cc', '-std=c99', '-Wall', '-Wextra', '-Werror', '-x', 'c', '-', '-o', test],
+                   input=stub + handling + main, text=True, check=True)
+            self.assertEqual(sp.check_output([test], text=True).splitlines(), [
+                'The encrypted name server timed out repeatedly.', 'The encrypted name server answers again.'])
 
 
 class Dot(unittest.TestCase):
@@ -139,6 +199,18 @@ class Dot(unittest.TestCase):
         while not self.ask(2, limit=1):
             self.assertLess(time.monotonic()-begun, 20)
         self.assertGreater(time.monotonic()-begun, 5)
+
+    def test_a_refused_ticket(self):
+        """A server that hangs up on an old ticket gets a connection without one."""
+        self.start()
+        self.assertTrue(self.ask(1))
+        self.server.deaf.add(self.server.calls)			# From here on only a new connection helps
+        self.server.picky, refused = True, self.server.refused
+        self.addCleanup(setattr, self.server, 'picky', False)
+        begun = time.monotonic()
+        while not self.ask(2, limit=1):
+            self.assertLess(time.monotonic()-begun, 30)
+        self.assertEqual(self.server.refused, refused+1)
 
     def test_wrong_name(self):
         self.start('other.example')

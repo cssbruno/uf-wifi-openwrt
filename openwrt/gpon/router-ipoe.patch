@@ -25,7 +25,7 @@
  offer() {
      awk '
      function number(s) { return s ~ /^(0|[1-9][0-9]*)$/ }
-@@ -70,31 +86,30 @@
+@@ -76,31 +92,30 @@
      1:bound|1:renew|1:deconfig|1:nak|1:leasefail)
          case "$UF_IPOE_RUN" in "$lock"/session.????????) ;; *) exit 1 ;; esac
          read -r expected < "$UF_IPOE_RUN/device" && [ "$interface" = "$expected" ] || exit 1
@@ -71,7 +71,7 @@
  same_link() {
      [ ! -e "$pon/master" ] && is "$pon/ifindex" "$parent" || return 1
      if [ "$vid" = 0 ]; then [ "$idx" = "$parent" ]; return; fi
-@@ -111,10 +126,13 @@
+@@ -117,10 +132,13 @@
  read_status() {
      # The driver holds these records while it changes a link, for up to half
      # a second when the laser starts. A busy moment is not a lost service.
@@ -89,7 +89,7 @@
      done
      # Exactly three lines.
      case "$records" in
-@@ -165,9 +183,23 @@
+@@ -171,9 +189,23 @@
           END {exit !ok || found}' /proc/net/route
  }
  
@@ -113,7 +113,7 @@
      set -- "$dev" "$idx" "$address" "$gateway" "$dns1"
      if [ -n "$dns2" ]; then set -- "$@" "$dns2"; fi
      uf-lease "$@" && read -r now _ < /proc/uptime && [ "${now%%.*}" -lt "$expires" ] &&
-@@ -186,65 +218,112 @@
+@@ -192,65 +224,112 @@
  }
  
  withdraw() {
@@ -239,7 +239,7 @@
          clear|retry)
              withdraw || fail 'VLAN changed.'
              if [ "$1" = retry ]; then progress retry; else progress discover; fi
-@@ -253,33 +332,64 @@
+@@ -259,33 +338,64 @@
      read -r expires data <<EOF
  $1
  EOF
@@ -282,12 +282,12 @@
 +        ip -4 addr add "$cidr" dev "$dev"
 +        address=$cidr
 +        check_service 1 "$held" || { moved 'Grant changed during address assignment.'; return; }
-+        ip -4 route add default via "$router" dev "$dev" metric 600 ||
++        ip -4 route add default via "$router" dev "$dev" metric 600 onlink ||
 +            { moved 'Could not add the route.'; return; }
 +    fi
      address=$cidr
 -    check_service 1 1 || fail 'Grant changed during address assignment.'
--    ip -4 route add default via "$router" dev "$dev" metric 600
+-    ip -4 route add default via "$router" dev "$dev" metric 600 onlink
      gateway=$router
 -    printf 'nameserver %s\n' "$dns1" > "$session/dns.new"
 -    if [ -n "$dns2" ]; then printf 'nameserver %s\n' "$dns2" >> "$session/dns.new"; fi
@@ -316,7 +316,7 @@
  }
  
  # Never guess which of several services carries internet and never probe
-@@ -325,12 +435,73 @@
+@@ -331,12 +441,73 @@
      [ -f "$original" ] && [ ! -s "$original" ]
  }
  
@@ -391,7 +391,7 @@
      printf '%s\n' "$guard" | grep -Eq '^guard=(idle|prepared|running) last=[a-z0-9_]+ phase=[0-7] trips=[0-9]+$'
  }
  
-@@ -344,7 +515,7 @@
+@@ -350,7 +521,7 @@
      echo 'uf-ipoe: Waiting for the first GPON grant.'
      previous=
      while [ "$stop" = 0 ]; do
@@ -400,7 +400,7 @@
          [ "$stop" = 0 ] || break
          wait_ready || fail 'GPON guard, interface, routing or resolver changed.'
          binding=$observed
-@@ -386,23 +557,35 @@
+@@ -392,23 +563,35 @@
                  return 0
              fi
          fi
@@ -439,7 +439,7 @@
      # Do not ask for broadcast answers. An OLT can send those on a GEM port
      # of their own, which the driver does not receive.
      UF_IPOE_RUN="$session" udhcpc -f "$@" -t 4 -T 3 -i "$dev" -s /usr/bin/uf-ipoe >/dev/null 2>&1 &
-@@ -410,12 +593,24 @@
+@@ -416,12 +599,24 @@
  }
  
  [ ! -e /proc/mtd ] && grep -q ' / tmpfs ' /proc/mounts || fail 'Expected the RAM image.'
@@ -466,7 +466,7 @@
  # Defer shutdown until the current change is recorded for cleanup.
  trap 'stop=1' HUP INT TERM
  if [ "$mode" = await ]; then
-@@ -436,6 +631,7 @@
+@@ -442,6 +637,7 @@
      ip link add link pon0 name "$dev" type vlan id "$vid" loose_binding on
      idx=$(cat "$net/$dev/ifindex")
      created=1
@@ -474,7 +474,7 @@
  else
      idx=$(cat "$net/$dev/ifindex")
      if [ "$native" = 0 ] && [ "$vid" != 600 ]; then
-@@ -448,10 +644,26 @@
+@@ -454,10 +650,26 @@
  start_session
  while [ "$stop" = 0 ]; do
      count=0 problem=
@@ -503,7 +503,7 @@
          problem='DHCP client stopped.'
      elif [ -z "$address" ] && ! unused; then
          problem='Routing or resolver changed while awaiting DHCP.'
-@@ -460,8 +672,9 @@
+@@ -466,8 +678,9 @@
          read -r event < "$session/pending"
          rm -f "$session/pending"
          install_offer "$event"
@@ -515,7 +515,7 @@
      fi
      if [ -n "$problem" ]; then
          # A local conflict or failed DHCP client alone never permits a retry.
-@@ -472,6 +685,6 @@
+@@ -478,6 +691,6 @@
          start_session
          continue
      fi

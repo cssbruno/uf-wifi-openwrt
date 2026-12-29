@@ -369,7 +369,7 @@ def scenes(folder, vlan):
             guest.ok("kill -STOP $(pgrep -f /usr/libexec/uf-laser)")
             guest.ok(f"rm /tmp/pon0/orders; sed 's/state=[a-z]*/state={state}/' /tmp/pon0/uf_fiber > /tmp/pon0/new; "
                      "mv /tmp/pon0/new /tmp/pon0/uf_fiber")
-            assert 'again within a minute' in guest.page('wan')
+            assert 'again automatically' in guest.page('wan')
             guest.ok("kill -CONT $(pgrep -f /usr/libexec/uf-laser)")
             guest.until('[ "$(wc -l < /tmp/pon0/orders)" = 2 ]', 40)
             assert guest.orders() == ['laser-off', 'laser-on vlan=0']
@@ -1227,8 +1227,10 @@ def six_plain_scenes(folder):
 
     guest = Six(initrd, flash)
     try:
-        guest.begin(3, 1)
+        # This time the address stands alone and the gateway is outside.
+        guest.begin(3, 2)
         guest.until(six_state('active'), 150)
+        guest.ok(PLAIN[:-1] + f"32 ' && ip -4 route | grep -q '^default via 100.64.0.1 dev pon0.600 .*onlink' && grep -q ' phase=active$' {STATE}")
         guest.advert('life=900 .*20010db800090140/64[+]1800[+]3600.*')
         assert '20010db800070100/64+0+' in guest.heard('advert')
         assert re.fullmatch(ANY, guest.probe('forward6'))
@@ -1486,15 +1488,16 @@ def guest_scenes(folder):
             """Set the clock as if this start had been at that time."""
             age = int(float(guest.ok('cut -d " " -f 1 /proc/uptime')))
             guest.ok(f"date -s \"@$(($(date -d '2026-12-23 {hour:02}:{minute:02}:20' +%s) + {age}))\"")
-        # Somebody restarted it at night, and wants the Wi-Fi.
-        started(3, 40)
+        # Somebody restarted it at the scheduled minute and wants the Wi-Fi.
+        started(4, 0)
+        guest.ok('test ! -e /tmp/uf-restart.boot')
         guest.ok('touch /tmp/uf-clock')
         guest.until('grep -q ^skip /tmp/uf-wifi/hours', 45)
         guest.ok('sleep 25', 40)
         assert guest.run(bss)[0] == 0
-        # The same start, had it been the planned one.
-        guest.ok('rm /tmp/uf-wifi/hours')
-        started(4, 0)
+        # Same time, with a request from the previous boot. The system
+        # scenario below checks the actual handoff through flash.
+        guest.ok("echo 7f0400 $(date -d '2026-12-23 04:00:00' +%s) > /tmp/uf-restart.boot && rm /tmp/uf-wifi/hours")
         guest.until('grep -q ^off /tmp/uf-wifi/hours && ! ' + bss, 60)
         guest.sign_in()
         assert 'Off by hours' in guest.page('wifi')
@@ -1881,6 +1884,7 @@ def system_scenes(folder):
     try:
         assert guest.ok('uf-settings get all') == kept
         guest.until("pgrep -f 'uf-restart plan 7f0400'", 60)
+        guest.ok('test ! -e /tmp/uf-restart.boot')
         guest.sign_in()
         assert notice not in guest.page('wan')
         # A pretend age of the board, and the clock of the operator just before the time.
@@ -1901,6 +1905,7 @@ def system_scenes(folder):
         guest.sign_in()
         guest.ok("date -s '2026-12-21 04:03:00'; touch /tmp/uf-clock")
         guest.until("grep -q ' restart planned [.]' /tmp/uf-events/new", 45)
+        guest.ok('test -s /tmp/uf-restart.boot && test ! -e /overlay/uf-restart.pending')
         assert 'The router restarted at the planned time' in guest.request('/admin/status/connection')[1]
         guest.ok('sleep 40', 60)
         assert 'does not restart by itself' in system('reboot', 'plan') and get('restart') == ''
