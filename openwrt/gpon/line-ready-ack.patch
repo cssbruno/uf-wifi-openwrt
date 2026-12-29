@@ -1,0 +1,22 @@
+The line readiness check needs the urgent queue selected, but it sends
+no reply. Check once without waiting for space. Keep the normal wait
+for commands that actually need to enqueue an acknowledgement.
+---
+--- a/rtl9607c_controller.c
++++ b/rtl9607c_controller.c
+@@ -1396,8 +1396,13 @@
+  * does not matter. */
+ static int uf_ctl_line_ready(struct uf_controller *c, unsigned long long epoch)
+ {
+-	int err = uf_ack_select(c, epoch, c->state.id);
+-
++	int err;
++
++	ASSERT_RTNL();
++	err = regmap_write(c->map, UF_ACK_QUEUE, UF_ACK_URGENT);
++	if (err)
++		return err;
++	err = uf_ack_ready(c, epoch, c->state.id);
+ 	return err == -ENOSPC ? 0 : err;
+ }
+ 

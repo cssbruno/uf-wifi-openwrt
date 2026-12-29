@@ -65,9 +65,9 @@ static inline unsigned int uf_offers_link(const struct uf_links *l, const struct
 					  unsigned int n)
 {
 	const struct uf_me *mapper;
-	unsigned int at, tp = uf_be16(ani->value + 4);
+	unsigned int at, tp = uf_be16(ani->value + 4), mapped = ani->value[3] == 3;
 
-	if (ani->value[3] == 3) {
+	if (mapped) {
 		mapper = uf_links_me(l, 130, tp);
 		if (!mapper)
 			return UF_LINKS;
@@ -76,13 +76,18 @@ static inline unsigned int uf_offers_link(const struct uf_links *l, const struct
 		return UF_LINKS;
 	}
 	at = tp == 0xffff ? UF_LINKS : uf_links_path(l, 266, tp);
-	return at == UF_LINKS || l->path[at].passive ? UF_LINKS : at;
+	/* An IW can be changed before the old pointer to it is cleared.
+	 * Match both ends just as uf_bridge_derive() does for forwarding. */
+	if (at == UF_LINKS || l->path[at].passive || l->path[at].mapper != mapped ||
+	    l->path[at].bridge != uf_be16(ani->value + (mapped ? 4 : 0)))
+		return UF_LINKS;
+	return at;
 }
 
 static inline void uf_links_offers(const struct uf_links *l, const struct uf_path *path,
 				   struct uf_offers *o)
 {
-	unsigned int i, j, n, at, seen, own, named;
+	unsigned int i, j, n, at, seen, own, named, ports = 0, peers = 0;
 
 	memset(o, 0, sizeof(*o));
 	for (i = 0; i < UF_LINK_MES; i++) {
@@ -96,17 +101,15 @@ static inline void uf_links_offers(const struct uf_links *l, const struct uf_pat
 			if (at == UF_LINKS)
 				continue;
 			seen |= 1U << at;
-			own |= path->created && l->path[at].iw == path->iw;
+			own |= path->created && path->iw_present && path->mapper &&
+			       l->path[at].mapper && l->path[at].bridge == path->bridge &&
+			       l->path[at].iw == path->iw;
 		}
 		if (!seen)
 			continue;
-		for (at = 0; at < UF_LINKS; at++) {
-			if (!(seen & (1U << at)))
-				continue;
-			o->connections++;
-			if (own && l->path[at].iw != path->iw)
-				o->gem[o->lost++] = l->path[at].gem;
-		}
+		ports |= seen;
+		if (own)
+			peers |= seen;
 		named = uf_offers_filter(o, uf_links_me(l, 84, ani->id));
 		/* Without a list of its own, the ports on the other side count. */
 		for (j = 0, n = named; !n && j < UF_LINK_MES; j++) {
@@ -119,6 +122,23 @@ static inline void uf_links_offers(const struct uf_links *l, const struct uf_pat
 			named += uf_offers_table(o, l, uf_links_tags(l, uni));
 		}
 		o->open += !named;
+	}
+	/* A second bridge port can name the same mapper. Keep the VLANs
+	 * from both filters, but count a GEM Port-ID only once, even when
+	 * it belongs to multiple CTPs (G.988 9.2.3). Only the selected
+	 * mapper, with at most eight entries, contributes lost ports. */
+	for (i = 0; i < UF_LINKS; i++) {
+		unsigned int aliases = 1U << i, gem = l->path[i].gem;
+
+		if (!(ports & aliases))
+			continue;
+		for (j = i + 1; j < UF_LINKS; j++)
+			if (l->path[j].gem == gem)
+				aliases |= 1U << j;
+		ports &= ~aliases;
+		o->connections++;
+		if ((peers & aliases) && gem != path->gem)
+			o->gem[o->lost++] = gem;
 	}
 }
 #endif

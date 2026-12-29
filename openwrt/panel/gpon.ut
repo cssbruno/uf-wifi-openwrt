@@ -11,7 +11,7 @@ const stage = !line ? _('No reading') : !line.on ? _('Laser off') : phase ? 'O' 
 const level = !line || line.state == 'stuck' || line.state == 'ended' || phase == 7 ? 'bad' :
     phase == 5 ? 'good' : line.on ? 'busy' : 'idle';
 const net = require('luci.controller.ufnet'), extras = net.extras(), tag = net.internet(), priorities = net.uses();
-const mismatch = state.service.waiting_tcont ? net.vlan_mismatch(line, state.saved) : null;
+const mismatch = state.service.no_path ? net.vlan_mismatch(line, state.saved) : null;
 // What was typed and refused comes back.
 const typed = (name, value) => (form ? form(name) : null) ?? value, policy = typed('policy', null);
 // Three empty lines to fill in, up to eight in all.

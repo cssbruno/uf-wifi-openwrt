@@ -146,7 +146,9 @@ HISTORY = (
     ("    withdraw || fail 'VLAN changed.'\n    check_service 1 0",
      "    why=renew\n    withdraw || fail 'VLAN changed.'\n    why=fault\n    check_service 1 0"),
     ('    progress active\n', '    progress active\n    online=1 said=\n    note up "$access" "$vid"\n'
-     '    [ -z "$had" ] || [ "$had" = "$address" ] || note net address\n    had=$address\n'),
+     '    if [ -n "$had" ] && [ "$had" != "$address" ]; then\n'
+     '        if [ "${had%/*}" = "${address%/*}" ]; then note net prefix; else note net address; fi\n'
+     '    fi\n    had=$address\n'),
     ("    echo 'uf-ipoe: Clearing an interrupted session.'\n",
      "    echo 'uf-ipoe: Clearing an interrupted session.'\n    note clear\n"),
     ("choice=$(select_service \"$binding\") || fail 'Ineligible or ambiguous initial GPON service.'",
@@ -323,7 +325,6 @@ GPON_WORDS = (
     ("'ONU-ID ' + x[4] + ' · Management GEM ' + x[5] + ' · Data GEM ' + x[8]",
      "sprintf(_('ONU-ID %s · Management GEM %s · Data GEM %s'), x[4], x[5], x[8])"),
     ("'Send ' + x[9] + ' · Receive ' + x[10]", "sprintf(_('Send %s · Receive %s'), x[9], x[10])"),
-    ("' · Waiting for OMCC'", "' · ' + _('Waiting for OMCC')"),
     ("'Entries into O5 ' + x[1] + ' · TO1 timeouts ' + x[2]", "sprintf(_('Entries into O5 %s · TO1 timeouts %s'), x[1], x[2])"),
     ("'GTC polling cycles ' + x[3] + ' · Interrupt faults ' + x[4]",
      "sprintf(_('GTC polling cycles %s · Interrupt faults %s'), x[3], x[4])"),

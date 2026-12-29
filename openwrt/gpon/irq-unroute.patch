@@ -1,0 +1,44 @@
+Retry disabling the GPON interrupt route on a later halt if the first
+readback failed. Apply after frame-sync.patch for the router images.
+---
+--- a/rtl9607c_rxtx.c
++++ b/rtl9607c_rxtx.c
+@@ -827,6 +827,17 @@
+ 	c->io.hold_required = false;
+ }
+ 
++/* A failed readback leaves the route unconfirmed. Retry at the next halt. */
++static void uf_rxtx_unroute(struct uf_controller *c)
++{
++	if (!c->io.routed)
++		return;
++	if (uf_irq_route(c, false))
++		netdev_err(c->net.pon, "Switch GPON interrupt shutdown unconfirmed\n");
++	else
++		c->io.routed = false;
++}
++
+ /* Stop production before any sleeping cleanup. The owner is responsible
+  * for a hardware interlock independent of Linux interrupt latency.
+  */
+@@ -838,6 +849,7 @@
+ 	if (!c->io.running) {
+ 		/* A staged device can be detached before its first start. */
+ 		uf_optics_shutdown(c, started_ns);
++		uf_rxtx_unroute(c);
+ 		return;
+ 	}
+ 	if (!uf_supervision_current(c))
+@@ -866,11 +878,7 @@
+ 	uf_omcc_flush(c);
+ 	if (c->io.requested)
+ 		disable_irq_nosync(c->io.line.irq);
+-	if (c->io.routed) {
+-		if (uf_irq_route(c, false))
+-			netdev_err(c->net.pon, "Switch GPON interrupt shutdown unconfirmed\n");
+-		c->io.routed = false;
+-	}
++	uf_rxtx_unroute(c);
+ 	if (c->io.owns_masks) {
+ 		int err = set_mask(c, TOP_MASK, TOP_GTC, false);
+ 

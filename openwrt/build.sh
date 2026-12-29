@@ -280,7 +280,9 @@ grep -Fq 'i2c1_pins[] = { 8, 9 };' "$pin_driver"
 cp "$here"/gpon/rtl9607c_tables.c "$dsa/"
 cp "$here"/gpon/rtl9607c_controller.{c,h} "$dsa/"
 cp "$here"/gpon/rtl9607c_rxtx.c "$dsa/"
-for name in frame-sync disabled-serial; do patch --batch --fuzz=0 -d "$dsa" -p1 < "$here/gpon/$name.patch"; done
+for name in frame-sync irq-unroute disabled-serial restore-retry line-ready-ack; do
+    patch --batch --fuzz=0 -d "$dsa" -p1 < "$here/gpon/$name.patch"
+done
 cp "$here/gpon/rtl9607c_supply_gpio.h" "$tests/test_supply_gpio.c" "$dsa/"
 cp "$here"/gpon/{rtl9607c_rx_irq.h,rtl9607c_rx_ring.h,rtl9607c_rx_gate.h,rtl9607c_drain.h,rtl9607c_omcc_gate.h,rtl9607c_rx2.h} "$tests/test_rx_ring.c" "$dsa/"
 cp "$here"/gpon/rtl9607c_rx2.c "$dsa/"
@@ -304,7 +306,7 @@ for name in onu-receive pon-tx gmac-queue gmac-tx gmac-timer gmac-open pon-slow 
 done
 cp "$paths"/rtl960x_gmac.c "$paths"/rtl9607c_dma.h "${gmac%/*}/"
 cp "$paths"/rtl9607c_{dma.h,onu.c} "$dsa/"
-for name in priority priority-tx alloc-ids auto-vlan port-filter onu-offers port-tcont ready-retry television; do
+for name in priority priority-tx alloc-ids auto-vlan port-filter onu-offers port-tcont ready-retry television mapper-selection; do
     patch -d "$dsa" --batch --fuzz=0 --no-backup-if-mismatch -p1 < "$here/gpon/$name.patch"
 done
 # The priority is part of the service that both drivers read.

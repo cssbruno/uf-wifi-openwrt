@@ -100,8 +100,8 @@ static int oam_reports(void)
 	step++;
 	if (!oam_reported(7, 1) || ctl->errors.carried)
 		goto out;
-	/* No room for the report or any of the three copies of the new
-	 * command. The first free slot belongs to its ACK, the next to REI. */
+	/* Each copy gets a distinct ACK, even if the queue only accepts
+	 * one at a time. Retiming does not restart the REI sequence. */
 	step++;
 	key_bus.room = 0;
 	key_bus.errors = 3;
@@ -118,18 +118,21 @@ static int oam_reports(void)
 	step++;
 	key_bus.room = 1;
 	key_bus.errors = 4;
-	oam_tick();
-	if (key_bus.sent != 1 || key_bus.msg[0].data[0] != 0x2a09 || key_bus.msg[0].data[1] != 0x122a ||
-	    key_bus.msg[0].data[2] != 0x12ff || ctl->errors.ack_pending || ctl->errors.carried != 9)
-		goto out;
+	for (i = 0; i < 3; i++) {
+		oam_tick();
+		if (key_bus.sent != 1 || key_bus.msg[0].data[0] != 0x2a09 ||
+		    key_bus.msg[0].data[1] != 0x122a || key_bus.msg[0].data[2] != 0x12ff ||
+		    ctl->errors.ack_pending != 2 - i || ctl->errors.carried != 9)
+			goto out;
+	}
 	key_bus.room = UINT_MAX;
 	oam_tick();
-	if (!oam_reported(9, 0))
+	if (!oam_reported(9, 2))
 		goto out;
 	step++;
 	key_bus.errors = U32_MAX;
 	oam_tick();
-	if (!oam_reported(U32_MAX, 1) || ctl->errors.carried || !oam_answered(stop) || !oam_quiet())
+	if (!oam_reported(U32_MAX, 3) || ctl->errors.carried || !oam_answered(stop) || !oam_quiet())
 		goto out;
 	/* A counter that cannot be read ends the session and the reports. */
 	step++;

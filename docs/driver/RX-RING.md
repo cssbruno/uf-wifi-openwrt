@@ -479,8 +479,10 @@ leaves the source masked and retains the completed descriptor and its
 service revision. The first dequeue schedules it again after processing
 the request, outside the queue lock. When provisioning changes, the
 controller marks every CPU-owned slot visible during the ring scan, even
-beyond an incomplete descriptor. The bitmap stays in CPU memory and clears
-one slot at a time as NAPI validates, wipes and recycles it. A completion
+beyond an incomplete descriptor. A second bitmap identifies completions
+present when the OMCC opened. Those frames are always discarded, even
+after another revision on the same GEM. Both bitmaps stay in CPU memory.
+NAPI clears each mark as it validates, wipes and recycles the slot. A completion
 still owned by the device when its slot is sampled cannot be dated by
 software. The board owner must verify the cutover on the
 physical ring. The driver rechecks the revision of each CPU copy and
@@ -593,8 +595,24 @@ worker retries after one tick so that detachment can cancel it without
 waiting for RTNL. A full RX queue reports `-ENOSPC` to the poller. A full TX queue
 leaves the oldest RX entry pending until a completion makes room and
 reschedules the worker. The VM test releases RTNL and waits for the ninth
-reply without manually draining the pending request. Processing
-rechecks the session and service revision after dequeue.
+reply without manually draining the pending request.
+
+A Set can change the data service while the other priority has a request
+in the software queue or a completed RX2 descriptor. On the same open OMCC,
+Get, Get Next, Get All Alarms, MIB Upload and their continuations retain
+their deadlines and use the parser's usual MIB and snapshot checks. RX2 can
+also queue a request during the Set itself, before the worker publishes the
+new revision. The worker rechecks the session, revision, SID and GEM after
+dequeue and counts each `-ESTALE` rejection. Disconnecting the OMCC clears
+the queue even if the next assignment uses the same GEM.
+
+For a delayed write, RX2 consults the transaction identifiers saved at the
+revision change. Under RTNL, the worker checks the current cached response
+again immediately before dispatch. A matching transaction gets that same
+response without another write. A new write or one whose response has been
+replaced stays at the old revision and is refused. The
+[duplex test](../../tests/driver/test_omcc_duplex.c) exercises both priority
+levels, cache eviction, a stalled descriptor and reuse of a management port.
 
 The owner supplies a positive `rx_timeout_ms`. RX uses monotonic deadlines
 starting at admission, first backpressure or watchdog detection, whichever

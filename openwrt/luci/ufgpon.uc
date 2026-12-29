@@ -96,6 +96,17 @@ function vlan_list(ids, limit) {
     }
     return true;
 }
+// onu_offers walks the whole VID bitmap in ascending order, including
+// numbers reserved by the switch. This is a report, never a grant.
+function offered_vlans(text) {
+    if (text === '-') return [];
+    let ids = split(text, ','), last = 0;
+    for (let id in ids) {
+        if (!match(id, /^[1-9][0-9]{0,3}$/) || +id <= last || +id > 4094) return null;
+        last = +id;
+    }
+    return ids;
+}
 function observed_vlans(sample) {
     if (sample == 'live=0 untagged=0 other=0')
         return 'Waiting for GPON service';
@@ -165,15 +176,19 @@ function service(raw) {
         (live && (!ready || !+x[8] || !+x[9] || +x[11])))
         return unknown;
     let stage = x[1] == 'fault' ? 'Session failure' :
-        x[2] == '0' ? 'Waiting for activation' : 'O' + x[2] + ' · Waiting for OMCC';
+        x[2] == '0' ? 'Waiting for activation' : 'O' + x[2] + ' · ' +
+        (x[2] == '5' ? 'Waiting for OMCC' : x[2] == '6' ? 'Recovering the GPON connection' :
+         x[2] == '7' ? 'Blocked by the provider' : 'Registration in progress');
     if (ready)
         stage = 'O5 · ' + (x[4] == '1' ? 'Basic and extended OMCI' : 'Basic OMCI') + ' · MIB ' + x[5];
+    // tcont describes the selected path. Even several assigned T-CONTs
+    // can leave it unset when two connections match the same VLAN.
     let data = !ready ? 'No service' : +x[11] ? 'Administrative lock' :
-        !+x[8] ? 'Waiting for T-CONT' : !+x[9] ? 'Waiting for GEM' :
+        !+x[8] ? 'No data path selected' : !+x[9] ? 'Waiting for GEM' :
         live ? 'Data interface active' : 'GEM configured, interface inactive';
     let grant = live && before == read('onu_binding') ? binding(before, +x[4]) : null;
     return { omcc: stage, queues: 'RX ' + x[6] + '/8 · TX ' + x[7] + '/8', data, live, grant,
-        waiting_tcont: ready && !+x[11] && !+x[8] };
+        no_path: ready && !+x[11] && !+x[8] };
 }
 function counters(x) {
     if (!x)
@@ -369,6 +384,7 @@ function apply(http) {
 
 return {
     status,
+    offered_vlans,
     gtc_counts,
     counter_readers: { onu_gtc: gtc_counts, onu_dma: dma_counts, onu_data: data_counts, onu_ingress: ingress_counts },
     apply: function() {

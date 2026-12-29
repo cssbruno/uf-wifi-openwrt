@@ -1170,15 +1170,20 @@ static int publish(const char *value, const struct kernel_param *kp)
 		static const u16 unmanaged[] = { 0x2a0e, 0x001a, 0xb01e, 0x45ab, 0x9911, 0 };
 		unsigned int writes = ack_bus.writes, rx = dequeues, extras = line.extras;
 		struct uf_gmac_omcc_binding replacement = guest_tx.omcc;
+		unsigned int admitted = ctl->queues.stats.rx;
 
 		replacement.epoch++;
+		/* Admit the descriptor under RTNL before deliver() releases it.
+		 * Otherwise the watchdog can find it just before withdrawal, or
+		 * retirement can discard it before the watchdog runs. */
 		if (ctl->queues.tx_count != 1 || management.retries != UF_OMCC_DEPTH + 1 ||
 		    guest_tx.slot[guest_tx.tail].cookie != management.cookie ||
 		    !(guest_tx.desc[guest_tx.tail].opts1 & BIT(31)) ||
 		    guest_post(NULL, guest_lan) ||
-		    guest_supply(guest_rx->head, &mgmt_rx, management.reply.bytes) ||
+		    guest_supply(guest_rx->head, &mgmt_rx, management.reply.bytes) || guest_poll(1, 1) ||
 		    ctl->enqueue_omcc(ctl, ctl->gtc.epoch, ctl->gtc.revision, &mgmt_rx, 0x1ab,
-				      management.reply.bytes, UF_OMCI_SIZE)) {
+				      management.reply.bytes, UF_OMCI_SIZE) ||
+		    ctl->queues.rx_count != 2 || ctl->queues.stats.rx != admitted + 2) {
 			rtnl_unlock();
 			return -EPROTO;
 		}
@@ -3826,17 +3831,22 @@ static int discovery(unsigned int session, unsigned int revision)
 	return 0;
 }
 
-/* The Set advances the real service revision while seven copies wait in
- * software and one is stalled in DMA. None may acquire the new revision. */
+/* A Set advances the service revision while seven new writes wait in
+ * software and one is stalled in DMA. None may acquire the new revision.
+ * Use an uncached TCI to distinguish these from a retry of the Set. */
 static int provision_tcont(unsigned int session, const u8 *wire, struct uf_omci_frame *reply)
 {
 	struct uf_omcc_queues *q = &ctl->queues;
+	u8 pending[UF_OMCI_SIZE];
 	u32 i, start, stale;
 
 	if (!line.active)
 		return exchange_omci(session, 2, 0x1ab, wire, UF_OMCI_SIZE, reply);
+	memcpy(pending, create, sizeof(pending));
+	pending[1] = 11;
+	uf_omci_finish(pending);
 	for (i = 0; i < UF_OMCC_DEPTH; i++)
-		if (guest_supply((guest_rx->head + i) % guest_rx->count, &mgmt_rx, wire))
+		if (guest_supply((guest_rx->head + i) % guest_rx->count, &mgmt_rx, i ? pending : wire))
 			return -EPROTO;
 	if (guest_raise(GUEST_MGMT) || guest_wait_poll(GUEST_ARMED) || q->rx_count != UF_OMCC_DEPTH)
 		return -EPROTO;
@@ -3845,7 +3855,7 @@ static int provision_tcont(unsigned int session, const u8 *wire, struct uf_omci_
 	start = guest_rx->head;
 	stale = q->stats.stale;
 	for (i = 0; i < guest_rx->count; i++)
-		if (guest_supply((start + i) % guest_rx->count, &mgmt_rx, i ? create : wire))
+		if (guest_supply((start + i) % guest_rx->count, &mgmt_rx, pending))
 			return -EPROTO;
 	if (guest_raise(GUEST_MGMT) || guest_wait_poll(GUEST_WAIT) ||
 	    guest_rx->held_revision != 2 || !q->held_deadline_ns || ctl->drain_omcc(ctl) ||
@@ -3855,14 +3865,14 @@ static int provision_tcont(unsigned int session, const u8 *wire, struct uf_omci_
 	    guest_rx->held_revision || q->rx_count != UF_OMCC_DEPTH - 1)
 		return -EPROTO;
 	for (i = 1; i < UF_OMCC_DEPTH; i++)
-		if (ctl->drain_omcc(ctl) != -ESTALE)
+		if (ctl->drain_omcc(ctl) != -ESTALE || q->stats.stale != stale + guest_rx->count + i)
 			return -EPROTO;
 	if (q->rx_count || q->tx_count != 1 || guest_complete(management.cookie, &management.reply))
 		return -EPROTO;
 	*reply = management.reply;
 	/* A completion behind an empty slot precedes the next Create.
 	 * Keep the gap open until the first fresh Get/Set at revision 4. */
-	return guest_supply((guest_rx->head + 2) % guest_rx->count, &mgmt_rx, create);
+	return guest_supply((guest_rx->head + 2) % guest_rx->count, &mgmt_rx, pending);
 }
 
 static int provision(unsigned int session)

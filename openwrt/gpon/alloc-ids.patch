@@ -2,8 +2,6 @@ Changes of the Alloc-IDs that touch only their own service. For the router
 images, whose inventory has several T-CONTs:
 - The withdrawal of the Alloc-ID of the service stops it, but keeps the MIB.
   Otherwise the service stays down until the OLT finds that its MIB is gone.
-- Without a Set of the T-CONT, each keeps its Alloc-ID when another one is
-  withdrawn. The order of the assignments counts only for the first choice.
 - A new Alloc-ID of another service, and a Set of a value that the data path
   does not use, do not make a new revision, which would close the service.
 Applied at the end, after priority-tx.patch. Checked by tests/driver/test_fuzz.py.
@@ -44,15 +42,6 @@ Applied at the end, after priority-tx.patch. Checked by tests/driver/test_fuzz.p
  	return 0;
  }
  
-@@ -316,7 +323,7 @@
- 		if (m[2] != 0x4f)
- 			return -EOPNOTSUPP;
- 		memset(&ch->spare, 0, sizeof(ch->spare));
--		uf_links_bind(&ch->profile, &ch->assignments, &ch->spare);
-+		uf_links_bind(&ch->profile, &ch->assignments, a->id, &ch->spare);
- 		return uf_channel_select(ch, a, &none, changed);
- 	}
- 	memcpy(&ch->spare, &ch->links, sizeof(ch->spare));
 @@ -402,7 +409,8 @@
  	if (err)
  		return err;
@@ -115,7 +104,7 @@ Applied at the end, after priority-tx.patch. Checked by tests/driver/test_fuzz.p
  			err = uf_channel_revise(ch);
  			if (err)
  				return err;
-@@ -1004,21 +1032,23 @@
+@@ -1004,19 +1032,23 @@
  		err = 0;
  		uf_o5_commit(&ch->assignments, &change);
  		if (change.changed && (change.type == UF_CONFIG_PORT ||
@@ -129,15 +118,12 @@ Applied at the end, after priority-tx.patch. Checked by tests/driver/test_fuzz.p
 -			struct uf_path bound = ch->path;
 -
 -			if (ch->profile.tconts) {
--				if (!change.enable && change.type == UF_ASSIGN_ALLOC)
--					uf_links_withdraw(&ch->links, change.id);
--				uf_links_bind(&ch->profile, &ch->assignments, &ch->links);
 +			if (unmoved) {
 +				/* The preview already resolved bound. Only T-CONT bindings
 +				 * in the links table change on an additional grant. */
 +				memcpy(ch->links.tcont, ch->spare.tcont, sizeof(ch->links.tcont));
 +			} else if (ch->profile.tconts) {
-+				uf_links_bind(&ch->profile, &ch->assignments, a->id, &ch->links);
+ 				uf_links_bind(&ch->profile, &ch->assignments, a->id, &ch->links);
  				memcpy(&ch->draft, &ch->bridge, sizeof(ch->draft));
  				uf_links_resolve(&ch->profile, &ch->links, ch->tcont, &ch->path,
  						 &ch->draft, &bound);
@@ -146,63 +132,6 @@ Applied at the end, after priority-tx.patch. Checked by tests/driver/test_fuzz.p
  				uf_path_bind(&ch->assignments, &bound);
  			}
  			if (bound.created && memcmp(&bound, &ch->path, sizeof(bound)))
---- a/rtl9607c_links.h
-+++ b/rtl9607c_links.h
-@@ -50,33 +50,31 @@
- 	unsigned int tcont, slot;
- };
- 
--/* The n-th T-CONT can take the n-th PLOAM assignment unless the OLT
-- * already assigned it to a different T-CONT. See uf_path_bind(). */
-+/* Keep other grants stable on withdrawal. Remember an explicit Alloc-ID
-+ * while its grant is absent, then restore it on reassignment. */
- static inline void uf_links_bind(const struct uf_mib_profile *p, const struct uf_assignments *set,
--				 struct uf_links *l)
--{
--	unsigned int i;
--
-+				 unsigned int onu_id, struct uf_links *l)
-+{
-+	unsigned int i, j = 0;
-+
-+	/* Alloc-ID zero is valid for ONU 0. An unbound slot has both fields
-+	 * clear. A withdrawn additional grant retains its nonzero ID. */
- 	for (i = 0; i < p->tconts && i < UF_TCONT_LIMIT; i++)
--		if (!l->tcont[i].chosen)
--			l->tcont[i].assigned = 0;
-+		if (l->tcont[i].assigned || l->tcont[i].alloc)
-+			l->tcont[i].assigned = uf_allocated(set, onu_id, l->tcont[i].alloc);
- 	for (i = 0; i < p->tconts && i < UF_TCONT_LIMIT; i++) {
--		if (l->tcont[i].chosen)
-+		if (l->tcont[i].chosen || l->tcont[i].assigned)
- 			continue;
--		l->tcont[i].assigned = i < set->count &&
--					uf_links_owner(l, set->order[i]) == UF_TCONT_LIMIT;
--		l->tcont[i].alloc = l->tcont[i].assigned ? set->order[i] : 0;
--	}
--}
--
--/* An Alloc-ID was withdrawn. A T-CONT the OLT pointed at it has none. */
--static inline void uf_links_withdraw(struct uf_links *l, unsigned int alloc)
--{
--	unsigned int i;
--
--	for (i = 0; i < UF_TCONT_LIMIT; i++)
--		if (l->tcont[i].chosen && l->tcont[i].assigned && l->tcont[i].alloc == alloc)
--			l->tcont[i].assigned = l->tcont[i].alloc = 0;
-+		l->tcont[i].alloc = 0;
-+		/* Earlier entries are all in use for the rest of this pass. */
-+		for (; j < set->count; j++) {
-+			if (uf_links_owner(l, set->order[j]) < UF_TCONT_LIMIT)
-+				continue;
-+			l->tcont[i].assigned = 1;
-+			l->tcont[i].alloc = set->order[j++];
-+			break;
-+		}
-+	}
- }
- 
- static inline unsigned int uf_links_path(const struct uf_links *l, unsigned int entity,
 --- a/rtl9607c_service.h
 +++ b/rtl9607c_service.h
 @@ -199,6 +199,20 @@ static inline int uf_path_equal(const struct uf_path *a, const struct uf_path *b

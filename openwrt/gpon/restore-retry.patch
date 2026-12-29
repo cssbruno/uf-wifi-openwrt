@@ -1,0 +1,14 @@
+When RTNL is busy, retry the pending service restore after 50 ms.
+This matches the first refresh delay and avoids polling every tick.
+---
+--- a/rtl9607c_controller.c
++++ b/rtl9607c_controller.c
+@@ -2049,7 +2049,7 @@
+ 	/* Detach and replacement cancel synchronously while holding RTNL. */
+ 	if (!rtnl_trylock()) {
+ 		if (READ_ONCE(c->retry_generation))
+-			schedule_delayed_work(&c->restore, 1);
++			schedule_delayed_work(&c->restore, msecs_to_jiffies(50));
+ 		return;
+ 	}
+ 	gen = c->retry_generation;

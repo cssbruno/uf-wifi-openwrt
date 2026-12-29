@@ -102,21 +102,26 @@ function add(s, t, code, args, n) {
 function lost(s, t, why, args) {
     if (!s.online) return;
     s.online = false;
-    s.since = t;
     s.counted = why != 'stop' && t - s.asked > 90;
     // A new address from the provider takes a moment. That is no interruption,
     // unless the moment gets long.
     s.renewing = s.counted && why == 'renew';
+    if (s.renewing) s.beforeRenew = s.since;
+    s.since = t;
     if (s.renewing) return;
     if (s.counted) s.drops++;
     add(s, t, 'down', [ why, ...args ]);
 }
 
+// Times come from /proc/uptime. Compare centiseconds so a full minute
+// (e.g. 100.01 through 160.01) is never rounded down to a quick renewal.
+const quickRenewal = (s, t) => ticks(t) - ticks(s.since) < 6000;
+
 function found(s, t, args) {
     if (s.online) return;
     // What the owner asked for ends here. The next interruption counts again.
     s.asked = s.stopped = -day;
-    let quick = s.renewing && t - s.since < 60;
+    let quick = s.renewing && quickRenewal(s, t);
     if (s.renewing && !quick) {
         s.drops++;
         add(s, s.since, 'down', [ 'renew' ]);
@@ -132,7 +137,11 @@ function found(s, t, args) {
     }
     s.online = s.ever = true;
     s.counted = s.renewing = false;
-    s.since = t;
+    // A quick renewal does not count as a new connection. Keep the same
+    // start time across history reads, even if older entries have rotated.
+    s.since = quick && number(s.beforeRenew) && s.beforeRenew >= s.from && s.beforeRenew <= s.since ?
+        s.beforeRenew : t;
+    delete s.beforeRenew;
     if (!quick) add(s, t, 'up', args);
 }
 
@@ -360,7 +369,7 @@ function read() {
     if (lock) lock.close();
     // A change of the address that takes long is an interruption already. The
     // file only learns of it at the end, see "found".
-    if (s.renewing && now != null && now - s.since >= 60) {
+    if (s.renewing && now != null && !quickRenewal(s, now)) {
         s.renewing = false;
         s.drops++;
         add(s, s.since, 'down', [ 'renew' ]);

@@ -333,7 +333,7 @@ static void test_errors(void)
 	assert(b.msg.data[0] == 0x2a09 && b.msg.data[1] == 0x12ff && b.msg.data[2] == 0x1200 &&
 	       b.msg.data[3] == 0x001f && b.msg.data[4] == 0x4000);
 	b.ch.oam.sequence = 9;
-	assert(!take(&b, slow) && b.watches == 2 && b.interval == 0x01020304 && !b.ch.oam.sequence);
+	assert(!take(&b, slow) && b.watches == 2 && b.interval == 0x01020304 && b.ch.oam.sequence == 9);
 	assert(!take(&b, off) && b.watches == 3 && !b.interval && !b.ch.oam.interval);
 	/* No reply and no change: only one laser level is calibrated. */
 	i = b.sent;

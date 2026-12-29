@@ -393,7 +393,7 @@ dhcp() (
     read -r session < "$W/session"
     event=$1 host=$2 router=$3 lease=$4
     shift 4
-    env UF_IPOE_RUN="$session" interface="$LINK" ip="$host" subnet=255.255.255.0 router="$router" \
+    env UF_IPOE_RUN="$session" interface="$LINK" ip="$host" subnet="${DHCP_MASK:-255.255.255.0}" router="$router" \
         lease="$lease" dns="$*" $SH "$W/usr/bin/uf-ipoe" "$event" || :
 )
 

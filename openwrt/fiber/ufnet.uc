@@ -64,15 +64,36 @@ function fault(line, net) {
     return null;
 }
 
+// uf-online holds its first confirmed VID in an unlinked file. Reopen it
+// with a separate offset so the supervisor can still read the child's report.
+// A new supervisor has its own file, even if the old client is still exiting.
+function confirmed(service) {
+    if (!service?.running || service.selected !== 'auto' || type(service.pid) != 'int' || service.pid <= 0) return null;
+    let path = '/proc/' + service.pid + '/fd/7';
+    if (!match(fs.readlink(path) ?? '', /^\/tmp\/uf-online\.[a-zA-Z0-9]{6} \(deleted\)$/)) return null;
+    let vid = match(fs.readfile(path, 6) ?? '', /^(0|[1-9][0-9]{0,3})\n$/)?.[1];
+    if (vid == null || +vid > 4083) return null;
+    return vid === '0' ? 'untagged' : vid;
+}
+
 // Why an authorized line has no internet yet.
 function problem(net, data) {
-    if (!net.grant || net.phase) return null;
+    // Discovery, login and address confirmation refer to this exact grant.
+    // Waiting may still describe an earlier grant, or the lack of one.
+    if (!net.grant || (net.phase && net.step != 'waiting' && net.step != 'pending')) return null;
     let services = net.grant.services;
-    if (data.vlan == 'untagged') {
-        if (length(services) <= 1) return null;
-    } else {
-        for (let item in services) if (item.key === data.vlan) return null;
+    let automatic = data.vlan == 'untagged';
+    if (automatic && length(services) == 1) {
+        let previous = confirmed(net.service);
+        if (previous && previous !== services[0].key)
+            return sprintf(_('The router blocked the switch from %s to %s. Confirm the new service with the provider before pressing Reconnect.'),
+                vlan_name(previous), vlan_name(services[0].key));
     }
+    // A live client can itself make ready false. Only the selected handoff's
+    // residual flag identifies an address from the previous generation.
+    let selected = automatic ? (length(services) == 1 ? services[0] : null) :
+        filter(services, item => item.key === data.vlan)[0];
+    if (selected) return selected.stale ? _('Reopening blocked · IPv4 from the previous session') : null;
     let names = join(', ', map(services, item => vlan_name(item.key)));
     return data.vlan == 'untagged' ? sprintf(_('The provider delivered %s. Save the internet VLAN.'), names) :
         sprintf(_('The provider did not deliver VLAN %s. It delivered %s.'), data.vlan, names || _('no service'));
@@ -89,13 +110,19 @@ function gem_pending(line) {
 // T-CONTs already allocated. Use the same evidence and grace period on GPON.
 function vlan_mismatch(line, data) {
     if (!data?.vlan || line?.state != 'running' || line.phase != 5) return null;
-    let found = match(fs.readfile(named) ?? '', /^offers=v1 [a-z0-9= ]*open=0 vlans=([1-9][0-9]{0,3}(,[1-9][0-9]{0,3})*)( |\n)/)?.[1];
-    let vids = split(found ?? '', ',');
-    // A blank internet VLAN selects the sole service automatically. A
-    // single advertised VID is not a reason to ask for a manual change.
-    if (!found || index(vids, data.vlan) >= 0 || (data.vlan == 'untagged' && length(vids) == 1)) return null;
+    let found = match(fs.readfile(named, 4096) ?? '', /^offers=v1 connections=([1-9][0-9]*) open=0 vlans=([0-9,]+) lost=(-|[0-9]{1,4}(,[0-9]{1,4}){0,7})\n$/);
+    if (!found) return null;
+    let offered = require('luci.controller.ufgpon').offered_vlans(found[2]);
+    if (!length(offered) || index(offered, data.vlan) >= 0) return null;
     let up = filter(events.read().list, item => item.code == 'line' && item.args[0] == 'up')[-1];
     if (up && events.uptime() - up.last < 10) return null;
+    let vids = filter(offered, vid => +vid <= 4083);
+    if (!length(vids))
+        return _('The provider lists only VLANs reserved by the switch. Ask the provider for an internet VLAN from 1 to 4083.');
+    // Several GEM ports can be branches of a single priority mapper.
+    // Report what the driver saw without assuming why the path is missing.
+    if (data.vlan == 'untagged' && length(vids) == 1)
+        return +found[1] > 1 ? sprintf(_('The provider lists VLAN %s and several GEM ports. Check the internet service with the provider.'), vids[0]) : null;
     let more = length(vids) - 12;
     let list = join(', ', slice(vids, 0, 12));
     list = more > 0 ? sprintf(_('VLAN %s and %d more'), list, more) : 'VLAN ' + list;
@@ -135,7 +162,6 @@ function summary(line, data, net, trouble, wrong, get_address) {
           text: lit && !stopped ? line.text + (phase ? ' (O' + phase + ')' : '') : _('Waits for the laser') },
         { name: _('Internet'), level: online ? 'good' : trouble ? 'bad' : registered ? 'busy' : 'idle',
           text: trouble ?? (active && !address ? _('Waiting for a confirmed IPv4 address on the current connection.') :
-            !registered && net.step == 'active' ? _('Waiting for GPON registration.') :
             net.phase ?? (net.service?.running ? _('Starting') : _('Stopped'))) }
     ];
     if (online) wrong = null;
@@ -192,6 +218,15 @@ function patient() {
 
 function status() {
     let data = saved.state(), net = require('luci.controller.ufipoe').status(), line = laser.status();
+    // O5 can end between the handoff and laser readings. Do not diagnose the
+    // previous client or let a form save its VLAN after registration loss.
+    if (line?.state != 'running' || line.phase != 5) {
+        net.grant = null;
+        if (net.step && net.step != 'pending' && net.step != 'waiting') {
+            net.step = null;
+            net.phase = _('Waiting for GPON registration.');
+        }
+    }
     if (line?.state == 'stuck') line.text = _('Stop not confirmed. Laser blocked. The router checks again automatically');
     let trouble = data?.vlan ? problem(net, data) ?? unserved(line, net, data) : null;
     return { line, data, net, problem: trouble, summary: summary(line, data, net, trouble, fault(line, net), wan_address) };
@@ -199,17 +234,34 @@ function status() {
 
 // Fixed commands. A value leaves the flash through a pipe, for the driver
 // and for the page of the signed-in owner. It never enters a log.
-// An empty field ends like a failure. Only while the store answers is it empty.
+// An unset field exits with 1 and no output. A read error can also exit
+// with 1, with a diagnostic, even if a subsequent status check succeeds.
 // A form with fields that were not read would erase them.
 let unread = false;
-function stored(command) {
-    let from = fs.popen(command + ' 2>/dev/null', 'r');
-    let text = from?.read('all') ?? '';
-    if (from?.close() !== 0 && system('uf-settings status >/dev/null 2>&1') !== 0) unread = true;
-    return text;
+function kept(name) {
+    let from = fs.popen('uf-settings get ' + name + ' 2>&1', 'r');
+    let text = from?.read('all'), status = from?.close(), value = null;
+    if (status === 1 && !length(text) && system('uf-settings status >/dev/null 2>&1') === 0)
+        value = '';
+    else if (status === 0 && length(text)) {
+        if (name == 'slid-raw') {
+            if (length(text) == 10) value = text;
+        } else if (match(text, /^[!-~]+\n$/)) {
+            let field = trim(text);
+            if (name == 'priority' ? match(field, /^[1-7]$/) :
+                name == 'label' ? match(field, /^([0-9a-f]{2}){1,80}$/) :
+                name == 'six' ? field === 'on' : true) value = field;
+        }
+    }
+    let marker = '/tmp/uf-net-read-' + name + '.fault';
+    if (value === null) {
+        unread = true;
+        if (fs.mkdir(marker, 0700))
+            system([ 'logger', '-t', 'uf-net', 'settings_read_failed field=' + name ]);
+    } else if (fs.rmdir(marker))
+        system([ 'logger', '-t', 'uf-net', 'settings_read_recovered field=' + name ]);
+    return value;
 }
-
-const kept = (name) => trim(stored('uf-settings get ' + name));
 
 // 802.1p, from 0 to 7. The flash holds no 0.
 function priority(text) {
@@ -230,11 +282,16 @@ const wrong_label = () => _('A VLAN name has up to 20 letters, numbers or symbol
 const uses = () => [_('Normal'), _('Background'), _('Better than normal'), _('Important'), _('Video'), _('Voice'), _('Network control'), _('Highest')];
 
 // The internet VLAN as its owner describes it. The number is in the state.
-const internet = () => ({ priority: kept('priority') || '0', name: hexdec(kept('label')) ?? '' });
+function internet() {
+    let rank = kept('priority'), name = kept('label');
+    return { priority: rank === '' ? '0' : rank, name: name === null ? null : hexdec(name) ?? '' };
+}
 
 // IPv6 is off until the owner wants it. uf-six writes down how far it is.
 function six() {
-    if (kept('six') != 'on') return { on: false, text: _('Off') };
+    let enabled = kept('six');
+    if (enabled === null) return { on: null, text: _('No reading') };
+    if (enabled != 'on') return { on: false, text: _('Off') };
     let phase = match(fs.readfile('/tmp/uf-six/state') ?? '', /^six=v1 phase=([a-z]+)\n$/)?.[1];
     return { on: true, text: {
         active: _('On'), asking: _('Asking the provider'), none: _('On, but the provider does not deliver it'),
@@ -259,6 +316,7 @@ function extras() {
 // The VLAN that belongs to a television on the Networks page, as text.
 function television() {
     let o = require('luci.ufextra').load();
+    if (o == null) unread = true;
     for (let name, role in o?.ports) if (role == 'tv') return '' + o.tv;
     return null;
 }
@@ -267,10 +325,12 @@ function television() {
 // that the owner put on the list of the other ones is not for the internet.
 function offer(net, data) {
     let only = net.grant?.services;
-    if (!data?.vlan || data.vlan == 'untagged' || length(only) != 1 || !problem(net, data)) return null;
+    if (!data?.vlan || data.vlan == 'untagged' || length(only) != 1 ||
+        only[0].key === data.vlan || only[0].stale || !problem(net, data)) return null;
     let key = only[0].key;
     if (key != 'untagged' && (!match(key, /^[1-9][0-9]{0,3}$/) || +key > 4083)) return null;
-    return length(filter(extras().list, item => item.vid === key)) || unread || key === television() ? null : key;
+    let tv = television();
+    return length(filter(extras().list, item => item.vid === key)) || unread || key === tv ? null : key;
 }
 
 function save_extras() {
@@ -301,7 +361,7 @@ function save_extras() {
 }
 
 function password() {
-    let raw = stored('uf-settings get slid-raw'), key = '';
+    let raw = kept('slid-raw'), key = '';
     if (length(raw) != 10) return null;
     for (let i = 0; i < 10; i++) key += sprintf('%02x', ord(raw, i));
     return key;
@@ -366,9 +426,11 @@ function start_laser() {
     if (!data) return [false, ready.why];
     let key = data.slid ? password() : '';
     if (key == null) return [false, say('Could not read the saved GPON password.')];
+    let rank = kept('priority');
+    if (rank === null) return [false, say('Router memory not responding.')];
     if (data.vlan && !(fs.stat(outdated) ? client_restarts() : client_runs()))
         return [false, say('The internet client did not start. The laser is still off.')];
-    return laser.order('laser-on', !data.vlan || data.vlan == 'untagged' ? '' : data.vlan, key, 'yes', kept('priority'));
+    return laser.order('laser-on', !data.vlan || data.vlan == 'untagged' ? '' : data.vlan, key, 'yes', rank);
 }
 
 // The page tells a failure.
@@ -427,7 +489,9 @@ function change(write, done, failed) {
         off = [true];
     }
     if (!off[0]) return [false, off[1] + ' ' + _('Nothing was saved.')];
-    let result = write() ? [true, done] : [false, failed];
+    let written = write();
+    let result = written === null ? [false, _('The router could not confirm the save. Check the settings before trying again.')] :
+        written ? [true, done] : [false, failed];
     let on = told(light());
     return on[0] ? result : [false, result[1] + ' ' + on[1] + ' ' + _('The router keeps trying.')];
 }
@@ -439,7 +503,8 @@ function apply_details(fields) {
     events.note('owner', 'save');
     let result = change(function() {
         fs.writefile(outdated, '');
-        if (!saved.save(fields)) return false;
+        let written = saved.save(fields);
+        if (!written) return written;
         started = client_restarts();
         return true;
     }, _('Data saved. Connecting with it now.'),
@@ -456,8 +521,9 @@ function save() {
     // That list would go on giving its priority to the internet.
     if (length(filter(extras().list, item => item.vid === vlan)))
         return [false, sprintf(_('VLAN %s is in the list of extra VLANs. Remove it on the GPON page first.'), vlan)];
+    let tv = television();
     if (unread) return [false, _('Router memory not responding. Nothing was changed.')];
-    if (vlan === television())
+    if (vlan === tv)
         return [false, sprintf(_('VLAN %s carries the television. Change that on the Networks page first.'), vlan)];
     let fields = { vlan, user: '', secret: '' };
     // Fields that a form does not have keep their value.
@@ -507,6 +573,7 @@ function save() {
 // The VLAN comes with the form, so that the button does what its page said.
 function use_vlan() {
     let state = status(), key = offer(state.net, state.data);
+    if (unread) return [false, _('Router memory not responding. Nothing was changed.')];
     if (!key || http.formvalue('vid') !== key)
         return [false, _('The provider now delivers something else. Check the page again.')];
     return apply_details({ vlan: key });

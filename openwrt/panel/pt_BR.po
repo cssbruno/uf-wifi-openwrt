@@ -326,6 +326,9 @@ msgstr "Para mudar o número de série ou o MAC e ver os detalhes do registro, a
 msgid "no VLAN"
 msgstr "serviço sem VLAN"
 
+msgid "The router blocked the switch from %s to %s. Confirm the new service with the provider before pressing Reconnect."
+msgstr "O roteador bloqueou a troca de %s para %s. Confirme o novo serviço com a operadora antes de clicar em Reconectar."
+
 msgid "The laser did not start"
 msgstr "O laser não ligou"
 
@@ -364,6 +367,12 @@ msgstr "VLAN %s e mais %d"
 
 msgid "The provider uses %s. Save the internet VLAN."
 msgstr "A operadora usa %s. Salve a VLAN da internet."
+
+msgid "The provider lists only VLANs reserved by the switch. Ask the provider for an internet VLAN from 1 to 4083."
+msgstr "A operadora informa apenas VLANs reservadas pelo switch. Peça à operadora uma VLAN de internet de 1 a 4083."
+
+msgid "The provider lists VLAN %s and several GEM ports. Check the internet service with the provider."
+msgstr "A operadora informa a VLAN %s e várias portas GEM. Confirme o serviço de internet com a operadora."
 
 msgid "The provider does not offer VLAN %s. It uses %s."
 msgstr "A operadora não oferece a VLAN %s. Ela usa %s."
@@ -990,11 +999,11 @@ msgstr "Internet perdida, o endereço venceu"
 msgid "The provider took the address back or did not renew it."
 msgstr "A operadora tomou o endereço de volta ou não o renovou."
 
-msgid "Internet lost while the address changed"
-msgstr "Internet perdida durante a troca de endereço"
+msgid "Internet lost during renewal"
+msgstr "Internet interrompida durante a renovação"
 
-msgid "The provider gave another address, and it took long to work."
-msgstr "A operadora deu outro endereço, e ele demorou a funcionar."
+msgid "The router took at least a minute to renew the connection."
+msgstr "O roteador levou pelo menos um minuto para renovar a conexão."
 
 msgid "Internet connection closed"
 msgstr "Conexão com a internet encerrada"
@@ -1127,6 +1136,9 @@ msgstr "Abra a página Internet. Ela mostra o que a operadora entregou."
 
 msgid "The provider gave the router another address"
 msgstr "A operadora deu outro endereço ao roteador"
+
+msgid "The subnet mask changed. The IPv4 address stayed the same."
+msgstr "A máscara de rede mudou. O endereço IPv4 continua o mesmo."
 
 msgid "Games, calls and downloads that were open may have stopped."
 msgstr "Jogos, chamadas e downloads em andamento podem ter parado."
@@ -2619,14 +2631,17 @@ msgstr "Falha na sessão"
 msgid "Waiting for activation"
 msgstr "Aguardando a ativação"
 
+msgid "Registration in progress"
+msgstr "Registro em andamento"
+
 msgid "Waiting for OMCC"
 msgstr "Aguardando o OMCC"
 
 msgid "Administrative lock"
 msgstr "Bloqueio administrativo"
 
-msgid "Waiting for T-CONT"
-msgstr "Aguardando o T-CONT"
+msgid "No data path selected"
+msgstr "Nenhum caminho de dados selecionado"
 
 msgid "Waiting for GEM"
 msgstr "Aguardando o GEM"

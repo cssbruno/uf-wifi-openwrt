@@ -822,15 +822,24 @@ n=0
 tidy() {{
     n=$((n+1))
     [ -f offer.$n ] || exit 0
+    # A panel poll can reopen the report without consuming the supervisor's
+    # copy. It stays readable between clients until this supervisor exits.
+    echo "$n $(cat /proc/$$/fd/7)" >> reports
     if [ "$n" = 2 ]; then echo binding=unavailable > onu_binding
     else cp offer.$n onu_binding; fi
 }}
 sleep() {{ :; }}
-uf-ipoe() {{ bash child "$@" "$current"; }}
+uf-ipoe() {{
+    bash child "$@" "$current"
+    status=$?
+    echo "after $n $(cat /proc/$$/fd/7)" >> reports
+    return "$status"
+}}
 '''
         for first in (303, 0):
             with self.subTest(first=first):
                 (self.lab/'started').write_text('')
+                (self.lab/'reports').write_text('')
                 (self.lab/'state').unlink(missing_ok=True)
                 for gen, vids in enumerate(((600,), (first,), (600,), (first, 600), (first,)), 1):
                     tags = ','.join(str(v) for v in vids if v) or '-'
@@ -841,6 +850,9 @@ uf-ipoe() {{ bash child "$@" "$current"; }}
                 result = self.run_script('uf-online', fake, 'await', 'auto')
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual((self.lab/'started').read_text().splitlines(), [f'2 {first}', f'5 {first}'], result.stderr)
+                self.assertEqual((self.lab/'reports').read_text().splitlines(),
+                                 ['1 ', 'after 1 ', '2 ', f'after 2 {first}',
+                                  *(line for n in (3, 4, 5) for line in (f'{n} {first}', f'after {n} {first}'))])
                 self.assertEqual(result.stderr.count('GPON handoff changed.'), 2, result.stderr)
                 self.assertFalse(list(self.lab.glob('uf-online.*')))
                 # A deliberate restart of the supervisor allows a new selection.
@@ -849,6 +861,7 @@ uf-ipoe() {{ bash child "$@" "$current"; }}
                 result = self.run_script('uf-online', fake, 'await', 'auto')
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual((self.lab/'started').read_text().splitlines()[-1], '3 600')
+                self.assertEqual((self.lab/'reports').read_text().splitlines()[-2:], ['1 ', 'after 1 600'])
 
     def service(self, login=0, **store):
         for file in self.lab.glob('store.*'):

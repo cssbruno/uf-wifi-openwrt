@@ -379,6 +379,7 @@ static void check_allocs(void)
 	c.gtc.epoch++;
 	c.gtc.assignments = (struct uf_assignments){ .configured = 1, .omcc = 427 };
 	assert(!assign(1030, true) && p.allocs.id[0] == 1030 && !p.allocs.id[1]);
+	assert(!p.refused);
 	p.pinned = true;
 	assert(assign(1030, false) == -EBUSY && p.allocs.id[0] == 1030);
 	p.pinned = false;
@@ -398,6 +399,7 @@ static void check_allocs(void)
 	/* The withdrawal is not acknowledged either when the slot could not
 	 * be given on. Nothing opens on the one that still waits. */
 	assert(!assign(1030, true) && !assign(1031, true) && !assign(1032, true) && !assign(1033, true));
+	assert(p.refused == 1 && sim.warnings == 2);
 	assert(uf_plan_find(&p.plan, &p.allocs, 1033) == plan.slots);
 	sim.fail_table = 2;
 	assert(assign(1031, false) == -EIO && uf_plan_find(&p.plan, &p.allocs, 1033) == plan.slots);
@@ -405,6 +407,39 @@ static void check_allocs(void)
 	assert(assign(3, true) == -ENOLINK);
 	p.ready = false;
 	assert(assign(1031, true) == -ENOLINK);
+}
+
+/* More grants than the MAC can track in order. A queued grant that
+ * survives all the withdrawals must still be usable without a repeat. */
+static void check_excess_grants(void)
+{
+	struct uf_assignments *set = &c.gtc.assignments;
+	struct uf_path bound = {};
+	unsigned int i;
+
+	fresh();
+	for (i = 0; i < UF_ALLOC_ORDER; i++)
+		assert(!assign(1024 + i, true));
+	assert(!assign(4095, true) && !assign(256, true) && !assign(703, true));
+	assert(!assign(256, false));
+	for (i = 0; i < UF_ALLOC_ORDER; i++) {
+		assert(set->order[0] == 1024 + i);
+		assert(!assign(1024 + i, false));
+		assert(uf_plan_find(&p.plan, &p.allocs, 256) == plan.slots);
+	}
+	assert(uf_allocated(set, 3, 4095) && uf_allocated(set, 3, 703));
+	assert(uf_plan_find(&p.plan, &p.allocs, 4095) < plan.slots);
+	assert(uf_plan_find(&p.plan, &p.allocs, 703) < plan.slots);
+	assert(!assign(703, false));
+	uf_path_bind(set, &bound);
+	assert(bound.assigned && bound.alloc == 4095);
+	c.gtc.path.alloc = bound.alloc;
+	revised();
+	run();
+	assert(!p.last && sim.offers == 1 && sim.routes == 1);
+	assert(!assign(4095, false) && !set->count);
+	for (i = 0; i < plan.slots; i++)
+		assert(!p.allocs.id[i] && !sim.table[plan.slot[i].slot]);
 }
 
 static void check_offers(void)
@@ -505,15 +540,23 @@ static void check_offers(void)
 		run();
 		assert(sim.warnings == 1 && sim.offers == 2 + i && !p.last);
 	}
+	c.gtc.epoch++;
+	c.gtc.assignments = (struct uf_assignments){ .configured = 1, .omcc = 427 };
+	assert(!assign(1025, true));
+	revised();
+	run();
+	assert(sim.warnings == 2 && sim.offers == 5 && !p.last);
 	/* The same for a GEM port of another priority. */
 	fresh();
 	memset(&c.gtc.links, 0, sizeof(c.gtc.links));
 	assert(!assign(1025, true));
-	i = c.gtc.path.iw;
 	c.gtc.path.iw = 0x30;
+	c.gtc.path.iw_present = c.gtc.path.mapper = 1;
+	c.gtc.path.bridge = 0x40;
 	c.gtc.links.path[0] = c.gtc.path;
-	c.gtc.links.path[0].iw_present = 1;
-	c.gtc.links.path[1] = (struct uf_path){ .created = 1, .iw_present = 1, .iw = 0x31, .gem = 0x91 };
+	c.gtc.links.path[1] = (struct uf_path){
+		.created = 1, .iw_present = 1, .iw = 0x31, .gem = 0x91, .mapper = 1, .bridge = 0x40,
+	};
 	c.gtc.links.me[0] = (struct uf_me){ .present = 1, .entity = 47, .id = 3, .value = { 0, 1, 3, 3, 0, 0x40 } };
 	c.gtc.links.me[1] = (struct uf_me){ .present = 1, .entity = 130, .id = 0x40,
 		.value = { 0xff, 0xff, 0, 0x30, 0, 0x30, 0, 0x31, 0, 0x31, 0xff, 0xff, 0xff, 0xff, 0, 0x30, 0, 0x30 } };
@@ -523,8 +566,12 @@ static void check_offers(void)
 		run();
 		assert(sim.warnings == 1 && p.offers.lost == 1 && p.offers.gem[0] == 0x91 && !p.last);
 	}
-	c.gtc.path.iw = i;
-	memset(&c.gtc.links, 0, sizeof(c.gtc.links));
+	c.gtc.epoch++;
+	c.gtc.assignments = (struct uf_assignments){ .configured = 1, .omcc = 427 };
+	assert(!assign(1025, true));
+	revised();
+	run();
+	assert(sim.warnings == 2 && p.offers.lost == 1 && !p.last);
 	/* No slot, no service, and the session goes on. */
 	fresh();
 	assert(!assign(1024, true) && !assign(1026, true) && !assign(1027, true) && !assign(1025, true));
@@ -656,6 +703,7 @@ int main(void)
 {
 	check_plan();
 	check_allocs();
+	check_excess_grants();
 	check_offers();
 	check_encryption_offers();
 	check_reservation();

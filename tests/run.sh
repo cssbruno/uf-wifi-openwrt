@@ -57,7 +57,10 @@ case ${1:-} in
                 fi ;;
             --panel)
                 # The programs that openwrt/stack/build.sh made, and LuCI's own texts. No image and no private file.
+                # The DNS timer test uses the host compiler. On Fedora,
+                # /usr/bin/ld resolves through this single alternatives entry.
                 options=(--ro-bind-try "$PWD/work/openwrt/out" /src/work/openwrt/out
+                         --ro-bind-try /etc/alternatives/ld /etc/alternatives/ld
                          --ro-bind-try "$PWD/work/uf-wifi-build/uf-dot" /src/work/uf-wifi-build/uf-dot
                          --ro-bind-try "$PWD/work/openwrt/feeds/luci/modules/luci-base/po" /src/work/openwrt/feeds/luci/modules/luci-base/po
                          --cap-add CAP_NET_ADMIN --cap-add CAP_NET_BIND_SERVICE --cap-add CAP_SYS_ADMIN)

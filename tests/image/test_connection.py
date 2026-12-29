@@ -235,6 +235,29 @@ class Connection(Panel):
         self.assertEqual((sums['all']['offline'], sums['day']), (145 + 86900, {'drops': 0, 'offline': 86400}))
         self.assertIn('service', self.events()[-1])
 
+    def test_renewal_duration_and_prefix_change(self):
+        """Keep the connection start across history reads. At exactly 60 s a drop counts."""
+        self.addCleanup(self.speak, 'en')
+        self.up(100)
+        self.note('10.00 up dhcp 600', '40.01 down renew')
+        self.assertEqual(self.read()['sums']['all'], {'drops': 0, 'offline': 0})
+        self.note('100.00 up dhcp 600', '100.00 net prefix')
+        sums = self.read()['sums']
+        self.assertEqual((sums['all'], sums['since']), ({'drops': 0, 'offline': 0}, 10))
+        text = self.shown()
+        self.assertIn('The subnet mask changed. The IPv4 address stayed the same.', text)
+        self.assertNotIn('another address', text)
+        # Exactly 60 seconds even though binary floating point gives just under.
+        self.up(161)
+        self.note('100.01 down renew', '160.01 up dhcp 600')
+        sums = self.read()['sums']
+        self.assertEqual((sums['all'], sums['since']), ({'drops': 1, 'offline': 60}, 160.01))
+        self.speak('pt_br')
+        text = self.shown()
+        self.assertIn('A máscara de rede mudou. O endereço IPv4 continua o mesmo.', text)
+        self.assertIn('Internet interrompida durante a renovação', text)
+        self.assertNotIn('outro endereço', text)
+
     def test_slow_change_of_the_address(self):
         """Only after a while is it an interruption. Then its line stands at its own time."""
         self.note('10.00 up pppoe 600', '500.00 down renew', '520.00 net call 8', '600.00 up pppoe 600')
@@ -737,6 +760,73 @@ class Connection(Panel):
         write('tmp/flash/slid-raw', 'secret1234')
         self.assertIn('name="slid"', self.shown('/admin/network/wan'))
 
+    def test_unreadable_internet_fields(self):
+        log = self.capture_event_log()
+        tool = 'usr/bin/uf-settings'
+        original = (GUEST/tool).read_bytes()
+        self.addCleanup(write, tool, original, 0o755)
+        for name in ('label', 'six', 'priority'):
+            write(tool, f'#!/bin/sh\nif [ "$*" = "get {name}" ]; then echo "read failed" >&2; exit 1; fi\n'
+                  + TOOLS[tool] + '\n', 0o755)
+            page = self.shown('/admin/network/wan')
+            self.assertIn('The flash did not answer.', page, name)
+            self.assertNotIn('name="priority"', page)
+            self.assertNotIn('read failed', page)
+            if name == 'six':
+                self.assertIn('id="uf-six" data-live>No reading', page)
+        self.assertIn('VLAN priority (802.1p)</dt><dd>No reading', page)
+        DRIVER.write_text('fiber=v1 state=off error=0 ended=0 restarts=1 releases=0 registration=0\n')
+        self.assertEqual(self.power_on(), [])
+        self.assertIn('Router memory not responding.', self.calls('uf-laser.failed'))
+        write(tool, original, 0o755)
+        for bad in ('5', '9\n', '5\n6\n'):
+            write('tmp/flash/priority', bad)
+            self.assertEqual(self.power_on(), [])
+        write('tmp/flash/priority', '5\n')
+        self.run_guest('/usr/bin/ucode', '-e', '''global.ubus = require("ubus").connect();
+            require("luci.controller.ufnet").power_on();''')
+        self.assertIn('laser-on vlan=600 priority=5', self.calls())
+        self.assertFalse((GUEST/'tmp/uf-laser.failed').exists())
+        self.assertIn('name="priority"', self.shown('/admin/network/wan'))
+        for name in ('label', 'six', 'priority'):
+            self.assertEqual([line for line in log() if line.startswith('-t uf-net ') and line.endswith('field=' + name)],
+                             [f'-t uf-net settings_read_{event} field={name}' for event in ('failed', 'recovered')])
+        self.assertNotIn('read failed', '\n'.join(log()))
+
+    def test_unconfirmed_internet_save(self):
+        tool = 'usr/libexec/uf-saved'
+        self.addCleanup(write, tool, (GUEST/tool).read_bytes(), 0o755)
+        write(tool, '#!/bin/sh\ncat > /tmp/saved\nexit 1\n', 0o755)
+        page = self.press('/admin/network/wan/apply', action='save', access='dhcp', vid='701', slid='')
+        self.assertIn('The previous data was kept.', page)
+        self.assertIn('laser-on vlan=600', self.calls())
+        self.assertNotIn('laser-on vlan=701', self.calls())
+        write(tool, '#!/bin/sh\ncat > /tmp/saved\n'
+              'echo "settings=v1 state=saved generation=4 serial=1 mac=0 slid=0 login=1 vlan=701" > /tmp/uf-saved\n'
+              'exit 2\n', 0o755)
+        page = self.press('/admin/network/wan/apply', action='save', access='dhcp', vid='701', slid='')
+        self.assertIn('The router could not confirm the save.', page)
+        self.assertNotIn('The previous data was kept.', page)
+        self.assertIn('laser-on vlan=701', self.calls())
+        self.assertIn('The router could not confirm the save.', self.press('/admin/network/wan/apply', action='erase'))
+
+    def test_management_wait_depends_on_registration(self):
+        node = 'sys/class/net/pon0/'
+        self.addCleanup(self.speak, 'en')
+        write(node+'onu_status', PON['onu_status'].replace('enabled', 'disabled') + '\n')
+        for phase, en, pt in (
+                (0, 'Waiting for activation', 'Aguardando a ativação'),
+                *((n, 'Registration in progress', 'Registro em andamento') for n in range(1, 5)),
+                (5, 'Waiting for OMCC', 'Aguardando o OMCC'),
+                (6, 'Recovering the GPON connection', 'Recuperando a conexão GPON'),
+                (7, 'Blocked by the provider', 'Bloqueado pela operadora')):
+            DRIVER.write_text(STATE['sys/kernel/debug/uf_fiber'].replace('registration=5', f'registration={phase}'))
+            write(node+'onu_service', f'service=waiting phase={phase} omcc=0 ext=0 sync=0 rx=0 tx=0 tcont=0 gem=0 iw=0 lock=0 live=0\n')
+            for language, text in (('en', en), ('pt_br', pt)):
+                self.speak(language)
+                prefix = f'O{phase} · ' if phase else ''
+                self.assertIn(f'<dd>{prefix}{text}</dd>', self.shown('/admin/network/gpon'))
+
     def test_gpon_and_internet_report_the_same_vlan_mismatch(self):
         node = 'sys/class/net/pon0/'
         self.addCleanup(self.speak, 'en')
@@ -748,7 +838,7 @@ class Connection(Panel):
         offers = 'offers=v1 connections=5 open=0 vlans=110,120 lost=-\n'
         write(node+'onu_offers', offers)
         self.note('99995.00 line up')
-        self.assertIn('Waiting for T-CONT', self.shown('/admin/network/gpon'))
+        self.assertIn('No data path selected', self.shown('/admin/network/gpon'))
         self.up(100006)
         for lang, text in (('en', 'The provider does not offer VLAN 600. It uses VLAN 110, 120.'),
                            ('pt_br', 'A operadora não oferece a VLAN 600. Ela usa VLAN 110, 120.')):
@@ -756,7 +846,37 @@ class Connection(Panel):
             self.assertIn(text, self.shown('/admin/network/wan'))
             self.assertIn(f'<dd>{text}</dd>', self.shown('/admin/network/gpon'))
         write(node+'onu_offers', offers.replace('110,120', '110,600'))
-        self.assertIn('Aguardando o T-CONT', self.shown('/admin/network/gpon'))
+        self.assertIn('Nenhum caminho de dados selecionado', self.shown('/admin/network/gpon'))
+        # Multiple connections can match the saved VID, even when the OLT
+        # already assigned all T-CONTs. The sample does not say why none won.
+        self.speak('en')
+        write(node+'onu_offers', offers.replace('110,120', '110,120,140,150'))
+        write('tmp/uf-saved', STATE['tmp/uf-saved'].replace('vlan=600', 'vlan=120'))
+        self.assertIn('<dd>No data path selected</dd>', self.shown('/admin/network/gpon'))
+        write(node+'onu_service', PON['onu_service'].split('tcont=')[0] + 'tcont=0 gem=0 iw=0 lock=1 live=0\n')
+        self.assertIn('<dd>Administrative lock</dd>', self.shown('/admin/network/gpon'))
+
+    def test_no_path_with_reserved_or_ambiguous_offers(self):
+        node = 'sys/class/net/pon0/'
+        self.addCleanup(self.speak, 'en')
+        self.addCleanup((GUEST/node/'onu_offers').unlink, True)
+        write(node+'onu_binding', 'binding=unavailable\n')
+        write(node+'onu_status', PON['onu_status'].replace('enabled', 'disabled') + '\n')
+        write(node+'onu_service', PON['onu_service'].split('tcont=')[0] + 'tcont=0 gem=0 iw=0 lock=0 live=0\n')
+        write('tmp/uf-ipoe/state', 'ipoe=pending request=0\n')
+        write('tmp/uf-saved', STATE['tmp/uf-saved'].replace('vlan=600', 'vlan=untagged'))
+        for ids, en, pt in (
+                ('110', 'VLAN 110 and several GEM ports', 'VLAN 110 e várias portas GEM'),
+                ('4084,4094', 'only VLANs reserved by the switch', 'apenas VLANs reservadas pelo switch'),
+                ('110,120,4094', 'The provider uses VLAN 110, 120.', 'A operadora usa VLAN 110, 120.')):
+            write(node+'onu_offers', f'offers=v1 connections=2 open=0 vlans={ids} lost=-\n')
+            for lang, text in (('en', en), ('pt_br', pt)):
+                self.speak(lang)
+                for page in ('/admin/network/wan', '/admin/network/gpon'):
+                    body = self.shown(page)
+                    self.assertIn(text, body)
+                    self.assertNotRegex(body, r'(?:VLAN |, )40(?:84|94)\b')
+                    self.assertNotIn('value="use-vlan"', body)
 
     def test_gem_confirmation_wait(self):
         self.addCleanup(self.speak, 'en')
@@ -1047,6 +1167,135 @@ timers[1][0](); press({ file: '' }); press({ file: '' }); console.log(JSON.strin
         write('sys/class/net/pon0/onu_handoffs', f"handoffs=v1 generation=2 {' '.join(rows)}\n")
         (GUEST/'tmp/uf-ipoe/state').unlink(missing_ok=True)
 
+    def test_vlan_offer_expires_on_registration_loss(self):
+        self.other_vlan()
+        page = '/admin/network/wan'
+        self.assertIn('value="use-vlan"', self.shown(page))
+        for phase in (6, 7, 3):
+            DRIVER.write_text(STATE['sys/kernel/debug/uf_fiber'].replace('registration=5', f'registration={phase}'))
+            shown = self.shown(page)
+            self.assertNotIn('did not deliver VLAN 600', shown)
+            self.assertNotIn('value="use-vlan"', shown)
+            self.assertIn('something else', self.press(page + '/apply', action='use-vlan', vid='100'))
+            self.assertEqual(self.calls('saved'), '')
+        DRIVER.write_text(STATE['sys/kernel/debug/uf_fiber'])
+        self.assertIn('value="use-vlan"', self.shown(page))
+
+    def test_previous_client_diagnosis_expires_on_registration_loss(self):
+        self.addCleanup((GUEST/'tmp/test-access').unlink, True)
+        for access, step, reason in (('pppoe', 'auth', 'Username or password refused'),
+                                     ('dhcp', 'retry', 'No DHCP reply')):
+            write('tmp/test-access', access)
+            write('tmp/uf-saved', STATE['tmp/uf-saved'].replace('login=1', 'login=' + str(int(access == 'pppoe'))))
+            write('tmp/uf-ipoe/state', f'ipoe=v1 generation=2 vid=600 index=9 mode=watch phase={step}\n')
+            for phase in (5, 6, 7, 5):
+                DRIVER.write_text(STATE['sys/kernel/debug/uf_fiber'].replace('registration=5', f'registration={phase}'))
+                status = json.loads(self.run_guest('/bin/ubus', 'call', 'uf-panel', 'summary'))
+                internet = status['steps'][3]
+                if phase == 5:
+                    self.assertIn(reason, internet['text'])
+                else:
+                    self.assertEqual((internet['level'], internet['text']), ('idle', 'Waiting for GPON registration.'))
+
+    def test_waiting_for_an_incompatible_grant(self):
+        self.addCleanup((GUEST/'tmp/test-selection').unlink, True)
+        self.other_vlan('110,120')
+        for selection, message in [('600', 'did not deliver VLAN 600'), ('auto', 'Save the internet VLAN')]:
+            write('tmp/test-selection', selection)
+            saved = 'untagged' if selection == 'auto' else selection
+            write('tmp/uf-saved', STATE['tmp/uf-saved'].replace('vlan=600', 'vlan=' + saved))
+            for line in ('ipoe=v1 generation=1 vid=600 index=9 mode=watch phase=waiting',
+                         'ipoe=pending request=' + selection):
+                write('tmp/uf-ipoe/state', line + '\n')
+                name, result, why = self.outcome()[-1]
+                self.assertEqual((name, result), ('VLAN', 'fails here'))
+                self.assertIn(message, why)
+                self.assertIn(message, self.shown('/admin/network/wan'))
+        self.assertNotIn('nslookup', self.calls())
+
+    def test_previous_ipv4_blocks_only_its_own_service(self):
+        self.addCleanup(self.speak, 'en')
+        for name in ('test-access', 'test-selection'):
+            self.addCleanup((GUEST/'tmp'/name).unlink, True)
+        self.other_vlan('600')
+        reason = 'Reopening blocked · IPv4 from the previous session'
+        for access in ('pppoe', 'dhcp'):
+            write('tmp/test-access', access)
+            saved = STATE['tmp/uf-saved'].replace('login=1', 'login=' + str(int(access == 'pppoe')))
+            for selection in ('600', 'auto'):
+                write('tmp/test-selection', selection)
+                key = 'untagged' if selection == 'auto' else selection
+                write('tmp/uf-saved', saved.replace('vlan=600', 'vlan=' + key))
+                write('sys/class/net/pon0/onu_handoffs', 'handoffs=v1 generation=2 600:9:0:0:1:1\n')
+                for state in ('', 'ipoe=pending request=' + selection + '\n'):
+                    write('tmp/uf-ipoe/state', state)
+                    self.assertEqual(self.outcome()[-1], ('VLAN', 'fails here', reason))
+                    summary = json.loads(self.run_guest('/bin/ubus', 'call', 'uf-panel', 'summary'))
+                    self.assertEqual((summary['level'], summary['steps'][3]['text']), ('bad', reason))
+                page = self.shown('/admin/network/wan')
+                self.assertIn(reason, page)
+                self.assertNotIn('Use VLAN 600', page)
+        self.speak('pt_br')
+        self.assertIn('Reabertura bloqueada · IPv4 da sessão anterior', self.shown('/admin/network/wan'))
+        self.speak('en')
+        write('tmp/test-selection', '600')
+        write('tmp/uf-saved', saved)
+        self.other_vlan('110,600')
+        write('sys/class/net/pon0/onu_handoffs', 'handoffs=v1 generation=2 110:7:0:0:1:1 600:9:0:0:0:0\n')
+        self.assertEqual(self.outcome()[-1][:2], ('Address', 'fails here'))
+        self.assertNotIn('nslookup', self.calls())
+
+    def test_blocked_automatic_vlan_change(self):
+        self.addCleanup(self.speak, 'en')
+        self.addCleanup((GUEST/'tmp/test-selection').unlink, True)
+        write('tmp/test-selection', 'auto')
+        write('tmp/uf-saved', STATE['tmp/uf-saved'].replace('vlan=600', 'vlan=untagged'))
+        self.other_vlan('120')
+        report = 'tmp/uf-online.test01 (deleted)'
+        fd = GUEST/'proc/321/fd/7'
+        fd.parent.mkdir(parents=True, exist_ok=True)
+        fd.symlink_to('/' + report)
+        self.addCleanup(fd.unlink, True)
+        self.addCleanup((GUEST/report).unlink, True)
+        write(report, '110\n')
+        reason = 'The router blocked the switch from VLAN 110 to VLAN 120.'
+        self.assertIn(reason, self.shown('/admin/network/wan'))
+        summary = json.loads(self.run_guest('/bin/ubus', 'call', 'uf-panel', 'summary'))
+        self.assertIn(reason, summary['steps'][3]['text'])
+        self.assertEqual(summary['level'], 'bad')
+        step, result, why = self.outcome()[-1]
+        self.assertEqual((step, result), ('VLAN', 'fails here'))
+        self.assertIn(reason, why)
+        self.assertNotIn('password', why)
+        write('tmp/uf-ipoe/state', 'ipoe=v1 generation=1 vid=110 index=9 mode=watch phase=waiting\n')
+        self.assertIn(reason, self.outcome()[-1][2])
+        self.speak('pt_br')
+        write('tmp/uf-ipoe/state', 'ipoe=pending request=auto\n')
+        self.assertIn('O roteador bloqueou a troca de VLAN 110 para VLAN 120.', self.shown('/admin/network/wan'))
+        self.speak('en')
+        self.other_vlan('-', 1)
+        self.assertIn('blocked the switch from VLAN 110 to no VLAN', self.outcome()[-1][2])
+        self.other_vlan('120')
+        write(report, '0\n')
+        self.assertIn('blocked the switch from no VLAN to VLAN 120', self.outcome()[-1][2])
+        self.other_vlan('110,120')
+        self.assertIn('Save the internet VLAN.', self.outcome()[-1][2])
+        self.other_vlan('120')
+        for value in ('120\n', '110', '4084\n', '010\n', ''):
+            write(report, value)
+            step, result, why = self.outcome()[-1]
+            self.assertEqual((step, result), ('Address', 'fails here'))
+            self.assertNotIn('password', why)
+        write(report, '110\n')
+        fd.unlink()
+        self.assertNotIn(reason, self.shown('/admin/network/wan'))
+        # A reused descriptor in a fresh supervisor is not a selection.
+        write('tmp/another-file', '110\n')
+        self.addCleanup((GUEST/'tmp/another-file').unlink, True)
+        fd.symlink_to('/tmp/another-file')
+        self.assertNotIn(reason, self.shown('/admin/network/wan'))
+        self.assertNotIn('nslookup', self.calls())
+
     def test_vlan_that_the_provider_delivers(self):
         """The button is there only for one other service, and saves only its number."""
         button = lambda: re.findall('value="use-vlan">([^<]+)<', self.shown('/admin/network/wan'))
@@ -1118,6 +1367,15 @@ timers[1][0](); press({ file: '' }); press({ file: '' }); console.log(JSON.strin
         answer = sp.check_output(['node', '-e', f'console.log(JSON.stringify({json.dumps([(rules[name], text) for name, text, _ in cases])}'
                                   '.map(x => new RegExp("^(?:" + x[0] + ")$", "v").test(x[1]))))'], text=True)
         self.assertEqual(json.loads(answer), [good for *_, good in cases])
+
+    def test_unreadable_television_settings(self):
+        self.other_vlan()
+        write('tmp/flash/extras', 'broken\n')
+        self.assertNotIn('value="use-vlan"', self.shown('/admin/network/wan'))
+        for action in ('save', 'use-vlan'):
+            page = self.press('/admin/network/wan/apply', action=action, access='dhcp', vid='100', slid='')
+            self.assertIn('Router memory not responding. Nothing was changed.', page)
+            self.assertEqual((self.calls('saved'), self.calls()), ('', ''))
 
     def test_internet_vlan_of_the_television(self):
         """The bridge of the television would keep the internet out."""
@@ -1580,12 +1838,26 @@ printf 'HTTP/1.1 200 OK\r\n%65536s' '' || wc -c < /tmp/uf-events/answer >> /tmp/
             popup, shutdown, provision, *rx2, activity, armed, stop, stop.replace('direct', 'broadcast'), stop + ' reason=7',
             stop + ' reason=-1', 'GPON RX1 stage=7 size=60', '[13.50] Light input 003, alarms 1'])
 
+    def test_long_offer_list_only_in_general_report(self):
+        node = 'sys/class/net/pon0/onu_offers'
+        self.addCleanup((GUEST/node).unlink, True)
+        ids = ','.join(map(str, range(100, 119)))
+        for value in (ids, ids+',4094', ids+',119,119', ids+',4095', ids+',bad', ids+',99', ids+',010'):
+            write(node, f'offers=v1 connections=2 open=0 vlans={value} lost=-\n')
+            expected = value if value in (ids, ids+',4094') else '[hidden]'
+            self.assertIn(f'onu_offers: offers=v1 connections=2 open=0 vlans={expected} lost=-', self.download())
+        write(node, f'offers=v1 connections=2 open=0 vlans={ids} lost=-\n')
+        self.assertNotIn(ids, self.download(fiber=True))
+
     def test_fiber_session_kernel_messages(self):
         port = 'rtl960x-switch 1b000000.ethernet-switch pon0: '
         board = 'rtl960x-switch 1b000000.ethernet-switch: '
         known = [
             (port, 'Optical session ended (-19), a new order is required'),
             (port, 'Management RX ring quarantined'),
+            (port, 'The OLT asks for a PLOAM password and none is set'),
+            (board, 'UF-WIFI pon0 registration failed: -12'),
+            (board, 'UF-WIFI switch IRQ unavailable: -19'),
             (port, 'Fiber line not opened, missing: calibration of the RTL8290'),
             (port, 'Fiber line stays blocked at step 10'),
             (port, 'Laser chip: its bus did not get the pins: -16'),
@@ -1597,6 +1869,9 @@ printf 'HTTP/1.1 200 OK\r\n%65536s' '' || wc -c < /tmp/uf-events/answer >> /tmp/
             (board, 'PON packet clock reset not confirmed'),
         ]
         rows = [prefix + message for prefix, message in known]
+        rows += [port + 'Receiver setting 0a1234 reads 1234abcd, expected 01020304 in ffffffff',
+                 board + 'PON setting 0a1234 reads 1234abcd, expected 01020304 in ffffffff',
+                 board + 'PON setting 0a1234 reads 1234abcd, needs 01020304 in ffffffff']
         bad = [row + ' extra' for row in rows] + [port + 'Fiber line stays blocked at step 11',
                '[12.30] rtl notpon0: Management RX ring quarantined',
                port + 'Optical session ended (-12345), a new order is required',
@@ -1604,6 +1879,7 @@ printf 'HTTP/1.1 200 OK\r\n%65536s' '' || wc -c < /tmp/uf-events/answer >> /tmp/
         write('tmp/kernel', '\n'.join(rows + ['[12.30] ' + row for row in rows] + bad) + '\n')
         result = self.download(fiber=True).split('== Recent GPON kernel messages ==\n')[1].splitlines()
         messages = [m for _, m in known]
+        messages += ['Receiver setting readback mismatch.', 'PON setting readback mismatch.', 'PON setting readback mismatch.']
         self.assertEqual(result, messages + ['[12.30] ' + m for m in messages])
 
     def test_fiber_kernel_collection(self):

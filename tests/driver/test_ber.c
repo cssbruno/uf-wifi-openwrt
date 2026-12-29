@@ -42,6 +42,7 @@ static unsigned int blocks, reads, sends, acks, count, seq;
 static int send_error, ack_error;
 static bool stuck, unread;
 static struct uf_ploam_words last_ack, staged;
+static unsigned int periods[128];
 static unsigned int words;
 
 static u64 ktime_get_ns(void) { return now; }
@@ -132,6 +133,9 @@ static int regmap_write(void *map, unsigned int reg, unsigned int val)
 	if (uf_ber_ack(&staged)) {
 		assert(!ack_error);
 		last_ack = staged;
+		assert(acks < sizeof(periods) / sizeof(periods[0]));
+		periods[acks] = ((staged.data[2] & 255U) << 24) |
+				(staged.data[3] << 8) | (staged.data[4] >> 8);
 		acks++;
 	} else {
 		assert(!send_error);
@@ -278,7 +282,7 @@ static void retime(void)
 	blocks = 2;
 	due();
 	run();
-	assert(count == 11 && !seq);
+	assert(count == 11 && seq == 1);
 	blocks = 5;
 	request(40);
 	assert(c.errors.carried == 5);
@@ -286,7 +290,7 @@ static void retime(void)
 	request(40);
 	due();
 	run();
-	assert(!count && !seq);
+	assert(!count && seq == 2);
 }
 
 static void blocked_ack(void)
@@ -309,8 +313,9 @@ static void blocked_ack(void)
 	blocks = 4;
 	due();
 	run();
-	assert(acks == 1 && c.gtc.report.acks == 1 && sends == 1 && !r->ack_pending && count == 7 && !seq);
-	/* Long periods must not postpone ACKs. A newer command replaces the old one. */
+	assert(acks == 3 && c.gtc.report.acks == 3 && sends == 1 && !r->ack_pending && count == 7 && !seq);
+	assert(periods[0] == 1 && periods[1] == 1 && periods[2] == 1);
+	/* A new measurement interval must not erase an older reply. */
 	ack_error = -ENOSPC;
 	request(40);
 	request(8000);
@@ -319,21 +324,28 @@ static void blocked_ack(void)
 	ack_error = 0;
 	due();
 	run();
-	assert(acks == 2 && last_ack.data[3] == 0x1f && last_ack.data[4] == 0x4000);
+	assert(acks == 5 && periods[3] == 40 && periods[4] == 8000);
+	assert(last_ack.data[3] == 0x1f && last_ack.data[4] == 0x4000);
 	assert(sends == 1 && !r->ack_pending && r->timer.expires == start + 1000000000);
-	/* A successful copy cancels the retry. */
+	/* A copy arriving during a retry also needs its own reply. */
 	ack_error = -ENOSPC;
 	request(8000);
 	ack_error = 0;
 	request(8000);
-	assert(acks == 3 && !r->ack_pending && r->timer.expires == start + 1000000000);
+	if (r->ack_pending) {
+		due();
+		run();
+	}
+	assert(acks == 7 && !r->ack_pending && r->timer.expires == start + 1000000000);
+	assert(periods[5] == 8000 && periods[6] == 8000);
 	ack_error = -ENOSPC;
+	request(32767);
 	request(0);
 	assert(!r->period_ns && r->ack_pending);
 	ack_error = 0;
 	due();
 	run();
-	assert(acks == 4 && !last_ack.data[3] && !last_ack.data[4] && !r->armed && !r->timer.expires);
+	assert(acks == 9 && periods[7] == 32767 && !periods[8] && !r->armed && !r->timer.expires);
 	assert(sends == 1);
 	ack_error = -ENOSPC;
 	request(0);
@@ -341,7 +353,7 @@ static void blocked_ack(void)
 	ack_error = 0;
 	due();
 	run();
-	assert(acks == 4 && !r->armed && !r->ack_pending);
+	assert(acks == 9 && !r->armed && !r->ack_pending);
 
 	/* One slot after a period change: ACK gets the slot, all three
 	 * groups of errors must survive until REI can use the next one. */
@@ -370,6 +382,75 @@ static void blocked_ack(void)
 	due();
 	run();
 	assert(stopped && c.gtc.fault && !r->armed && !r->ack_pending);
+}
+
+/* Fill one receiver batch, then keep arriving as old ACKs leave the
+ * ring. Each echoed command has distinct bits in all four octets. */
+static void backlog(void)
+{
+	const unsigned int first = 0x8090a0b0U;
+	unsigned int i, round;
+
+	begin();
+	ack_error = -ENOSPC;
+	for (i = 0; i < UF_BER_BACKLOG; i++)
+		request(first + i);
+	assert(!acks && c.errors.ack_pending == UF_BER_BACKLOG);
+	ack_error = 0;
+	for (round = 0; round < 8; round++) {
+		unsigned int before = acks;
+
+		due();
+		run();
+		assert(acks == before + 3);
+		request(first + i++);
+		request(first + i++);
+	}
+	while (c.errors.ack_pending) {
+		due();
+		run();
+	}
+	assert(acks == i && !sends && !c.gtc.fault);
+	for (i = 0; i < acks; i++)
+		assert(periods[i] == first + i);
+	/* A queued command must never survive the epoch it came from. */
+	ack_error = -ENOSPC;
+	request(80);
+	request(81);
+	c.gtc.epoch++;
+	ack_error = 0;
+	due();
+	run();
+	assert(!c.errors.armed && !c.errors.ack_pending && acks == i);
+}
+
+static void retry_deadline(void)
+{
+	u64 start;
+
+	begin();
+	start = now;
+	ack_error = -ENOSPC;
+	request(8000);
+	now += 900000;
+	request(16000);
+	assert(c.errors.timer.expires == start + 1000000);
+	request(0);
+	assert(c.errors.timer.expires == start + 1000000);
+	due();
+	/* The deadline already passed while the worker waited for RTNL. */
+	now += 500000;
+	request(4000);
+	assert(c.errors.work.pending);
+	ack_error = 0;
+	run();
+	assert(acks == 3 && c.errors.ack_pending == 1);
+	assert(c.errors.timer.expires == now + 1000000);
+	due();
+	run();
+	assert(acks == 4 && periods[0] == 8000 && periods[1] == 16000 &&
+	       periods[2] == 0 && periods[3] == 4000 && !c.errors.ack_pending);
+	assert(c.errors.timer.expires == start + 1500000 + 4000 * 125000ULL);
 }
 
 static void counter(void)
@@ -421,6 +502,8 @@ int main(void)
 {
 	retime();
 	blocked_ack();
+	backlog();
+	retry_deadline();
 	counter();
 	contention();
 	interval(1);

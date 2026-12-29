@@ -103,6 +103,14 @@ def router_paths():
     return re.search(r'for name in (onu-receive [^;]+); do', (OPENWRT/'build.sh').read_text())[1].split()
 
 
+def router_controller(folder, source=GPON):
+    """Use the same controller patches for the router build, host tests and guest."""
+    names = re.search(r'for name in (frame-sync [^;]+); do', (OPENWRT/'build.sh').read_text())[1].split()
+    for name in names:
+        subprocess.run(['patch', '--batch', '--fuzz=0', '--silent', '-p1', '-i', source/(name+'.patch')],
+                       cwd=folder, check=True)
+
+
 def router_last(folder):
     """Apply the last patches of the GPON driver for the router images to the files that are here."""
     names = re.search(r'for name in (priority [^;]+); do', (OPENWRT/'build.sh').read_text())[1].split()
@@ -138,7 +146,9 @@ def router_driver(folder, before=None, owner=True):
 
 # Everything that this part of build.sh does to other files of the kernel tree is left out.
 STAGE = r'''set -euo pipefail
-profile=--fiber-bank laser=1 flash=1 tlsbuild="$ROOT"
+laser='' flash='' tlsbuild="$ROOT"
+if [[ $profile == --fiber-bank ]]; then laser=1; fi
+if [[ $profile != --router ]]; then flash=1; fi
 tests="$here/../tests/driver" dsa=drivers/net/dsa/rtl960x
 ours() {
     local name
@@ -162,8 +172,8 @@ touch drivers/spi/spi-realtek-rtl.c.original drivers/net/ethernet/realtek/Makefi
 '''
 
 
-def staged_router(folder, script=None):
-    """Run the lines of openwrt/build.sh that put the drivers of the fiber images in the kernel tree.
+def staged_router(folder, script=None, *, profile='--fiber-bank'):
+    """Run the lines of openwrt/build.sh that put the drivers of an image in the kernel tree.
 
     Return the folder of the GPON driver and that of the Ethernet driver, each with its own headers."""
     text = script or (OPENWRT/'build.sh').read_text()
@@ -172,6 +182,6 @@ def staged_router(folder, script=None):
     tree = Path(folder)/'tree'
     tree.mkdir()
     subprocess.run(['bash', '-c', STAGE + copies], check=True, stdout=subprocess.DEVNULL,
-                   env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C', 'here': str(OPENWRT), 'tree': str(tree),
+                   env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C', 'here': str(OPENWRT), 'tree': str(tree), 'profile': profile,
                         'ROOT': str(Path(folder)/'build'), 'SRC': str(pinned_gmac()).removesuffix('/'+PINNED_GMAC)})
     return tree/'drivers/net/dsa/rtl960x', tree/'drivers/net/ethernet/realtek'

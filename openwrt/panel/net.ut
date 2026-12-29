@@ -57,7 +57,7 @@ include('header');
 {% if (data?.vlan): %}
 <dt>{{ _('Connection type') }}</dt><dd>{{ data.login ? 'PPPoE' : 'DHCP' }}</dd>
 <dt>VLAN</dt><dd>{{ data.vlan == 'untagged' ? _('Automatic') : data.vlan }}{{ tag.name ? ' · ' + entityencode(tag.name) : '' }}</dd>
-<dt>{{ _('VLAN priority (802.1p)') }}</dt><dd>{{ +tag.priority }} · {{ uses[+tag.priority] }}</dd>
+<dt>{{ _('VLAN priority (802.1p)') }}</dt><dd>{{ tag.priority == null ? _('No reading') : +tag.priority + ' · ' + uses[+tag.priority] }}</dd>
 {% endif %}
 {% if (data?.vlan): %}<dt>IPv6</dt><dd id="uf-six" data-live>{{ six.text }}</dd>{% endif %}
 <dt>{{ _('GPON serial number') }}</dt><dd>{{ entityencode(id.serial == null ? _('No reading') : id.serial || _('Not set')) }}</dd>

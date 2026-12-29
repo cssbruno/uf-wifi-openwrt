@@ -28,7 +28,7 @@ class IpoeTests(unittest.TestCase):
                     f'up={active} carrier={active} ipv4={active} stale=0')
 
         rows = ['IPoE idle ' + wan(),
-                'uf-ipoe: Requires a live O5 service with known encryption and an unambiguous authorized handoff (600).',
+                'uf-ipoe: Requires a live O5 service with verified GEM settings and an unambiguous authorized handoff (600).',
                 'IPoE stopped ' + wan()]
         template = (EXAMPLES/'onu.status').read_text().strip()
         for dev, index in [('pon0', 6), ('pon0.303', 12)]:

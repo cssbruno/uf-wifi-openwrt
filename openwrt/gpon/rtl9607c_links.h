@@ -50,33 +50,19 @@ struct uf_link_view {
 	unsigned int tcont, slot;
 };
 
-/* The n-th T-CONT can take the n-th PLOAM assignment unless the OLT
- * already assigned it to a different T-CONT. See uf_path_bind(). */
+/* G.984.3 5.5.4 and G.988 9.2.2: a grant belongs to the ONU. Only
+ * an OMCI Set names the user T-CONT. A withdrawal suspends that explicit
+ * choice until the same grant returns. Alloc-ID zero belongs to ONU 0
+ * only when explicitly assigned, never to an empty or released slot. */
 static inline void uf_links_bind(const struct uf_mib_profile *p, const struct uf_assignments *set,
-				 struct uf_links *l)
+				 unsigned int onu_id, struct uf_links *l)
 {
 	unsigned int i;
 
 	for (i = 0; i < p->tconts && i < UF_TCONT_LIMIT; i++)
-		if (!l->tcont[i].chosen)
-			l->tcont[i].assigned = 0;
-	for (i = 0; i < p->tconts && i < UF_TCONT_LIMIT; i++) {
-		if (l->tcont[i].chosen)
-			continue;
-		l->tcont[i].assigned = i < set->count &&
-					uf_links_owner(l, set->order[i]) == UF_TCONT_LIMIT;
-		l->tcont[i].alloc = l->tcont[i].assigned ? set->order[i] : 0;
-	}
-}
-
-/* An Alloc-ID was withdrawn. A T-CONT the OLT pointed at it has none. */
-static inline void uf_links_withdraw(struct uf_links *l, unsigned int alloc)
-{
-	unsigned int i;
-
-	for (i = 0; i < UF_TCONT_LIMIT; i++)
-		if (l->tcont[i].chosen && l->tcont[i].assigned && l->tcont[i].alloc == alloc)
-			l->tcont[i].assigned = l->tcont[i].alloc = 0;
+		l->tcont[i].assigned = l->tcont[i].chosen &&
+			(l->tcont[i].assigned || l->tcont[i].alloc) &&
+			uf_allocated(set, onu_id, l->tcont[i].alloc);
 }
 
 static inline unsigned int uf_links_path(const struct uf_links *l, unsigned int entity,
@@ -99,6 +85,21 @@ static inline unsigned int uf_links_gal(const struct uf_links *l, unsigned int i
 		if (l->gal[i].present && l->gal[i].id == id)
 			break;
 	return i;
+}
+
+/* G.988 9.2.3, 9.2.5 and 9.2.7. Multicast IWs are stored separately
+ * from the CTP's Ethernet IW. Their first attribute names the CTP and
+ * their optional legacy association uses the GAL pointer (attribute 7). */
+static inline int uf_links_multicast_ref(const struct uf_links *l, unsigned int entity,
+					 unsigned int id)
+{
+	unsigned int i, offset = entity == 268 ? 0 : uf_me_offset(uf_me_class(281), 0x0200);
+
+	for (i = 0; i < UF_LINK_MES; i++)
+		if (l->me[i].present && l->me[i].entity == 281 &&
+		    uf_be16(l->me[i].value + offset) == id)
+			return 1;
+	return 0;
 }
 
 /* Load the instance named by a normalized command. For a Create, load
@@ -169,7 +170,7 @@ static inline void uf_links_view(const struct uf_mib_profile *p, const struct uf
 
 /* Downstream-only connections. Direction 2 belongs to multicast and to
  * interworking option 6, downstream broadcast. Neither is ever carried,
- * so there is no T-CONT and no queue to check. */
+ * so only the downstream queue pointer needs validation. */
 static inline int uf_links_passive(const struct uf_assignments *set, const unsigned char *m,
 				   struct uf_path *path)
 {
@@ -221,18 +222,16 @@ static inline int uf_links_request(const struct uf_mib_profile *p, const struct 
 		return err;
 	if (v->slot == ~0U)
 		return -ENOENT;
+	if (m[2] == 0x46 && (entity == 268 || entity == 272) && uf_links_multicast_ref(l, entity, id))
+		return -EBUSY;
 	switch (entity) {
 	case 262:
-		/* G.984.3 5.5.4. Reject a second explicit mapping. A fallback
-		 * yields to the first Set and waits for another assignment. */
+		/* A second T-CONT cannot take an Alloc-ID already in use. */
 		if (v->path.assigned) {
 			unsigned int owner = uf_links_owner(l, v->path.alloc);
 
-			if (owner < UF_TCONT_LIMIT && owner != v->slot) {
-				if (l->tcont[owner].chosen)
-					return -EINVAL;
-				l->tcont[owner].assigned = l->tcont[owner].alloc = 0;
-			}
+			if (owner < UF_TCONT_LIMIT && owner != v->slot)
+				return -EINVAL;
 		}
 		l->tcont[v->slot].assigned = v->path.assigned;
 		l->tcont[v->slot].chosen = v->path.chosen;

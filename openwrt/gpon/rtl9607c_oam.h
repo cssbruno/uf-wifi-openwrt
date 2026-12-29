@@ -12,6 +12,7 @@
 #define UF_ENCRYPTED_PORT 8U
 #define UF_POWER_LEVEL    16U
 #define UF_BER_INTERVAL   18U
+#define UF_BER_BACKLOG    32U /* One full downstream receive batch. */
 #define UF_REMOTE_ERROR   8U /* Upstream. */
 #define UF_DECRYPT        0x10U /* Same bit as UF_TRAFFIC_DECRYPT. */
 
@@ -27,7 +28,8 @@ struct uf_port_security {
 
 struct uf_oam_state {
 	struct uf_port_security ports;
-	unsigned int interval, sequence; /* 125 us frames, zero when off. */
+	unsigned int interval; /* 125 us frames, zero when off. */
+	unsigned int sequence; /* Next REI in this activation, modulo 16. */
 };
 
 struct uf_oam_request {

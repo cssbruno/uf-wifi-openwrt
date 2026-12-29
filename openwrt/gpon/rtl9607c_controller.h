@@ -138,7 +138,9 @@ struct uf_omcc_queues {
 	spinlock_t lock;
 	struct uf_omcc_stats stats;
 	DECLARE_BITMAP(stale, UF_OMCC_MAX_RX);
-	u32 rx_revision;
+	DECLARE_BITMAP(preopen, UF_OMCC_MAX_RX);
+	u32 rx_revision, prior_revision;
+	u32 prior_tci[3]; /* Baseline low, high and extended at the last revision change. */
 	u64 rx_timeout_ns, held_deadline_ns;
 	int failure;
 	struct delayed_work drain;
@@ -215,10 +217,11 @@ struct uf_omcc {
 struct uf_error_report {
 	struct hrtimer timer;
 	struct delayed_work work;
-	bool armed, ack_pending;
-	struct uf_ploam_words ack;
+	bool armed;
+	unsigned int ack_head, ack_pending;
+	struct uf_ploam_words ack[UF_BER_BACKLOG];
 	unsigned long long epoch;
-	u64 period_ns, next_ns;
+	u64 period_ns, next_ns, ack_due_ns;
 	u32 carried;
 };
 

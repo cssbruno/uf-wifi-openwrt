@@ -1108,34 +1108,36 @@ static int extended(struct bench *b, unsigned char *m, unsigned int size,
 }
 
 /* G.988 attribute widths in mask order, including gaps for optional fields.
- * Check every possible Get mask independently of the encoder's masks. */
+ * Shared by the exhaustive Get checks and the wire-level MIB audit. */
+static const struct {
+	unsigned int entity, instance;
+	unsigned char width[16];
+} inventory_layout[] = {
+	{ 2, 0, { 1 } },
+	{ 5, 0x100, { 1, 1 } },
+	{ 7, 1, { 14, 1, 1, 1 } },
+	{ 256, 0, { 4, 14, 8, 1, 0, 1, 1 } },
+	{ 257, 0, { 20, 1, 0, 1, 1, 2, 1, 1 } },
+	{ 262, 0x8001, { 2, 1, 1 } },
+	{ 263, 1, { 1, 2, 2, 1, 1, 1, 1 } },
+	{ 266, 8, { 2, 1, 2, 2, 0, 0, 2, 1 } },
+	{ 268, 7, { 2, 2, 1, 2, 2, 0, 2, 0, 2 } },
+	{ 272, 9, { 2 } },
+};
+
+/* Check every possible Get mask independently of the encoder's masks. */
 static void test_inventory_masks(const struct uf_mib_profile *profile, const struct uf_onu_serial *sn)
 {
-	static const struct {
-		unsigned int entity, instance;
-		unsigned char width[16];
-	} layout[] = {
-		{ 2, 0, { 1 } },
-		{ 5, 0x100, { 1, 1 } },
-		{ 7, 1, { 14, 1, 1, 1 } },
-		{ 256, 0, { 4, 14, 8, 1, 0, 1, 1 } },
-		{ 257, 0, { 20, 1, 0, 1, 1, 2, 1, 1 } },
-		{ 262, 0x8001, { 2, 1, 1 } },
-		{ 263, 1, { 1, 2, 2, 1, 1, 1, 1 } },
-		{ 266, 8, { 2, 1, 2, 2, 0, 0, 2, 1 } },
-		{ 268, 7, { 2, 2, 1, 2, 2, 0, 2, 0, 2 } },
-		{ 272, 9, { 2 } },
-	};
 	struct uf_path path = { .created = 1, .ctp = 7, .iw_present = 1, .iw = 8,
 				.gal_present = 1, .gal = 9 };
 	unsigned char m[40] = { 0, 1, 0x49, 10 };
 	unsigned int i, mask;
 
-	for (i = 0; i < sizeof(layout) / sizeof(layout[0]); i++) {
-		unsigned int me = layout[i].entity;
+	for (i = 0; i < sizeof(inventory_layout) / sizeof(inventory_layout[0]); i++) {
+		unsigned int me = inventory_layout[i].entity;
 
 		uf_put16(m + 4, me);
-		uf_put16(m + 6, layout[i].instance);
+		uf_put16(m + 6, inventory_layout[i].instance);
 		for (mask = 0; mask <= 0xffff; mask++) {
 			unsigned char basic[32] = { 0 }, ext[36] = { 0 };
 			unsigned int j, bytes = 0, known = 0, status;
@@ -1143,9 +1145,9 @@ static void test_inventory_masks(const struct uf_mib_profile *profile, const str
 			for (j = 0; j < 16; j++) {
 				unsigned int bit = 0x8000U >> j;
 
-				if ((mask & bit) && layout[i].width[j]) {
+				if ((mask & bit) && inventory_layout[i].width[j]) {
 					known |= bit;
-					bytes += layout[i].width[j];
+					bytes += inventory_layout[i].width[j];
 				}
 			}
 			uf_put16(m + 8, mask);
@@ -1331,6 +1333,109 @@ static void test_extended_inventory(void)
 #include "test_omci_bridge.h"
 #include "test_omci_links.h"
 
+/* G.988 A.2.11, A.2.33-34 and A.3.33-34. Synchronize Time may omit the
+ * date, or the entire timestamp. The alarm sequence is always two bytes. */
+static void test_omci_time_and_alarms(void)
+{
+	static const unsigned char stamp[] = { W(2026), 12, 31, 23, 59, 59, 1 };
+	struct lab l;
+	unsigned int ext, i;
+
+	for (ext = 0; ext < 2; ext++) {
+		l.ext = ext;
+		lab_open(&l, &lab_profile);
+		assert(!lab_send(&l, 0x58, 256, 0, lab_empty, 0) && !l.r[1]);
+		assert(!LAB(&l, 0x58, 256, 0, W(0), 0, 0, 23, 59, 59));
+		assert(!LAB(&l, 0x58, 256, 0, W(2026), 1, 1, 0, 0, 0));
+		assert(!lab_send(&l, 0x58, 256, 0, stamp, ext ? 8 : 7) && !l.r[1]);
+		assert(!ext || l.reply.len == 16);
+		assert(LAB(&l, 0x58, 256, 0, W(2026), 0, 1, 0, 0, 0) == 3);
+		assert(LAB(&l, 0x58, 256, 0, W(2026), 13, 1, 0, 0, 0) == 3);
+		assert(LAB(&l, 0x58, 256, 0, W(2026), 1, 0, 0, 0, 0) == 3);
+		assert(LAB(&l, 0x58, 256, 0, W(2026), 1, 32, 0, 0, 0) == 3);
+		assert(LAB(&l, 0x58, 256, 0, W(0), 0, 0, 24, 0, 0) == 3);
+		assert(LAB(&l, 0x58, 256, 0, W(0), 0, 0, 0, 60, 0) == 3);
+		assert(LAB(&l, 0x58, 256, 0, W(0), 0, 0, 0, 0, 60) == 3);
+		assert(!ext || l.reply.len == 15);
+		if (ext)
+			assert(lab_send(&l, 0x4b, 2, 0, lab_empty, 0) == -EMSGSIZE);
+		assert(!LAB(&l, 0x4b, 2, 0, 1) && !uf_be16(l.r));
+		if (ext)
+			assert(!LAB(&l, 0x4b, 2, 0, 0, 0) && !uf_be16(l.r));
+		if (ext) {
+			for (i = 1; i < 7; i++)
+				assert(lab_send(&l, 0x58, 256, 0, stamp, i) == 3);
+			assert(lab_send(&l, 0x4c, 2, 0, lab_empty, 0) == -EMSGSIZE);
+			assert(LAB(&l, 0x4c, 2, 0, 0) == -EMSGSIZE);
+		}
+		assert(!LAB(&l, 0x4c, 2, 0, W(0)) && (ext ? l.reply.len == 14 : !uf_be32(l.r)));
+		assert(!l.b.ch.mib.sync && !l.b.maps);
+	}
+}
+
+/* G.988 A.1.2, A.2.18, A.2.38 and A.2.41. Even a negative response
+ * carries the fields for that operation. lab_send repeats each TCI. */
+static void test_omci_error_replies(void)
+{
+	struct lab l;
+	unsigned int ext, i, sync;
+
+	for (ext = 0; ext < 2; ext++) {
+		l.ext = ext;
+		lab_open(&l, &lab_profile);
+		assert(!lab_bridge(&l, 1) && !lab_port(&l, 2, 1, 2, 5, 8));
+		sync = l.b.ch.mib.sync;
+		/* An invalid reset still gets a reply. Do not reset the bridge,
+		 * the upload snapshot or the sync counter on a refusal. */
+		assert(!LAB(&l, 0x4d, 2, 0, 0) && l.b.ch.mib.count);
+		assert(LAB(&l, 0x4f, 2, 1, 0) == 5);
+		assert(!ext || l.reply.len == 15);
+		assert(LAB(&l, 0x4f, 65535, 0, 0) == 4);
+		assert(LAB(&l, 0x4f, 256, 0, 0) == 2);
+		assert(LAB(&l, 0x4f, 47, 2, 0) == 2);
+		assert(l.b.ch.mib.sync == sync && l.b.ch.mib.count);
+		assert(!LAB(&l, GET, 47, 2, W(0x8000)));
+		assert(LAB(&l, NEXT, 256, 0, W(0x8000), W(0)) == 3);
+		assert(!uf_be16(l.r + 1) && (!ext || l.reply.len == 17));
+		assert(LAB(&l, NEXT, 256, 1, W(0x8000), W(0)) == 5);
+		assert(LAB(&l, NEXT, 65535, 1, W(0x8000), W(0)) == 4);
+		assert(!uf_be16(l.r + 1) && (!ext || l.reply.len == 17));
+		assert(LAB(&l, 0x5c, 65535, 0, W(0x8000)) == 4);
+		assert(!ext || l.reply.len == 21);
+		assert(LAB(&l, 0x5c, 256, 0, W(0x8000)) == 2);
+		assert(!ext || l.reply.len == 21);
+		for (i = 1; i < 7; i++)
+			assert(!l.r[i]);
+		if (ext) {
+			assert(LAB(&l, 0x5c, 256, 0, 0) == -EMSGSIZE);
+			assert(LAB(&l, NEXT, 256, 0, W(0x8000), 0) == -EMSGSIZE);
+		}
+		assert(l.b.ch.mib.sync == sync);
+		/* A.1.1 and I.1.2.2. Retrying only the failed attributes, or
+		 * repeating the partial Set with a new TCI, changes no value. */
+		for (i = 0; i < 2; i++) {
+			assert(LAB(&l, SET, 47, 2, W(0x0e0c), W(5), W(6), 1, 1, W(8)) == 9);
+			assert(uf_be16(l.r + 1) == 0x000c && !uf_be16(l.r + 3));
+			assert(l.b.ch.mib.sync == uf_mib_increment(sync));
+		}
+		assert(LAB(&l, SET, 47, 2, W(0x000c), 1, W(8)) == 9);
+		assert(l.b.ch.mib.sync == uf_mib_increment(sync));
+		/* ANI-G ARC is optional (9.2.1). The atomic Set of GEM block
+		 * length and ARC must identify unsupported and unexecuted
+		 * attributes separately in both formats (A.2.6 and A.3.6). */
+		sync = l.b.ch.mib.sync;
+		assert(LAB(&l, SET, 263, 1, W(0x2100), W(64), 1) == 9);
+		assert(uf_be16(l.r + 1) == 0x0100 && uf_be16(l.r + 3) == 0x2000);
+		assert(!ext || l.reply.len == 19);
+		assert(!LAB(&l, GET, 263, 1, W(0x2000)));
+		assert(uf_be16(l.r + (ext ? 7 : 3)) == 48);
+		assert(LAB(&l, SET, 263, 2, W(0x2100), W(64), 1) == 5);
+		assert(LAB(&l, SET, 263, 1, W(0x0100), 1) == 9);
+		assert(uf_be16(l.r + 1) == 0x0100 && !uf_be16(l.r + 3));
+		assert(l.b.ch.mib.sync == sync);
+	}
+}
+
 int main(int argc, char **argv)
 {
 	struct bench b;
@@ -1356,6 +1461,8 @@ int main(int argc, char **argv)
 	test_discovery_vectors();
 	test_common_profile();
 	test_extended_inventory();
+	test_omci_time_and_alarms();
+	test_omci_error_replies();
 	test_tci_slots();
 	test_mib_timing();
 	test_mib_contents();

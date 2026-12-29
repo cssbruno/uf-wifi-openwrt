@@ -91,16 +91,22 @@ static int guest_fiber_config(struct uf_uplink_config *cfg)
 		.reference = &guest_reference, .packet = &pbo_lab.owner,
 	};
 	struct uf_fiber_service service = { .vid = 600, .password = "LAB-ONLY-1" };
-	struct uf_provision provision = { .c = ctl };
+	struct uf_provision *provision;
 	struct uf_uplink_config *own;
 	struct uf_queue_route route;
 	struct uf_qmap_pair pair;
 	struct uf_europa none;
 	int err = -EPROTO;
 
+	/* The provisioning scratch tables alone can exhaust the guest's
+	 * kernel stack frame budget. Allocate them alongside the config. */
 	own = kzalloc(sizeof(*own), GFP_KERNEL);
-	if (!own)
+	provision = kzalloc(sizeof(*provision), GFP_KERNEL);
+	if (!own || !provision) {
+		kfree(provision);
+		kfree(own);
 		return -ENOMEM;
+	}
 	rtnl_unlock();
 	service.vid = UF_DSA_FIRST_VID;
 	if (uf_ctl_profile(&none) != -ENODEV ||
@@ -116,9 +122,10 @@ static int guest_fiber_config(struct uf_uplink_config *cfg)
 	err = uf_fiber_describe(&guest_fiber, ctl, &board, &service, own);
 	if (err)
 		goto out;
-	provision.inventory = own->scheduler.inventory;
-	provision.plan = own->plan;
-	uf_provision_row(&provision, own->scheduler.tcont, &route, &pair);
+	provision->c = ctl;
+	provision->inventory = own->scheduler.inventory;
+	provision->plan = own->plan;
+	uf_provision_row(provision, own->scheduler.tcont, &route, &pair);
 	err = -EPROTO;
 	if (uf_uplink_missing(own) || !uf_inventory_valid(own->scheduler.inventory) ||
 	    own->queues.gem != board.gem || own->queues.interval_ns != board.gem_interval_ns ||
@@ -144,6 +151,7 @@ static int guest_fiber_config(struct uf_uplink_config *cfg)
 	cfg->scheduler.registration = own->scheduler.registration;
 	err = 0;
 out:
+	kfree(provision);
 	kfree(own);
 	rtnl_lock();
 	return err;

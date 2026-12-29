@@ -42,7 +42,7 @@ while [ "$stop" = 0 ]; do
         binding=unavailable|'binding=v1 '*" encrypted=? "*) mode=await ;;
         *) mode=watch ;;
     esac
-    uf-ipoe "$mode" "$2" &
+    uf-ipoe "$mode" "$2" 7<&- &
     client=$!
     [ "$stop" = 0 ] || kill "$client" 2>/dev/null
     # A signal ends the first wait early. The client still cleans up.
@@ -51,7 +51,9 @@ while [ "$stop" = 0 ]; do
     [ "$stop" = 0 ] || break
     if [ "${UF_IPOE_PIN-}" = auto ] && IFS= read -r selected <&7; then
         UF_IPOE_PIN=$selected
-        exec 7<&- 8>&-
+        # LuCI can reopen the read end via this supervisor's /proc entry.
+        # The report goes away with the supervisor, including on a crash.
+        exec 8>&-
     fi
     sleep 10 &
     client=$!

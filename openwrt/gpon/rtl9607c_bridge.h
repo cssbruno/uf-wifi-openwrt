@@ -219,8 +219,19 @@ static inline unsigned int uf_me_values(const struct uf_me_class *c, const struc
 	return n;
 }
 
+/* G.988 9.1.6: integrated circuit packs report the ONU-G identity.
+ * Populate only the local reply view, never a second persistent copy. */
+static inline void uf_pack_identity(const struct uf_mib_profile *p,
+				    const struct uf_onu_serial *sn, struct uf_me *me)
+{
+	if (me->entity == 6 && (me->id >> 8) == 1) {
+		memcpy(me->value + 2, sn->bytes, 8);
+		memcpy(me->value + 10, p->version, 14);
+	}
+}
+
 /* Same reply layout as uf_mib_get(). Return the extended content length. */
-static inline unsigned int uf_bridge_get(const struct uf_mib_profile *p,
+static inline unsigned int uf_bridge_get(const struct uf_mib_profile *p, const struct uf_onu_serial *sn,
 					 const struct uf_bridge_mib *b, struct uf_table_copy *copy,
 					 unsigned long long now, const struct uf_me_class *c,
 					 unsigned int id, unsigned int mask, unsigned char *r, int ext)
@@ -242,6 +253,7 @@ static inline unsigned int uf_bridge_get(const struct uf_mib_profile *p,
 		uf_put16(r + (ext ? 3 : 28), mask & ~c->known);
 	}
 	uf_put16(r + 1, mask & c->known);
+	uf_pack_identity(p, sn, &me);
 	uf_me_values(c, &me, b->rules, mask, r + (ext ? 7 : 3));
 	if (c->entity == 171 && (mask & UF_ME_TABLE)) {
 		copy->last_ns = now;
@@ -265,17 +277,19 @@ static inline unsigned int uf_bridge_next(const struct uf_bridge_mib *b, struct 
 		r[0] = 3;
 		return 3;
 	}
-	for (i = 0; i < UF_SLOTS; i++)
-		if (b->me[i].present && b->me[i].entity == 171 && b->me[i].id == id)
-			break;
-	if (i == UF_SLOTS) {
-		r[0] = 5;
+	/* Table 11.2.2-1 and Figure A.1.2-1. A Delete can remove the live
+	 * instance while Get Next is still reading the snapshot. */
+	if (!copy->valid || copy->id != id) {
+		for (i = 0; i < UF_SLOTS; i++)
+			if (b->me[i].present && b->me[i].entity == 171 && b->me[i].id == id)
+				break;
+		r[0] = i == UF_SLOTS ? 5 : 1;
 		return 3;
 	}
-	if (now < copy->last_ns || now - copy->last_ns >= 60000000000ULL)
-		copy->valid = 0;
-	if (!copy->valid || copy->id != id) {
-		r[0] = 1;
+	/* A.1.2: a continuation of an expired table is a parameter error. */
+	if (now < copy->last_ns || now - copy->last_ns >= 60000000000ULL) {
+		copy->size = 0;
+		r[0] = 3;
 		return 3;
 	}
 	if (seq >= sizeof(copy->data) || seq * chunk >= copy->size) {
@@ -526,6 +540,13 @@ static inline unsigned int uf_me_refused(const struct uf_mib_profile *p,
 	case 264:
 		UF_REFUSE(0x4000, v[2] > 1);
 		break;
+	case 281:
+		/* G.988 9.2.5. Legacy bridge and mapper options remain valid.
+		 * The two unused attributes are zero even with a legacy GAL. */
+		UF_REFUSE(0x4000, v[2] != 0 && v[2] != 1 && v[2] != 5);
+		UF_REFUSE(0x1000, uf_be16(v + 5));
+		UF_REFUSE(0x0100, v[10]);
+		break;
 	case 329:
 		UF_REFUSE(0x8000, v[0] > 1);
 		break;
@@ -649,6 +670,10 @@ static inline int uf_bridge_set(const struct uf_mib_profile *p, struct uf_bridge
 		len -= c->size[i];
 	}
 	if (c->entity == 277) {
+		/* G.988 9.2.10 note 4. No profile advertises flexible port
+		 * or priority assignment, even for a Set of the current value. */
+		if (mask & 0x0400)
+			return 3;
 		/* The scheduler is fixed. With one data GEM a queue competes
 		 * with no other, so any nonzero weight is already honoured. */
 		if ((!queue.value[11] && !p->tconts) || queue.value[12] || queue.value[13] > 1)
@@ -793,7 +818,7 @@ static inline int uf_bridge_derive(const struct uf_mib_profile *p, const struct 
 	return 0;
 }
 
-/* Queue pointers of a GEM CTP. Traffic descriptors do not exist here. */
+/* G.988 9.2.3: validate both queue directions even on a single-GEM data path. */
 static inline unsigned int uf_queues_refused(const struct uf_mib_profile *p, unsigned int tcont,
 					     const struct uf_path *path)
 {
@@ -810,6 +835,10 @@ static inline unsigned int uf_queues_refused(const struct uf_mib_profile *p, uns
 		if (p->queue[i].id == path->downstream && !(path->downstream & 0x8000))
 			down = 0;
 	}
+	if (path->passive)
+		return down;
+	if (p->tconts && uf_me_class(280))
+		return up | down;
 	if (path->us_descriptor && path->us_descriptor != 0xffff)
 		bad |= 0x0800;
 	if (path->ds_descriptor && path->ds_descriptor != 0xffff)

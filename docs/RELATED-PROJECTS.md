@@ -22,6 +22,12 @@ Other GPON projects cover parts of this port. This page records what each one wa
 - **Allocation order.** A T-CONT uses the first Alloc-ID the OLT assigned until the OLT sets another over OMCI. The stock software does the same. Before, the service stayed closed without that Set.
 - **Kernel checks.** The error counter, the key registers and their write order were added to the [offline comparison](../tests/factory/check_init.py) with the archived factory and public kernels. All of them match.
 
+## Changing a GEM connection
+
+In odi-oss revision `10074dc7`, [a GEM change](https://github.com/AndreZiviani/odi-oss/blob/10074dc7/src/omci/respond/apply_qos.c#L1744-L1754) schedules the upstream calculation for direction 3. The [flow builder](https://github.com/AndreZiviani/odi-oss/blob/10074dc7/src/omci/respond/apply_qos.c#L1124-L1134) reads direction and T-CONT from the configured CTP. This is a source comparison. The tests below exercise the UF-WIFI implementation.
+
+The UF-WIFI stores a downstream-only flag on each CTP. A Set used to validate direction 3 but leave that flag set, so a Get still returned direction 2. The [connection tests](../tests/driver/test_omci_links.h) now exercise that transition, the subsequent IW creation, moves to another CTP and GAL, and rollback of invalid changes. See [several connections](driver/SERVICES.md#several-connections).
+
 ## Still missing in registration
 
 Change_Power_Level (16) is ignored. The standard asks for no reply. Only one laser power level has been calibrated, so there is nothing to change it to.

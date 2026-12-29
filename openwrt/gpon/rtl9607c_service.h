@@ -20,7 +20,8 @@
 #define UF_CONFIG_PORT 14U
 #define UF_ALLOC_ORDER 32U /* T-CONT slots in the MAC. */
 
-/* `order` lists the additional Alloc-IDs in the order of assignment. */
+/* `order` keeps assignment order up to the capacity of the MAC. Only
+ * `extra` records grants beyond that window, without their arrival time. */
 struct uf_assignments {
 	unsigned int extra[(UF_PORT_LIMIT - UF_FIRST_EXTRA) / 32];
 	unsigned int order[UF_ALLOC_ORDER], count;
@@ -88,6 +89,26 @@ static inline int uf_o5_decode(const struct uf_activation *a, const struct uf_as
 	return 0;
 }
 
+/* After withdrawing from a full window, promote a still assigned ID
+ * from outside it. Keep all queued IDs ahead of the overflow and break
+ * ties in the overflow by ID. At most UF_ALLOC_ORDER bits need checking. */
+static inline void uf_alloc_promote(struct uf_assignments *set)
+{
+	unsigned int word, bits, id, i;
+
+	for (word = 0; word < (UF_PORT_LIMIT - UF_FIRST_EXTRA) / 32; word++) {
+		for (bits = set->extra[word]; bits; bits &= bits - 1) {
+			id = UF_FIRST_EXTRA + 32 * word + __builtin_ctz(bits);
+			for (i = 0; i < set->count && set->order[i] != id; i++)
+				;
+			if (i == set->count) {
+				set->order[set->count++] = id;
+				return;
+			}
+		}
+	}
+}
+
 static inline void uf_o5_commit(struct uf_assignments *set, const struct uf_change *c)
 {
 	unsigned int index, mask, i;
@@ -115,6 +136,8 @@ static inline void uf_o5_commit(struct uf_assignments *set, const struct uf_chan
 		for (set->count--; i < set->count; i++)
 			set->order[i] = set->order[i+1];
 		set->order[i] = 0;
+		if (set->count == UF_ALLOC_ORDER - 1)
+			uf_alloc_promote(set);
 	}
 }
 
@@ -556,6 +579,12 @@ static inline int uf_gem_set(const struct uf_assignments *set, unsigned int tcon
 	return 0;
 }
 
+/* One ANI per physical PON port. The multi-service ONU uses slot 128. */
+static inline unsigned int uf_ani_id(const struct uf_mib_profile *p)
+{
+	return p->tconts ? 0x8001 : 1;
+}
+
 static inline int uf_equipment_set(const struct uf_mib_profile *p,
 				    const unsigned char *m, struct uf_path *next)
 {
@@ -593,7 +622,7 @@ static inline int uf_equipment_set(const struct uf_mib_profile *p,
 			return -ENOENT;
 		return mask == 0x0800 && *v == p->security ? 0 : -EINVAL;
 	case 263:
-		if (instance != 1)
+		if (instance != uf_ani_id(p))
 			return -ENOENT;
 		if (mask & ~0x2600U)
 			return -EINVAL;

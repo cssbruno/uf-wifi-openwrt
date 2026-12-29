@@ -64,8 +64,10 @@ static void many_open(struct lab *l, unsigned int vid, unsigned int allocs)
 	l->b.ch.map_path = map_many;
 	/* The bench has assigned 0x100 already. */
 	many_alloc(l, 0x100, 0xff);
-	for (i = 0; i < allocs; i++)
+	for (i = 0; i < allocs; i++) {
 		many_alloc(l, MANY_ALLOC(i), 1);
+		assert(!LAB(l, SET, 262, 0x8001 + i, W(0x8000), W(MANY_ALLOC(i))));
+	}
 	assert(l->b.ch.assignments.count == allocs);
 }
 
@@ -142,8 +144,7 @@ static void many_closed(struct lab *l)
 	assert(!uf_path_ready(&l->b.ch.assignments, 42, p));
 }
 
-/* Every VLAN finds its own connection, and only that one reaches the
- * driver. Without any Set of the T-CONTs, as recorded from a real OLT. */
+/* Each service has its own explicit OMCI mapping. */
 static void test_many_services(struct lab *l)
 {
 	unsigned int n, i, maps, step;
@@ -177,15 +178,19 @@ static void test_many_services(struct lab *l)
 	many_open(l, 0, MANY); /* Untagged, which every table drops. */
 	many_all(l);
 	many_closed(l);
-	/* A MIB Reset takes them all. The Alloc-IDs stay with the T-CONTs. */
+	/* MIB Reset clears the bindings, retaining only the PLOAM grants. */
 	many_open(l, MANY_VID(3), MANY);
 	many_all(l);
 	assert(!lab_send(l, 0x4f, 2, 0, lab_empty, 0));
 	many_closed(l);
-	assert(!l->b.ch.path.battery && l->b.ch.links.tcont[3].alloc == MANY_ALLOC(3));
+	assert(!l->b.ch.path.battery && !l->b.ch.links.tcont[3].assigned);
+	assert(!LAB(l, GET, 262, 0x8004, W(0x8000)) &&
+	       uf_be16(l->r + (l->ext ? 7 : 3)) == 0xffff);
 	for (step = 0; step < UF_LINK_MES; step++)
 		assert(!l->b.ch.links.me[step].present);
 	many_all(l);
+	assert(!uf_path_ready(&l->b.ch.assignments, 42, &l->b.ch.path));
+	assert(!LAB(l, SET, 262, 0x8004, W(0x8000), W(MANY_ALLOC(3))));
 	many_expect(l, 3);
 }
 
@@ -230,6 +235,10 @@ static void test_many_binding(struct lab *l)
 	many_alloc(l, MANY_ALLOC(1), 1);
 	assert(!uf_path_ready(&l->b.ch.assignments, 42, &l->b.ch.path));
 	many_alloc(l, MANY_ALLOC(2), 1);
+	assert(!l->b.ch.path.assigned && !uf_path_ready(&l->b.ch.assignments, 42, &l->b.ch.path));
+	assert(!LAB(l, GET, 262, 0x8003, W(0x8000)) &&
+	       uf_be16(l->r + (l->ext ? 7 : 3)) == 0xffff);
+	assert(!LAB(l, SET, 262, 0x8003, W(0x8000), W(MANY_ALLOC(2))));
 	many_expect(l, 2);
 	/* Another T-CONT's Set does not touch the service. */
 	revision = l->b.ch.revision;
@@ -294,14 +303,15 @@ static void test_many_exclusive(struct lab *l)
 	revision = l->b.ch.revision;
 	assert(LAB(l, SET, 262, 0x8002, 0x80, 0, W(MANY_ALLOC(0))) == 3);
 	assert(l->b.maps == maps && l->b.ch.revision == revision);
-	assert(!links->tcont[1].chosen && links->tcont[1].alloc == MANY_ALLOC(1));
+	assert(links->tcont[1].chosen && links->tcont[1].alloc == MANY_ALLOC(1));
 	many_expect(l, 0);
 	assert(!LAB(l, SET, 262, 0x8001, 0x80, 0, W(MANY_ALLOC(0))));
 	assert(!LAB(l, SET, 262, 0x8001, 0x80, 0, W(0xffff)));
 	assert(!LAB(l, SET, 262, 0x8002, 0x80, 0, W(MANY_ALLOC(0))));
 
-	/* An explicit Set takes precedence over the assignment-order fallback. */
-	many_open(l, MANY_VID(2), 1);
+	/* Grant order does not select a T-CONT. */
+	many_open(l, MANY_VID(2), 0);
+	many_alloc(l, MANY_ALLOC(0), 1);
 	assert(!LAB(l, SET, 262, 0x8002, 0x80, 0, W(MANY_ALLOC(0))));
 	assert(!links->tcont[0].assigned && !links->tcont[0].chosen);
 	many_alloc(l, MANY_ALLOC(1), 1);
@@ -330,23 +340,36 @@ static void test_many_assignments(struct lab *l)
 {
 	unsigned int i, n, revision, maps;
 
-	/* No Set of any T-CONT. The first Alloc-ID leaves, and nobody moves up. */
+	/* Withdrawal of the first grant cannot move a different service. */
 	for (n = 1; n < MANY; n++) {
 		many_open(l, MANY_VID(n), MANY);
 		many_all(l);
+		/* After POPUP the OMCC may still be waiting for its first
+		 * frame. Only an already retained binding may survive. */
+		revision = l->b.ch.revision;
+		l->b.ch.popup_revision = n == 1 ? 0 : n == 2 ? revision - 1 : revision;
 		many_alloc(l, MANY_ALLOC(0), 0xff);
 		many_expect(l, n);
+		assert(l->b.ch.revision == revision + 1);
+		assert(l->b.ch.popup_revision == (n > 2 ? revision + 1 : 0));
+		many_alloc(l, MANY_ALLOC(0), 0xff);
+		assert(l->b.ch.revision == revision + 1);
+		assert(l->b.ch.popup_revision == (n > 2 ? revision + 1 : 0));
 		many_alloc(l, 0x700, 1);
-		assert(!l->b.ch.links.tcont[0].chosen && l->b.ch.links.tcont[0].alloc == 0x700);
+		assert(!l->b.ch.links.tcont[0].assigned && l->b.ch.links.tcont[0].alloc == MANY_ALLOC(0));
 		many_expect(l, n);
 	}
 	/* That of the service leaves, and returns with another number. */
 	many_open(l, MANY_VID(2), MANY);
 	many_all(l);
+	l->b.ch.popup_revision = l->b.ch.revision;
 	many_alloc(l, MANY_ALLOC(2), 0xff);
+	assert(!l->b.ch.popup_revision);
 	assert(l->b.ch.path.created && !l->b.ch.path.assigned);
 	assert(!uf_path_ready(&l->b.ch.assignments, 42, &l->b.ch.path));
 	many_alloc(l, 0x701, 1);
+	assert(!l->b.ch.path.assigned && !uf_path_ready(&l->b.ch.assignments, 42, &l->b.ch.path));
+	assert(!LAB(l, SET, 262, 0x8003, W(0x8000), W(0x701)));
 	assert(l->b.ch.path.alloc == 0x701 && uf_path_ready(&l->b.ch.assignments, 42, &l->b.ch.path));
 	/* One more Alloc-ID, or a value without a use here, does not stop it. */
 	revision = l->b.ch.revision;
@@ -354,18 +377,19 @@ static void test_many_assignments(struct lab *l)
 	for (i = 0; i < 10; i++) {
 		many_alloc(l, 0x710 + i, 1);
 		assert(l->b.ch.operational);
-		/* The spare slot still gets its grant without a service revision. */
-		assert(l->b.ch.links.tcont[MANY].assigned && l->b.ch.links.tcont[MANY].alloc == 0x710);
+		assert(!l->b.ch.links.tcont[MANY].assigned);
 	}
 	assert(!LAB(l, SET, 256, 0, 4, 0, 0) && !l->b.ch.path.battery);
 	assert(!LAB(l, SET, 262, 0x8003, 0x80, 0, W(0x701)) && l->b.ch.path.chosen);
 	assert(l->b.ch.revision == revision && l->b.maps == maps && l->b.ch.path.alloc == 0x701);
-	/* But the last Alloc-ID that the service was waiting for starts it. */
+	/* A new grant needs an explicit Set to start the service. */
 	many_open(l, MANY_VID(4), 4);
 	many_all(l);
 	revision = l->b.ch.revision;
 	assert(l->b.ch.path.created && !l->b.ch.path.assigned);
 	many_alloc(l, MANY_ALLOC(4), 1);
+	assert(!l->b.ch.path.assigned && l->b.ch.revision == revision);
+	assert(!LAB(l, SET, 262, 0x8005, W(0x8000), W(MANY_ALLOC(4))));
 	assert(l->b.ch.revision == revision + 1);
 	many_expect(l, 4);
 	/* A withdrawal always makes a revision. The table changes with it. */
@@ -503,9 +527,8 @@ static void test_many_limits(struct lab *l)
 	assert(!many_drop(l, 268, 0x100 + UF_LINKS - 1));
 	assert(LAB(l, CREATE, 268, 9, W(0x99), W(0x8007), 3, W(0x8000), W(0), W(0), W(0), 0) == 3 &&
 	       l->r[1] == 0x40);
-	if (!many_answers())
-		assert(LAB(l, CREATE, 268, 9, W(0x99), W(0x8002), 3, W(0x8000), W(0), W(0), W(0), 0) == 3 &&
-		       l->r[1] == 0x10);
+	assert(LAB(l, CREATE, 268, 9, W(0x99), W(0x8002), 3, W(0x8000), W(0), W(0), W(0), 0) == 3 &&
+	       l->r[1] == 0x10);
 	assert(LAB(l, CREATE, 268, 9, W(0x123), W(0), 2, W(0), W(0), W(0), W(0), 0) == 3);
 	assert(LAB(l, CREATE, 268, 9, W(0x99), W(0x8002), 1, W(0x8008), W(0), W(0), W(0), 0) == 3);
 	assert(LAB(l, CREATE, 266, 9, W(0x99), 5, W(0x40), W(0), W(5)) == 3 && l->r[1] == 0x80);
@@ -513,6 +536,87 @@ static void test_many_limits(struct lab *l)
 	assert(LAB(l, CREATE, 266, 9, W(0x106), 5, W(0x40), W(0), W(9)) == 3 && l->r[1] == 2);
 	assert(LAB(l, GET, 268, 9, 0x80, 0) == 5 && LAB(l, GET, 262, 0x8007, 0x80, 0) == 5);
 	assert(LAB(l, GET, 281, 2, 0x80, 0) == 5 && LAB(l, GET, 281, 1, 0, 0x80) == 9);
+	many_expect(l, 0);
+}
+
+/* A multicast IW lives in the bridge inventory, outside the CTP's IW
+ * slot. Deleting its targets must still honour the current references. */
+static void test_many_multicast_refs(struct lab *l)
+{
+	const unsigned int value = l->ext ? 7 : 3;
+	unsigned int maps, revision;
+
+	many_open(l, MANY_VID(0), MANY);
+	many_all(l);
+	maps = l->b.maps;
+	revision = l->b.ch.revision;
+	assert(many_drop(l, 268, 1) == 6);
+	assert(many_drop(l, 272, 1) == 6);
+	assert(!LAB(l, GET, 268, 1, W(0x8000)) && uf_be16(l->r + value) == 0xfff);
+	assert(!LAB(l, GET, 272, 1, W(0x8000)) && uf_be16(l->r + value) == 1600);
+	assert(!LAB(l, CREATE, 268, 0x123, W(0x701), W(0), 2, W(0), W(0), W(0), W(0), 0));
+	assert(!LAB(l, CREATE, 272, 0x234, W(1500)));
+	/* G.988 9.2.5 reserves option 3 and requires the unused fields to be
+	 * zero. Keep the earlier bridge and mapper options, including a legacy
+	 * service pointer. A failed Set must not move the multicast binding. */
+	assert(LAB(l, CREATE, 281, 2, W(0x123), 3, W(1), W(256), W(0x234), 1) == 3);
+	assert(uf_be16(l->r + 1) == 0x5100 && LAB(l, GET, 281, 2, W(0x8000)) == 5);
+	assert(LAB(l, SET, 281, 1, W(0xc000), W(0x123), 3) == 3);
+	assert(LAB(l, SET, 281, 1, W(0x1000), W(1)) == 3);
+	assert(LAB(l, SET, 281, 1, W(0x0100), 1) == 3);
+	assert(!LAB(l, GET, 281, 1, W(0x8000)) && uf_be16(l->r + value) == 1);
+	assert(!LAB(l, SET, 281, 1, W(0x6000), 1, W(1)));
+	assert(!LAB(l, SET, 281, 1, W(0x6000), 5, W(0x40)));
+	assert(!LAB(l, SET, 281, 1, W(0x6000), 0, W(0)));
+	assert(!LAB(l, SET, 281, 1, W(0x8200), W(0x123), W(0x234)));
+	assert(!many_drop(l, 268, 1) && !many_drop(l, 272, 1));
+	assert(many_drop(l, 268, 0x123) == 6 && many_drop(l, 272, 0x234) == 6);
+	assert(!LAB(l, SET, 281, 1, W(0x0200), W(0)));
+	assert(!many_drop(l, 272, 0x234));
+	assert(many_drop(l, 268, 0x123) == 6);
+	assert(!many_drop(l, 47, 0xffff) && !many_drop(l, 281, 1));
+	assert(!many_drop(l, 268, 0x123) && many_drop(l, 268, 0x123) == 5);
+	assert(l->b.maps == maps && l->b.ch.revision == revision);
+	many_expect(l, 0);
+	assert(lab_audit(l) > 50);
+}
+
+/* G.988 9.2.3 and 9.2.10. Even a downstream-only CTP needs a valid
+ * downstream queue or a null pointer. Reuse the slot with a new direction. */
+static void test_many_queues(struct lab *l)
+{
+	const unsigned int value = l->ext ? 7 : 3;
+	unsigned int i, maps, revision;
+	static const unsigned int invalid[] = { 0x8000, 9 };
+
+	many_open(l, MANY_VID(0), MANY);
+	many_all(l);
+	maps = l->b.maps;
+	revision = l->b.ch.revision;
+	for (i = 0; i < 2; i++) {
+		assert(LAB(l, CREATE, 268, 0x91, W(0x91), W(0), 2, W(0), W(0), W(invalid[i]), W(0), 0) == 3);
+		assert(uf_be16(l->r + 1) == 0x0200);
+	}
+	assert(LAB(l, GET, 268, 0x91, W(0x0200)) == 5);
+	assert(!LAB(l, CREATE, 268, 0x91, W(0x91), W(0), 2, W(0), W(0), W(1), W(0), 0));
+	for (i = 0; i < 2; i++)
+		assert(LAB(l, SET, 268, 0x91, W(0x8200), W(0x92), W(invalid[i])) == 3);
+	assert(!LAB(l, GET, 268, 0x91, W(0x8200)) && uf_be16(l->r + value) == 0x91 &&
+	       uf_be16(l->r + value + 2) == 1);
+	assert(!LAB(l, SET, 268, 0x91, W(0x0200), W(0xffff)));
+	assert(!LAB(l, SET, 268, 0x91, W(0x0200), W(0)));
+	assert(!LAB(l, SET, 268, 0x91, W(0x0200), W(2)));
+	assert(!many_drop(l, 268, 0x91));
+	assert(!LAB(l, CREATE, 268, 0x91, W(0x92), W(0x8002), 3, W(0x8008), W(0), W(1), W(0), 0));
+	assert(!LAB(l, GET, 268, 0x91, W(0x1200)) && uf_be16(l->r + value) == 0x8008 &&
+	       uf_be16(l->r + value + 2) == 1);
+
+	/* A fixed related port is read-only, even at the current value. */
+	assert(LAB(l, SET, 277, 0x8000, W(0x0500), W(0x8001), W(0), 11) == 3);
+	assert(LAB(l, SET, 277, 1, W(0x0400), W(LAB_UNI), W(0)) == 3);
+	assert(!LAB(l, GET, 277, 0x8000, W(0x0500)) && uf_be16(l->r + value) == 0x8001 &&
+	       !uf_be16(l->r + value + 2) && l->r[value + 4] == 1);
+	assert(l->b.maps == maps && l->b.ch.revision == revision);
 	many_expect(l, 0);
 }
 
@@ -540,8 +644,14 @@ static void test_many_answers(struct lab *l)
 	assert(!LAB(l, CREATE, 280, 0x1102, W(0), W(1000), W(1), W(0), W(0), W(0), W(0), W(0), 0, 0, 0, 0));
 	assert(LAB(l, CREATE, 280, 0x1102, W(0), W(1000), W(1), W(0), W(0), W(0), W(0), W(0), 0, 0, 0, 0) == 7);
 	assert(!LAB(l, CREATE, 268, 0x90, W(0x90), W(0x8001), 3, W(0x8001), W(0x1102), W(0), W(0x1102), 0));
-	/* A queue of another T-CONT, and a downstream queue that is not here. */
-	assert(!LAB(l, CREATE, 268, 0x91, W(0x91), W(0x8002), 3, W(0x8000), W(0), W(8), W(0), 0));
+	/* Wrong direction, unknown queue, and the wrong T-CONT are refused. */
+	assert(LAB(l, CREATE, 268, 0x91, W(0x91), W(0x8002), 3, W(0x8042), W(0), W(8), W(0), 0) == 3);
+	assert(uf_be16(l->r + 1) == 0x1200);
+	assert(!LAB(l, CREATE, 268, 0x91, W(0x91), W(0x8002), 3, W(0x8008), W(0), W(1), W(0), 0));
+	assert(LAB(l, SET, 268, 0x91, W(0x1000), W(1)) == 3);
+	assert(LAB(l, SET, 268, 0x91, W(0x0200), W(0x8008)) == 3);
+	assert(!LAB(l, GET, 268, 0x91, W(0x1200)) && uf_be16(l->r + value) == 0x8008 &&
+	       uf_be16(l->r + value + 2) == 1);
 	assert(!LAB(l, CREATE, 266, 0x91, W(0x91), 5, W(0x40), W(0), W(5)));
 	many_expect(l, 0);
 	/* Several GEMs behind one mapper. Priority 0 has the service. */
@@ -565,24 +675,38 @@ static void test_many_answers(struct lab *l)
 	assert(!LAB(l, SET, 11, LAB_UNI, 9, 0, 0, W(2000)));
 	assert(LAB(l, SET, 11, LAB_UNI, 9, 0, 0, W(1000)) == 3);
 	/* The scheduler of a queue, with a weight. Nothing else may change. */
-	assert(!LAB(l, SET, 277, 0x8000, 0x03, 0, W(0x8007), 10));
-	assert(!LAB(l, GET, 277, 0x8000, 0x03, 0) && uf_be16(l->r + value) == 0x8007 &&
+	assert(LAB(l, SET, 277, 0x8000, 0x03, 0, W(0x8007), 10) == 3);
+	assert(!LAB(l, GET, 277, 0x8000, 0x03, 0) && !uf_be16(l->r + value) &&
+	       l->r[value + 2] == 1);
+	assert(!LAB(l, SET, 277, 0x8000, 0x03, 0, W(0), 10));
+	assert(!LAB(l, GET, 277, 0x8000, 0x03, 0) && !uf_be16(l->r + value) &&
 	       l->r[value + 2] == 10);
 	assert(!LAB(l, GET, 277, 0x8000, 0x04, 0));
 	unsigned int related = uf_be32(l->r + value);
 
 	assert(LAB(l, SET, 277, 0x8000, 0x04, 0, W(0x8002), W(0)) == 3);
 	assert(!LAB(l, GET, 277, 0x8000, 0x04, 0) && uf_be32(l->r + value) == related);
+	/* No global queues when the PON pack owns the upstream inventory. */
+	assert(!LAB(l, GET, 257, 0, W(0x0400)) && !uf_be16(l->r + value));
 	/* Cardholders and circuit packs: Ethernet, virtual port and PON. */
 	for (i = 0; i < 3; i++) {
 		unsigned int id = 0x100 | (!i ? LAB_UNI >> 8 : i == 1 ? LAB_VEIP >> 8 : 0x80);
 
 		assert(!LAB(l, GET, 5, id, 0x80, 0) && !LAB(l, GET, 6, id, 0x80, 0));
 		assert(!LAB(l, SET, 5, id, 0x40, 0, l->r[value]));
+		assert(!LAB(l, GET, 6, id, W(0x3010)));
+		assert(!memcmp(l->r + value, l->b.a.serial.bytes, 8));
+		assert(!memcmp(l->r + value + 8, l->b.ch.profile.version, 14));
+		assert(l->r[value + 22] == (i == 2 ? MANY_TCONTS * 8 : 1));
 		assert(LAB(l, SET, 6, id, 0x04, 0, 1) == 3 && !LAB(l, SET, 6, id, 0x04, 0, 0));
 	}
 	assert(LAB(l, GET, 5, 0x100, 0x80, 0) == 5 && LAB(l, SET, 5, 0x177, 0x40, 0, 47) == 5);
 	assert(!LAB(l, GET, 263, 0x8001, 0x80, 0) && LAB(l, GET, 263, 0x8002, 0x80, 0) == 5);
+	assert(LAB(l, GET, 263, 1, W(0x2000)) == 5);
+	assert(LAB(l, SET, 263, 1, W(0x2000), W(64)) == 5);
+	assert(!LAB(l, GET, 263, 0x8001, W(0x2000)) && uf_be16(l->r + value) == 48);
+	assert(!LAB(l, SET, 263, 0x8001, W(0x2000), W(64)));
+	assert(!LAB(l, GET, 263, 0x8001, W(0x2000)) && uf_be16(l->r + value) == 64);
 	/* Multicast profiles are kept. No multicast is forwarded. */
 	assert(!LAB(l, CREATE, 310, 5, 0, W(0x309), W(0), W(0), W(0), 0) && !LAB(l, CREATE, 311, 5, 0));
 	/* A Set without attributes changes nothing. */
@@ -654,6 +778,76 @@ static unsigned int test_many_random(struct lab *l, unsigned int rounds)
 	return applied;
 }
 
+/* Reconfigure existing MEs without a Delete/Create cycle. lab_send also
+ * checks retries and that refused requests change neither MIB nor path. */
+static void test_many_reconfigure(struct lab *l)
+{
+	struct uf_channel *ch = &l->b.ch;
+	const unsigned int value = l->ext ? 7 : 3;
+	unsigned int step, maps, rev;
+
+	many_open(l, MANY_VID(0), 2);
+	many_base(l);
+	/* Broadcast and multicast references cannot turn into unicast. */
+	assert(LAB(l, SET, 268, 1, W(0x7000), W(0x8001), 3, W(0x8006)) == 6);
+	assert(!LAB(l, CREATE, 268, 0x20, W(0x400), W(0), 2, W(0), W(0), W(1), W(0), 0));
+	assert(LAB(l, CREATE, 266, 0x30, W(0x20), 6, W(0), W(0), W(5)) == 3);
+	assert(uf_be16(l->r + 1) == 0x0200);
+	assert(LAB(l, CREATE, 266, 0x30, W(0x20), 5, W(0), W(0), W(0)) == 3);
+	assert(uf_be16(l->r + 1) == 0x4000);
+	assert(LAB(l, CREATE, 266, 0x30, W(0x20), 6, W(4), W(3), W(5)) == 3);
+	assert(uf_be16(l->r + 1) == 0x3200);
+	assert(!LAB(l, CREATE, 266, 0x30, W(0x20), 6, W(0), W(0), W(0)));
+	assert(!LAB(l, SET, 266, 0x30, W(0x4200), 6, W(0)));
+	assert(LAB(l, SET, 266, 0x30, W(0x4000), 5) == 3);
+	assert(LAB(l, SET, 266, 0x30, W(0x0200), W(5)) == 3);
+	assert(LAB(l, SET, 268, 0x20, W(0x7000), W(0x8001), 3, W(0x8006)) == 6);
+	assert(!many_drop(l, 266, 0x30));
+	assert(LAB(l, SET, 268, 0x20, W(0x4000), W(0x8001)) == 3);
+	assert(LAB(l, SET, 268, 0x20, W(0x3000), 3, W(0x8006)) == 3);
+	assert(LAB(l, SET, 268, 0x20, W(0x7000), W(0x8002), 3, W(0x8006)) == 3);
+	assert(!LAB(l, GET, 268, 0x20, W(0x7000)) && !uf_be16(l->r + value) &&
+	       l->r[value + 2] == 2 && !uf_be16(l->r + value + 3));
+	assert(!LAB(l, SET, 268, 0x20, W(0x7000), W(0x8001), 3, W(0x8006)));
+	assert(!LAB(l, GET, 268, 0x20, W(0x7000)) && uf_be16(l->r + value) == 0x8001 &&
+	       l->r[value + 2] == 3 && uf_be16(l->r + value + 3) == 0x8006);
+	assert(LAB(l, SET, 268, 0x20, W(0x6200), W(0), 2, W(0x8006)) == 3);
+	assert(!LAB(l, GET, 268, 0x20, W(0x6200)) && uf_be16(l->r + value) == 0x8001 &&
+	       l->r[value + 2] == 3 && uf_be16(l->r + value + 3) == 1);
+	assert(!LAB(l, SET, 268, 0x20, W(0x6000), W(0), 2));
+	assert(!LAB(l, SET, 268, 0x20, W(0xf000), W(0x400), W(0x8001), 3, W(0x8006)));
+	for (step = 1; step < MANY_STEPS; step++)
+		assert(!many_step(l, 0, step));
+	many_expect(l, 0);
+	assert(LAB(l, SET, 268, 0x20, W(0x2000), 2) == 6);
+	assert(!many_step(l, 1, 0));
+	assert(!LAB(l, CREATE, 272, 6, W(1550)));
+	maps = l->b.maps;
+	rev = ch->revision;
+	/* A move must resolve both targets before publishing either change. */
+	assert(LAB(l, SET, 266, 0x30, W(0x8200), W(0x21), W(0x99)) == 3);
+	assert(LAB(l, SET, 266, 0x30, W(0x8000), W(0x1234)) == 3);
+	assert(LAB(l, SET, 266, 0x30, W(0x8000), W(1)) == 3);
+	assert(LAB(l, SET, 266, 0x30, W(0x8300), W(0x21), W(6), 1) == 3);
+	assert(!LAB(l, CREATE, 266, 0x31, W(0x21), 5, W(0x41), W(0), W(5)));
+	assert(LAB(l, SET, 266, 0x30, W(0x8000), W(0x21)) == 6);
+	assert(!many_drop(l, 266, 0x31));
+	assert(l->b.maps == maps && ch->revision == rev);
+	many_expect(l, 0);
+	assert(!LAB(l, SET, 266, 0x30, W(0x8000), W(0x21)));
+	assert(ch->path.gem == 0x480 && ch->path.gal == 5 && ch->path.upstream == 0x800e &&
+	       ch->path.alloc == MANY_ALLOC(1) && uf_channel_tcont(ch) == 0x8002);
+	assert(!LAB(l, SET, 266, 0x30, W(0x0200), W(6)));
+	assert(!LAB(l, GET, 266, 0x30, W(0x8200)) && uf_be16(l->r + value) == 0x21 &&
+	       uf_be16(l->r + value + 2) == 6);
+	assert(ch->path.gal == 6 && many_drop(l, 272, 6) == 6 && many_drop(l, 268, 0x21) == 6);
+	assert(l->b.maps == maps + 2 && ch->revision == rev + 2);
+	assert(!LAB(l, SET, 266, 0x30, W(0xf300), W(0x20), 5, W(0x40), W(0), W(5), 0));
+	many_expect(l, 0);
+	assert(!many_drop(l, 272, 6) && !many_drop(l, 268, 0x21));
+	assert(lab_audit(l) > 60);
+}
+
 /* An OLT moves the port of a service to another T-CONT, alone or together
  * with another port ID, and then withdraws the old Alloc-ID. */
 static void test_many_moves(struct lab *l)
@@ -668,7 +862,8 @@ static void test_many_moves(struct lab *l)
 		many_all(l);
 		revision = l->b.ch.revision;
 		maps = l->b.maps;
-		assert(!LAB(l, SET, 268, MANY_CTP(n), 0x40, 0, W(0x8001 + to)));
+		assert(LAB(l, SET, 268, MANY_CTP(n), 0x40, 0, W(0x8001 + to)) == 3);
+		assert(!LAB(l, SET, 268, MANY_CTP(n), W(0x5000), W(0x8001 + to), W(0x8006 + 8 * to)));
 		assert(l->b.ch.revision == revision + 1 && l->b.maps == maps + 1);
 		assert(p->gem == MANY_GEM(n) && p->alloc == MANY_ALLOC(to) && uf_path_ready(&l->b.ch.assignments, 42, p));
 		assert(uf_channel_tcont(&l->b.ch) == 0x8001 + to);
@@ -686,7 +881,7 @@ static void test_many_moves(struct lab *l)
 		assert(l->b.ch.revision == revision && p->alloc == MANY_ALLOC(to));
 		/* A new port ID at the same time, and back. */
 		many_alloc(l, MANY_ALLOC(n), 1);
-		assert(!LAB(l, SET, 268, MANY_CTP(n), 0xc0, 0, W(0x5a0), W(0x8001 + n)));
+		assert(!LAB(l, SET, 268, MANY_CTP(n), W(0xd000), W(0x5a0), W(0x8001 + n), W(0x8006 + 8 * n)));
 		assert(p->gem == 0x5a0 && uf_channel_tcont(&l->b.ch) == 0x8001 + n);
 		/* Every instance that the ONU has not declared is refused. */
 		revision = l->b.ch.revision;
@@ -940,6 +1135,8 @@ static void test_many_model(void)
 		RUN(test_many_rows(&l));
 		RUN(test_many_choice(&l));
 		RUN(test_many_limits(&l));
+		RUN(test_many_multicast_refs(&l));
+		RUN(test_many_queues(&l));
 		RUN(test_many_offers(&l));
 		if (many_answers()) {
 			RUN(test_many_answers(&l));
@@ -947,6 +1144,7 @@ static void test_many_model(void)
 			RUN(test_many_automatic(&l));
 			RUN(test_many_places(&l));
 			RUN(test_many_moves(&l));
+			RUN(test_many_reconfigure(&l));
 		}
 		RUN(applied += test_many_random(&l, 6000));
 #undef RUN

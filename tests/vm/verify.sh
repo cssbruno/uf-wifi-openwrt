@@ -512,6 +512,7 @@ echo 'Guest verified RX publication, six layout faults and LOS and LOF shutdown.
 cat /sys/module/onu_lab/parameters/receiver_status
 echo 'Guest rejected 192 shared and 11 dedicated RX preparation faults, preserving simultaneous LAN IRQs.'
 echo 'Guest verified OMCI DMA RX budget, stalled revision, address and end marker faults.'
+echo 'Guest counted seven stale OMCI writes after dequeue.'
 echo 'Guest verified NAPI RX saturation, masked wait, rescheduling and fault shutdown.'
 echo 'Guest verified simultaneous GMAC and LAN IRQs, two unmask races and five source faults.'
 echo 'Guest retired failed, late and missing OMCC TX completions.'

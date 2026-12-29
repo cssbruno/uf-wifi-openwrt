@@ -1159,8 +1159,7 @@ static void fuzz_edges(void)
 	}
 }
 
-/* Keep existing Alloc-IDs, including those in later slots. Fill holes in
- * assignment order even when some slots have to wait for a specific ID. */
+/* PLOAM grants only refresh bindings made explicitly by the OLT. */
 static void test_binding(void)
 {
 	struct uf_mib_profile profile = { .tconts = UF_TCONT_LIMIT };
@@ -1173,12 +1172,13 @@ static void test_binding(void)
 	set.extra[0] = (1U << set.count) - 1;
 	links.tcont[1].chosen = 1;
 	links.tcont[1].alloc = UF_FIRST_EXTRA + set.count;
+	links.tcont[set.count - 1].chosen = 1;
 	links.tcont[set.count - 1].alloc = set.order[0];
 	uf_links_bind(&profile, &set, 42, &links);
 	assert(!links.tcont[1].assigned && links.tcont[1].alloc == UF_FIRST_EXTRA + set.count);
-	assert(links.tcont[0].assigned && links.tcont[0].alloc == set.order[1]);
+	assert(!links.tcont[0].assigned);
 	for (i = 2; i < set.count - 1; i++)
-		assert(links.tcont[i].assigned && links.tcont[i].alloc == set.order[i]);
+		assert(!links.tcont[i].assigned && !links.tcont[i].alloc);
 	assert(links.tcont[i].assigned && links.tcont[i].alloc == set.order[0]);
 }
 

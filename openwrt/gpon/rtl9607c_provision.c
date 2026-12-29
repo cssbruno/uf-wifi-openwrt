@@ -44,6 +44,7 @@ int uf_provision_apply(struct uf_provision *p, unsigned long long epoch, const s
 		return -ENOLINK;
 	if (p->epoch != epoch) {
 		p->allocs = (struct uf_plan_allocs){};
+		p->refused = 0;
 		p->epoch = epoch;
 	}
 	at = uf_plan_find(&p->plan, &p->allocs, ch->id);
@@ -261,6 +262,8 @@ void uf_provision_revised(struct uf_provision *p)
 	ASSERT_RTNL();
 	if (!p->ready || (p->seen_epoch == ch->epoch && p->seen_revision == ch->revision))
 		return;
+	if (p->seen_epoch != ch->epoch)
+		p->broadcast = p->lost = false;
 	p->seen_epoch = ch->epoch;
 	p->seen_revision = ch->revision;
 	p->tries = 0;

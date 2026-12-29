@@ -202,9 +202,11 @@ void uf_omcc_flush(struct uf_controller *c)
 	q->inband_check = q->inband_reported = 0;
 	WRITE_ONCE(q->awaiting_rx, false);
 	q->epoch = 0;
-	q->rx_revision = 0;
+	q->rx_revision = q->prior_revision = 0;
+	memset(q->prior_tci, 0, sizeof(q->prior_tci));
 	q->rx_timeout_ns = q->held_deadline_ns = 0;
 	bitmap_zero(q->stale, UF_OMCC_MAX_RX);
+	bitmap_zero(q->preopen, UF_OMCC_MAX_RX);
 	q->sid = q->gem = q->reason = 0;
 	while (q->rx_count) {
 		kfree_sensitive(q->rx[q->rx_head].long_wire);
@@ -257,12 +259,33 @@ static int uf_omcc_status_locked(struct uf_omcc_queues *q)
 	return q->failure;
 }
 
+/* Allow observations of the committed MIB across data path revisions.
+ * The parser still checks support, masks, sequence and snapshot lifetime. */
+static bool uf_omcc_read_request(const u8 *wire)
+{
+	switch (wire[2]) {
+	case 0x49: /* Get */
+	case 0x4b: case 0x4c: /* Get All Alarms, Next */
+	case 0x4d: case 0x4e: /* MIB Upload, Next */
+	case 0x5a: /* Get Next */
+		return true;
+	default:
+		return false;
+	}
+}
+
+static unsigned int uf_omcc_priority(const u8 *wire)
+{
+	return wire[3] == 11 ? 2 : wire[0] >> 7;
+}
+
 /* Both NAPI paths have checked their own hardware metadata before copying. */
 static int uf_omcc_copy_locked(struct uf_controller *c, u64 epoch, unsigned int revision,
-			       unsigned int gem, const u8 *wire, size_t len, u64 deadline)
+			       unsigned int gem, const u8 *wire, size_t len, u64 deadline, bool prior)
 {
 	struct uf_omcc_queues *q = &c->queues;
 	struct uf_omcc_packet *slot;
+	u32 current_revision = READ_ONCE(c->gtc.revision);
 	int err = 0;
 
 	lockdep_assert_held(&q->lock);
@@ -273,7 +296,7 @@ static int uf_omcc_copy_locked(struct uf_controller *c, u64 epoch, unsigned int 
 		err = q->failure;
 		schedule_delayed_work(&q->drain, 0);
 	} else if (epoch != q->epoch || gem != q->gem || revision != q->rx_revision ||
-		   revision != READ_ONCE(c->gtc.revision))
+		   revision > current_revision || (revision != current_revision && q->awaiting_rx))
 		err = -ESTALE;
 	if (!err) {
 		/* Check the PDU, excluding any extra GMAC bytes, before taking
@@ -281,6 +304,13 @@ static int uf_omcc_copy_locked(struct uf_controller *c, u64 epoch, unsigned int 
 		len = uf_omci_received(wire, len);
 		err = wire[3] == 11 && !c->gtc.profile.extended ? -EOPNOTSUPP :
 		      uf_omci_integrity(wire, len);
+		/* RTNL can still be committing a Set. Copies keep the queue's
+		 * earlier revision until the worker rechecks them. For old DMA
+		 * slots filter uncached writes without reading the live cache. */
+		if (!err && prior && (!q->prior_revision || q->prior_revision >= revision ||
+		    (!uf_omcc_read_request(wire) &&
+		     q->prior_tci[uf_omcc_priority(wire)] != uf_be16(wire))))
+			err = -ESTALE;
 	}
 	if (!err && q->rx_count == UF_OMCC_DEPTH)
 		err = -ENOSPC;
@@ -296,7 +326,7 @@ static int uf_omcc_copy_locked(struct uf_controller *c, u64 epoch, unsigned int 
 		slot->frame.len = len;
 		slot->deadline_ns = deadline ?: ktime_get_ns() + q->rx_timeout_ns;
 		slot->epoch = epoch;
-		slot->revision = revision;
+		slot->revision = prior ? q->prior_revision : revision;
 		slot->sid = q->sid;
 		slot->gem = gem;
 		q->rx_count++;
@@ -309,13 +339,13 @@ static int uf_omcc_copy_locked(struct uf_controller *c, u64 epoch, unsigned int 
 
 static int uf_omcc_enqueue_locked(struct uf_controller *c, u64 epoch, unsigned int revision,
 				  const struct uf_gmac_rx *desc, unsigned int gem, const u8 *wire,
-				  size_t len, u64 deadline)
+				  size_t len, u64 deadline, bool prior)
 {
 	struct uf_omcc_queues *q = &c->queues;
 	int err = uf_gmac_mgmt_rx_size(desc, q->reason, q->sid, len,
 				       c->gtc.profile.extended && len >= 14 && wire[3] == 11);
 
-	return err ?: uf_omcc_copy_locked(c, epoch, revision, gem, wire, len, deadline);
+	return err ?: uf_omcc_copy_locked(c, epoch, revision, gem, wire, len, deadline, prior);
 }
 
 /* RX1 has the switch tag after byte 12, not in the descriptor. Only
@@ -356,7 +386,7 @@ static int uf_omcc_inband(struct uf_controller *c, u64 epoch, u32 revision, u32 
 	if (wire[3] != 10 || (wire[2] & 0xe0) != 0x40 || uf_be16(wire + 42) != 40)
 		goto wipe;
 	stage = 5;
-	err = uf_omcc_copy_locked(c, epoch, revision, gem, wire, sizeof(wire), 0);
+	err = uf_omcc_copy_locked(c, epoch, revision, gem, wire, sizeof(wire), 0, false);
 	if (err == -EBADMSG)
 		goto wipe;
 	/* RX1 releases the frame on refusal. Unlike a held RX2 descriptor,
@@ -391,7 +421,8 @@ int uf_omcc_enqueue(struct uf_controller *c, u64 epoch, unsigned int revision,
 	spin_lock_irqsave(&q->lock, flags);
 	/* A software copy cannot qualify an unproven DMA ring. */
 	err = q->awaiting_rx || q->inband_active ? -EAGAIN :
-	      uf_omcc_enqueue_locked(c, epoch, revision, desc, gem, wire, len, 0);
+	      revision != READ_ONCE(c->gtc.revision) ? -ESTALE :
+	      uf_omcc_enqueue_locked(c, epoch, revision, desc, gem, wire, len, 0, false);
 	spin_unlock_irqrestore(&q->lock, flags);
 	return err;
 }
@@ -623,17 +654,21 @@ int uf_omcc_arm_rx(struct uf_controller *c)
 	return err ?: uf_rx_prepare_check(c, true);
 }
 
-/* The descriptor carries no service revision. Quarantine every completion
+/* The descriptor carries no service revision. Mark every completion
  * visible at cutover, including ones beyond a gap or a stalled head.
- * NAPI still checks address and EOR, wipes and rearms each marked slot. */
-static void uf_omcc_mark_stale_locked(struct uf_omcc_queues *q, const struct uf_gmac_omcc_rx *r)
+ * A pre-open mark always wins, even after a later data path change. */
+static void uf_omcc_mark_stale_locked(struct uf_omcc_queues *q, const struct uf_gmac_omcc_rx *r,
+				      bool opening)
 {
 	u32 i;
 
 	lockdep_assert_held(&q->lock);
 	for (i = 0; i < r->count; i++)
-		if (!(READ_ONCE(r->desc[i].opts1) & BIT(31)))
+		if (!(READ_ONCE(r->desc[i].opts1) & BIT(31))) {
 			__set_bit(i, q->stale);
+			if (opening)
+				__set_bit(i, q->preopen);
+		}
 }
 
 /* One serialized poller. Count both accepted and dropped frames against
@@ -654,7 +689,7 @@ static int uf_omcc_poll(struct uf_controller *c, unsigned int budget, unsigned i
 	while (*done < budget) {
 		u32 offset;
 		struct uf_gmac_rx_desc *d;
-		bool last;
+		bool last, prior;
 		struct uf_gmac_rx meta;
 		u32 revision;
 		int rc;
@@ -677,18 +712,22 @@ static int uf_omcc_poll(struct uf_controller *c, unsigned int budget, unsigned i
 		}
 		if (rc == -EIO || !!(READ_ONCE(d->opts1) & BIT(30)) != last)
 			goto bad_ring;
-		revision = r->held_revision ?: q->rx_revision;
-		if (__test_and_clear_bit(r->head, q->stale))
+		prior = __test_and_clear_bit(r->head, q->stale);
+		revision = prior ? q->rx_revision : (r->held_revision ?: q->rx_revision);
+		if (__test_and_clear_bit(r->head, q->preopen))
 			rc = -ESTALE;
 		else if (rc >= 0) {
 			rc = uf_omcc_enqueue_locked(c, r->epoch, revision, &meta, r->gem,
-						    r->data + offset + r->shift, rc, q->held_deadline_ns);
+						    r->data + offset + r->shift, rc, q->held_deadline_ns,
+						    prior);
 			/* The first post-cutover completion matched the mapping,
 			 * EOR, tag, source, session and OMCI integrity checks. */
 			if (!rc && q->awaiting_rx)
 				WRITE_ONCE(q->awaiting_rx, false);
 		}
 		if (rc == -ENOSPC || q->failure) {
+			if (prior)
+				__set_bit(r->head, q->stale);
 			if (rc == -ENOSPC && !r->held_revision) {
 				uf_omcc_count(&q->stats.stalled);
 				r->held_revision = revision;
@@ -973,6 +1012,7 @@ int uf_omcc_drain_one(struct uf_controller *c)
 {
 	struct uf_omcc_queues *q = &c->queues;
 	struct uf_omcc_packet packet;
+	const u8 *wire;
 	unsigned long flags;
 	bool wake;
 	int err;
@@ -997,10 +1037,26 @@ int uf_omcc_drain_one(struct uf_controller *c)
 	q->rx_head = (q->rx_head + 1) % UF_OMCC_DEPTH;
 	wake = q->rx_count == UF_OMCC_DEPTH && c->omcc.rx && c->omcc.rx->held_revision;
 	q->rx_count--;
+	wire = packet.long_wire ?: packet.frame.bytes;
+	if (packet.revision && packet.revision < q->rx_revision &&
+	    packet.epoch == q->epoch && packet.sid == q->sid && packet.gem == q->gem) {
+		const struct uf_omci_retry *last = &c->gtc.retry[uf_omcc_priority(wire)];
+
+		/* Both this check and dispatch run under RTNL. A different
+		 * transaction may have evicted the reply since admission. */
+		if (uf_omcc_read_request(wire) ||
+		    (last->valid && uf_be16(last->reply.bytes) == uf_be16(wire)))
+			packet.revision = q->rx_revision;
+	}
 	spin_unlock_irqrestore(&q->lock, flags);
 	/* Recheck assignment and revision after dequeue, outside the IRQ lock. */
 	err = c->receive_omcc(c, packet.epoch, packet.revision, packet.sid, packet.gem,
-			      packet.long_wire ?: packet.frame.bytes, packet.frame.len);
+			      wire, packet.frame.len);
+	if (err == -ESTALE) {
+		spin_lock_irqsave(&q->lock, flags);
+		uf_omcc_count(&q->stats.stale);
+		spin_unlock_irqrestore(&q->lock, flags);
+	}
 	if (wake && c->omcc.active)
 		uf_omcc_rx_ready(c);
 	kfree_sensitive(packet.long_wire);
@@ -1506,16 +1562,23 @@ static enum hrtimer_restart uf_ctl_errors_due(struct hrtimer *timer)
 
 /* The worker itself can end the session, so do not wait for it here. It
  * takes RTNL and checks the session before doing anything. */
-static void uf_ctl_errors_stop(struct uf_controller *c)
+static void uf_ctl_errors_pause(struct uf_controller *c)
 {
 	ASSERT_RTNL();
 	WRITE_ONCE(c->errors.armed, false);
 	c->errors.period_ns = 0;
 	hrtimer_cancel(&c->errors.timer);
 	cancel_delayed_work(&c->errors.work);
-	c->errors.epoch = c->errors.next_ns = 0;
+	c->errors.next_ns = 0;
 	c->errors.carried = 0;
-	c->errors.ack_pending = false;
+}
+
+static void uf_ctl_errors_stop(struct uf_controller *c)
+{
+	uf_ctl_errors_pause(c);
+	c->errors.epoch = 0;
+	c->errors.ack_due_ns = 0;
+	c->errors.ack_head = c->errors.ack_pending = 0;
 }
 
 /* The block counter uses all 32 bits. If it reads all ones, require a
@@ -1541,10 +1604,20 @@ static void uf_ctl_errors_arm(struct uf_controller *c)
 	u64 at = r->next_ns;
 
 	if (r->ack_pending) {
-		u64 retry = ktime_get_ns() + 8 * UF_FRAME_NS;
+		u64 now = ktime_get_ns();
 
-		if (!r->period_ns || retry < at)
-			at = retry;
+		/* A later command can bring the retry forward, never defer
+		 * the oldest ACK. Retiming may have cancelled a due worker. */
+		if (!r->ack_due_ns)
+			r->ack_due_ns = now + 8 * UF_FRAME_NS;
+		if (r->period_ns && at < r->ack_due_ns)
+			r->ack_due_ns = at;
+		at = r->ack_due_ns;
+		if (at <= now) {
+			WRITE_ONCE(r->armed, true);
+			mod_delayed_work(system_wq, &r->work, 0);
+			return;
+		}
 	} else if (!r->period_ns) {
 		uf_ctl_errors_stop(c);
 		return;
@@ -1553,31 +1626,52 @@ static void uf_ctl_errors_arm(struct uf_controller *c)
 	hrtimer_start(&r->timer, ns_to_ktime(at), HRTIMER_MODE_ABS);
 }
 
-/* A later copy that fits also satisfies a blocked copy. A new interval
- * cancels the old ACK in uf_ctl_watch() before it reaches this point. */
+/* G.984.3 9.2.1: every correctly received BER Interval needs its own
+ * acknowledgement. Retry up to one triplet without waiting under RTNL. */
+static int uf_ctl_ber_drain(struct uf_controller *c)
+{
+	struct uf_error_report *r = &c->errors;
+	unsigned int i;
+	int err;
+
+	for (i = 0; i < 3 && r->ack_pending; i++) {
+		err = uf_ctl_send(c, r->epoch, &r->ack[r->ack_head], 1, 1);
+		if (err)
+			return err == -ENOSPC ? 0 : err;
+		r->ack_head = (r->ack_head + 1) % UF_BER_BACKLOG;
+		r->ack_pending--;
+	}
+	return 0;
+}
+
 static int uf_ctl_oam_send(void *ctx, unsigned long long epoch, const struct uf_ploam_words *msg,
 			   unsigned int count, unsigned int copies)
 {
 	struct uf_controller *c = ctx;
 	struct uf_error_report *r = &c->errors;
-	int err = uf_ctl_send(ctx, epoch, msg, count, copies);
+	int err;
 
 	if (!uf_ber_ack(msg))
-		return err;
-	if (err == -ENOSPC) {
-		r->ack = *msg;
-		if (!r->ack_pending) {
-			r->epoch = epoch;
-			r->ack_pending = true;
-			uf_ctl_errors_arm(c);
-		}
-		return 0;
+		return uf_ctl_send(ctx, epoch, msg, count, copies);
+	if (r->ack_pending && r->epoch != epoch)
+		return -ESTALE;
+	if (r->ack_pending == UF_BER_BACKLOG) {
+		err = uf_ctl_ber_drain(c);
+		if (err || r->ack_pending == UF_BER_BACKLOG)
+			return err ?: -ENOSPC;
 	}
-	if (!err && r->ack_pending) {
-		r->ack_pending = false;
+	if (!r->ack_pending) {
+		err = uf_ctl_send(ctx, epoch, msg, count, copies);
+		if (err != -ENOSPC)
+			return err;
+	}
+	/* Preserve the original downstream bytes, even across a new period. */
+	r->ack[(r->ack_head + r->ack_pending) % UF_BER_BACKLOG] = *msg;
+	if (!r->ack_pending++) {
+		r->epoch = epoch;
 		uf_ctl_errors_arm(c);
 	}
-	return err;
+	return 0;
 }
 
 static int uf_ctl_watch(void *ctx, unsigned long long epoch, unsigned int interval)
@@ -1589,9 +1683,15 @@ static int uf_ctl_watch(void *ctx, unsigned long long epoch, unsigned int interv
 	unsigned int before;
 	int err;
 
-	uf_ctl_errors_stop(c);
-	if (!interval)
+	if (r->epoch == epoch)
+		uf_ctl_errors_pause(c);
+	else
+		uf_ctl_errors_stop(c);
+	if (!interval) {
+		if (r->ack_pending)
+			uf_ctl_errors_arm(c);
 		return 0;
+	}
 	err = uf_ctl_line_ready(c, epoch);
 	/* Only the first request starts from an empty counter. */
 	if (!err)
@@ -1652,11 +1752,8 @@ static void uf_ctl_errors(struct work_struct *work)
 		goto out;
 	}
 	if (r->ack_pending) {
-		err = uf_ctl_send(c, r->epoch, &r->ack, 1, 1);
-		if (err == -ENOSPC)
-			err = 0;
-		else if (!err)
-			r->ack_pending = false;
+		r->ack_due_ns = 0;
+		err = uf_ctl_ber_drain(c);
 	}
 	now = ktime_get_ns();
 	if (!err && r->period_ns && now >= r->next_ns) {
@@ -1752,7 +1849,7 @@ static int uf_omcc_activate(struct uf_controller *c, unsigned int gem, const cha
 		c->queues.rx_revision = c->gtc.revision;
 		c->queues.rx_timeout_ns = (u64)c->omcc.ops.rx_timeout_ms * NSEC_PER_MSEC;
 		/* Whatever completed before this point belongs to no session. */
-		uf_omcc_mark_stale_locked(&c->queues, c->omcc.rx);
+		uf_omcc_mark_stale_locked(&c->queues, c->omcc.rx, true);
 		WRITE_ONCE(c->queues.awaiting_rx, c->omcc.rx->no_echo);
 		c->queues.accepting = true;
 		spin_unlock_irqrestore(&c->queues.lock, flags);
@@ -2255,9 +2352,21 @@ static void uf_omcc_advance_revision(struct uf_controller *c)
 	if (!c->omcc.active || c->gtc.fault || !c->gtc.operational)
 		return;
 	spin_lock_irqsave(&q->lock, flags);
-	if (q->accepting && q->epoch == c->gtc.epoch && q->rx_revision != c->gtc.revision &&
-	    uf_omcc_rx_bound(c) && r->owner == c && r->epoch == q->epoch) {
-		uf_omcc_mark_stale_locked(q, r);
+	if (q->accepting && q->epoch == c->gtc.epoch && q->rx_revision < c->gtc.revision &&
+	    q->sid == c->omcc.ops.sid && q->gem == c->gtc.assignments.omcc &&
+	    q->epoch == c->omcc.service.epoch && q->gem == c->omcc.service.gem &&
+	    uf_omcc_rx_bound(c) && r->owner == c && r->epoch == q->epoch && r->gem == q->gem) {
+		unsigned int i;
+
+		uf_omcc_mark_stale_locked(q, r, false);
+		/* NAPI may copy a delayed retry but only the worker can
+		 * confirm the cached reply. Never extend a receive deadline. */
+		for (i = 0; i < 3; i++) {
+			const struct uf_omci_retry *last = &c->gtc.retry[i];
+
+			q->prior_tci[i] = last->valid ? uf_be16(last->reply.bytes) : U32_MAX;
+		}
+		q->prior_revision = q->rx_revision;
 		q->rx_revision = c->gtc.revision;
 		advanced = true;
 	}

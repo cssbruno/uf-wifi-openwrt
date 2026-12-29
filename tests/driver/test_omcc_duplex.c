@@ -65,6 +65,8 @@ static u8 data[8 * 1600];
 static u64 clock_ns;
 static bool expired;
 static unsigned int posted;
+static const u8 *expected;
+static const u8 *reply_to;
 static const u8 request[48] = { 0,1,0x49,10,0,2,0,0,0x80, [43]=40,0x86,0xd7,0xd0,0xd6 };
 static const u8 response[48] = { 0,1,0x29,10,0,2,0,0,0,0x80, [43]=40,0x5b,0x7c,0x49,0x82 };
 
@@ -73,7 +75,7 @@ static unsigned long long now(void *ctx) { assert(ctx == &ctl); return clock_ns;
 static bool uf_supervision_current(struct uf_controller *c) { return !expired && c->io.running; }
 static bool uf_omcc_rx_bound(const struct uf_controller *c) { return c->omcc.rx == &ring; }
 static void uf_omcc_rx_ready(struct uf_controller *c) { assert(c->omcc.active); }
-static void uf_ctl_retire_stale(struct uf_controller *c) { assert(!c->gtc.fault); }
+static void uf_ctl_retire_stale(struct uf_controller *c);
 static void uf_rxtx_stop(struct uf_controller *c) { c->io.running = false; }
 static int uf_omcc_check(struct uf_controller *c) { return uf_supervision_current(c) ? 0 : -ENOLINK; }
 static int rtl9607c_gmac_submit(void *, const struct uf_gmac_omcc_tx *, const u8 *, size_t);
@@ -87,6 +89,12 @@ static int rtl9607c_gmac_submit(void *dev, const struct uf_gmac_omcc_tx *tx, con
 		assert(ctl.gtc.profile.extended && wire[3] == 11 && !uf_omci_integrity(wire, len));
 		assert(!memcmp(response, wire, 3) && !memcmp(response + 4, wire + 4, 4));
 		assert(len >= 17 && !memcmp(response + 8, wire + 10, 3));
+	} else if (reply_to) {
+		assert(len == 48 && !uf_omci_integrity(wire, len));
+		assert(!memcmp(wire, reply_to, 2) && wire[2] == reply_to[2] - 0x20);
+		assert(!memcmp(wire + 3, reply_to + 3, 5));
+	} else if (expected) {
+		assert(len == 48 && !memcmp(expected, wire, len));
 	} else {
 		assert(len == 48 && !memcmp(response, wire, len));
 	}
@@ -119,9 +127,8 @@ static int read_word(void *ctx, unsigned int reg, unsigned int *v)
 
 static int map_path(void *ctx, unsigned long long epoch, unsigned int rev, const struct uf_path *p)
 {
-	(void)ctx; (void)epoch; (void)rev; (void)p;
-	assert(0);
-	return -ENOLINK;
+	assert(ctx == &ctl && epoch == ring.epoch && rev == 3 && p->admin);
+	return 0;
 }
 
 static void deliver(unsigned int i)
@@ -144,6 +151,7 @@ static void start(bool stale)
 
 	memset(c, 0, sizeof(*c));
 	posted = clock_ns = 0;
+	expected = reply_to = NULL;
 	expired = false;
 	ring = (struct uf_gmac_omcc_rx){ .desc = desc, .data = data, .count = 8, .stride = 1600,
 		.shift = 2, .buffers = 0x100000, .no_echo = true, .running = true,
@@ -199,9 +207,17 @@ static void timely_reply(unsigned int ms)
 	assert(!q->accepting && !q->awaiting_rx && uf_omcc_tx_health(&ctl) == -ENOLINK);
 }
 
-static void inband_requests(void)
+static void tag_request(u8 *frame, const u8 *wire)
 {
 	static const u8 tag[8] = { 0x88, 0x99, 4, 229, 0xff, 0xc5, 0, 1 };
+
+	memcpy(frame, wire, 12);
+	memcpy(frame + 12, tag, 8);
+	memcpy(frame + 20, wire + 12, 36);
+}
+
+static void inband_requests(void)
+{
 	static const u32 sizes[] = { 60, 64, 68 };
 	struct uf_omcc_queues *q = &ctl.queues;
 	unsigned int i;
@@ -213,9 +229,7 @@ static void inband_requests(void)
 
 		start(false);
 		gem = ring.gem;
-		memcpy(frame, request, 12);
-		memcpy(frame + 12, tag, 8);
-		memcpy(frame + 20, request + 12, 36);
+		tag_request(frame, request);
 		switch (i) {
 		case 0: case 1: case 2: len = sizes[i]; break;
 		case 3: frame[12] ^= 1; break;
@@ -276,6 +290,284 @@ static void inband_requests(void)
 	puts("RX1: three tagged Get requests answered, 18 invalid or stale inputs refused");
 }
 
+static void uf_omcc_publish_inband(struct uf_controller *c) { assert(c->omcc.active); }
+#include "duplex_advance.h"
+
+static void uf_ctl_retire_stale(struct uf_controller *c)
+{
+	assert(!c->gtc.fault);
+	uf_omcc_advance_revision(c);
+}
+
+/* Baseline TCIs are independent across priorities. Only the administrative
+ * lock advances the data revision. Both Gets must see the committed value. */
+static void concurrent_get(bool admin, bool inband)
+{
+	struct uf_omcc_queues *q = &ctl.queues;
+	u8 mask = admin ? 2 : 4;
+	u8 set[48] = { 0, 1, 0x48, 10, 1, 0, 0, 0, mask, 0, admin };
+	u8 get[48] = { 0x80, 1, 0x49, 10, 1, 0, 0, 0, mask };
+	u8 set_reply[48] = { 0, 1, 0x28, 10, 1, 0 };
+	u8 get_reply[48] = { 0x80, 1, 0x29, 10, 1, 0, 0, 0, 0, mask, 0, admin };
+	unsigned int done;
+	u64 deadline;
+
+	start(false);
+	ctl.gtc.profile.present = 1;
+	ctl.gtc.profile.tconts = 8;
+	uf_omci_finish(set);
+	uf_omci_finish(get);
+	uf_omci_finish(set_reply);
+	uf_omci_finish(get_reply);
+	for (unsigned int i = 0; i < 2; i++) {
+		const u8 *wire = i ? get : set;
+
+		if (inband) {
+			u8 frame[60] = { 0 };
+
+			tag_request(frame, wire);
+			assert(!uf_omcc_inband(&ctl, ring.epoch, 2, 127, ring.gem, frame, sizeof(frame)));
+		} else {
+			deliver(i);
+			memcpy(data + i * ring.stride + ring.shift, wire, 48);
+		}
+	}
+	if (!inband)
+		assert(!uf_omcc_poll(&ctl, 8, &done) && done == 2);
+	assert(q->stats.rx == 2 && q->rx_count == 2 && !q->awaiting_rx);
+	deadline = q->rx[1].deadline_ns;
+	clock_ns += NSEC_PER_MSEC;
+	expected = set_reply;
+	assert(!uf_omcc_drain_one(&ctl) && posted == 1 && q->rx_count == 1);
+	assert(ctl.gtc.path.admin == admin && !ctl.gtc.path.battery);
+	assert(q->rx_revision == 2U + admin && q->rx[q->rx_head].deadline_ns == deadline);
+	expected = get_reply;
+	assert(!uf_omcc_drain_one(&ctl) && posted == 2 && !q->rx_count && !q->stats.stale);
+	expected = NULL;
+	assert(!uf_omcc_complete(&ctl, 1, true) && !uf_omcc_complete(&ctl, 2, true));
+	assert(q->stats.tx == 2 && !q->tx_count && ctl.gtc.mib.sync == 1);
+	uf_omcc_flush(&ctl);
+}
+
+static void packet(const u8 *wire)
+{
+	unsigned int done;
+
+	deliver(ring.head);
+	memcpy(data + ring.head * ring.stride + ring.shift, wire, 48);
+	assert(!uf_omcc_poll(&ctl, 1, &done) && done == 1);
+}
+
+static void answer(const u8 *wire, u8 *copy)
+{
+	struct uf_omcc_queues *q = &ctl.queues;
+
+	reply_to = wire;
+	assert(!uf_omcc_drain_one(&ctl) && q->tx_count == 1);
+	if (copy)
+		memcpy(copy, q->tx[q->tx_head].frame.bytes, 48);
+	reply_to = NULL;
+	assert(!uf_omcc_complete(&ctl, posted, true));
+}
+
+static int poll_during_commit(void *ctx, unsigned long long epoch, unsigned int rev,
+			      const struct uf_path *p)
+{
+	unsigned int done;
+
+	assert(!map_path(ctx, epoch, rev, p));
+	assert(!ctl.gtc.operational && ctl.gtc.revision == rev && ctl.queues.rx_revision < rev);
+	assert(!uf_omcc_poll(&ctl, 1, &done) && done == 1);
+	return 0;
+}
+
+enum arrival { QUEUED, DMA, DURING_SET, INBAND };
+
+/* Exercise both priority queues, the revision window inside map_path(),
+ * and the same delayed requests still held by the RX2 descriptor. */
+static void concurrent_request(enum arrival when, u8 op)
+{
+	struct uf_omcc_queues *q = &ctl.queues;
+	u8 lock[48] = { 0, 1, 0x48, 10, 1, 0, 0, 0, 2, 0, 1 };
+	u8 high[48] = { 0x80, 2, op, 10, 0, 2 };
+	u8 first[48] = { 0x80, 1, 0x4d, 10, 0, 2 };
+	u8 before[48], after[48];
+	unsigned int done;
+
+	start(false);
+	ctl.gtc.profile.present = 1;
+	ctl.gtc.profile.tconts = 8;
+	ctl.gtc.profile.ethernet = 0x0101;
+	ctl.gtc.profile.ethernet_type = 47;
+	uf_bridge_reset(&ctl.gtc.bridge, &ctl.gtc.profile);
+	/* Repeating the ONU Data Set must not reset sync to 1 after the lock. */
+	if (op == 0x49 || op == 0x48)
+		high[8] = 0x80;
+	if (op == 0x5a) {
+		high[5] = 171;
+		high[7] = 1;
+		uf_put16(high + 8, UF_ME_TABLE);
+	}
+	uf_omci_finish(lock);
+	uf_omci_finish(high);
+	uf_omci_finish(first);
+	if (op == 0x4e || op == 0x48) {
+		const u8 *prior = op == 0x48 ? high : first;
+
+		packet(prior);
+		answer(prior, before);
+		assert(op == 0x48 ? !before[8] : uf_be16(before + 8) > 1);
+	}
+	packet(lock);
+	if (when == QUEUED) {
+		packet(high);
+	} else if (when == INBAND) {
+		u8 frame[60] = { 0 };
+
+		tag_request(frame, high);
+		assert(!uf_omcc_inband(&ctl, ring.epoch, 2, 127, ring.gem, frame, sizeof(frame)));
+	} else {
+		deliver(ring.head);
+		memcpy(data + ring.head * ring.stride + ring.shift, high, 48);
+		if (when == DURING_SET)
+			ctl.gtc.map_path = poll_during_commit;
+	}
+	answer(lock, after);
+	assert(!after[8] && ctl.gtc.revision == 3 && ctl.gtc.path.admin);
+	if (when == DMA)
+		assert(!uf_omcc_poll(&ctl, 1, &done) && done == 1);
+	assert(q->rx_count == 1);
+	answer(high, after);
+	if (op == 0x48)
+		assert(!memcmp(before, after, 48));
+	if (op == 0x49)
+		assert(!after[8] && after[11] == 1);
+	if (op == 0x4d)
+		assert(uf_be16(after + 8) > 1);
+	if (op == 0x4e)
+		assert(uf_be16(after + 8) == 2);
+	if (op == 0x5a)
+		assert(after[8] == 5); /* Without the table, Unknown instance. */
+	assert(!q->stats.stale && q->stats.rx == posted && q->stats.tx == posted);
+	assert(ctl.gtc.mib.sync == (op == 0x48 ? 2U : 1U));
+	uf_omcc_flush(&ctl);
+}
+
+static void revision_fences(void)
+{
+	struct uf_omcc_queues *q = &ctl.queues;
+	u8 lock[48] = { 0, 1, 0x48, 10, 1, 0, 0, 0, 2, 0, 1 };
+	u8 sync[48] = { 0x80, 1, 0x48, 10, 0, 2, 0, 0, 0x80 };
+	u8 high[48] = { 0x80, 2, 0x49, 10, 0, 2, 0, 0, 0x80 };
+	unsigned int done;
+	u64 deadline;
+
+	uf_omci_finish(lock);
+	uf_omci_finish(sync);
+	uf_omci_finish(high);
+	/* A later change must not turn a Get from a previous session into
+	 * the first accepted frame of the new one. */
+	start(true);
+	ctl.gtc.revision++;
+	uf_omcc_advance_revision(&ctl);
+	assert(uf_omcc_poll(&ctl, 1, &done) == -ESTALE && done == 1);
+	assert(q->awaiting_rx && !q->rx_count && !q->stats.rx);
+	packet(high);
+	answer(high, NULL);
+	uf_omcc_flush(&ctl);
+
+	for (unsigned int cached = 0; cached < 2; cached++) {
+		start(false);
+		ctl.gtc.profile.present = 1;
+		ctl.gtc.profile.tconts = 8;
+		if (cached) {
+			packet(sync);
+			answer(sync, NULL);
+		}
+		packet(lock);
+		packet(high);
+		deliver(ring.head);
+		memcpy(data + ring.head * ring.stride + ring.shift, sync, 48);
+		answer(lock, NULL);
+		assert(uf_omcc_poll(&ctl, 1, &done) == (cached ? 0 : -ESTALE) && done == 1);
+		/* Another high-priority reply evicts the old Set between the
+		 * DMA copy and dispatch. A stale write cannot run again. */
+		answer(high, NULL);
+		if (cached)
+			assert(uf_omcc_drain_one(&ctl) == -ESTALE);
+		assert(ctl.gtc.mib.sync == 1 + cached && q->stats.stale == 1);
+		assert(!q->rx_count && posted == 2 + cached);
+		uf_omcc_flush(&ctl);
+	}
+
+	/* A held read keeps the original timeout across both a revision
+	 * change and two failed polls while the software queue is full. */
+	start(false);
+	ctl.gtc.profile.present = 1;
+	ctl.gtc.profile.tconts = 8;
+	packet(lock);
+	for (unsigned int i = 1; i < UF_OMCC_DEPTH; i++)
+		packet(high);
+	deliver(ring.head);
+	memcpy(data + ring.head * ring.stride + ring.shift, high, 48);
+	assert(uf_omcc_poll(&ctl, 1, &done) == -ENOSPC && !done && ring.held_revision == 2);
+	deadline = q->held_deadline_ns;
+	clock_ns += NSEC_PER_MSEC;
+	assert(uf_omcc_poll(&ctl, 1, &done) == -ENOSPC && !done);
+	answer(lock, NULL);
+	assert(q->rx_revision == 3 && deadline && q->held_deadline_ns == deadline);
+	assert(!uf_omcc_poll(&ctl, 1, &done) && done == 1);
+	assert(!ring.held_revision && !q->held_deadline_ns && q->rx[0].deadline_ns == deadline);
+	for (unsigned int i = 0; i < UF_OMCC_DEPTH; i++)
+		answer(high, NULL);
+	assert(posted == 1 + UF_OMCC_DEPTH && q->stats.stalled == 1 && !q->stats.stale);
+	uf_omcc_flush(&ctl);
+
+	start(false);
+	ctl.gtc.profile.present = 1;
+	ctl.gtc.profile.tconts = 8;
+	packet(lock);
+	packet(high);
+	deadline = q->rx[1].deadline_ns;
+	clock_ns += NSEC_PER_MSEC;
+	answer(lock, NULL);
+	clock_ns = deadline;
+	assert(uf_omcc_drain_one(&ctl) == -ETIMEDOUT);
+	assert(q->stats.expired == 1 && posted == 1 && q->rx_count == 1);
+	uf_omcc_flush(&ctl);
+}
+
+/* New writes retain their original revision. No request crosses an assignment
+ * change or shutdown, including a Get on a reused management port. */
+static void stale_requests(void)
+{
+	struct uf_omcc_queues *q = &ctl.queues;
+	u8 set[48] = { 0, 1, 0x48, 10, 0, 2, 0, 0, 0x80, 0, 7 };
+	unsigned int done;
+
+	uf_omci_finish(set);
+	for (unsigned int i = 0; i < 6; i++) {
+		start(false);
+		deliver(0);
+		if (!i)
+			memcpy(data + ring.shift, set, sizeof(set));
+		assert(!uf_omcc_poll(&ctl, 8, &done) && done == 1);
+		switch (i) {
+		case 1: ctl.gtc.epoch++; break;
+		case 2: ctl.gtc.assignments.omcc++; break;
+		case 3: ctl.omcc.ops.sid--; break;
+		case 4: ctl.gtc.operational = 0; break;
+		case 5: uf_omcc_flush(&ctl); break;
+		}
+		ctl.gtc.revision++;
+		uf_omcc_advance_revision(&ctl);
+		assert(uf_omcc_drain_one(&ctl) == (i < 4 ? -ESTALE : -ENOLINK));
+		assert(q->stats.stale == (i < 4) && q->stats.rx == 1 && !q->rx_count && !posted);
+		assert(!ctl.gtc.mib.sync);
+		uf_omcc_flush(&ctl);
+	}
+}
+
 /* Corrupt, clear, then restore the MIC in the same session. Only the
  * third descriptor can release awaiting_rx and produce a response. */
 static void rx2_integrity(bool extended, unsigned int len, unsigned int extra)
@@ -329,6 +621,19 @@ int main(void)
 	for (unsigned int i = 0; i < sizeof(times) / sizeof(times[0]); i++)
 		timely_reply(times[i]);
 	inband_requests();
+	concurrent_get(false, false);
+	concurrent_get(false, true);
+	concurrent_get(true, false);
+	concurrent_get(true, true);
+	for (unsigned int when = QUEUED; when <= INBAND; when++) {
+		static const u8 ops[] = { 0x49, 0x4b, 0x4c, 0x4d, 0x4e, 0x5a, 0x48 };
+
+		for (unsigned int i = 0; i < sizeof(ops); i++)
+			concurrent_request(when, ops[i]);
+	}
+	revision_fences();
+	stale_requests();
+	puts("RX1/RX2: 28 requests across ONU-G lock, retry eviction, stalled RX and stale routes");
 	for (unsigned int extra = 0; extra <= 4; extra += 4) {
 		rx2_integrity(false, 48, extra);
 		rx2_integrity(true, 16, extra);

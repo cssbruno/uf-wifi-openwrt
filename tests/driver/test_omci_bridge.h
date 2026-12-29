@@ -126,8 +126,7 @@ static int lab_send(struct lab *l, unsigned int op, unsigned int entity, unsigne
 	if (op != 0x4f && entity != 2) {
 		int written = (op == 0x44 || op == 0x46 || op == 0x48) && !l->r[0];
 
-		assert(ch->mib.sync == (changed || written ? uf_mib_increment(sync) : sync) ||
-		       (op == 0x48 && l->r[0] == 9 && ch->mib.sync == uf_mib_increment(sync)));
+		assert(ch->mib.sync == (changed || written ? uf_mib_increment(sync) : sync));
 	}
 	sync = ch->mib.sync;
 	assert(!lab_wire_send(l, m, n) && !memcmp(&first, &l->reply, sizeof(first)));
@@ -249,13 +248,35 @@ static const struct lab_rule untagged_600 = { 15, 4096, 15, 4096, 0, 0, 0, 15, 0
 static const struct lab_rule drop_single = { 15, 4096, 14, 4096, 0, 0, 3, 15, 15, 0, 0 };
 static const struct lab_rule drop_double = { 14, 4096, 14, 4096, 0, 0, 3, 15, 15, 0, 0 };
 
+/* The fixed inventory and GEMs have no bridge class descriptor. */
+static unsigned int lab_upload_size(unsigned int entity, unsigned int mask)
+{
+	unsigned int i, j, size = 0;
+
+	if (uf_me_class(entity))
+		return uf_me_size(uf_me_class(entity), mask);
+	for (i = 0; i < sizeof(inventory_layout) / sizeof(inventory_layout[0]); i++) {
+		if (inventory_layout[i].entity != entity)
+			continue;
+		for (j = 0; j < 16; j++)
+			if (mask & (0x8000U >> j)) {
+				assert(inventory_layout[i].width[j]);
+				size += inventory_layout[i].width[j];
+			}
+		return size;
+	}
+	return 0;
+}
+
 /* A MIB audit. Read every row twice, from the frozen upload and by Get. */
 static unsigned int lab_audit(struct lab *l)
 {
+	struct uf_mib_row seen[256];
 	unsigned int rows, i, seen171 = 0;
 
 	assert(!lab_send(l, 0x4d, 2, 0, lab_empty, 0));
 	rows = uf_be16(l->r);
+	assert(rows && rows <= sizeof(seen) / sizeof(seen[0]));
 	for (i = 0; i < rows; i++) {
 		unsigned int entity, id, mask, size, limit = l->ext ? 0 : 26, n;
 		unsigned char value[46], *row;
@@ -266,16 +287,24 @@ static unsigned int lab_audit(struct lab *l)
 		id = uf_be16(row + 2);
 		mask = uf_be16(row + 4);
 		assert(entity && mask);
-		if (!uf_me_class(entity))
-			continue;
-		size = uf_me_size(uf_me_class(entity), mask);
+		/* Split rows must not repeat an attribute of the same instance. */
+		for (n = 0; n < i; n++)
+			if (seen[n].entity == entity && seen[n].id == id)
+				assert(!(seen[n].mask & mask));
+		seen[i] = (struct uf_mib_row){ entity, id, mask };
+		size = lab_upload_size(entity, mask);
 		assert(size && size <= sizeof(value) && (l->ext ? uf_be16(l->r) == size : size <= limit));
+		if (l->ext)
+			assert(l->reply.len == 14 + 8 + size);
+		else
+			for (n = size; n < limit; n++)
+				assert(!row[6 + n]);
 		assert(entity != 171 || !(mask & UF_ME_TABLE));
 		seen171 += entity == 171;
 		memcpy(value, row + 6, size);
 		/* One attribute at a time. A filter exceeds a baseline Get. */
 		for (n = 0; mask; mask &= mask - 1) {
-			unsigned int bit = mask & -mask, width = uf_me_size(uf_me_class(entity), bit);
+			unsigned int bit = mask & -mask, width = lab_upload_size(entity, bit);
 
 			assert(!LAB(l, GET, entity, id, W(bit)) && uf_be16(l->r + 1) == bit);
 			n += width;
@@ -284,7 +313,11 @@ static unsigned int lab_audit(struct lab *l)
 		assert(n == size);
 	}
 	assert(!LAB(l, 0x4e, 2, 0, W(rows)));
-	assert(l->ext ? l->reply.len == 14 : !uf_be16(l->r + 4));
+	if (l->ext)
+		assert(l->reply.len == 14);
+	else
+		for (i = 0; i < 32; i++)
+			assert(!l->r[i]);
 	if (l->b.ch.profile.tconts)
 		assert(seen171 == l->b.ch.links.tags[0].present + l->b.ch.links.tags[1].present);
 	else
@@ -302,7 +335,7 @@ static void test_bridge_filter(struct lab *l)
 	assert(!LAB(l, 0x4f, 2, 0, 0) && !l->b.ch.mib.sync && l->b.maps == 0);
 	fixed = lab_audit(l);
 	assert(fixed == (l->ext ? 8U + 5 + 7 : 10U + 6 + 7));
-	assert(!lab_send(l, 0x4b, 2, 0, lab_empty, 0) && !uf_be16(l->r));
+	assert(!LAB(l, 0x4b, 2, 0, 0) && !uf_be16(l->r));
 	assert(!LAB(l, 0x4c, 2, 0, W(0)) && (l->ext ? l->reply.len == 14 : !uf_be32(l->r)));
 	assert(!lab_bridge(l, 1));
 	lab_gem(l, 1, 1);
@@ -317,6 +350,21 @@ static void test_bridge_filter(struct lab *l)
 	assert(!LAB(l, SET, 84, 0x2102, 0xe0, 0, W(more[0]), W(more[1]), W(more[2]), W(more[3]),
 		    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x0f, 4));
 	EXACT(l, 1, 202, 303, 600);
+	/* A Get sees the change immediately. Upload Next still uses the copy
+	 * from lab_audit(), including its original VID and entry count. */
+	assert(!LAB(l, GET, 84, 0x2102, W(0x2000)) && l->r[l->ext ? 7 : 3] == 4);
+	for (unsigned int i = 0; ; i++) {
+		unsigned char *row;
+
+		assert(i < fixed + 7);
+		assert(!LAB(l, 0x4e, 2, 0, W(i)));
+		row = l->r + (l->ext ? 2 : 0);
+		if (uf_be16(row) != 84 || uf_be16(row + 2) != 0x2102)
+			continue;
+		assert(uf_be16(row + 4) == 0xe000 && uf_be16(row + 6) == 600);
+		assert(row[30] == 0x10 && row[31] == 1);
+		break;
+	}
 	assert(!LAB(l, SET, 84, 0x2102, 0x40, 0, 1));
 	lab_expect(l, UF_HANDOFF_EXACT, 1, 0, NULL);
 	assert(!LAB(l, SET, 84, 0x2102, 0x40, 0, 0x15));
@@ -791,7 +839,8 @@ static void test_refusals(struct lab *l)
 
 		assert(!memcmp(l->r + (l->ext ? 7 : 3), queue, sizeof(queue)));
 	}
-	assert(!LAB(l, SET, 277, 0x8002, 0x26, 0, W(64), W(0x8001), W(2), W(0)));
+	assert(LAB(l, SET, 277, 0x8002, 0x26, 0, W(64), W(0x8001), W(2), W(0)) == 3);
+	assert(!LAB(l, SET, 277, 0x8002, 0x22, 0, W(64), W(0)));
 	assert(LAB(l, SET, 277, 0x8002, 0x20, 0, W(32)) == 3 && LAB(l, SET, 277, 0x8002, 1, 0, 0) == 3);
 	assert(LAB(l, SET, 277, 0x8002, 4, 0, W(0x8001), W(1)) == 3 && LAB(l, SET, 277, 9, 1, 0, 1) == 5);
 	assert(LAB(l, SET, 268, 7, 0x10, 0, W(0x8007)) == 3 && LAB(l, SET, 268, 7, 0x10, 0, W(2)) == 3);
@@ -805,7 +854,7 @@ static void test_refusals(struct lab *l)
 	{
 		static const unsigned int absent[] = { 6, 46, 48, 49, 50, 78, 79, 134, 278, 280, 281,
 						       309, 310, 311, 65535 };
-		static const unsigned int ops[] = { 0x52, 0x53, 0x57, 0x59, 0x5a, 0x5c, 0x5d };
+		static const unsigned int ops[] = { 0x52, 0x53, 0x57, 0x59, 0x5d };
 
 		for (i = 0; i < sizeof(absent) / sizeof(absent[0]); i++) {
 			assert(LAB(l, GET, absent[i], 0, W(0x8000)) == 4);
@@ -885,11 +934,34 @@ static void test_table(struct lab *l)
 	l->b.end += 59999999999ULL;
 	assert(!LAB(l, NEXT, 171, 1, 4, 0, W(0)));
 	l->b.end += 60000000000ULL;
-	assert(LAB(l, NEXT, 171, 1, 4, 0, W(0)) == 1);
+	assert(LAB(l, NEXT, 171, 1, 4, 0, W(0)) == 3);
+	assert(LAB(l, NEXT, 171, 1, 4, 0, W(0)) == 3);
 	assert(!LAB(l, GET, 171, 1, 4, 0) && !LAB(l, NEXT, 171, 1, 4, 0, W(0)));
-	/* A deleted and recreated instance does not inherit the copy. */
+	/* MIB Reset clears the copy along with the inventory. */
 	assert(!LAB(l, 0x4f, 2, 0, 0) && !LAB(l, CREATE, 171, 1, 2, W(LAB_UNI)));
 	assert(LAB(l, NEXT, 171, 1, 4, 0, W(0)) == 1);
+}
+
+/* Figure A.1.2-1. Even a Delete during retrieval changes only the live
+ * inventory. The next table Get replaces the copy. */
+static void test_table_delete(struct lab *l)
+{
+	unsigned char want[48];
+	unsigned int offset = l->ext ? 0 : 29;
+
+	lab_open(l, &lab_profile);
+	assert(!LAB(l, CREATE, 171, 1, 2, W(LAB_UNI)));
+	assert(!LAB(l, GET, 171, 1, 4, 0) && uf_be32(l->r + (l->ext ? 7 : 3)) == sizeof(want));
+	memcpy(want, l->b.ch.bridge.rule, sizeof(want));
+	if (!l->ext)
+		assert(!LAB(l, NEXT, 171, 1, 4, 0, W(0)) && !memcmp(l->r + 3, want, offset));
+	assert(!LAB(l, DELETE, 171, 1, 0));
+	assert(LAB(l, GET, 171, 1, 4, 0) == 5);
+	assert(LAB(l, NEXT, 171, 2, 4, 0, W(0)) == 5);
+	assert(!LAB(l, NEXT, 171, 1, 4, 0, W(!l->ext)));
+	assert(uf_be16(l->r + 1) == UF_ME_TABLE && !memcmp(l->r + 3, want + offset, sizeof(want) - offset));
+	assert(!LAB(l, CREATE, 171, 2, 2, W(LAB_UNI)) && !LAB(l, GET, 171, 2, 4, 0));
+	assert(LAB(l, NEXT, 171, 1, 4, 0, W(0)) == 5 && !LAB(l, NEXT, 171, 2, 4, 0, W(0)));
 }
 
 /* Every shorter body, for each class and command. Nothing may change. */
@@ -962,9 +1034,9 @@ static void test_bridge_masks(void)
 					known |= 0x8000U >> j;
 					bytes += layout[i].width[j];
 				}
-			uf_bridge_get(&lab_profile, &l.b.ch.bridge, &copy, 1, c, layout[i].id, mask,
+			uf_bridge_get(&lab_profile, &l.b.a.serial, &l.b.ch.bridge, &copy, 1, c, layout[i].id, mask,
 				      basic, 0);
-			assert(uf_bridge_get(&lab_profile, &l.b.ch.bridge, &copy, 1, c, layout[i].id,
+			assert(uf_bridge_get(&lab_profile, &l.b.a.serial, &l.b.ch.bridge, &copy, 1, c, layout[i].id,
 					     mask, ext, 1) == 7 + bytes || !mask);
 			assert(ext[0] == (!mask ? 3 : mask != known ? 9 : 0) && !ext[7 + bytes]);
 			assert(uf_be16(ext + 1) == known && uf_be16(ext + 3) == (mask ^ known) &&
@@ -1087,7 +1159,8 @@ static void test_inventory_rules(void)
 	assert(!l.b.ch.path.handoff && uf_path_ready(&l.b.ch.assignments, 42, &l.b.ch.path));
 	l.ext = 1;
 	lab_open(&l, &p);
-	assert(lab_bridge(&l, 1) == 4 && LAB(&l, 0x5a, 171, 1, 4, 0, 0, 0) == -EOPNOTSUPP);
+	assert(lab_bridge(&l, 1) == 4 && LAB(&l, NEXT, 171, 1, 4, 0, 0, 0) == 4);
+	assert(l.reply.len == 17 && !uf_be16(l.r + 1));
 }
 
 /* Random commands with a correct CRC. lab_send() checks that a refusal has
@@ -1148,6 +1221,7 @@ static void test_bridge_model(void)
 		RUN(rounds += test_derivation(&l));
 		RUN(test_refusals(&l));
 		RUN(test_table(&l));
+		RUN(test_table_delete(&l));
 		RUN(test_restart(&l));
 		RUN(applied += test_random(&l, 20000));
 #undef RUN

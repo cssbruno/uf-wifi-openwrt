@@ -150,7 +150,7 @@ class TestImage(unittest.TestCase):
                 self.assertEqual((node.read_bytes(), node.stat().st_mtime_ns), (record, before))
 
     def test_dma_history(self):
-        from test_vm import FRAMING, check_dma
+        from test_vm import FRAMING, STALE_WRITES, check_dma
 
         rows = [
             b'Guest dma=v1 rx=0 tx=0 stalled=0 stale=0 recovered=0 expired=0',
@@ -167,10 +167,18 @@ class TestImage(unittest.TestCase):
             old = b'txstream=v1\n' + output.replace(b'rx=140 tx=123', b'rx=143 tx=125')
             new = old.replace(b'rx=143', b'rx=142')
             check_dma(old)
-            check_dma(new, current=True)
             check_dma(new + b'\n' + FRAMING)
+            counted = new.replace(b'stale=9', b'stale=16') + b'\n' + FRAMING + b'\n' + STALE_WRITES
+            check_dma(counted)
+            check_dma(counted, current=True)
+            for bad in (counted.replace(b'stale=16', b'stale=9'), counted.replace(b'stale=16', b'stale=15'),
+                        counted + b'\n' + STALE_WRITES):
+                with self.assertRaises(RuntimeError):
+                    check_dma(bad)
             with self.assertRaises(RuntimeError):
-                check_dma(old, current=True)
+                check_dma(new, current=True)
+            with self.assertRaises(RuntimeError):
+                check_dma(old.replace(b'stale=9', b'stale=16'), current=True)
             with self.assertRaises(RuntimeError):
                 check_dma(new)
             with self.assertRaises(RuntimeError):

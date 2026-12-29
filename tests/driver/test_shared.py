@@ -13,7 +13,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from common import EXAMPLES, GPON, INCLUDES, TESTS
+from common import EXAMPLES, GPON, INCLUDES, TESTS, router_driver, staged_router
 from test_sequence import verify as verify_sequence
 
 
@@ -109,12 +109,13 @@ def omcc_rx_code(folder, source=HERE):
         + section(controller, 'enum uf_rx_phase {', '/* The descriptor carries no service revision.'))
 
 
-def omcc_duplex_code(folder):
+def omcc_duplex_code(folder, source=None):
     """Run the controller's real RX, MIB, reply and completion paths on a RAM ring."""
-    dma = (HERE/'rtl9607c_dma.h').read_text()
-    data = (HERE/'rtl9607c_data.h').read_text()
-    src = (HERE/'rtl9607c_controller.c').read_text()
-    header = (HERE/'rtl9607c_controller.h').read_text()
+    source = source or HERE
+    dma = (source/'rtl9607c_dma.h').read_text()
+    data = (source/'rtl9607c_data.h').read_text()
+    src = (source/'rtl9607c_controller.c').read_text()
+    header = (source/'rtl9607c_controller.h').read_text()
     (folder/'duplex_types.h').write_text(
         section(header, 'struct uf_omcc_packet {', 'struct uf_rx_layout {')
         + section(data, 'struct uf_gmac_omcc_tx {', 'int uf_read_saved_profile(')
@@ -127,6 +128,8 @@ def omcc_duplex_code(folder):
         + section(src, 'static int uf_omcc_rx(', '/* Consume a bounded batch'))
     (folder/'duplex_cutover.h').write_text(
         section(src, 'c->omcc.active = true;', 'err = uf_omcc_health(c);'))
+    (folder/'duplex_advance.h').write_text(
+        section(src, 'static void uf_omcc_advance_revision(', 'static void uf_ctl_retire_stale('))
 
 
 def service_types(folder):
@@ -187,20 +190,33 @@ def shared_code(folder, registers, driver, dma):
         + section(driver, 'static int rtl960x_gmac_read_ring(', 'static ssize_t uf_gmac_rings_show('))
 
 
-def prepare(folder):
+def verify_build(folder):
+    """Check the actual staged drivers, including the overlays shared by the two sides."""
     stamp = hashlib.sha256()
     for path in (HERE.parent/'sources.sha256', HERE/'dsa.patch', HERE/'linux.patch'):
         stamp.update(path.read_bytes())
-    target = WORK / ('uf-wifi-' + stamp.hexdigest()[:16]) / 'drivers/net/ethernet/realtek'
-    dma = (HERE/'rtl9607c_dma.h').read_text()
-    if any(ours(name).read_bytes() != (target/name).read_bytes()
-           for name in ('rtl9607c_dma.h', 'rtl9607c_data.h', 'rtl9607c_queues.h', 'rtl9607c_rx_irq.h', 'test_rx_irq.c')):
-        raise ValueError('Rebuild the GMAC overlay before running its test')
-    driver = (target/'rtl960x_gmac.c').read_text()
-    if any((HERE/adapter).read_bytes() != (directory/adapter).read_bytes()
-           for adapter in ('rtl9607c_gmac_irq.h', 'rtl9607c_gmac_rx.h')
-           for directory in (target, target.parents[2]/'net/dsa/rtl960x')):
-        raise ValueError('Rebuild the GMAC IRQ and DMA owner before running its test')
+    tree = WORK / ('uf-wifi-' + stamp.hexdigest()[:16] + '-source')
+    target = tree/'drivers/net/ethernet/realtek'
+    dsa = tree/'drivers/net/dsa/rtl960x'
+    profile = ('--fiber-bank' if 'uf_gmac_irq_opened(' in (target/'rtl960x_gmac.c').read_text()
+               else '--wan' if 'rtl9607c_receive.o' in (dsa/'Makefile').read_text() else '--router')
+    gpon, ethernet = staged_router(folder, profile=profile)
+    for expected, actual in ((gpon, dsa), (ethernet, target)):
+        for source in expected.iterdir():
+            if source.suffix in ('.h', '.c') and source.read_bytes() != (actual/source.name).read_bytes():
+                raise ValueError(f'Rebuild {profile} before testing the driver: {source.name} differs')
+    return target, gpon
+
+
+def prepare(folder):
+    target, gpon = verify_build(folder)
+    # Exercise the two GMAC variants before fast-path patches. The final
+    # Ethernet and PON headers are exercised together by test_joined.py.
+    base = folder/'base'
+    base.mkdir()
+    router_driver(base, before='onu-receive', owner=False)
+    dma = (base/'rtl9607c_dma.h').read_text()
+    driver = (base/'rtl960x_gmac.c').read_text()
     owned = (target/'test_gmac_owner.c').read_text()
     opening = section(owned, 'static int rtl960x_gmac_open(', 'static int rtl960x_gmac_stop(')
     stopping = section(owned, 'static int rtl960x_gmac_stop(struct net_device *dev)\n{', 'static int rtl960x_gmac_set_mac_address(')
@@ -216,13 +232,9 @@ def prepare(folder):
     registers = (target/'rtl960x_gmac.h').read_text()
     shared_code(folder, registers, driver, dma)
     onu = (HERE/'rtl9607c_onu.c').read_text()
-    if onu != (target.parents[2]/'net/dsa/rtl960x/rtl9607c_onu.c').read_text():
-        raise ValueError('Rebuild the ONU driver before testing service teardown')
     # The logical transfer only needs libc. Compile the same assertions on
     # MIPS without bringing the host NOR parser's libz into the test.
     europa = (HERE/'rtl8290_profile.h').read_text()
-    if europa != (target.parents[2]/'net/dsa/rtl960x/rtl8290_profile.h').read_text():
-        raise ValueError('Rebuild the Europa overlay before testing calibration')
     (folder/'profile_checks.h').write_text(
         section(europa, '#define UF_EU_BLOCK', 'struct uf_eu_work {')
         + section((TESTS/'driver/test_europa.c').read_text(), 'struct bench {', 'int main('))
@@ -230,66 +242,38 @@ def prepare(folder):
         section(europa, 'static inline int uf_eu_route(', 'static inline void uf_eu_unpin('))
     controller = (HERE/'rtl9607c_controller.c').read_text()
     header = (HERE/'rtl9607c_controller.h').read_text()
-    dsa = target.parents[2]/'net/dsa/rtl960x'
-    if any(ours(name).read_bytes() != (dsa/name).read_bytes()
-           for name in ('rtl8290_status.c', 'rtl8290_status.h', 'rtl8290_calibration.h', 'test_calibration.c',
-                        'rtl8290_transceiver.h', 'test_transceiver.c', 'rtl9607c_supply_gpio.h',
-                        'rtl9607c_board.c', 'rtl9607c_board.h', 'rtl9607c_ufwifi.c', 'rtl9607c_ufwifi.h', 'rtl9607c_mac.h',
-                        'rtl9607c_serdes.h', 'rtl9607c_uplink.c', 'rtl9607c_uplink.h',
-                        'rtl8290_start.h', 'rtl9607c_fiber.c', 'rtl9607c_fiber.h')):
-        raise ValueError('Rebuild the optical adapters before testing the shared code')
     calibration_types(folder)
-    board_code(folder, dsa)
-    status = (dsa/'rtl8290_status.c').read_text()
+    board_code(folder)
+    status = (gpon/'rtl8290_status.c').read_text()
     (folder/'status_route.h').write_text(
         section(status, '#ifdef CONFIG_MIPS', 'static int uf_status_check('))
-    if any(ours(name).read_bytes() != (dsa/name).read_bytes()
-           for name in ('rtl9607c_rx_irq.h', 'rtl9607c_rx_ring.h', 'rtl9607c_rx_gate.h',
-                        'rtl9607c_omcc_gate.h', 'rtl9607c_drain.h', 'rtl9607c_queues.h', 'rtl9607c_rx2.h',
-                        'rtl9607c_rx2.c', 'rtl9607c_data_feedback.h', 'test_rx_ring.c')):
-        raise ValueError('Rebuild the ring 2 adapter before running its test')
-    if (controller != (dsa/'rtl9607c_controller.c').read_text() or
-            header != (dsa/'rtl9607c_controller.h').read_text()):
-        raise ValueError('Rebuild the controller before testing ring ownership')
     (folder/'omcc_tx_types.h').write_text(
         section(dma, 'struct uf_gmac_tx_desc {', '/* Deadlines increase')
-        + section((dsa/'rtl9607c_service.h').read_text(), 'struct uf_omci_frame {', 'struct uf_omci_retry {')
+        + section((gpon/'rtl9607c_service.h').read_text(), 'struct uf_omci_frame {', 'struct uf_omci_retry {')
         + section(header, 'struct uf_omcc_packet {', 'struct uf_rx_layout {'))
     (folder/'omcc_tx_code.h').write_text(
         section(dma, 'static inline bool uf_gmac_pon_tx_returned(', '/* Never skip a busy')
         + section(controller, 'static int uf_omcc_tx_pending(', '/* Recheck the GMAC reservation'))
     omcc_rx_code(folder)
-    if any(ours(name).read_bytes() != (dsa/name).read_bytes()
-           for name in ('rtl9607c_qmap.h', 'test_qmap.c', 'test_qmap_bus.h',
-                        'rtl9607c_gem.h', 'test_gem.c')):
-        raise ValueError('Rebuild the GPON scheduler and GEM adapters before testing them')
     service_types(folder)
     (folder/'release_code.h').write_text(
         section(onu, 'static int uf_service_encryption(', 'int uf_onu_check_service(')
         + section(onu, 'enum uf_table_state {', 'static int uf_confirm_grant('))
     rxtx = (HERE/'rtl9607c_rxtx.c').read_text()
-    if rxtx != (dsa/'rtl9607c_rxtx.c').read_text():
-        raise ValueError('Rebuild the optical controller before testing supply timing')
     (folder/'supply_code.h').write_text(
         section(rxtx, 'int uf_optics_supply(', '/* The GTC clock')
         + section(rxtx, 'static int check_hold(', 'int uf_rxtx_check(')
         + section(rxtx, 'void uf_optics_shutdown(', '/* Stop production'))
-    if any(ours(name).read_bytes() != (dsa/name).read_bytes()
-           for name in ('rtl9607c_lane.c', 'rtl9607c_lane.h', 'reset_writer.h',
-                        'reset_writer.c', 'reset_flow.h', 'rtl9607c_gpon.h')):
-        raise ValueError('Rebuild the lane adapter before testing reset interlocks')
-    if any(ours(name).read_bytes() != (dsa/name).read_bytes()
-           for name in ('rtl9607c_receiver.c', 'rtl9607c_receiver.h', 'rtl9607c_channel.h')):
-        raise ValueError('Rebuild the receiver before testing signal qualification')
-    line_tests(folder, dsa)
-    uplink_code(folder, dsa)
+    line_tests(folder)
+    uplink_code(folder)
+    return gpon
 
 
 def guest_profile_types(folder):
     (folder/'guest_profile.h').write_text(
         section((TESTS/'vm/tables.h').read_text(), '#define GUEST_ROUTE', '#undef GUEST_ROUTE')
         + section((TESTS/'vm/guest_qmap.h').read_text(), 'static const struct uf_qmap_pair guest_pairs',
-                  'static int guest_qmap_faults('))
+                  '\n};') + '\n};\n')
 
 
 def verify_guest_profile(command):
@@ -400,7 +384,8 @@ def main():
         raise SystemExit('Set UF_QEMU_MIPS to qemu-mips-static.')
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
-        prepare(folder)
+        gpon = prepare(folder)
+        omcc_duplex_code(folder, gpon)
         guest_profile_types(folder)
         session_code(folder)
         panel_code(folder)
@@ -432,6 +417,13 @@ def main():
                             HERE/'onu_activation.c', '-o', binary], env=env, check=True, timeout=30)
             subprocess.run([*runner, binary], check=True, timeout=60)
             verify_sequence([*runner, binary])
+            # The OLT replies and VLAN mapper change only in the staged profile.
+            for source in ('test_channel.c', 'test_omcc_duplex.c'):
+                subprocess.run([compiler, '-std=gnu11', '-O2', '-Wall', '-Wextra', '-Werror',
+                                '-I', gpon, '-I', folder, *INCLUDES, *(['-static'] if runner else []),
+                                TESTS/'driver'/source, gpon/'onu_activation.c', '-o', binary],
+                               env=env, check=True, timeout=30)
+                subprocess.run([*runner, binary], check=True, timeout=60)
 
 
 if __name__ == '__main__':

@@ -75,7 +75,7 @@ const downs = {
     light: () => [ _('Internet lost with the fiber'), _('The laser stopped at the same moment. The entry about it has the cause.') ],
     service: () => [ _('Internet service interrupted'), _('The router could not confirm what interrupted the service.') ],
     lease: () => [ _('Internet lost, the address ended'), _('The provider took the address back or did not renew it.') ],
-    renew: () => [ _('Internet lost while the address changed'), _('The provider gave another address, and it took long to work.') ],
+    renew: () => [ _('Internet lost during renewal'), _('The router took at least a minute to renew the connection.') ],
     stop: () => [ _('Internet connection closed'), _('By an order on the panel, or because the router was restarting.') ],
     crash: () => [ _('Internet lost, the internet client was interrupted'), _('The router started it again.'), report() ],
     fault: () => [ _('Internet lost, a check in the router failed'), _('The router closed the connection to be safe and starts it again.'), report() ]
@@ -139,6 +139,7 @@ function words(e) {
             _('Check the VLAN, and that the provider really uses DHCP and not PPPoE.') ];
         case 'service': return [ 'bad', _('The service of the provider does not match the saved VLAN'), null, _('Open the Internet page. It shows what the provider delivered.') ];
         case 'address': return [ 'idle', _('The provider gave the router another address'), _('Games, calls and downloads that were open may have stopped.') ];
+        case 'prefix': return [ 'idle', _('The subnet mask changed. The IPv4 address stayed the same.') ];
         case 'fault': return [ 'bad', _('The internet client stopped with an error'), _('It starts again after a few seconds.'), report() ];
         case 'call':
             x = calls[a[1]]?.() ?? [ _('The PPPoE call failed'), sprintf(_('The program that calls ended with code %s.'), a[1]) + ' ' + again(), report() ];
@@ -238,10 +239,11 @@ function steps() {
     if (!step('VLAN', net.data?.vlan && grant && !net.problem, _('The provider delivers the internet service.'),
         !net.data?.vlan ? _('No provider details are saved. Fill them in on the Internet page.') :
         net.problem ?? _('The provider has not delivered a service yet. Wait a minute and test again, then call the provider.'))) return out;
-    if (!step(_('Address'), net.summary.address, _('The provider gave the router an address.'),
-        net.net.step == 'active' ? net.summary.steps[3].text :
-        (net.net.phase ?? _('The router has no address yet.')) + ' ' + (net.data.login ? _('Check the PPPoE username and password.') :
-        _('Check the VLAN, and that the provider uses DHCP.')))) return out;
+    let address = net.net.phase ?? _('The router has no address yet.');
+    if (net.net.step == 'active') address = net.summary.steps[3].text;
+    else if (net.net.step == 'auth') address += ' ' + _('Check the PPPoE username and password.');
+    else if (!net.data.login && net.net.step == 'retry') address += ' ' + _('Check the VLAN, and that the provider uses DHCP.');
+    if (!step(_('Address'), net.summary.address, _('The provider gave the router an address.'), address)) return out;
     found = lookup();
     if (!step(_('Names (DNS)'), length(found), _('The name servers of the provider answer.'),
         _('The connection is up, but the name servers of the provider did not answer. Press Reconnect. If it stays, call the provider.'))) return out;
@@ -298,12 +300,14 @@ const attributes = {
 
 function attribute(name) {
     // A partial or inconsistent counter line must not look like a valid reading.
-    let counts = require('luci.controller.ufgpon').counter_readers[name];
+    let gpon = require('luci.controller.ufgpon'), counts = gpon.counter_readers[name];
     let known = split(attributes[name], ' '), out = [];
     let sample = counts ? counts()?.[0] ?? '' : read(pon + name);
     for (let word in split(replace(sample, '\n', ' '), ' ')) {
         let x = match(word, /^([a-z0-9_]+)=(.*)$/);
         if (match(word, /^[0-9]{1,4}(:[0-9]{1,10}){5}$/) || match(word, /^[0-9]{1,4}=[0-9]{1,10}$/)) push(out, word);
+        else if (name == 'onu_offers' && x?.[1] == 'vlans')
+            push(out, gpon.offered_vlans(x[2]) === null ? 'vlans=[hidden]' : word);
         else if (x && index(known, x[1]) >= 0)
             push(out, x[1] + '=' + (match(x[2], /^([a-z]{1,14}|v[0-9]|-?[0-9]{1,10}|0x[0-9a-f]{1,8}|[?-]|[0-9]{1,4}(,[0-9]{1,4}){1,17})$/) ||
                 (x[1] == 'epoch' && match(x[2], /^[0-9]{1,20}$/)) ? x[2] : '[hidden]'));
@@ -528,6 +532,7 @@ function fiber_file() {
         /^The OLT assigned more Alloc-IDs than the plan has slots$/,
         /^Optical session ended \(-[1-9][0-9]{0,3}\), a new order is required$/,
         /^Management RX ring quarantined$/,
+        /^The OLT asks for a PLOAM password and none is set$/,
         /^Fiber line not opened, missing: (darkness with TXDIS alone|darkness with TXPWR alone|feedback of the block|feedback of the supply|supply times|calibration of the RTL8290|receiver levels|bit order|start-up times|queue plan)$/,
         /^Fiber line stays blocked at step ([1-9]|10)$/,
         /^Laser chip: its bus did not get the pins: -[1-9][0-9]{0,3}$/,
@@ -564,8 +569,12 @@ function fiber_file() {
         let board = match(row, /^(\[ *([0-9]{1,10}[.][0-9]{1,6})\] )?rtl960x-switch [0-9a-f]{8}[.]ethernet-switch: (.+)$/);
         if (board) {
             if (match(board[3], /^UF-WIFI (fiber stop reported -[1-9][0-9]{0,3}|fiber (shutdown unconfirmed|control unavailable) \(-[1-9][0-9]{0,3}\)|fiber closed before shutdown|fiber line not released, kept dark|shutdown callback unavailable, laser stays off|(without packet buffer|factory data unreadable) \(-[1-9][0-9]{0,3}\), laser stays off)$/) ||
+                match(board[3], /^UF-WIFI (pon0 registration failed|switch IRQ unavailable): -[1-9][0-9]{0,3}$/) ||
                 match(board[3], /^PON packet (clock|block) reset not confirmed$/)) {
                 push(out, (board[2] ? '[' + board[2] + '] ' : '') + board[3]);
+                count++;
+            } else if (match(board[3], /^PON setting [0-9a-f]{6} reads [0-9a-f]{8}, (needs|expected) [0-9a-f]{8} in [0-9a-f]{8}$/)) {
+                push(out, (board[2] ? '[' + board[2] + '] ' : '') + 'PON setting readback mismatch.');
                 count++;
             }
             continue;
@@ -574,6 +583,11 @@ function fiber_file() {
         let plain = !x && match(row, /^rtl960x-switch [0-9a-f]{8}[.]ethernet-switch pon0: (.+)$/);
         if (!x && !plain) continue;
         let message = x ? x[3] : plain[1], stamp = x ? '[' + x[1] + '] ' : '';
+        if (match(message, /^Receiver setting [0-9a-f]{6} reads [0-9a-f]{8}, expected [0-9a-f]{8} in [0-9a-f]{8}$/)) {
+            push(out, stamp + 'Receiver setting readback mismatch.');
+            count++;
+            continue;
+        }
         // The warning matters, the provider's GEM port number stays on the router.
         if (match(message, /^The broadcast GEM port [0-9]{1,4} of the OLT is not carried$/)) {
             push(out, stamp + 'Broadcast GEM traffic not carried.');

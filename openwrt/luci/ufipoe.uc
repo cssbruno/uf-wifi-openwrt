@@ -28,7 +28,7 @@ function instance() {
         return null;
     let access = item.env?.UF_IPOE_ACCESS ?? 'dhcp';
     if (access !== 'dhcp' && access !== 'pppoe') return null;
-    return { running: !!item.running, present: true, mode: args[1], selected: args[2], access };
+    return { running: !!item.running, present: true, pid: item.pid, mode: args[1], selected: args[2], access };
 }
 
 function read(key) {

@@ -88,7 +88,7 @@ In **Network / GPON**, see **OMCI since startup** and **Receive DMA events**. Th
 | `rx` | Requests accepted into the software queue, including those later discarded. |
 | `tx` | Responses with completion confirmed in send order. |
 | `stalled` | Descriptors that had to wait for a free slot in the queue. |
-| `stale` | Descriptors discarded due to a revision or binding change. |
+| `stale` | Descriptors discarded after a revision or binding change, plus queued requests rejected with `ESTALE` after dequeue. |
 | `recovered` | Resumptions by the monitor on finding a completed descriptor with no interrupt delivered. |
 | `expired` | Failures due to expiry of the reception deadline in the queue or in the held descriptor. |
 

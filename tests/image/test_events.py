@@ -57,6 +57,14 @@ class Client(Lab):
         self.assertEqual(words[-4:], ['down ppp 16', 'up pppoe 600', 'net address', 'down stop'])
         self.assertNotRegex(self.lab.read('tmp/uf-events/new'), r'100[.]64|198[.]51|203[.]0')
 
+    def test_prefix_change_keeps_the_address(self):
+        renewed = 'DHCP_MASK=255.255.255.128 ' + RENEWED
+        words = self.life('dhcp', {2: LEASE, 7: renewed, 12: renewed,
+                                   17: renewed.replace('198.51.100.20', '198.51.100.21'), 22: 'stop'})
+        self.assertEqual(words, ['line up', 'up dhcp 600', 'down renew', 'up dhcp 600', 'net prefix',
+                                 'down renew', 'up dhcp 600', 'net address', 'down stop'])
+        self.assertNotRegex(self.lab.read('tmp/uf-events/new'), r'198[.]51|255[.]255')
+
     def test_pppoe(self):
         """The code of pppd says why a call failed or a session ended."""
         words = self.life('pppoe', {2: 'hangup 8', 20: 'hangup 19', 85: CALL, 95: 'hangup 15', 115: CALL, 120: AWAY, 140: CALL, 150: 'stop'})

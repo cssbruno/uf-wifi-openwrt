@@ -5,7 +5,7 @@ from pathlib import Path
 from driver_tools import CROSS, QEMU
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from common import GPON, ROOT, TESTS, router_last
+from common import GPON, ROOT, TESTS, router_controller, router_last
 from test_shared import section
 
 DRIVER = TESTS/'driver'
@@ -21,10 +21,7 @@ def prepare(folder, source=GPON):
                    cwd=folder, check=True)
     subprocess.run(['patch', '--batch', '--fuzz=0', '--silent', '-p1', '-i', source/'olt-answers.patch'],
                    cwd=folder, check=True)
-    subprocess.run(['patch', '--batch', '--fuzz=0', '--silent', '-p1', '-i', source/'frame-sync.patch'],
-                   cwd=folder, check=True)
-    subprocess.run(['patch', '--batch', '--fuzz=0', '--silent', '-p1', '-i', source/'disabled-serial.patch'],
-                   cwd=folder, check=True)
+    router_controller(folder, source)
     for name in 'onu-management', 'onu-ipoe', 'onu-receive':
         subprocess.run(['patch', '--batch', '--fuzz=0', '--silent', 'rtl9607c_onu.c', source/(name+'.patch')],
                        cwd=folder, check=True)
@@ -80,6 +77,14 @@ class TestFuzz(unittest.TestCase):
 
     def test_priority(self):
         """Not random: 802.1p with the same headers, those of the router images."""
+        self.check_priority('cc', [], [])
+
+    def test_priority_mips(self):
+        if not (CROSS.is_file() and QEMU.is_file()):
+            self.skipTest('No MIPS compiler or QEMU here')
+        self.check_priority(CROSS, ['-static'], [QEMU])
+
+    def check_priority(self, compiler, extra, run):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             prepare(folder)
@@ -89,9 +94,10 @@ class TestFuzz(unittest.TestCase):
                                                        'static netdev_tx_t uf_onu_xmit('))
             # After the frame is private and has its switch tag, before anyone else gets it.
             self.assertRegex(onu, r'goto drop;\n\tuf_service_priority\(onu, skb\);\n\tskb->dev = lower;')
-            subprocess.run(['cc', *FLAGS, '-I', folder, '-I', ROOT/'openwrt/wan', '-I', DRIVER, '-I', TESTS,
-                            DRIVER/'test_priority.c', folder/'onu_activation.c', '-o', folder/'priority'], check=True)
-            subprocess.run([folder/'priority'], check=True, timeout=60)
+            subprocess.run([compiler, *FLAGS, *extra, '-I', folder, '-I', ROOT/'openwrt/wan', '-I', DRIVER, '-I', TESTS,
+                            DRIVER/'test_priority.c', folder/'onu_activation.c', '-o', folder/'priority'],
+                           env={**os.environ, 'STAGING_DIR': str(CROSS.parents[1])}, check=True)
+            subprocess.run([*run, folder/'priority'], check=True, timeout=60)
 
 
 if __name__ == '__main__':

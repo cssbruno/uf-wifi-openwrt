@@ -1,11 +1,20 @@
-An OLT may move a GEM port to another T-CONT with a Set, as it may name any
-of them when it creates the port. The service then closes and opens again on
-the Alloc-ID of the new one. For the router images only. Applied after
-onu-offers.patch. Checked by tests/driver/test_fuzz.py.
+For router images, apply a GEM Set to the whole connection draft. A CTP
+can change its T-CONT or direction, and an IW can move to another free
+CTP or GAL. Never promote a broadcast or multicast binding to upstream.
+Applied after onu-offers.patch. Tested by tests/driver/test_omci_links.h.
 ---
 --- a/rtl9607c_links.h
 +++ b/rtl9607c_links.h
-@@ -141,8 +141,10 @@ static inline void uf_links_view(const struct uf_mib_profile *p, const struct uf
+@@ -121,7 +121,7 @@
+ 		v->path.gal = l->gal[g].id;
+ 		v->path.payload = l->gal[g].payload;
+ 		for (i = 0; l->gal[g].present && i < UF_LINKS; i++)
+-			if (l->path[i].iw_present && l->path[i].gal == id) {
++			if (l->path[i].iw_present && l->path[i].gal_present && l->path[i].gal == id) {
+ 				v->path.iw_present = 1;
+ 				break;
+ 			}
+@@ -140,12 +140,14 @@
  		v->path = l->path[i];
  		if (v->path.created && !v->path.passive)
  			v->tcont = v->path.tcont;
@@ -13,12 +22,140 @@ onu-offers.patch. Checked by tests/driver/test_fuzz.py.
 -			id = uf_be16(m + 10);
 +		/* A new port, or one that the OLT moves to another T-CONT. */
 +		if (entity == 268 && (create ? !v->path.created : m[2] == 0x48 &&
-+		    (m[8] & 0x40) && v->path.created && !v->path.passive)) {
++		    (m[8] & 0x40) && v->path.created)) {
 +			id = uf_be16(m + (create || !(m[8] & 0x80) ? 10 : 12));
  			if (id >= tcont && id - tcont < p->tconts)
  				v->tcont = id;
  		}
-@@ -229,7 +231,7 @@ static inline int uf_links_request(const struct uf_mib_profile *p, const struct
+-		/* The IW TP keeps its profile. A new one names it. */
++		/* Resolve the initial GAL. A Set resolves its own references below. */
+ 		if (entity == 266 && !v->path.iw_present && create) {
+ 			g = uf_links_gal(l, uf_be16(m + 15));
+ 			v->path.gal_present = g < UF_LINK_GALS;
+@@ -155,6 +157,16 @@
+ 	}
+ }
+ 
++/* G.988 9.2.4 option 6 has three null pointers. Use the very same
++ * checks for admission and the failed-attribute mask in a Create reply. */
++static inline unsigned int uf_links_broadcast_mask(const unsigned char *m)
++{
++	unsigned int bridge = uf_be16(m + 11), tp = uf_be16(m + 13), gal = uf_be16(m + 15);
++
++	return (m[10] == 6 ? 0 : 0x40) | (bridge && bridge != 0xffff ? 0x20 : 0) |
++		(tp && tp != 0xffff ? 0x10 : 0) | (gal && gal != 0xffff ? 0x02 : 0);
++}
++
+ /* Downstream-only connections. Direction 2 belongs to multicast and to
+  * interworking option 6, downstream broadcast. Neither is ever carried,
+  * so only the downstream queue pointer needs validation. */
+@@ -178,16 +190,86 @@
+ 	}
+ 	if (path->iw_present)
+ 		return -EEXIST;
+-	if (m[10] != 6)
++	if (uf_links_broadcast_mask(m))
+ 		return -EINVAL;
+ 	path->iw_present = 1;
+ 	path->iw = uf_be16(m + 6);
+ 	path->bridge = uf_be16(m + 11);
+ 	path->iw_tp = uf_be16(m + 13);
++	path->gal_present = 0;
+ 	path->gal = uf_be16(m + 15);
+ 	return 0;
+ }
+ 
++/* A broadcast IW or multicast IW must never become an upstream service
++ * just because the OLT wrote a direction. A new upstream needs an explicit
++ * T-CONT. The channel validates its queue before publishing the draft. */
++static inline int uf_links_direction(const struct uf_links *l, const unsigned char *m,
++				     struct uf_link_view *v)
++{
++	unsigned int mask = uf_be16(m + 8);
++	const unsigned char *value = m + 10 + ((mask & 0x8000) ? 2 : 0);
++
++	if (mask & 0x2000) {
++		unsigned int dir = value[(mask & 0x4000) ? 2 : 0];
++
++		if (dir != 2 && dir != 3)
++			return -EINVAL;
++		if (v->path.passive != (dir == 2)) {
++			if (v->path.iw_present)
++				return -EBUSY;
++			if (dir == 3) {
++				if (!(mask & 0x4000))
++					return -EINVAL;
++				if (uf_links_multicast_ref(l, 268, v->path.ctp))
++					return -EBUSY;
++			}
++			v->path.passive = dir == 2;
++		}
++	}
++	if (v->path.passive)
++		v->path.tcont = v->tcont = 0;
++	return 0;
++}
++
++/* An IW is stored with its CTP. Move only the IW fields, never the old
++ * GEM, T-CONT or queues. Both slots are in the same disposable draft. */
++static inline int uf_links_move_iw(struct uf_links *l, const unsigned char *m,
++				   struct uf_link_view *v)
++{
++	unsigned int mask = uf_be16(m + 8), slot, gal;
++	struct uf_path *old = &l->path[v->slot];
++
++	if (mask & 0x8000) {
++		slot = uf_links_path(l, 268, uf_be16(m + 10));
++		if (slot == UF_LINKS || l->path[slot].passive != old->passive)
++			return -EINVAL;
++		if (slot != v->slot) {
++			if (l->path[slot].iw_present)
++				return -EBUSY;
++			v->slot = slot;
++			v->path = l->path[slot];
++			v->tcont = v->path.tcont;
++			v->path.iw_present = 1;
++			v->path.iw = old->iw;
++			v->path.bridge = old->bridge;
++			v->path.mapper = old->mapper;
++			v->path.iw_tp = old->iw_tp;
++			v->path.gal_present = old->gal_present;
++			v->path.gal = old->gal;
++			old->iw_present = old->iw = old->bridge = old->mapper = 0;
++			old->iw_tp = old->gal_present = old->gal = 0;
++		}
++	}
++	if (mask & 0x0200) {
++		gal = uf_be16(m + 10 + uf_gem_set_size(266, mask & 0xf000));
++		if (v->path.passive ? (gal && gal != 0xffff) : uf_links_gal(l, gal) == UF_LINK_GALS)
++			return -EINVAL;
++		v->path.gal = gal;
++	}
++	return 0;
++}
++
+ /* Change a draft. The caller discards it on any error. */
+ static inline int uf_links_request(const struct uf_mib_profile *p, const struct uf_assignments *set,
+ 				   unsigned int onu_id, struct uf_links *l, unsigned int tcont,
+@@ -201,6 +283,17 @@
+ 			     (entity == 266 && v->path.passive && !v->path.iw_present));
+ 	if (create && v->slot == ~0U && entity != 266)
+ 		return -ENOSPC;
++	if (m[2] == 0x48 && v->slot != ~0U) {
++		if (entity == 268) {
++			err = uf_links_direction(l, m, v);
++			if (err)
++				return err;
++		} else if (entity == 266) {
++			err = uf_links_move_iw(l, m, v);
++			if (err)
++				return err;
++		}
++	}
+ 	if (passive)
+ 		err = uf_links_passive(set, m, &v->path);
+ 	else
+@@ -235,7 +328,7 @@
  			v->path.gal_present = v->path.gal = 0;
  		break;
  	case 268:
@@ -27,3 +164,50 @@ onu-offers.patch. Checked by tests/driver/test_fuzz.py.
  			v->path.tcont = v->tcont;
  		if (!v->path.created)
  			memset(&v->path, 0, sizeof(v->path));
+--- a/rtl9607c_service.h
++++ b/rtl9607c_service.h
+@@ -520,7 +520,7 @@
+ 				return -EINVAL;
+ 			v += 2;
+ 		}
+-		if ((mask & 0x2000) && *v++ != 3)
++		if ((mask & 0x2000) && *v++ != (candidate.passive ? 2 : 3))
+ 			return -EINVAL;
+ 		if (mask & 0x1000) {
+ 			candidate.upstream = uf_be16(v);
+@@ -548,13 +548,14 @@
+ 		}
+ 		if (mask & 0x4000) {
+ 			candidate.mapper = *v == 5;
+-			if (*v != 1 && (!bridged || *v != 5))
++			if (candidate.passive ? *v != 6 : (*v != 1 && (!bridged || *v != 5)))
+ 				return -EINVAL;
+ 			v++;
+ 		}
+ 		if (mask & 0x2000) {
+ 			candidate.bridge = uf_be16(v);
+-			if (!candidate.bridge && !bridged)
++			if ((!candidate.bridge && !bridged) || (candidate.passive &&
++			    candidate.bridge && candidate.bridge != 0xffff))
+ 				return -EINVAL;
+ 			v += 2;
+ 		}
+@@ -565,7 +566,7 @@
+ 			v += 2;
+ 		}
+ 		if (mask & 0x0200) {
+-			if (!next->gal_present || uf_be16(v) != next->gal)
++			if ((!next->gal_present && !next->passive) || uf_be16(v) != next->gal)
+ 				return -EINVAL;
+ 			v += 2;
+ 		}
+--- a/rtl9607c_channel.h
++++ b/rtl9607c_channel.h
+@@ -640,6 +640,7 @@
+ 				r[9] = 0x80;
+ 			else if (m[2] == 0x44 && entity == 266)
+ 				r[9] = (!path->created || uf_be16(m + 8) != path->ctp) ? 0x80 :
++					path->passive ? uf_links_broadcast_mask(m) :
+ 					err == -ENOENT ? 0x02 :
+ 					m[10] != 1 && (!bridged || m[10] != 5) ? 0x40 :
+ 					!uf_be16(m + 11) && !bridged ? 0x20 :

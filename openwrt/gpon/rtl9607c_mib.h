@@ -41,6 +41,22 @@ static inline unsigned int uf_mib_mask(const struct uf_mib_profile *p, unsigned 
 	}
 }
 
+/* G.988 9.1.2: only upstream queues outside circuit packs. On the
+ * integrated router the PON pack already reports every upstream queue.
+ * A profile without a list supplies the global count directly. */
+static inline unsigned int uf_global_queues(const struct uf_mib_profile *p)
+{
+	unsigned int i, count = 0;
+
+	if (!p->queue)
+		return p->queues;
+	if (p->tconts && uf_me_class(6))
+		return 0;
+	for (i = 0; i < p->queues; i++)
+		count += !!(p->queue[i].id & 0x8000);
+	return count;
+}
+
 /* At most 29 bytes (ONU-G). The caller splits long baseline reports. */
 static inline unsigned int uf_mib_values(const struct uf_mib_profile *profile,
 					 const struct uf_onu_serial *sn, unsigned int tcont,
@@ -83,7 +99,7 @@ static inline unsigned int uf_mib_values(const struct uf_mib_profile *profile,
 		UF_BYTE(0x4000, profile->extended ? 0xb4 : 0xa4);
 		UF_BYTE(0x1000, profile->security);
 		UF_BYTE(0x0800, profile->security);
-		UF_WORD(0x0400, profile->queues);
+		UF_WORD(0x0400, uf_global_queues(profile));
 		UF_BYTE(0x0200, profile->schedulers);
 		UF_BYTE(0x0100, 1);
 		break;
@@ -128,14 +144,15 @@ static inline unsigned int uf_mib_values(const struct uf_mib_profile *profile,
 	return p - dst;
 }
 
-static inline int uf_mib_instance(unsigned int entity, unsigned int tcont,
+static inline int uf_mib_instance(const struct uf_mib_profile *p, unsigned int entity,
+				   unsigned int tcont,
 				   const struct uf_path *path, unsigned int id)
 {
 	switch (entity) {
 	case 5:   return id == 0x100;
 	case 7:   return id <= 1;
 	case 262: return id == tcont;
-	case 263: return id == 1;
+	case 263: return id == uf_ani_id(p);
 	case 266: return path->iw_present && id == path->iw;
 	case 268: return path->created && id == path->ctp;
 	case 272: return path->gal_present && id == path->gal;
@@ -156,7 +173,7 @@ static inline unsigned int uf_mib_get(const struct uf_mib_profile *profile,
 
 	if (!supported)
 		r[0] = 4;
-	else if (!uf_mib_instance(entity, tcont, path, id))
+	else if (!uf_mib_instance(profile, entity, tcont, path, id))
 		r[0] = 5;
 	else if (!mask)
 		r[0] = 3;
@@ -211,7 +228,7 @@ static inline unsigned int uf_mib_rows(const struct uf_mib_profile *p,
 		UF_ROW(5, 0x100, 0xc000);
 		UF_ROW(7, 0, 0xf000);
 		UF_ROW(7, 1, 0xf000);
-		UF_ROW(263, 1, 0xfe00);
+		UF_ROW(263, uf_ani_id(p), 0xfe00);
 		if (!ext) {
 			UF_ROW(256, 0, 0x5600);
 			UF_ROW(257, 0, 0x1f00);
@@ -286,9 +303,10 @@ static inline unsigned int uf_mib_upload(struct uf_mib *mib, const struct uf_mib
 	else if (seq >= own)
 		size = uf_me_values(uf_me_class(row.entity),
 				    uf_links_me(&mib->links, row.entity, row.id), 0, row.mask, me + 6);
-	else if (uf_me_read(p, &mib->bridge, row.entity, row.id, &value))
+	else if (uf_me_read(p, &mib->bridge, row.entity, row.id, &value)) {
+		uf_pack_identity(p, sn, &value);
 		size = uf_me_values(uf_me_class(row.entity), &value, 0, row.mask, me + 6);
-	else
+	} else
 		return 0;
 	if (ext)
 		uf_put16(r, size);

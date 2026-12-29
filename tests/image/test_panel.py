@@ -60,7 +60,7 @@ loop.init();
 const conn = require('ubus').connect();
 conn.publish('system', { board: { args: {}, call: () => ({ hostname: 'UF-WIFI' }) } });
 conn.publish('service', { list: { args: { name: '', verbose: true }, call: () => ({ 'uf-ipoe': { instances: { wan: {
-    running: true, command: [ '/usr/libexec/uf-online', 'await', require('fs').readfile('/tmp/test-selection') ?? '600' ],
+    running: true, pid: 321, command: [ '/usr/libexec/uf-online', 'await', require('fs').readfile('/tmp/test-selection') ?? '600' ],
     env: { UF_IPOE_ACCESS: require('fs').readfile('/tmp/test-access') ?? 'pppoe' } } } } }) } });
 // The radio, as the test wrote it down.
 const radio = (what) => ({ args: { device: '' }, call: (req) => json(require('fs').readfile('/tmp/radio/' + what + '.' + req.args.device) ?? '{}') });
@@ -1009,11 +1009,11 @@ for (let step in json(fs.readfile('/tmp/orders.json'))) {
         files['sys/class/net/pon0/onu_binding'].write_text('binding=unavailable\n')
         files['tmp/uf-ipoe/state'].write_text('ipoe=pending request=600\n')
         saved = files['tmp/uf-saved'].read_text()
-        def internet(vlans=None, vid='600', count=0, phase=5):
+        def internet(vlans=None, vid='600', count=0, phase=5, connections=5):
             files['tmp/uf-saved'].write_text(saved.replace('vlan=600', 'vlan='+vid))
             offers.unlink(True)
             if vlans:
-                offers.write_text(f'offers=v1 connections=5 open={count} vlans={vlans} lost=-\n')
+                offers.write_text(f'offers=v1 connections={connections} open={count} vlans={vlans} lost=-\n')
             files['sys/kernel/debug/uf_fiber'].write_text(
                 f'fiber=v1 state=running error=0 ended=0 restarts=1 releases=0 registration={phase}\n')
             now = json.loads(self.run_guest('/bin/ubus', 'call', 'uf-panel', 'summary'))
@@ -1025,7 +1025,13 @@ for (let step in json(fs.readfile('/tmp/orders.json'))) {
         write('proc/uptime', '100.00 100.00\n')
         self.assertEqual(internet(), waiting)
         self.assertEqual(internet('110,120'), told)
-        self.assertEqual(internet('110', 'untagged'), waiting)
+        self.assertEqual(internet('110', 'untagged', connections=1), waiting)
+        self.assertEqual(internet('110', 'untagged'), ('bad', 'The provider lists VLAN 110 and several GEM ports. '
+                         'Check the internet service with the provider.'))
+        self.assertEqual(internet('110,120,4084,4094'), told)
+        self.assertEqual(internet('4083,4084'), ('bad', 'The provider does not offer VLAN 600. It uses VLAN 4083.'))
+        for invalid in ('0', '110,110', '110,100', '4095', '110,'):
+            self.assertEqual(internet(invalid), waiting)
         self.assertEqual(internet('110,120', 'untagged'), ('bad', 'The provider uses VLAN 110, 120. Save the internet VLAN.'))
         self.assertEqual(internet(','.join(map(str, range(101, 116))))[1],
                          'The provider does not offer VLAN 600. It uses VLAN ' + ', '.join(map(str, range(101, 113))) + ' and 3 more.')

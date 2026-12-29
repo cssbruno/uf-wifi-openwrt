@@ -17,7 +17,7 @@ from zipfile import ZipFile, ZipInfo
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from common import EXAMPLES, GPON as HERE, INCLUDES, TESTS
+from common import EXAMPLES, GPON as HERE, INCLUDES, TESTS, router_controller
 
 import descriptor_history
 import endpoint_history
@@ -285,17 +285,23 @@ def check_paths(output):
 
 
 FRAMING = b'Guest OMCI framing accepted 48 and 52 bytes, rejected three frames before admission.'
+STALE_WRITES = b'Guest counted seven stale OMCI writes after dequeue.'
 
 
 def check_dma(output, *, current=False):
     records = [line for line in output.splitlines() if line.startswith(b'Guest dma=')]
-    # Full ring plus one completion beyond a gap. Two held/queued
-    # deadlines expire. Two silent IRQs each produce one cached reply.
+    # Older captures only counted the full ring and one completion beyond
+    # a gap. The current fixture also checks seven rejected software copies.
+    counted = output.splitlines().count(STALE_WRITES)
+    if counted > 1:
+        raise RuntimeError('Repeated OMCI stale write result')
+    stale = 16 if current or counted else 9
+    # Two held/queued deadlines expire. Two silent IRQs each produce one cached reply.
     # Late completions after LOS, supply loss and watchdog expiry must not count.
     # Four more requests arrive through NAPI. RX drift blocks all four replies.
     # The final independent O5 runs 42 new transactions and 42 retries.
-    expected = [(0, 0, 0, 0, 0, 0), (40, 26, 2, 9, 0, 2),
-                (44, 30, 2, 9, 2, 2), (56, 39, 2, 9, 2, 2), (140, 123, 2, 9, 2, 2)]
+    expected = [(0, 0, 0, 0, 0, 0), (40, 26, 2, stale, 0, 2),
+                (44, 30, 2, stale, 2, 2), (56, 39, 2, stale, 2, 2), (140, 123, 2, stale, 2, 2)]
     if gmac_history.has_stream(output):
         # Current guest_framing rejects the bad MIC before RX accounting.
         # Older captures counted it as received but never replied to it.
@@ -314,6 +320,8 @@ def check_dma(output, *, current=False):
             [have[:4] + have[5:] for have in found] != [want[:4] + want[5:] for want in expected]:
         raise RuntimeError(f'Unexpected OMCC DMA history: {records}')
     print('Verified DMA backpressure, nine stale descriptors, two lost IRQs and two RX deadlines.')
+    if stale == 16:
+        print('Verified seven stale OMCI writes discarded after dequeue.')
 
 
 def check_data(output):
@@ -612,8 +620,8 @@ def run_guest(lab, *, gmac=None, scheduler=None, endpoints=None, omci=None, desc
     if ipoe:
         for name in ('onu-ipoe.patch', 'onu-receive.patch'):
             run('patch', '--batch', '--fuzz=0', module/'rtl9607c_onu.c', input=(HERE/name).read_bytes())
-        for name in ('frame-sync.patch', 'disabled-serial.patch', 'ready-retry.patch'):
-            run('patch', '--batch', '--fuzz=0', '-d', module, '-p1', input=(HERE/name).read_bytes())
+        router_controller(module)
+        run('patch', '--batch', '--fuzz=0', '-d', module, '-p1', input=(HERE/'ready-retry.patch').read_bytes())
     with (module/'rtl9607c_onu.c').open('a') as source:
         source.write('\n#include "guest_management.h"\n')
     # Synthetic inputs only. Test the actual kernel zlib/CRC32 path too.
@@ -884,7 +892,7 @@ def check_ipoe(output):
     idle = offline.parse_wan(start.removeprefix(b'IPoE idle '))
     if (not start.startswith(b'IPoE idle ') or not idle['ifindex']
             or any(value != 0 for key, value in idle.items() if key != 'ifindex')
-            or rejected != b'uf-ipoe: Requires a live O5 service with known encryption and an unambiguous authorized handoff (600).'
+            or rejected != b'uf-ipoe: Requires a live O5 service with verified GEM settings and an unambiguous authorized handoff (600).'
             or stopped != start.replace(b'IPoE idle ', b'IPoE stopped ')):
         raise ValueError('IPoE did not refuse the inactive VLAN')
     alt = [i for i, row in enumerate(lines) if row.startswith(b'Handoff ')]
