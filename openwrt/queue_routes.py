@@ -25,6 +25,30 @@ def number(value, limit, low=0):
         raise ValueError('Invalid numeric field in the queues')
 
 
+def table_tconts(record, active, inventory=None):
+    """Use the attached inventory, or an explicit range for standalone captures."""
+    number(active, 65534)
+    if 'tcont_range' in record:
+        declared = record['tcont_range']
+        fields(declared, ('first', 'count'))
+        first, count = declared['first'], declared['count']
+        number(first, 65534)
+        number(count, 8, 1)
+        if first + count > 65535:
+            raise ValueError('Invalid T-CONT range in the queues')
+        supplied = range(first, first + count)
+        if inventory is not None and supplied != inventory:
+            raise ValueError('Queue T-CONT range differs from the inventory')
+        inventory = supplied
+    if inventory is None:
+        # Legacy records only attest the active instance. Never expand the
+        # inventory based on an unused route in the table being checked.
+        inventory = range(active, active + 1)
+    if active not in inventory:
+        raise ValueError('Active T-CONT outside the queue inventory')
+    return inventory
+
+
 def check_sample(seen, session, service, slot, enabled, where, issues):
     for name, limit in SESSION.items():
         if seen[name] is not None:
@@ -120,8 +144,10 @@ def check_cycle(record, session, service, result, issues):
         result['route'] = matches[0]
 
 
-def check_queues(record, crc, session, service):
+def check_queues(record, crc, session, service, *, tconts=None):
     common = ('crc32', 'sid_omcc', 'slot_omcc', 'routes')
+    if type(record) is dict and 'tcont_range' in record:
+        common += ('tcont_range',)
     cycle = type(record) is dict and record.get('format') in ('v2', 'v3')
     if cycle:
         fields(record, ('source', 'format', *common, 'offer', 'readings'))
@@ -129,6 +155,7 @@ def check_queues(record, crc, session, service):
             raise ValueError('Invalid source')
     else:
         header(record, (*common, 'reading'))
+    tconts = table_tconts(record, service['tcont'], tconts)
     hex_code(record['crc32'], 8)
     number(record['sid_omcc'], 127)
     number(record['slot_omcc'], 31)
@@ -151,8 +178,8 @@ def check_queues(record, crc, session, service):
         if (not (route['untagged'] or vids) or len(vids) > 17 or
                 vids != sorted(set(vids)) or any(v >= 4084 for v in vids)):
             issues.append(f'Route {index} · VLAN list not supported by the driver')
-        if route['tcont'] != service['tcont']:
-            issues.append(f'Route {index} · T-CONT differs from the binding')
+        if route['tcont'] not in tconts:
+            issues.append(f'Route {index} · T-CONT outside the inventory')
         if route['traffic'] not in (2, 3, 18, 19):
             issues.append(f'Route {index} · Traffic type outside the data path')
         if record['sid_omcc'] in (route['sid_rx'], route['sid_tx']):

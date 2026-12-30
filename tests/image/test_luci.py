@@ -460,8 +460,8 @@ loop.run();
         self.assertIn('Receive DMA events</dt><dd>No reading', page)
         dma.write_text(row)
         page = self.request()
-        self.assertIn('RX accepted 4294967295 · TX completed 31', page)
-        self.assertIn('Queue full 2 · Dropped by revision 8 · Resumed 2 · Expired 0', page)
+        self.assertIn('RX accepted >=4294967295 · OMCI replies transmitted 31', page)
+        self.assertIn('Queue full 2 · Stale frames dropped 8 · Resumed 2 · Expired 0', page)
         for bad in (row+' EXAMPLE', row.replace('7295', '7296'), row.replace('v1', 'v2'),
                     row.replace('=31', '=031'), row.replace('=8', '=-1'), row[:-2]):
             dma.write_text(bad)
@@ -473,7 +473,7 @@ loop.run();
         self.assertIn('Frames received from the PON</dt><dd>No reading', page)
         ingress.write_text(row)
         page = self.request()
-        self.assertIn('Accepted 4294967295 · Rejected 4', page)
+        self.assertIn('Accepted >=4294967295 · Rejected 4', page)
         self.assertIn('Previous session 3 · Service inactive 1', page)
         for bad in ('ingress=unavailable', row+' EXAMPLE', row.replace('v1', 'v2'),
                     row.replace('7295', '7296'), row.replace('=3', '=03'), row[:-2]):
@@ -489,7 +489,7 @@ loop.run();
         self.assertIn('Posted 11 · Completed 7 · Pending 1', page)
         self.assertIn('Discarded 3 · Queue full 1 · Faults 2', page)
         data.write_text(row.replace('11','4294967295').replace('=7 ', '=4294967295 '))
-        self.assertIn('Posted 4294967295 · Completed 4294967295', self.request())
+        self.assertIn('Posted >=4294967295 · Completed >=4294967295', self.request())
         for bad in ('data=unavailable', row+' EXAMPLE', row.replace('v1', 'v2'),
                     row.replace('=11', '=12'), row.replace('=3', '=03'), row+'4294967295',
                     row.replace('11', '2058').replace('pending=1', 'pending=2048')):
@@ -503,7 +503,7 @@ loop.run();
         gtc.write_text(row)
         snapshot = self.request()
         self.assertIn('Entries into O5 4 · TO1 timeouts 3', snapshot)
-        self.assertIn('GTC polling cycles 4294967295 · Interrupt faults 1', snapshot)
+        self.assertIn('GTC polling cycles >=4294967295 · Interrupt faults 1', snapshot)
         for bad in (row.replace('v1', 'v2'), row.replace('7295','7296'), row.replace('=3 ', '=03 '),
                     row[:-1], row + ' unexpected'):
             gtc.write_text(bad)
@@ -527,7 +527,7 @@ loop.run();
                 ('idle last=shutdown phase=0 trips=1', 'No active supervision',
                  'Transceiver shutdown not confirmed · outside a session · Total 1'),
                 ('blocked last=supply phase=2 trips=4294967295', 'Restart blocked',
-                 'Transceiver power · O2 · Total 4294967295')):
+                 'Transceiver power · O2 · Total >=4294967295')):
             guard.write_text('guard='+line)
             current = self.request()
             self.assertIn(state, current)
@@ -645,6 +645,13 @@ loop.run();
         self.assertIn('Reopening blocked · IPv4 from the previous session', self.request())
         self.assertNotIn('Management GEM', self.request())
         pre.write_text(off)
+        storage = self.pon/'onu_storage'
+        for record, label in (('fallback generation=1', 'Loaded from backup copy'),
+                              ('empty generation=0', 'No confirmed profile'),
+                              ('fallback generation=0', 'No confirmed profile'),
+                              ('loaded generation=1', 'Loaded from flash')):
+            storage.write_text('profile_v1 state=' + record)
+            self.assertIn(f'<dt>Startup profile</dt><dd>{label}</dd>', self.request())
         optics = self.pon/'onu_optics'
         for code, label in [('missing', 'Copy missing'), ('invalid', 'Integrity failure'),
                             ('unsupported', 'Unsupported format'), ('mismatch', 'Copies differ'),
@@ -686,7 +693,7 @@ loop.run();
         (self.pon/'onu_vlans').write_text('live=1 untagged=0 other=0 600=5 101=4\n')
         self.assertIn('600 (5), 101 (4)', self.request())
         (self.pon/'onu_vlans').write_text('live=1 untagged=0 other=0 4083=4294967295\n')
-        self.assertIn('4083 (4294967295)', self.request())
+        self.assertIn('4083 (>=4294967295)', self.request())
         active = self.secret.parent/'active'
         active.write_text('600 101 4083\n')
         self.assertIn('600, 101, 4083', self.request())

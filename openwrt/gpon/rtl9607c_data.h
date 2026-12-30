@@ -171,6 +171,15 @@ struct uf_gmac_tx_route {
 	unsigned int opts2, opts3, queue;
 };
 
+/* A valid payload may still arrive with a four-byte GMAC tail. Account
+ * for it before publishing any RX descriptor, in both OMCI formats. */
+static inline int uf_gmac_omci_fits(unsigned int stride, unsigned int shift, int extended)
+{
+	unsigned int bytes = extended ? UF_9607C_OMCI_MAX : UF_9607C_OMCI_BYTES;
+
+	return shift <= stride && stride - shift >= bytes + UF_9607C_OMCI_EXTRA;
+}
+
 static inline int uf_gmac_mgmt_reason(unsigned int reason)
 {
 	/* Both archived 9607 paths select this reason. Other families differ. */
@@ -330,13 +339,20 @@ static inline int uf_gmac_targets_pon(const unsigned char *frame, unsigned int l
 	       frame[14] == 4 && (frame[15] & (1U << UF_PON_PORT));
 }
 
+/* Keep the entire TCI until admission. A priority tag with VID zero
+ * and an untagged frame share the native VLAN. */
+static inline int uf_tx_vlan_permitted(const struct uf_service_vlans *v, int tagged, unsigned short tci)
+{
+	return uf_vlan_permitted(v, tagged ? tci & 0xfff : 0);
+}
+
 /* Recheck the exact wire image under the GMAC lock. Outer ApolloPro
  * metadata is followed by either the payload type or one customer tag. */
 static inline int uf_gmac_data_frame(const unsigned char *frame, unsigned int len,
 				     unsigned int sid, const struct uf_service_vlans *vlans)
 {
 	unsigned char tag[UF_TAG_LEN];
-	unsigned int proto, vid = 0, i;
+	unsigned int proto, tagged, tci = 0, i;
 
 	if (!frame || len < 60 + UF_TAG_LEN || len > 1518 + UF_TAG_LEN ||
 	    uf_tag_tx(tag, sid))
@@ -345,13 +361,14 @@ static inline int uf_gmac_data_frame(const unsigned char *frame, unsigned int le
 		if (frame[12 + i] != tag[i])
 			return -EACCES;
 	proto = (frame[20] << 8) | frame[21];
-	if (proto == 0x8100) {
-		vid = ((frame[22] & 15) << 8) | frame[23];
+	tagged = proto == 0x8100;
+	if (tagged) {
+		tci = (frame[22] << 8) | frame[23];
 		proto = (frame[24] << 8) | frame[25];
 	} else if (len > 1514 + UF_TAG_LEN) {
 		return -EMSGSIZE;
 	}
-	if (proto == 0x8100 || proto == 0x88a8 || !uf_vlan_permitted(vlans, vid))
+	if (proto == 0x8100 || proto == 0x88a8 || !uf_tx_vlan_permitted(vlans, tagged, tci))
 		return -EACCES;
 	return 0;
 }

@@ -202,6 +202,8 @@ The [comparator](../../openwrt/gpon/queue_profile.py) checks the CRC of the loca
 
 In the example, route 2 is active in generation 9. The three calculated upstream queues are 75, 75 and 93. The comparator rejects a missing or swapped route, the active queue 127, conflicts between T-CONTs and incompatible idle values. A positive result confirms the consistency of the files. Ownership of the flows and the response of the registers depend on observation on the board.
 
+A table can include routes for several consecutive T-CONTs. The [OLT planner](PREPARE-SERVICE.md) takes the range from the OMCI inventory. For a standalone comparison or a service series, declare the range in the scheduler file, for example `"tcont_range": {"first": 32769, "count": 2}`. The count is 1 through 8 and the last ID must be below 65535. A standalone queue capture for `offline.py --queues` can carry the same field. When comparing files, all declared ranges must agree. Without an inventory or a declared range, the checker allows only the active T-CONT. Each observation must still match that T-CONT and the selected route.
+
 | Moment | Expected result of `read_queues` |
 | --- | --- |
 | After reserving, before the first CAM operation | Correct generation, queues and flows, RX and TX closed and idle |

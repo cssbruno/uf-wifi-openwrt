@@ -789,7 +789,7 @@ uf_gmac_port_prepare_rx(struct uf_gmac_tx_port *p, u32 count, u32 stride, u32 sh
 		return ERR_PTR(-EINVAL);
 	if (extended && !p->extended)
 		return ERR_PTR(-EOPNOTSUPP);
-	if (extended && stride - shift < UF_9607C_OMCI_MAX)
+	if (!uf_gmac_omci_fits(stride, shift, extended))
 		return ERR_PTR(-EMSGSIZE);
 	rx = p->rx;
 	if (!rx) {
@@ -1016,6 +1016,47 @@ static inline void uf_gmac_ingress_rearm(struct uf_gmac_tx_port *p, u32 i,
 	uf_gmac_rx_arm(&rx->desc[i], dma, size, i == rx->count - 1);
 }
 
+/* Both RX1 paths keep the descriptor CPU-owned until the controller
+ * has checked the binding and copied the request under its queue lock. */
+static inline bool uf_gmac_ingress_omcc_locked(struct uf_gmac_tx_port *p, u32 i,
+					       const u8 *frame, u32 len, u32 raw)
+{
+	struct uf_gmac_omcc_binding *m = &p->ring->omcc;
+	u32 opts = READ_ONCE(p->ingress.desc[i].opts1);
+
+	lockdep_assert_held(p->lock);
+	return m->inband && m->owner && m->rx_revision && uf_gmac_port_live(p) &&
+	       READ_ONCE(p->rx1) == UF_RX1_CONFIRMED &&
+	       (opts & 0xb9203fffU) == (0x30000000U | raw) &&
+	       !!(opts & BIT(30)) == (i == p->ingress.count - 1) &&
+	       !m->inband(m->owner, m->epoch, m->rx_revision, m->sid, m->gem, frame, len);
+}
+
+/* No Ethernet padding. The MIC must be present with or without the
+ * additional four GMAC bytes. A short descriptor never enters DSA. */
+static inline bool uf_gmac_ingress_compact(struct uf_gmac_tx_port *p, u32 i,
+					   const u8 *frame, u32 raw)
+{
+	struct uf_gmac_ingress *rx = &p->ingress;
+	const u32 size = UF_9607C_OMCI_BYTES + UF_TAG_LEN;
+	bool accepted = false;
+
+	if (!p->dedicated_pon || (raw != size && raw != size + UF_9607C_OMCI_EXTRA) ||
+	    !uf_gmac_from_pon(frame + 12, UF_TAG_LEN) || frame[15] != UF_OMCC_REASON)
+		return false;
+	spin_lock_bh(p->lock);
+	if (!uf_gmac_ingress_valid(p) || i >= rx->count)
+		uf_gmac_count(&rx->counts.rejected);
+	else if (test_bit(i, rx->stale))
+		uf_gmac_count(&rx->counts.stale);
+	else if (!uf_gmac_ingress_omcc_locked(p, i, frame, size, raw))
+		uf_gmac_count(&rx->counts.rejected);
+	else
+		accepted = true;
+	spin_unlock_bh(p->lock);
+	return accepted;
+}
+
 /* Called by NAPI after unmapping, with the complete linear Ethernet
  * frame, no FCS. False leaves a copper skb untouched for DSA/GRO.
  * The lower RX handler holds the exclusive attachment. Its unregister
@@ -1042,14 +1083,9 @@ static inline bool uf_gmac_ingress_receive(struct uf_gmac_tx_port *p, u32 i,
 		/* The regular NAPI loop checked the DMA address and EOR before
 		 * unmapping. Keep this slot CPU-owned until the copy is complete.
 		 * A trap must never be handed to the Ethernet service. */
-		u32 opts = READ_ONCE(rx->desc[i].opts1);
-
 		if (skb_headlen(skb) != skb->len || skb_shared(skb) || skb_pfmemalloc(skb) ||
-		    skb_vlan_tag_present(skb) || READ_ONCE(p->rx1) != UF_RX1_CONFIRMED ||
-		    (opts & 0xb9203fffU) != (0x30000000U | (skb->len + 4)) ||
-		    !!(opts & BIT(30)) != (i == rx->count - 1) ||
-		    m->inband(m->owner, m->epoch, m->rx_revision, m->sid, m->gem,
-			      skb->data, skb->len))
+		    skb_vlan_tag_present(skb) ||
+		    !uf_gmac_ingress_omcc_locked(p, i, skb->data, skb->len, skb->len + 4))
 			uf_gmac_count(&rx->counts.rejected);
 	} else if (rx->closed || !b->pon || !rcu_dereference(p->ndev->rx_handler) ||
 		   rcu_dereference(p->ndev->rx_handler_data) != b->pon ||

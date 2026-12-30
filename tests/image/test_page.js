@@ -135,11 +135,15 @@ async function updateFailures() {
 	assert.equal(away.hidden, false);
 }
 
-function panel(ids, dataset = {}, { legacy, traffic, away, online, delay = '' } = {}) {
+function panel(ids, dataset = {}, { legacy, traffic, away, online, delay = '', controls = {} } = {}) {
 	const tiles = traffic ? Array.from({ length: 4 }, () => ({ hidden: true, lastElementChild: {} })) : [];
+	const axes = { children: [{}, {}] };
+	const graph = { querySelectorAll: () => [], setAttribute() {}, addEventListener() {},
+		querySelector: name => name === '.uf-axis' ? axes : { firstElementChild: { children: [] } } };
+	const plot = { firstElementChild: { dataset: { failed: 'missing' } }, querySelector: () => graph };
 	const sections = [], tabs = [];
 	const events = {}, parts = {}, page = { dataset: { pageUrl: '/', ...dataset },
-		querySelector: selector => selector === '[data-restart]' ? away : null,
+		querySelector: selector => selector === '[data-restart]' ? away : selector === '.uf-plot' ? plot : controls[selector] ?? null,
 		querySelectorAll: selector => selector === '[data-traffic] > div' ? tiles : selector === 'section[data-part]' ? sections : [] };
 	for (const id of ids)
 		parts[id] = { id, dataset: { live: delay }, contains: () => false, querySelector: () => null };
@@ -153,7 +157,7 @@ function panel(ids, dataset = {}, { legacy, traffic, away, online, delay = '' } 
 				querySelector: () => id === 'uf-guests' ? guest : { textContent: 'Home', querySelector: () => null } });
 	}
 	const document = {
-		querySelector: () => page, getElementById: id => parts[id] ?? null,
+		documentElement: { lang: 'en' }, querySelector: () => page, getElementById: id => parts[id] ?? null,
 		querySelectorAll: selector => selector === '[data-live][id]' ? Object.values(parts) : [],
 		createElement: tag => {
 			const node = { setAttribute() {}, addEventListener() {}, append(item) { this.badge = item; } };
@@ -261,10 +265,46 @@ async function guestTimer() {
 	assert.equal(guests.poll, null);
 }
 
+function deviceFilters() {
+	const field = { value: '', addEventListener(name, fn) { this[name] = fn; } };
+	const buttons = ['all', 'online', 'paused', 'new'].map(value => ({
+		value, addEventListener(name, fn) { this[name] = fn; }, setAttribute(name, state) { this[name] = state; }
+	}));
+	const count = {}, bulk = {}, empty = {};
+	const device = (name, ip, mac, flag) => ({
+		cells: [name, ip, mac, ''].map(textContent => ({ textContent })),
+		querySelector: selector => selector === flag ? {} : null
+	});
+	const rows = [{}, device('Câmera', '192.168.58.20', '02:00:00:00:00:0a', '[data-presence=online]'),
+		device('TV', '192.168.58.21', '02:00:00:00:00:0b', '[value=resume]')];
+	const table = { rows, parentNode: { querySelectorAll: () => [bulk] } };
+	panel([], {}, { controls: {
+		'.uf-filter': { querySelector: s => s === 'input' ? field : count, querySelectorAll: () => buttons },
+		'#uf-clients': table, '.uf-empty': empty
+	} });
+	assert.equal(count.textContent, '2 / 2');
+	for (const text of ['camera 58.20', '02-00-00-00-00-0A', '02000000000a']) {
+		field.value = text;
+		field.input();
+		assert.equal(count.textContent, '1 / 2');
+		assert.equal(rows[1].hidden, false);
+		assert.equal(bulk.hidden, true);
+	}
+	buttons[2].click();
+	assert.equal(table.hidden, true);
+	assert.equal(empty.hidden, false);
+	field.keydown({ key: 'Escape' });
+	assert.equal(field.value, '');
+	assert.equal(buttons[0]['aria-pressed'], true);
+	assert.equal(bulk.hidden, false);
+	assert.equal(count.textContent, '2 / 2');
+}
+
 async function trafficRecovery() {
-	const wan = source('net.ut');
+	for (const view of ['net.ut', 'connection.ut']) assert.match(source(view), /include\('uftraffic'\)/);
+	const wan = source('uftraffic.ut');
 	assert.doesNotMatch(wan, /if \(sum\):/);
-	assert.match(wan, /data-traffic>[\s\S]*?sum \? conn\.amount\(sum.rx\) : '–'/);
+	assert.match(wan, /data-traffic>[\s\S]*?totals \? conn\.amount\(totals.rx\) : '–'/);
 	const data = [null, [3600, 0], [3603, 3000], [3, 1], [6, 2], [9, 3]];
 	const rates = panel([], {}, { traffic: () => {
 		const row = data.shift();
@@ -276,11 +316,24 @@ async function trafficRecovery() {
 	await rates.poll();
 	assert.deepEqual(values(), ['–', '–', '0 B', '0 B']);
 	await rates.poll();
-	assert.deepEqual(values(), ['8.0 kbit/s', '8.0 kbit/s', '3.0 kB', '3.0 kB']);
+	assert.deepEqual(values(), ['8 kbit/s', '8 kbit/s', '3 kB', '3 kB']);
 	await rates.poll();
 	assert.deepEqual(values(), ['–', '–', '1 B', '1 B']);
 	await rates.poll();
 	assert.deepEqual(values(), ['3 bit/s', '3 bit/s', '2 B', '2 B']);
+
+	// A reply received while hidden is not a baseline for the visible tab.
+	const during = rates.poll();
+	rates.document.hidden = true;
+	rates.events.visibilitychange();
+	await during;
+	assert.deepEqual(values(), ['–', '–', '2 B', '2 B']);
+	rates.document.hidden = false;
+	data.push([12, 3003], [15, 6003]);
+	await rates.poll();
+	assert.deepEqual(values(), ['–', '–', '3.0 kB', '3.0 kB']);
+	await rates.poll();
+	assert.deepEqual(values(), ['8 kbit/s', '8 kbit/s', '6.0 kB', '6.0 kB']);
 }
 
 async function fiberReadings() {
@@ -391,6 +444,7 @@ async function copyPassword() {
 
 async function test() {
 	automaticDarkMode();
+	deviceFilters();
 	await fiberReadings();
 	await liveDetails();
 	await guestTimer();
@@ -490,7 +544,8 @@ async function test() {
 	assert.equal(rates.tiles[2].lastElementChild.textContent, '1 B');
 	rates.document.hidden = false;
 	await rates.poll();
-	assert.equal(rates.tiles[0].hidden, true);
+	assert.equal(rates.tiles[0].hidden, false);
+	assert.equal(rates.tiles[0].lastElementChild.textContent, '–');
 	await rates.poll();
 	assert.equal(rates.tiles[0].lastElementChild.textContent, '8 bit/s');
 	unavailable = true;

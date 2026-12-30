@@ -160,13 +160,17 @@ static void pass_both(u32 generation)
 	assert(gm.tx.data.timeout_ns == 1000ULL * NSEC_PER_MSEC && gm.tx.data.vlans.count == 2);
 	/* The first VLAN gets the priority of the service, whatever the stack put there. */
 	for (i = 0; i < 8; i++) {
-		wire = upstream(true, i << 13 | 110, 400);
+		wire = upstream(true, i << 13 | (generation == 8 ? 0x1000 : 0) | 110, 400);
 		assert(wire && !memcmp(wire + 12, tag, 8) && !memcmp(wire + 20, "\x81\0\xa0\x6e\x08\0", 6));
 		assert(wire[26] == 0x45 && wire[411] == 0x5a);
 		wire = upstream(true, i << 13 | 900, 400);
-		assert(wire && (u32)(wire[22] << 8 | wire[23]) == (i << 13 | 900));
+		if (generation == 8 && i == 3)
+			assert(!wire); /* Only VLAN 900 still has PCP 3. */
+		else
+			assert(wire && (u32)(wire[22] << 8 | wire[23]) ==
+			       (i << 13 | (generation == 8 ? 0x1000 : 0) | 900));
 	}
-	assert(c->completed == done + 16 && !c->discarded && !c->faults);
+	assert(c->completed == done + 16 - (generation == 8) && !c->discarded && !c->faults);
 	/* No other VLAN, in either direction. */
 	assert(!upstream(true, 777, 400) && !upstream(false, 0, 400));
 	for (i = 0; i < 16; i++) {
@@ -183,14 +187,24 @@ static void pass_both(u32 generation)
 }
 
 static unsigned int traps;
-static int trap(struct uf_controller *owner, u64 epoch, u32 revision, u32 sid, u32 gem,
-		const u8 *frame, size_t len)
+struct uf_controller {
+	struct { struct net_device *conduit; } net;
+	struct { u64 epoch; u32 revision; } gtc;
+	struct {
+		struct { struct net_device *tx_dev; } ops;
+		struct { u32 gem; } service;
+		struct uf_gmac_omcc_rx *rx;
+	} omcc;
+};
+static int uf_omcc_inband(struct uf_controller *owner, u64 epoch, u32 revision, u32 sid, u32 gem,
+			  const u8 *frame, size_t len)
 {
 	assert(gm.tx_lock.held && owner == gm.tx.omcc.owner && epoch == 4 && revision == 2);
-	assert(sid == 127 && gem == 427 && len == 60 && frame[15] == 229);
+	assert(sid == 127 && gem == 427 && (len == 60 || len == 56) && frame[15] == 229);
 	traps++;
 	return 0;
 }
+#include "inband_code.h"
 
 static void test_inband_trap(void)
 {
@@ -198,14 +212,48 @@ static void test_inband_trap(void)
 	struct uf_gmac_tx_port *p = &gm.management;
 	struct uf_gmac_ingress *rx = &p->ingress;
 	const enum uf_rx1_mode saved = p->rx1;
+	struct uf_gmac_omcc_rx sideband = { .no_echo = true };
+	struct uf_controller ctl = {
+		.net.conduit = &eth0, .gtc = { .epoch = 4, .revision = 2 },
+		.omcc = { .ops.tx_dev = &eth0, .rx = &sideband, .service.gem = 427 },
+	};
 	unsigned int i;
 
-	assert(!gm.tx.data.pon && rx->closed && !gm.tx.omcc.owner);
+	assert(!p->rx && !gm.tx.data.pon && rx->closed && !gm.tx.omcc.owner);
 	gm.tx.omcc = (struct uf_gmac_omcc_binding){
-		.owner = (struct uf_controller *)&gm, .inband = trap, .epoch = 4,
-		.rx_revision = 2, .sid = 127, .gem = 427,
+		.owner = &ctl, .epoch = 4, .sid = 127, .gem = 427,
 	};
+	assert(!uf_omcc_publish_inband(&ctl));
+	p->rx = &sideband;
+	p->rx1 = UF_RX1_NORMAL;
+	assert(!uf_omcc_publish_inband(&ctl));
 	p->rx1 = UF_RX1_CONFIRMED;
+	ctl.gtc.epoch++;
+	assert(!uf_omcc_publish_inband(&ctl) && !gm.tx.omcc.inband);
+	ctl.gtc.epoch--;
+	assert(uf_omcc_publish_inband(&ctl) && gm.tx.omcc.inband == uf_omcc_inband);
+	for (i = 56; i <= 60; i += 4) {
+		u8 frame[60] = {0};
+
+		memcpy(frame + 12, tag, sizeof(tag));
+		rx->desc[0].opts1 = 0x30000000 | i;
+		assert(!uf_gmac_ingress_compact(p, 0, frame, i - 1));
+		assert(uf_gmac_ingress_compact(p, 0, frame, i));
+		frame[15] = 202;
+		assert(!uf_gmac_ingress_compact(p, 0, frame, i));
+		frame[15] = 229;
+		rx->desc[0].opts1 |= BIT(21);
+		assert(!uf_gmac_ingress_compact(p, 0, frame, i));
+		rx->desc[0].opts1 &= ~BIT(21);
+		spin_lock_bh(p->lock);
+		uf_gmac_ingress_snapshot(p);
+		spin_unlock_bh(p->lock);
+		assert(!uf_gmac_ingress_compact(p, 0, frame, i));
+		uf_gmac_ingress_rearm(p, 0, 0, 1600);
+	}
+	assert(traps == 2 && rx->counts.rejected == 2 && rx->counts.stale == 2);
+	traps = 0;
+	memset(&rx->counts, 0, sizeof(rx->counts));
 	for (i = 0; i < 7; i++) {
 		struct sk_buff *skb = eth_frame();
 
@@ -233,6 +281,7 @@ static void test_inband_trap(void)
 	assert(rx->counts.stale == 1 && rx->counts.rejected == 4 && rx->counts.inactive == 1);
 	memset(&rx->counts, 0, sizeof(rx->counts));
 	p->rx1 = saved;
+	p->rx = NULL;
 	puts("RX1 trap: stale, CRC error, EOR, length, reserve skb and retired binding refused");
 }
 
@@ -252,6 +301,7 @@ int main(void)
 	open_rings();
 	port = rtl9607c_gmac_data_port(&eth0);
 	assert(port);
+	pon_observe_all();
 	test_inband_trap();
 	for (i = 7; i < 9; i++) {
 		assert(!pon_open(port, i));

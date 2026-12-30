@@ -20,30 +20,35 @@ The router requests laser startup automatically. Keep unused optical connectors 
 
 If **Internet** says it is waiting for an Ethernet frame, connect a computer to a LAN port and open the panel over that cable. On the [tested board](bench/RESULTS.md#gmac-ring-1-reception-6c38ae90), the driver needs to receive one valid wired frame after each Ethernet start. A Wi-Fi connection alone cannot complete this check. The router retries automatically.
 
-**Status → Connection** has the history of interruptions, a test of each step, and **Download diagnostics** for a report. Read that file before you send it to someone.
+**Status → Connection** shows where setup stopped. The **Diagnostics** shortcut opens the connection test and **Download diagnostics**. Read that file before you send it to someone.
 
-For a fiber test, use **Network → GPON → Full diagnostics → Download fiber logs**. Save `uf-wifi-gpon.txt` before restarting. It includes the GPON readings, recent fiber events and selected messages from the driver. The history stays in RAM and repeated events share one line with a count. A download leaves the connection and settings alone. See [how to interpret the report](features/INTERNET.md#fiber-logs).
+For a fiber test, use **Network → GPON → Download fiber logs**. Save `uf-wifi-gpon.txt` before restarting. It includes the GPON readings, recent fiber events and selected messages from the driver. The history stays in RAM and repeated events share one line with a count. A download leaves the connection and settings alone. See [how to interpret the report](features/INTERNET.md#fiber-logs).
 
 ## Everyday tasks
 
 | Task | Page |
 | --- | --- |
 | Name and password of the Wi-Fi, QR code, guests, hours without Wi-Fi, channel | **Network → Wi-Fi** |
-| See who is connected, give a fixed address, pause a device or set its hours | **Network → Devices** |
+| Find a device by name, IP or MAC address, give it a fixed address, pause it or set its hours | **Network → Devices** |
 | Open a port to a device at home | **Network → Port forwarding** |
 | Floods, scans, UPnP, block lists, approval of new devices | **Network → Security** |
 | Name servers | **Network → Devices** |
 | Names at home, ads, encrypted DNS | **Network → Names and ads** |
-| Smart home, television, second internet, codes for guests | **Network → Networks** |
+| Assign LAN ports to the home network, smart devices, provider TV or backup internet | **Network → Networks** |
+| Create guest access codes | **Network → Networks** |
 | Reach the home from outside, or send a device through a VPN | **Network → VPN** |
 | Who uses how much, and the monthly limit | **Status → Usage** |
 | Measure the speed, or keep calls smooth | **Network → Speed** |
-| Turn the front lights off, or choose what each one shows | **System → Lights** |
+| Preview the blink speed, turn the front lights off or choose what each one shows | **System → Lights** |
 | Turn on IPv6 | **Network → Internet** |
 | Install a program | **System → Software** |
 | Save, restore or undo the settings | **System → Backup** |
 | Install a new version | **System → Update** |
 | Restart now or on some days | **System → Restart** |
+
+In **Devices**, press Escape in the search box to clear the search and show all devices. In **Usage**, tap a bar or focus the chart and use the arrow keys to read the download and upload totals for a day.
+
+The preview in **Lights** runs in your browser. Choosing a blink speed leaves the lights on the router unchanged until you save.
 
 The [feature pages](README.md#features) explain what each choice does and where it stops.
 

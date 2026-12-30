@@ -90,10 +90,7 @@ static __be16 eth_type_trans(struct sk_buff *s, struct net_device *dev)
 
 /* Only what the packet path reads. */
 struct uf_channel { int operational, fault; unsigned int revision; };
-struct uf_vlan_sample {
-	struct { u16 vid; u32 frames; } tags[8];
-	u32 used, untagged, other;
-};
+#include "vlan_sample.h"
 struct uf_onu {
 	void *ctx;
 	struct uf_pon_provider *provider;
@@ -122,13 +119,36 @@ static bool live_at(void *ctx, unsigned int generation, u64 now)
 }
 static struct uf_pon_provider provider = { .channel = &channel, .online = &online, .live_at = live_at };
 
+/* A burst of the first eight VIDs cannot hide a later one in the same grant. */
+void pon_observe_all(void)
+{
+	struct uf_onu onu = { 0 };
+	struct sk_buff skb = { .protocol = htons(0x86dd) };
+	unsigned int i;
+
+	onu.service.vlans.count = UF_SERVICE_VIDS;
+	for (i = 0; i < UF_SERVICE_VIDS; i++)
+		onu.service.vlans.vid[i] = 101 + i;
+	for (i = 0; i < UF_SERVICE_VIDS; i++) {
+		__vlan_hwaccel_put_tag(&skb, htons(ETH_P_8021Q), 101 + i);
+		assert(uf_service_frame(&onu, &skb, true));
+	}
+	__vlan_hwaccel_put_tag(&skb, htons(ETH_P_8021Q), 109);
+	assert(uf_service_frame(&onu, &skb, true));
+	assert(onu.vlans.used == UF_SERVICE_VIDS && !onu.vlans.other);
+	assert(onu.vlans.tags[8].vid == 109 && onu.vlans.tags[8].frames == 2);
+}
+
 int pon_open(struct uf_gmac_tx_port *port, u32 generation)
 {
-	/* 110 goes out with priority 5, and 900 as the network stack leaves it. */
+	/* A new generation clears DEI on 110, sets it on 900 and moves PCP 3. */
 	const struct uf_pon_service s = {
 		.lower = &eth0, .epoch = 11, .revision = 3, .alloc = 0x320, .gem = 0x480, .onu_id = 42,
 		.rx_sid = 86, .tx_sid = 87, .generation = generation,
-		.vlans = { .count = 2, .vid = { 110, 900 }, .priority = { 6, 0 } },
+		.vlans = { .count = 2, .vid = { 110, 900 },
+			   .priority = { 6 | (generation == 8 ? UF_CLEAR_DEI : 0),
+					 generation == 8 ? UF_SET_DEI : 0 },
+			   .blocked_pcp = generation == 8 ? 1U << 3 : 0 },
 	};
 	int err;
 

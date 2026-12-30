@@ -66,6 +66,7 @@ OWN = {
     LUCI + 'controller/ufpackages.uc': 'ufpackages.uc', LUCI + 'template/packages.ut': 'packages.ut',
     'etc/ssl/certs/uf-wifi.crt': 'roots.pem',
     LUCI + 'controller/ufconn.uc': 'ufconn.uc', LUCI + 'template/connection.ut': 'connection.ut',
+    LUCI + 'template/ufpath.ut': 'ufpath.ut', LUCI + 'template/uftraffic.ut': 'uftraffic.ut',
     LUCI + 'template/net.ut': 'net.ut', LUCI + 'template/gpon.ut': 'gpon.ut',
     HEADER: 'header.ut',
     LUCI + 'template/themes/bootstrap/sysauth.ut': 'sysauth.ut',

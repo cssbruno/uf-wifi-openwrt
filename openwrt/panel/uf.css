@@ -26,10 +26,8 @@ body { padding:0; background:var(--page); color:var(--text); line-height:20px; a
 a { color:var(--link); text-underline-offset:2px }
 header { height:56px; margin:0; padding:0 16px; align-items:center; gap:8px; background:var(--raised); color:var(--text); border-bottom:1px solid var(--line); box-shadow:none }
 header .brand { display:block!important; margin:0; padding:4px; line-height:0 }
-header .brand,header .brand:hover { background:none }
-.uf-mark { display:block; width:94px; height:32px }
-.uf-mark path { stroke:var(--text); stroke-width:1.200 }
-.uf-mark circle { fill:var(--link) }
+header .brand,header .brand:hover { background:none; color:var(--text) }
+.uf-mark { display:block; width:132px; height:34px; color:var(--text) }
 header .pull-right { display:flex; flex-flow:row wrap; flex:none; gap:6px; margin:0 0 0 auto }
 header .pull-right:empty { display:none }
 header [data-indicator],.label { margin:0; padding:0 7px; border-radius:2px; background:var(--line); color:var(--text); font-size:12px; font-weight:500; line-height:22px; text-transform:none }
@@ -44,12 +42,16 @@ header [data-indicator=uci-changes][data-style=active] { padding:0 7px; backgrou
 #topmenu li { float:none }
 #topmenu ul { position:static; float:none; margin:0 0 12px; padding:0; background:none; border:0; box-shadow:none }
 #topmenu a { position:relative; display:flex; align-items:center; gap:11px; padding:5px 10px; border-radius:4px; background:none; color:var(--text); text-shadow:none; box-shadow:none; line-height:20px }
-#topmenu a::before { color:var(--muted) }
+#topmenu a::before { color:inherit; opacity:.8 }
 #topmenu ul a:hover { background:var(--line) }
 #topmenu a.menu { padding:8px 10px 2px; background:none; color:var(--muted); font-size:12px; font-weight:400; pointer-events:none }
 #topmenu li[hidden],.uf-find p:empty { display:none }
-.uf-find { padding:0 0 8px }
-.uf-find input[type=search] { width:100%; height:32px; margin:0; padding:5px 8px; box-sizing:border-box }
+.uf-find { padding:0 0 8px; position:relative }
+.uf-find::before { content:""; position:absolute; inset:10px auto auto 10px; background:var(--muted); width:16px; height:16px; -webkit-mask:var(--icons) 0 -176px/16px auto; mask:var(--icons) 0 -176px/16px auto; pointer-events:none }
+@media (min-width:855px) {
+  .uf-find:not(:focus-within):has(input:placeholder-shown)::after { content:"/"; position:absolute; top:7px; right:8px; border:1px solid var(--edge); border-radius:4px; width:18px; line-height:20px; text-align:center; color:var(--muted); pointer-events:none }
+}
+.uf-find input[type=search] { width:100%; height:36px; margin:0; padding:5px 8px 5px 33px; border-radius:6px; border-color:var(--edge); box-sizing:border-box }
 .uf-find input::placeholder { color:var(--muted) }
 .uf-find p { margin:8px 8px 0; color:var(--muted) }
 #topmenu a.menu::before,#topmenu a.menu::after { content:none }
@@ -62,7 +64,7 @@ footer a:hover { text-decoration:underline }
   .uf-frame { --side:220px; padding-left:var(--side) }
   [lang=pt-BR] .uf-frame { --side:244px }
   .uf-frame > header { position:fixed; inset:0 auto 0 0; width:var(--side); height:auto; flex-direction:column; align-items:stretch; gap:0; padding:0; border:0; border-right:1px solid var(--line) }
-  .uf-frame > header .brand { align-self:flex-start; margin:16px 0 12px 16px }
+  .uf-frame > header .brand { align-self:flex-start; margin:18px 0 14px 16px }
   .uf-frame #topmenu { flex:1; min-height:0; background:none }
   .uf-frame > header .pull-right { margin:0; padding:8px 22px }
   * { scroll-margin-top:20px }
@@ -105,7 +107,7 @@ footer a:hover { text-decoration:underline }
 #topmenu [href$="/logout"] { --n:16 }
 #topmenu [href$="/devices"],.i-devices { --n:35 }
 #topmenu [href$="/forwards"] { --n:36 }
-#topmenu [href$="/backup"] { --n:37 }
+#topmenu [href$="/backup"],.i-download { --n:37 }
 #topmenu [href$="/update"] { --n:38 }
 .i-pause { --n:39 }
 #topmenu [href$="/crontab"] { --n:43 }
@@ -130,9 +132,7 @@ footer a:hover { text-decoration:underline }
 .i-add { --n:29 }
 .i-form { --n:18 }
 .i-tag { --n:19 }
-.i-laser { --n:20 }
 #topmenu [href$="/connection"],.i-link { --n:21 }
-.i-provider { --n:23 }
 .i-eye { --n:28 }
 .i-undo { --n:32 }
 :is(h3,h4).ic,h2[name=content] + #view h3 { display:flex; align-items:center; gap:8px; justify-content:flex-start!important }
@@ -303,34 +303,53 @@ section[data-part] { scroll-margin-top:100vh }
 .uf-halves { display:grid; grid-template-columns:1fr 1fr }
 .uf-halves > section { min-width:0; padding-right:32px }
 .uf-halves > section + section { padding:0 0 0 32px; border-left:1px solid var(--line) }
-/* The way to the internet: one thin line, lit as far as the connection works.
-   At a fault it ends. */
+/* Connection, GPON and Internet. Keep the status beside its subject. */
+.uf-heading { justify-content:flex-start; margin-bottom:24px }
+.uf-heading .uf-pill { display:flex; align-items:center; gap:8px; flex:1 1 12rem }
+.uf-heading .uf-pill::before { flex:none; margin:0 }
+.uf-heading p,.uf-heading form { margin:0 }
+.uf-tools { display:flex; align-items:center; gap:20px; margin-left:auto }
+.uf-tools a,#uf-summary a { display:inline-flex; align-items:center; gap:7px; font-weight:500 }
+.uf-tools a:not(.btn) { min-height:34px }
+.uf-tools a.btn::before { margin-right:0 }
 .uf-hero { margin:0 0 28px }
 .uf-hero .cbi-section { margin:0; padding:0; border:0 }
-.uf-hero h3 { display:none }
-.uf-hero .uf-title { margin-bottom:20px }
+.uf-hero .cbi-section > h3 { display:none }
 .uf-hero .uf-title .uf-pill { font-size:15px }
 .uf-path li,.uf-steps li { --state:var(--muted) }
 .uf-path .good,.uf-steps .good { --state:var(--good) }
 .uf-path .busy,.uf-steps .busy { --state:var(--warn) }
 .uf-path .bad,.uf-steps .bad { --state:var(--bad) }
-.uf-path { display:grid; grid-template-columns:repeat(4,1fr); margin:4px 0 24px; padding:0 }
-.uf-path li { position:relative; padding:20px 20px 0 0 }
-.uf-path .good { --state:var(--link) }
-.uf-path .busy { --state:var(--dot-warn) }
-.uf-path li::after { content:""; position:absolute; top:4px; left:9px; right:0; height:1px; background:var(--edge) }
+.uf-path { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:20px; margin:0 0 22px; padding:20px 22px; background:var(--raised); border-radius:10px }
+.uf-path li { position:relative; min-width:0; padding:0; list-style:none }
+/* One sprite for the same checkpoints on the overview and the server-rendered pages. */
+.uf-path { --nodes:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='32' height='256' viewBox='0 0 32 256' fill='none' stroke='black' stroke-linejoin='round' stroke-linecap='round' stroke-width='1.7'><path transform='translate(0 0)' d='M9 7H6a2 2 0 0 0-2 2v17a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-3M20 7h2a2 2 0 0 1 2 2v3M10 4h9v6h-9zM9 15h7M9 20h4M17 20l3 3 8-9'/><path transform='translate(0 32)' d='M3 11h7v10H3zM10 13h7v6h-7M3 16H1m20 0h9M20 10l7-5m-7 17 7 5'/><path transform='translate(0 64)' d='M2 28h28M5 28V5h14v23m0-17h8v17M10 10h4m-4 5h4m-4 5h4m9-4h.1M23 21h.1'/><path transform='translate(0 96)' d='M3 16a13 13 0 1 0 26 0 13 13 0 1 0-26 0M3 16h26M16 3c-8 7-8 19 0 26 8-7 8-19 0-26Z'/><path transform='translate(0 128)' d='M4 15l4-8h16l4 8M4 15h24v9H4zM9 19.5h.1m4 0h.1m6 0h4M8 24v2m16-2v2'/><path transform='translate(0 160)' d='M3 10h25l-6-6M29 22H4l6 6M8 16h.1m5 0h.1m5 0h.1m5 0h.1'/><path transform='translate(0 192)' d='M16 3l12 7v13l-12 6-12-6V10ZM4 10l12 7 12-7M16 17v12M10 7l12 6'/><path transform='translate(0 224)' d='M4 4h12l13 13-12 12L4 16ZM10 8a2 2 0 1 0 0 4 2 2 0 0 0 0-4Z'/></svg>"); --size:32px }
+.uf-path .i-form { --n:0 }
+.uf-path .i-laser { --n:1 }
+.uf-path .i-provider { --n:2 }
+.uf-path .i-globe { --n:3 }
+.uf-path .i-onu { --n:4 }
+.uf-path .i-omci { --n:5 }
+.uf-path .i-gem { --n:6 }
+.uf-path .i-vlan { --n:7 }
+.uf-path i { display:block; width:var(--size); height:var(--size); background:currentColor;
+  --pos:calc(var(--n) * -1 * var(--size));
+  -webkit-mask:var(--nodes) 0 var(--pos)/var(--size) auto; mask:var(--nodes) 0 var(--pos)/var(--size) auto;
+  color:var(--state); margin:0 0 10px
+}
+.uf-path li::after { content:""; position:absolute; top:16px; left:46px; right:-6px; border-top:1px dashed var(--edge) }
 .uf-path li:last-child::after { content:none }
-.uf-path li:has(+ .good)::after { background:linear-gradient(90deg,transparent,var(--page) 50%,transparent) 0 0/48px 1px no-repeat var(--link); animation:uf-light 4s linear infinite }
-.uf-path li:has(+ .busy)::after { background:linear-gradient(90deg,var(--link) 50%,var(--edge) 0) }
-.uf-path li:has(+ .bad)::after { right:auto; width:40%; background:var(--link) }
-@keyframes uf-light { from { background-position:-48px 0 } to { background-position:calc(100% + 48px) 0 } }
-.uf-path .ic { position:absolute; top:0; left:0; width:9px; height:9px; border-radius:50%; background:var(--page); box-shadow:inset 0 0 0 1px var(--field) }
-.uf-path :is(.good,.busy,.bad) .ic { background:var(--state); box-shadow:none }
-.uf-path .ic::before { content:none }
-.uf-path strong,.uf-path span { display:block }
-.uf-path .bad span { color:var(--bad) }
-.uf-path strong { color:var(--text); font-size:13px }
-.uf-path span { margin-top:2px; color:var(--muted); font-size:12px; line-height:17px; overflow-wrap:anywhere }
+.uf-path .good:has(+ .good)::after { border-style:solid none none; border-color:var(--dot-good) }
+.uf-path li:has(+ .bad)::after { border-color:var(--bad) }
+.uf-path li:has(+ .busy)::after { border-color:var(--dot-warn) }
+.uf .uf-path dl { display:block; margin:0 }
+.uf .uf-path :is(dt,dd) { padding:0; border:0; overflow-wrap:anywhere }
+.uf .uf-path dt { color:var(--text); font-size:14px; font-weight:600; line-height:20px }
+.uf .uf-path dd { margin-top:4px; color:var(--muted); font-size:13px; font-weight:400; line-height:18px }
+.uf .uf-path :is(.bad,.busy) dd { color:var(--state) }
+#uf-summary .uf-path dd { font-size:15px; font-weight:500; color:var(--state) }
+#uf-summary > dl { margin-bottom:20px }
+#uf-summary a { margin-top:8px }
 .uf-hero p { max-width:75ch }
 .uf-address strong { font-size:13px; font-variant-numeric:tabular-nums }
 .uf-steps .ic { display:flex; margin-right:10px; color:var(--state) }
@@ -341,9 +360,42 @@ section[data-part] { scroll-margin-top:100vh }
 .uf-tiles dt,.uf-tiles dd { padding:0!important; border:0!important }
 .uf-tiles dt { font-size:12px }
 .uf .uf-tiles dd { font-size:16px; font-weight:600; line-height:24px; font-variant-numeric:tabular-nums }
-.uf-hero .uf-tiles { margin:24px 0 0; padding-top:20px; border-top:1px solid var(--line) }
-.uf-now { margin-bottom:28px }
-.uf-now > p { font-size:15px; margin-bottom:16px }
+/* The plot uses a single short history kept by the browser. */
+.uf-monitor { display:grid; grid-template-columns:minmax(0,1fr) minmax(16rem,30%); margin:28px 0; gap:28px }
+.uf-now { border-inline-start:1px solid var(--line); padding-inline-start:26px }
+.uf-monitor .uf-now .uf-tiles { display:grid; gap:0 }
+.uf-now .uf-tiles div { padding:7px 0; display:flex; gap:4px 10px; flex-wrap:wrap; align-items:baseline; justify-content:space-between }
+.uf-now .uf-tiles div + div { border-top:1px solid var(--line) }
+.uf-now .uf-tiles dt { font-size:13px }
+.uf .uf-now dd { font-size:14px; line-height:22px }
+.uf-traffic { --tx:#7748c9; font-variant-numeric:tabular-nums }
+[data-darkmode=true] .uf-traffic { --tx:#c3a5ff }
+.uf-traffic .uf-tiles { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; margin:0 0 16px }
+.uf-traffic .uf-tiles div { min-width:0; padding:0 }
+.uf-traffic .uf-tiles div:nth-child(-n+2) dt::before { content:""; display:inline-block; width:12px; vertical-align:3px; border-top:3px solid var(--link); margin-right:6px }
+.uf-traffic .uf-tiles div:nth-child(2) dt::before { border-top:3px dashed var(--tx) }
+.uf-traffic .uf-tiles div:nth-child(n+3) dd { font-weight:500 }
+.uf-plot { position:relative; padding:10px 0 26px; color:var(--muted); font-size:11px; line-height:16px }
+.uf-plot > span { display:grid; place-items:center; height:138px; background:var(--raised); border-radius:6px; font-size:13px }
+.uf-graph { position:relative; cursor:crosshair; touch-action:pan-y; margin-left:78px; height:138px; border-bottom:1px solid var(--edge); background:linear-gradient(var(--line) 1px,transparent 1px) 0 0/100% 25% }
+.uf-axis { position:absolute; inset:-8px 100% -8px auto; display:flex; flex-direction:column; justify-content:space-between; text-align:right; white-space:nowrap; padding-right:10px }
+.uf-time { display:flex; justify-content:space-between; margin-top:8px }
+.uf-graph svg { display:block; width:100%; height:100%; color:var(--link); overflow:visible }
+.uf-graph:focus-visible { outline:2px solid var(--link); outline-offset:4px }
+.uf-cursor { position:absolute; inset:0 auto 0 0; width:1px; background:var(--field); pointer-events:none }
+.uf-cursor > div { position:absolute; top:12px; left:8px; width:max-content; max-width:140px; padding:7px 10px; background:var(--card); border:1px solid var(--edge); border-radius:6px; box-shadow:0 4px 12px #0001; color:var(--text); font-size:12px; line-height:18px }
+.uf-cursor.uf-left > div { left:auto; right:8px }
+.uf-cursor span { display:block; color:var(--link) }
+.uf-cursor span + span { color:var(--tx) }
+.uf-rx,.uf-tx { stroke:currentColor; stroke-linejoin:round; fill:none; stroke-width:2 }
+.uf-tx { stroke:var(--tx); stroke-dasharray:6 3 }
+.uf-hero .uf-traffic { border-top:1px solid var(--line); margin-top:24px; padding-top:18px }
+@media (max-width:1140px) {
+  .uf-monitor { grid-template-columns:minmax(0,1fr); gap:20px }
+  .uf-now { padding:16px 0 0; border:0; border-top:1px solid var(--line) }
+  .uf-monitor .uf-now .uf-tiles { grid-template-columns:1fr 1fr; gap:8px 16px }
+  .uf-monitor .uf-now .uf-tiles div { display:block; border:0; padding:0 }
+}
 .uf-now .uf-tiles { margin-bottom:12px }
 .uf form > small + .uf-buttons { margin-top:16px }
 .uf form > small + .uf-pair { margin-top:16px }
@@ -449,8 +501,14 @@ body[data-page=admin-status-nftables] #view > div:empty { padding:16px 20px; bac
 h3:has(+ #status_leases6),#status_leases6 { display:none!important }
 
 /* Sign-in: the form alone on the page. */
-#modal_overlay:has(> .login) { background:var(--page) }
-.modal.login { max-width:300px; margin:18vh auto 24px; padding:0 0 24px; background:none; border:0; box-shadow:none }
+#modal_overlay:has(> .login),body:has(#uf-signin) { background:var(--raised) }
+.modal.login,#uf-signin { width:min(384px,calc(100vw - 32px)); margin:clamp(16px,13vh,136px) auto 24px; padding:clamp(18px,5vw,32px); background:var(--card); border:1px solid var(--line); border-radius:14px; box-sizing:border-box; box-shadow:0 8px 24px #0916300a }
+#uf-signin::before { content:"UF-WIFI"; display:block; background:url(uf-logo.svg) left center/40px no-repeat; padding-left:52px; font-size:20px; font-weight:650; line-height:44px; margin-bottom:20px }
+#uf-signin .cbi-value { display:block; padding:0; border:0; margin-bottom:14px }
+#uf-signin .cbi-value-title { display:block; padding:0 0 4px }
+#uf-signin input,#uf-signin button { width:100%; min-height:42px }
+#uf-signin .cbi-value-field { margin:0 }
+.modal.login > button.important { width:100% }
 .modal.login > h4 { margin-bottom:20px; font-size:18px }
 .modal.login > h4::before { display:block; width:40px; height:40px; margin:0 0 20px; background:url(uf-logo.svg) center/contain; -webkit-mask:none; mask:none }
 .modal.login hr { display:none }
@@ -462,6 +520,7 @@ h3:has(+ #status_leases6),#status_leases6 { display:none!important }
 
 @media (max-width:854px) {
   .uf-menu { display:block }
+  .uf-mark { width:116px; height:30px }
   .uf-frame #topmenu { display:none; position:fixed; z-index:20; inset:56px 0 0; padding-top:12px }
   .uf-menu[aria-expanded=true] ~ #topmenu { display:block }
   #topmenu a { padding:10px 12px; font-size:15px }
@@ -488,20 +547,33 @@ h3:has(+ #status_leases6),#status_leases6 { display:none!important }
   .cbi-dropdown.btn > ul > li { font-size:14px!important }
   .td:has(> .cbi-progressbar),[data-page=admin-status-processes] .td.cbi-section-actions { flex-basis:100%!important }
   #content_syslog :is(select,input:not([type=checkbox])) { width:100% }
-  .modal.modal { width:auto; margin:16px 12px; padding:16px }
+  .modal.modal:not(.login) { width:auto; margin:16px 12px; padding:16px }
   .uf-pair { grid-template-columns:1fr }
   .uf-steps li { grid-template-columns:auto 1fr }
   .uf-hero .uf-title { flex-wrap:nowrap; align-items:flex-start }
   .uf-hero .uf-title .btn { flex:none }
-  .uf-path { grid-template-columns:1fr }
-  .uf-path { grid-template-columns:1fr }
-  .uf-path li { padding:0 0 18px 24px }
-  .uf-path li:last-child { padding-bottom:0 }
-  .uf-path .ic { top:5px }
-  .uf-path li::after { top:14px; bottom:-5px; left:4px; right:auto; width:1px; height:auto }
-  .uf-path li:has(+ .good)::after { background:var(--link); animation:none }
-  .uf-path li:has(+ .busy)::after { background:linear-gradient(var(--link) 50%,var(--edge) 0) }
-  .uf-path li:has(+ .bad)::after { bottom:50%; width:1px }
+  .uf-heading { gap:10px; margin-bottom:16px }
+  .uf-heading .uf-tools a { min-height:40px }
+  .uf-heading p { text-wrap:balance }
+  .uf-heading .uf-tools { margin:0; justify-content:space-between; width:100% }
+  .uf-heading .uf-pill { flex-basis:11rem }
+  .uf-heading form .btn { width:100%; justify-content:center }
+  .uf-path { --size:28px; grid-template-columns:1fr; margin-bottom:20px; padding:16px; gap:16px }
+  .uf-path li { display:grid; grid-template-columns:28px 1fr; gap:16px }
+  .uf-path i { margin:0 }
+  .uf-path li::after { top:34px; bottom:-10px; left:14px; right:auto; border:0; border-left:1px dashed var(--edge) }
+  .uf-path .good:has(+ .good)::after { border-style:none none none solid }
+  .uf .uf-path dd { margin-top:2px }
+  .uf-traffic .uf-tiles { grid-template-columns:repeat(2,1fr); gap:8px 16px }
+  .uf-monitor { margin:20px 0 }
+  .uf-graph { margin-left:68px }
+  .uf-time span:nth-child(even) { display:none }
+  .uf-graph .uf-cursor > div { top:6px; max-width:122px }
+  .uf-tabs .label { display:block; margin:2px 0 0; line-height:16px; overflow-wrap:anywhere }
+  .uf-tabs { display:grid; gap:4px; padding:4px; margin-bottom:16px; border:0; border-radius:8px; background:var(--raised); grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .uf-tabs[data-count="3"] { grid-template-columns:repeat(3,minmax(0,1fr)) }
+  .uf-tabs button { min-height:44px; border:0; border-radius:5px; padding:4px; line-height:17px; font-size:13px; white-space:normal; word-break:normal; text-wrap:balance; overflow-wrap:anywhere }
+  .uf-tabs button[aria-selected=true] { background:var(--card); color:var(--link); box-shadow:0 1px 3px #0002 }
   .uf-halves { grid-template-columns:1fr }
   .uf-halves > section { padding:0 }
   .uf-halves > section + section { margin-top:24px; padding:24px 0 0; border:0; border-top:1px solid var(--line) }
@@ -526,3 +598,201 @@ h3:has(+ #status_leases6),#status_leases6 { display:none!important }
 @keyframes uf-lamp { 50% { background:var(--field) } }
 .uf-beside { display:flex; gap:8px }
 .uf-beside input { flex:1; min-width:0 }
+
+/* Shared controls on the owner's pages. */
+.uf { --sent:#7445c5 }
+[data-darkmode=true] .uf { --sent:#bb9aff }
+.uf .btn,.uf input:not([type=checkbox],[type=radio]),.uf select,.uf textarea { border-radius:6px }
+.uf input:not([type=checkbox],[type=radio],[type=file],[type=hidden]):not(:focus),.uf select:not(:focus),.uf textarea:not(:focus) { border-color:var(--field) }
+.uf :is(input,textarea) { caret-color:var(--link) }
+.uf-title h2 { line-height:32px }
+.uf-title + .uf-tabs { margin-top:4px }
+.uf-tabs button { transition:color .15s,background-color .15s }
+.uf-tabs button[aria-selected=true] { color:var(--on-tint) }
+.uf-tabs .label.success { color:var(--good) }
+.uf p { max-width:72ch }
+.uf .uf-pair { grid-template-columns:repeat(2,minmax(0,1fr)) }
+.uf .uf-pair > div:only-child { grid-column:1/-1; max-width:390px }
+.uf-action > form,.uf-buttons > form { margin:0 }
+.uf small { text-wrap:pretty }
+.uf .table .td,.uf .table .th { overflow-wrap:anywhere }
+.uf :is(input,select):disabled { cursor:not-allowed }
+.uf .table .tr:not(.table-titles):hover > td { background:var(--raised) }
+.uf .uf-steps li strong { overflow-wrap:anywhere }
+.uf .uf-check > label { display:flex; gap:8px; align-items:baseline }
+.uf .uf-check input[type=checkbox] { flex:none; margin:0 }
+.uf input[type=file] { max-width:100% }
+.uf .uf-danger { padding-top:20px; margin-top:24px }
+.uf .uf-danger .btn:is(.cbi-button-remove,.i-power):not(.cbi-button-positive) { color:var(--bad) }
+#uf-restore > p:first-of-type,#uf-erase > p:first-of-type { background:var(--warn-tint); color:var(--warn); padding:12px 16px; border-radius:7px }
+@media (min-width:601px) {
+  .uf-tabs { flex-wrap:wrap; gap:4px 20px }
+  .uf-tabs button { max-width:100%; white-space:normal }
+}
+@media (max-width:600px) {
+  .uf .uf-pair { grid-template-columns:minmax(0,1fr); gap:14px }
+  .uf-buttons > form,.uf-buttons > form > .btn { width:100% }
+  .uf .btn { line-height:20px; white-space:normal; padding-block:9px; overflow-wrap:anywhere }
+  .uf button.ic::before { vertical-align:-3px }
+  .uf-pair select { text-overflow:ellipsis }
+  .uf-title .uf-pill { overflow-wrap:anywhere }
+}
+
+/* Clients. Keep the device and its policy in one row, even on a phone. */
+.uf-population { display:flex; align-items:center; gap:8px; color:var(--muted); font-size:13px }
+.uf-population strong { color:var(--text); font-variant-numeric:tabular-nums }
+.uf-population::before,#uf-clients [data-presence] > span::before { content:""; display:inline-block; width:7px; height:7px; border-radius:50%; background:var(--dot-good) }
+.uf-filter { display:flex; align-items:center; flex-wrap:wrap; gap:12px 16px; margin:0 0 18px }
+.uf .uf-filter input[type=search] { flex:1 1 14rem; min-width:0; max-width:360px; width:auto; box-sizing:border-box; padding-inline:12px }
+.uf-filter [role=group] { display:flex; align-items:center; flex-wrap:wrap; gap:4px }
+.uf-filter button { color:var(--muted); font:inherit; cursor:pointer; padding:7px 10px; line-height:20px; border-radius:6px; background:none }
+.uf-filter button:hover { background:var(--raised); color:var(--text) }
+.uf-filter button[aria-pressed=true] { color:var(--on-tint); font-weight:600; background:var(--tint) }
+.uf-filter [role=status] { margin-left:auto; color:var(--muted); font-variant-numeric:tabular-nums }
+#uf-clients [data-presence] > span::before { margin-right:7px; vertical-align:1px }
+#uf-clients [data-presence=away] > span { color:var(--muted) }
+#uf-clients [data-presence=away] > span::before { background:var(--field) }
+#uf-clients [data-presence] strong { color:var(--warn) }
+#uf-clients .td:first-child { position:relative; padding-left:42px!important }
+#uf-clients .td:first-child .ic::before { position:absolute; left:5px; top:calc(50% - 10px); --s:20px; color:var(--link); margin:0 }
+#uf-clients .td:first-child .ic::after { content:""; position:absolute; left:0; top:calc(50% - 15px); width:30px; height:30px; border-radius:8px; background:var(--link); opacity:.09 }
+#uf-clients .td small { margin:1px 0 0 }
+#uf-clients td .btn { font-size:12px; min-height:34px; line-height:20px; padding:6px 10px; flex:0 0 auto; min-width:0 }
+#uf-clients form { display:flex; flex-wrap:wrap; gap:6px; margin:0 }
+#uf-clients [data-title=MAC] { font-variant-numeric:tabular-nums; color:var(--muted) }
+.uf .uf-empty { padding:24px; margin:0 0 16px; max-width:none; text-align:center; color:var(--muted); background:var(--raised); border-radius:8px }
+@media (min-width:1151px) {
+  #uf-clients td { padding-block:13px }
+  #uf-clients td:first-child { width:17% }
+  #uf-clients td:nth-child(2),#uf-clients td:nth-child(3) { overflow-wrap:normal; word-break:normal }
+  #uf-clients td:nth-child(3) { white-space:nowrap }
+  #uf-clients .td.cbi-section-actions { width:21% }
+}
+@media (max-width:1150px) {
+  #uf-clients { display:block; width:100% }
+  #uf-clients tbody { display:block }
+  #uf-clients .tr.table-titles { display:none }
+  #uf-clients tr.tr { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); row-gap:4px; padding:16px 0; border:0; border-top:1px solid var(--line) }
+  #uf-clients tr.tr > td.td { display:block; width:auto; border:0!important; padding:0!important; text-align:left; min-width:0 }
+  #uf-clients tr.tr > td.td:first-child { grid-row:1; grid-column:1; padding-left:40px!important }
+  #uf-clients tr.tr > td.td:nth-child(2) { grid-row:2; grid-column:1; padding-left:40px!important }
+  #uf-clients tr.tr > td.td:nth-child(3) { grid-row:3; grid-column:1; padding-left:40px!important; font-size:12px }
+  #uf-clients [data-presence] { grid-column:2; grid-row:1 }
+  #uf-clients td.cbi-section-actions { grid-column:2; grid-row:2/4; align-self:center }
+  #uf-clients td.td::before { display:none }
+  #uf-clients form { justify-content:flex-start }
+}
+@media (max-width:600px) {
+  .uf-filter { gap:8px }
+  .uf .uf-filter input[type=search] { max-width:none; flex:1 1 70% }
+  .uf-filter [role=group] { order:3; display:grid; width:100%; grid-template-columns:1fr 1fr; gap:4px }
+  .uf-filter button { border:1px solid var(--line); min-height:40px; padding:6px 4px; font-size:13px }
+  #uf-clients tr.tr { grid-template-columns:minmax(0,1fr) minmax(0,.8fr); column-gap:10px }
+  #uf-clients td.cbi-section-actions { grid-column:1/-1; grid-row:4; margin-top:6px }
+  #uf-clients [data-presence] { grid-row:1/4; text-align:right!important; font-size:12px }
+  #uf-clients .td .btn { min-height:40px; flex:1 1 auto; font-size:13px; padding:6px }
+  #uf-clients tr.tr > td.td:nth-child(3) { font-size:11px }
+}
+
+/* Radio, wired ports and the front panel. */
+.uf-wlan,.uf-face,.uf-sockets,.uf-band { margin-bottom:24px; padding:20px 22px; background:var(--raised); border-radius:10px }
+.uf-wlan { display:flex; align-items:center; gap:16px; flex-wrap:wrap }
+.uf-wlan > div { flex:1 1 12rem; min-width:0; overflow-wrap:anywhere }
+.uf-wlan > svg { color:var(--link) }
+.uf-wlan strong { font-size:18px; font-weight:600 }
+.uf-wlan small { font-size:13px; margin:2px 0 0 }
+.uf-wlan form { margin:0 }
+.uf-sockets { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:14px }
+.uf-sockets label { color:var(--text); margin-bottom:8px }
+.uf-sockets svg { display:block; margin-bottom:8px; color:var(--field) }
+.uf-sockets svg.good { color:var(--dot-good) }
+.uf-sockets select { text-overflow:ellipsis }
+.uf-face > strong { display:block; margin-bottom:18px; font-size:14px }
+.uf-face .uf-lamps,.uf-face ol { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); list-style:none; gap:6px; text-align:center; padding:0; margin:0 }
+.uf-face .uf-lamps i,.uf-tempo .uf-lamps i,.uf-trial .uf-lamps i { width:14px; height:14px; margin:0 auto; outline:1px solid var(--edge); outline-offset:3px }
+.uf-face .uf-lamps { margin:0 0 14px }
+.uf-face li { font-weight:600; overflow-wrap:anywhere }
+.uf-face small { margin:2px 0 0; font-weight:400 }
+.uf-tempo,.uf-trial { display:flex; align-items:center; gap:16px; border:1px solid var(--line); border-radius:8px; padding:12px 18px; font-weight:500 }
+.uf-tempo small { margin:0; font-weight:400 }
+.uf-trial { justify-content:space-between; max-width:800px; box-sizing:border-box; margin:16px 0 20px; flex-wrap:wrap }
+.uf-trial .uf-lamps { gap:18px }
+@media (max-width:1140px) {
+  .uf-sockets { grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px }
+}
+@media (max-width:660px) {
+  .uf-wlan,.uf-sockets,.uf-face,.uf-band { padding:16px; margin-bottom:20px }
+  .uf-wlan { gap:10px }
+  .uf-wlan form,.uf-wlan .btn { width:100% }
+  .uf-face { display:grid; grid-template-columns:18px 1fr; gap:10px 14px }
+  .uf-face > strong { grid-column:1/-1; margin-bottom:0 }
+  .uf-face .uf-lamps,.uf-face ol { grid-template-columns:1fr; grid-auto-rows:1fr; align-items:center; gap:10px; margin:0 }
+  .uf-face li { display:flex; gap:10px; align-items:baseline; text-align:left; justify-content:space-between }
+  .uf-face small { text-align:right }
+  .uf-face .uf-lamps i { width:10px; height:10px }
+  .uf-sockets label { font-size:12px }
+  .uf-sockets select { padding-left:6px }
+  .uf-trial .uf-lamps { gap:14px }
+}
+
+/* Monthly totals and the result of the latest speed test. */
+.uf-allowance,.uf-daily,.uf-band > div { display:flex; align-items:center; gap:12px }
+.uf-allowance { margin:12px 0 24px; font-size:12px; color:var(--muted); font-variant-numeric:tabular-nums }
+.uf-allowance progress,.uf-band meter { flex:1; width:0; height:8px; min-width:0; appearance:none; border:0; border-radius:4px; background:var(--line); overflow:hidden }
+.uf-allowance progress::-webkit-progress-bar { background:var(--line) }
+.uf-allowance progress::-webkit-progress-value { background:var(--link); border-radius:4px }
+.uf-allowance progress::-moz-progress-bar { background:var(--link); border-radius:4px }
+.uf-daily { flex-wrap:wrap; justify-content:space-between; margin:0 0 8px; padding-top:16px; border-top:1px solid var(--line) }
+.uf-daily h4 { margin:0 }
+.uf-daily output { font-size:12px; line-height:18px; color:var(--muted); font-variant-numeric:tabular-nums }
+.uf-daily .uf-chart { height:168px; background:linear-gradient(var(--line) 1px,transparent 1px) 0 0/100% 25%; cursor:crosshair; touch-action:pan-y }
+.uf-daily svg:focus-visible { outline:2px solid var(--link); outline-offset:4px }
+.uf-daily .uf-sent { fill:var(--sent) }
+.uf-daily .uf-picked .room { fill:var(--tint) }
+#uf-data .uf-tiles div:is(:nth-child(2),:nth-child(3)) dt::before { content:""; display:inline-block; width:10px; height:3px; vertical-align:3px; margin-right:5px; background:var(--link) }
+#uf-data .uf-tiles div:nth-child(3) dt::before { background:var(--sent) }
+.uf-band h4 { display:flex; flex-wrap:wrap; justify-content:space-between; margin:0 0 16px }
+.uf-band h4 small { font-weight:400; margin:0 }
+.uf-band > div { --bar:var(--link); margin-top:10px }
+.uf-band > div + div { --bar:var(--sent) }
+.uf-band span { flex:0 0 6rem }
+.uf-band strong { flex:0 0 7rem; text-align:right; font-size:15px; font-variant-numeric:tabular-nums }
+.uf-band meter::-webkit-meter-bar { background:var(--edge); border:0; height:8px; border-radius:5px }
+.uf-band meter::-webkit-meter-optimum-value { background:var(--bar); border-radius:5px }
+.uf-band meter::-moz-meter-bar { background:var(--bar); border-radius:5px }
+@media (max-width:600px) {
+  .uf-band > div { flex-wrap:wrap; justify-content:space-between; gap:6px }
+  .uf-band meter { order:3; flex-basis:100% }
+  .uf-ends { flex-wrap:wrap; gap:6px }
+  .uf-ends span:nth-child(2) { order:3; flex-basis:100% }
+}
+@media (max-width:520px) {
+  .uf-sockets { grid-template-columns:minmax(0,1fr); gap:14px }
+  .uf-sockets label { display:flex; align-items:center; gap:10px }
+  .uf-sockets svg { margin:0; width:34px; height:26px }
+  .uf-sockets > div { min-width:0 }
+}
+.uf-install { display:flex; align-items:center; margin:22px 0; padding:0; list-style:none; color:var(--muted); font-weight:500 }
+.uf-install li { display:flex; align-items:center; gap:12px; flex:1 }
+.uf-install li:last-child { flex:none }
+.uf-install li::after { content:""; flex:1; border-top:1px dashed var(--edge); margin-right:12px }
+.uf-install li:last-child::after { content:none }
+.uf-install [aria-current] { color:var(--link) }
+.uf-install [aria-current]::before { content:""; width:8px; height:8px; border-radius:50%; background:currentColor }
+#uf-image .uf-pair,#uf-pick.uf-pair { max-width:none; padding:24px; border:1px dashed var(--field); border-radius:9px; background:var(--raised) }
+#uf-image .uf-pair > div,#uf-pick.uf-pair > div { max-width:none }
+#uf-image input[type=file],#uf-pick input[type=file] { box-sizing:border-box; cursor:pointer }
+#uf-writing,#uf-confirm { max-width:76ch }
+#uf-writing .cbi-progressbar,#uf-sent .cbi-progressbar { margin:20px 0 }
+#uf-password .uf-pair { max-width:680px }
+[data-page=admin-network-security] .uf-steps li { padding-block:12px }
+[data-page=admin-network-security] .uf-steps .ic { --s:20px; margin-right:12px }
+[data-page=admin-system-reboot] .uf-halves > section:has(.i-power) { background:var(--raised); padding:20px; border-radius:10px; align-self:start }
+[data-page=admin-system-reboot] .uf-halves > section + section { border:0 }
+@media (max-width:660px) {
+  .uf-install { align-items:stretch; gap:12px; font-size:12px }
+  .uf-install li,.uf-install li:last-child { align-items:flex-start; flex:1; text-wrap:balance; padding-top:8px; line-height:17px; border-top:2px solid var(--edge) }
+  .uf-install li[aria-current] { border-color:currentColor }
+  .uf-install li::after,.uf-install [aria-current]::before { content:none }
+  #uf-image .uf-pair,#uf-pick.uf-pair { padding:14px }
+}

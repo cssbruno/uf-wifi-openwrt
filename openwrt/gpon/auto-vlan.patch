@@ -6,7 +6,7 @@ only. Applied after alloc-ids.patch. Checked by tests/driver/test_fuzz.py.
 ---
 --- a/rtl9607c_links.h
 +++ b/rtl9607c_links.h
-@@ -361,7 +361,11 @@ static inline const struct uf_me *uf_links_tags(const struct uf_links *l, const
+@@ -482,7 +482,11 @@
   * lists the VLAN, but the tagging table of the subscriber port drops it.
   * Several OLTs provision exactly that and leave the tag to the router in
   * the ONU. The vendor's software then takes the VLAN from its own settings
@@ -19,13 +19,18 @@ only. Applied after alloc-ids.patch. Checked by tests/driver/test_fuzz.py.
  static inline int uf_links_judge(const struct uf_mib_profile *p, const struct uf_links *l,
  				 const struct uf_me *uni, const struct uf_me *ani,
  				 struct uf_bridge_mib *view, struct uf_path *path)
-@@ -393,18 +397,25 @@ static inline int uf_links_judge(const struct uf_mib_profile *p, const struct uf
+@@ -517,19 +521,27 @@
  		i = uf_links_path(l, 266, pointer);
  		if (i != UF_LINKS && !l->path[i].passive) {
  			*path = l->path[i];
--			if (!uf_bridge_derive(p, view, path) && uf_links_grants(path, vid))
+-			if (!uf_bridge_derive(p, view, path) &&
+-			    (!paired || uf_links_intersect(path, &limit, p, &range)) && uf_links_grants(path, vid))
 -				break;
+-		}
+-		if (paired || !tags || !vid || !filter || !(uf_filter_kind(filter->value[24]) & 4))
 +			if (!uf_bridge_derive(p, view, path)) {
++				if (paired && !uf_links_intersect(path, &limit, p, &range))
++					return 0;
 +				if (uf_links_grants(path, vid))
 +					break;
 +				/* No VLAN from the owner: the only one that the OLT names. */
@@ -33,9 +38,8 @@ only. Applied after alloc-ids.patch. Checked by tests/driver/test_fuzz.py.
 +				    !path->grant.native && path->grant.count)
 +					return 1;
 +			}
- 		}
--		if (!tags || !vid || !filter || !(uf_filter_kind(filter->value[24]) & 4))
-+		if (!tags || !filter || !(uf_filter_kind(filter->value[24]) & 4))
++		}
++		if (paired || !tags || !filter || !(uf_filter_kind(filter->value[24]) & 4))
  			return 0;
  		/* The table lets it through, so something else is in the way. */
 -		if (uf_vid_listed(&range.to, vid) || (range.any && !uf_vid_listed(&range.not, vid)))
@@ -50,7 +54,13 @@ only. Applied after alloc-ids.patch. Checked by tests/driver/test_fuzz.py.
  		return 0;
  	priority = uf_vlan_priority(&path->grant, vid);
  	memset(&path->grant, 0, sizeof(path->grant));
-@@ -457 +468,2 @@ static inline void uf_links_resolve(const struct uf_mib_profile *p, const struct uf_links *l,
+@@ -579,7 +591,8 @@
+ 	}
+ 	uf_links_stage(l, 0, 0, view);
+ 	*next = (struct uf_path){ 0 };
 -	if (hits[2] ? hits[2] == 1 : hits[1] == 1) {
 +	if (hits[2] ? hits[2] == 1 :
 +	    hits[1] == 1 && (p->service_vid || best.grant.count == 1)) {
+ 		*next = best;
+ 		i = best.tcont - tcont;
+ 		next->assigned = l->tcont[i].assigned;

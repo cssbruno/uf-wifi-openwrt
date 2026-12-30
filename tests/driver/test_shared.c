@@ -128,6 +128,12 @@ static void check_allocation(void)
 	p.rx = NULL;
 	assert(uf_gmac_rx_prepare(&record, &p, 7, 2048, 2, true) == ERR_PTR(-EINVAL));
 	assert(uf_gmac_rx_prepare(&record, &p, 8, 64, 2, true) == ERR_PTR(-EMSGSIZE));
+	for (i = 1; i <= 4; i++) {
+		assert(uf_gmac_rx_prepare(&record, &p, 8, 52, i, false) == ERR_PTR(-EMSGSIZE));
+		assert(uf_gmac_rx_prepare(&record, &p, 8, 1984, i, true) == ERR_PTR(-EMSGSIZE));
+	}
+	assert(uf_gmac_omci_fits(52, 0, false) && uf_gmac_omci_fits(1984, 0, true));
+	assert(uf_gmac_omci_fits(1988, 4, true) && !uf_gmac_omci_fits(1988, U32_MAX, true));
 	assert(!attempts && !record.self && !p.rx);
 	assert(uf_gmac_rx_prepare(&record, &p, 8, 2048, 2, true) == ERR_PTR(-ENOMEM));
 	assert(!record.self && !p.rx && attempts == 1);

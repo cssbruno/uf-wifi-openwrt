@@ -124,19 +124,37 @@ In [build 5854ce38](../bench/RESULTS.md#luci-update-to-5854ce38) the OMCI and PO
 
 Build `a7db3d12` adds an [RX1 check](../../openwrt/gpon/rtl9607c_dma.h) after the supervised RX2 opening on a GMAC with no bit readback. The controller marks completed slots stale before publishing each new assignment under the GMAC lock. A candidate needs confirmed RX1 reception, a fresh CPU-owned descriptor with matching length and end-of-ring flag, and a PON tag. The [controller](../../openwrt/gpon/rtl9607c_controller.c) checks the live session, revision, stream, management port and supervision before inspecting the tag fields. A management trap never enters the LAN.
 
-The log records the highest stage reached in the current binding. `size` includes the eight-byte switch tag and excludes Ethernet FCS. Multiple frames can produce one entry. A missing entry does not prove the queue is empty.
+When the RX2 enable bit has no readback, the OMCC opening log records `RX1 armed` if the driver installed the RX1 handler for this assignment. `RX1 unavailable` means it could not install that handler. Both states leave RX2 under supervision. The [joined driver test](../../tests/driver/test_joined.c) checks the binding with missing RX2 storage, unconfirmed RX1, a stale epoch and a current assignment.
+
+For a baseline request the driver accepts 48 bytes plus the eight-byte switch tag, with or without Ethernet padding. For short RX1 descriptors of 56 or 60 bytes it synchronizes the mapped buffer, inspects the PON trap and returns the buffer to DMA. These descriptors never reach the LAN. The controller checks the full OMCI integrity field even when the GMAC adds four trailing bytes.
+
+The log records the highest stage reached in the current binding. `size` includes the eight-byte switch tag and excludes the four GMAC bytes when present. Multiple frames can produce one entry. A missing entry does not prove the queue is empty.
 
 | `GPON RX1 stage` | Observation |
 | --- | --- |
 | 1 | The frame came from the PON port but the reason was not 229. |
 | 2 | The reason matched and the stream ID differed from 127. |
-| 3 | The stream matched but the size differed from 60, 64 and 68 bytes. |
-| 4 | The baseline request header or trailer failed validation after tag removal. |
-| 5 | The CRC over the baseline message did not match the full integrity field. |
-| 6 | The integrity check passed but the management queue refused the copy. |
+| 3 | The stream matched but the tagged size failed validation. Baseline accepts 56, 60, 64 or 68 bytes. Extended uses the declared content length and allows the same 60, 64 or 68 byte padding sizes. |
+| 4 | The request header, format capability or baseline trailer failed validation, or the driver could not allocate temporary storage. |
+| 5 | The CRC over the OMCI message did not match the full integrity field. |
+| 6 | The queue refused the copy. |
 | 7 | The queue accepted the request. Check `onu_dma` for completed replies. |
 
-The [duplex test](../../tests/driver/test_omcc_duplex.c) checks the three candidate sizes and 18 invalid or stale cases on the host and emulated MIPS. The real tag, size and delivery path still need to be verified on the line.
+### RX2 management frames
+
+`GPON RX2 stage` records the highest stage for a fresh completion. Here `size` is the descriptor length, including any GMAC tail. RX2 carries the tag in separate descriptor words. Old assignments and pre-open completions cannot qualify the queue.
+
+| Stage | Observation |
+| --- | --- |
+| 1 | The descriptor indicated an incomplete frame or a hardware receive error. |
+| 2 | The CPU tag, reason, source port or stream did not match the management route. |
+| 3 | The buffer size, frame length or declared content length was invalid. |
+| 4 | The device format was unsupported or the message was not an OLT request. |
+| 5 | The baseline trailer or the integrity field was invalid. |
+| 6 | The queue could not accept the frame. A held descriptor may progress later. |
+| 7 | The queue accepted the request. Check `onu_dma` for completed replies. |
+
+The [duplex test](../../tests/driver/test_omcc_duplex.c) checks all four tagged baseline sizes and 18 invalid or stale RX1 cases on the host and emulated MIPS. It provisions a T-CONT, GEM port, bridge and VLAN, then resets the MIB. Every request is repeated through the other queue. Extended messages require a GMAC that supports variable-length replies. The real tag, size and delivery path still need verification on the line.
 
 ### RX2 readback
 

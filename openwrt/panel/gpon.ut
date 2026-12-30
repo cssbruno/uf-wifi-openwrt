@@ -4,14 +4,23 @@ const line = require('luci.uflaser').status();
 const id = require('luci.controller.ufnet').identity();
 const url = dispatcher.build_url('admin/network/gpon/apply');
 const kept = (v) => state.saved == null ? _('Router memory not responding') : v ? _('Saved on the router') : _('Nothing saved');
+const phase = line?.state == 'running' ? line.phase : 0;
+// The service and TX reads precede registration. Drop conflicting
+// samples both when leaving O5 and when registration recovers.
+if (line && ((state.service.phase != null && phase != state.service.phase) ||
+             (phase != 5 && state.tx_enabled))) {
+    let missing = _('No reading');
+    state.service = { data: missing, omcc: missing, queues: missing };
+    state.tx = state.wan = state.observed = missing;
+}
 const grant = state.service.grant;
 const serviceInactive = state.service.live === false;
-const phase = line?.state == 'running' ? line.phase : 0;
 const stage = !line ? _('No reading') : !line.on ? _('Laser off') : phase ? 'O' + phase : line.text;
 const level = !line || line.state == 'stuck' || line.state == 'ended' || phase == 7 ? 'bad' :
     phase == 5 ? 'good' : line.on ? 'busy' : 'idle';
 const net = require('luci.controller.ufnet'), extras = net.extras(), tag = net.internet(), priorities = net.uses();
-const mismatch = state.service.no_path ? net.vlan_mismatch(line, state.saved) : null;
+const offers = phase == 5 ? require('luci.controller.ufgpon').offers() : null;
+const mismatch = state.service.no_path ? net.vlan_mismatch(line, state.saved, offers) : null;
 // What was typed and refused comes back.
 const typed = (name, value) => (form ? form(name) : null) ?? value, policy = typed('policy', null);
 // Three empty lines to fill in, up to eight in all.
@@ -29,24 +38,44 @@ const named = (text) => join(', ', map(split(text, ', '), vid => {
 include('header');
 %}
 <div class="uf" data-page-url="{{ dispatcher.build_url('admin/network/gpon') }}" data-stale="{{ _('Readings may be out of date') }}">
-<div class="uf-title"><h2>GPON</h2><span id="uf-state" data-live class="uf-pill {{ level }}">{{ line?.text ?? _('No reading') }}</span></div>
+<div class="uf-title uf-heading">
+<h2>GPON</h2>
+<span id="uf-state" data-live class="uf-pill {{ level }}">{{ line?.text ?? _('No reading') }}</span>
+<form action="{{ dispatcher.build_url('admin/status/connection/diagnostics') }}" method="post" class="uf-tools" data-file>
+<input type="hidden" name="token" value="{{ ctx.authtoken }}">
+<input type="hidden" name="scope" value="fiber">
+<button class="btn cbi-button ic i-download">{{ _('Download fiber logs') }}</button>
+</form>
+</div>
 {% if (feedback): %}
 <div role="status" class="alert-message {{ feedback[0] ? 'success' : 'error' }}">{{ entityencode(feedback[1]) }}</div>
 {% endif %}
 <section class="cbi-section" id="uf-summary" data-live data-part>
 <h3>{{ _('Registration with the provider') }}</h3>
-<dl class="uf-tiles">
-<div><dt>{{ _('Registration stage') }}</dt><dd>{{ stage }}</dd></div>
-<div><dt>{{ _('New attempts') }}</dt><dd>{{ line ? line.restarts : _('No reading') }}</dd></div>
-<div><dt>{{ _('Data service') }}</dt><dd>{{ entityencode(mismatch ?? state.service.data) }}</dd></div>
-<div><dt>{{ _('Encryption') }}</dt><dd>{{ grant ? grant.encryption : serviceInactive ? _('No service') : _('No reading') }}</dd></div>
-</dl>
+{%
+const service = state.service;
+const waiting = service.phase == 5 && !service.fault;
+const pathLevel = grant ? 'good' : mismatch || service.fault ? 'bad' : waiting && serviceInactive ? 'busy' : 'idle';
+include('ufpath', { optical: true, steps: [
+    { name: _('Registration stage'), text: stage, level },
+    { name: 'OMCI', text: service.mib != null ? 'MIB ' + service.mib :
+        service.fault ? service.omcc : waiting ? _('Waiting') : _('No reading'),
+        level: service.mib != null ? 'good' : service.fault ? 'bad' : waiting ? 'busy' : 'idle' },
+    { name: 'GEM', text: grant ? '' + grant.gem : serviceInactive ? service.data : _('No reading'), level: pathLevel },
+    { name: 'VLAN', text: grant ? named(grant.vlans) : serviceInactive ? _('None yet') : _('No reading'), level: pathLevel }
+] });
+%}
 <dl>
+<dt>{{ _('Data service') }}</dt><dd>{{ entityencode(mismatch ?? state.service.data) }}</dd>
+<dt>{{ _('New attempts') }}</dt><dd>{{ line ? line.restarts : _('No reading') }}</dd>
+<dt>{{ _('Encryption') }}</dt><dd>{{ grant ? grant.encryption : serviceInactive ? _('No service') : _('No reading') }}</dd>
 <dt>{{ _('Management by the provider') }}</dt><dd>{{ state.service.omcc }}</dd>
 <dt>{{ _('Authorized VLANs') }}</dt><dd>{{ grant ? entityencode(named(grant.vlans)) : serviceInactive ? _('None yet') : _('No reading') }}</dd>
+<dt>{{ _('GEM ports not carried for other priorities') }}</dt><dd>{{ offers?.lost ?? _('No reading') }}</dd>
 <dt>{{ _('Last monitored fault') }}</dt><dd>{{ state.guard.last }}</dd>
 </dl>
-<small>{{ _('The laser turns on with the router.') }}</small>
+<small>{{ _('The router requests laser startup automatically. Optical power is not measured.') }}{% if (phase == 5): %} {{ _('O5 confirms registration. Check the IP address on the Internet page.') }}{% endif %}</small>
+<a class="ic i-link" href="{{ dispatcher.build_url('admin/network/wan') }}">{{ _('Internet') }}</a>
 </section>
 <section class="cbi-section" id="uf-identity" data-part>
 <h3>{{ _('Identification') }}</h3>
@@ -113,15 +142,10 @@ include('header');
 </section>
 <section class="cbi-section" id="uf-all" data-part>
 <h3>{{ _('Full diagnostics') }}</h3>
-<form action="{{ dispatcher.build_url('admin/status/connection/diagnostics') }}" method="post" class="uf-action" data-file>
-<input type="hidden" name="token" value="{{ ctx.authtoken }}">
-<input type="hidden" name="scope" value="fiber">
-<button class="btn cbi-button ic i-form">{{ _('Download fiber logs') }}</button>
 <small>{{ _('Text file with the current GPON status, recent registration attempts and fiber alarms. Download it before restarting. The history is kept in memory.') }}</small>
-</form>
 <dl id="uf-details" data-live>
 <dt>{{ _('Factory optical profile') }}</dt><dd>{{ state.optics }}</dd>
-<dt>{{ _('Startup profile') }}</dt><dd>{{ state.profile ? _('Loaded from flash') : _('No confirmed profile') }}</dd>
+<dt>{{ _('Startup profile') }}</dt><dd>{{ state.profile == 'fallback' ? _('Loaded from backup copy') : state.profile ? _('Loaded from flash') : _('No confirmed profile') }}</dd>
 <dt>{{ _('Transceiver protection') }}</dt><dd>{{ state.guard.state }}</dd>
 <dt>{{ _('TX by the driver') }}</dt><dd>{{ state.tx }}</dd>
 <dt>{{ _('Optical power') }}</dt><dd>{{ _('Not measured') }}</dd>

@@ -1,0 +1,16 @@
+{#
+ SPDX-License-Identifier: GPL-2.0-only
+ The four checkpoints in the current sample. Icons are local, so they work offline.
+-#}
+{%
+const icons = [ 'form', 'laser', 'provider', 'globe' ];
+const channels = [ 'onu', 'omci', 'gem', 'vlan' ];
+%}
+<ol class="uf-path{{ optical ? ' uf-optical' : '' }}">
+{% for (let i, step in steps): %}
+<li class="{{ step.pending && step.level == 'good' ? 'busy' : step.level }}">
+<i class="i-{{ (optical ? channels : icons)[i] }}" aria-hidden="true"></i>
+<dl><dt>{{ step.name }}</dt><dd>{{ entityencode(step.text) }}</dd></dl>
+</li>
+{% endfor %}
+</ol>

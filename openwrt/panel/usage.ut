@@ -33,20 +33,32 @@ include('header');
 {% if (!now.month): %}<p>{{ _('The router does not have the time from the internet yet, so it cannot say which days these are.') }}</p>{% else %}
 <dl class="uf-tiles">
 <div><dt>{{ sprintf(_('Since %s'), now.month.start) }}</dt><dd>{{ more.bytes(now.month.all) }}{{ now.part != null ? ' · ' + percent(now.part * 100) : '' }}</dd></div>
-<div><dt>{{ _('Download') }}</dt><dd>{{ more.bytes(now.month.down) }}</dd></div>
+<div><dt>{{ _('Data received') }}</dt><dd>{{ more.bytes(now.month.down) }}</dd></div>
 <div><dt>{{ _('Upload') }}</dt><dd>{{ more.bytes(now.month.up) }}</dd></div>
 <div><dt>{{ _('Today') }}</dt><dd>{{ more.bytes(now.days[29].all) }}</dd></div>
 </dl>
+{% if (now.part != null): %}
+<div class="uf-allowance">
+<progress aria-label="{{ _('Monthly usage') }}" value="{{ sprintf('%.5f', min(1, now.part)) }}" max="1"></progress>
+<span>{{ sprintf(_('Monthly limit of %d GB'), now.o.month.limit) }}</span></div>
+{% endif %}
+<div class="uf-daily">
+<h4>{{ _('Data of the last 30 days') }}</h4>
+<output></output>
 <svg class="uf-chart" viewBox="0 0 300 100" preserveAspectRatio="none" role="img" aria-label="{{ _('Data of the last 30 days') }}">
-{% for (let i, d in now.days): %}<g><title>{{ d.name }}: {{ more.bytes(d.all) }}</title><rect class="room" x="{{ i * 10 }}" y="0" width="10" height="100"/>{% if (d.all): %}<rect x="{{ i * 10 + 1.5 }}" width="7" y="{{ sprintf('%.1f', 100 - max(1, d.all * 95.0 / most)) }}" height="{{ sprintf('%.1f', max(1, d.all * 95.0 / most)) }}"/>{% endif %}</g>
+{% for (let i, d in now.days):
+    let height = d.all ? max(1, d.all * 95.0 / most) : 0;
+    let up = d.all ? height * d.up / d.all : 0;
+%}<g><title>{{ d.name }} · {{ more.bytes(d.all) }} · RX {{ more.bytes(d.down) }} · TX {{ more.bytes(d.up) }}</title><rect class="room" x="{{ i * 10 }}" y="0" width="10" height="100"/>{% if (d.down): %}<rect x="{{ i * 10 + 1.5 }}" width="7" y="{{ sprintf('%.1f', 100 - height + up) }}" height="{{ sprintf('%.1f', height - up) }}"/>{% endif %}{% if (d.up): %}<rect class="uf-sent" x="{{ i * 10 + 1.5 }}" width="7" y="{{ sprintf('%.1f', 100 - height) }}" height="{{ sprintf('%.1f', up) }}"/>{% endif %}</g>
 {% endfor %}
 </svg>
+</div>
 <div class="uf-ends"><span>{{ now.days[0].name }}</span><span>{{ sprintf(_('Highest day: %s'), more.bytes(most > 1 ? most : 0)) }}</span><span>{{ now.days[29].name }}</span></div>
 {% endif %}
 {% if (length(now.months)): %}
-<table class="table"><tr class="tr table-titles"><th class="th">{{ _('Month') }}</th><th class="th">{{ _('Download') }}</th><th class="th">{{ _('Upload') }}</th><th class="th">{{ _('Together') }}</th></tr>
+<table class="table"><tr class="tr table-titles"><th class="th">{{ _('Month') }}</th><th class="th">{{ _('Data received') }}</th><th class="th">{{ _('Upload') }}</th><th class="th">{{ _('Together') }}</th></tr>
 {% for (let name in reverse(sort(keys(now.months)))): let m = now.months[name]; %}
-<tr class="tr"><td class="td" data-title="{{ _('Month') }}">{{ entityencode(name) }}</td><td class="td" data-title="{{ _('Download') }}">{{ more.bytes(m[0]) }}</td><td class="td" data-title="{{ _('Upload') }}">{{ more.bytes(m[1]) }}</td><td class="td" data-title="{{ _('Together') }}">{{ more.bytes(m[0] + m[1]) }}</td></tr>
+<tr class="tr"><td class="td" data-title="{{ _('Month') }}">{{ entityencode(name) }}</td><td class="td" data-title="{{ _('Data received') }}">{{ more.bytes(m[0]) }}</td><td class="td" data-title="{{ _('Upload') }}">{{ more.bytes(m[1]) }}</td><td class="td" data-title="{{ _('Together') }}">{{ more.bytes(m[0] + m[1]) }}</td></tr>
 {% endfor %}
 </table>
 {% endif %}

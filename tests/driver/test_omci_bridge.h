@@ -124,14 +124,15 @@ static int lab_send(struct lab *l, unsigned int op, unsigned int entity, unsigne
 	/* Every write the OLT was told succeeded counts, whether or not it
 	 * changed a value. Of a partly refused one only a stored part does. */
 	if (op != 0x4f && entity != 2) {
-		int written = (op == 0x44 || op == 0x46 || op == 0x48) && !l->r[0];
+		int written = (op == 0x44 || op == 0x46 || op == 0x48 || op == 0x5d ||
+			       op == 0x53 || (op >= 0x55 && op <= 0x57)) && !l->r[0];
 
 		assert(ch->mib.sync == (changed || written ? uf_mib_increment(sync) : sync));
 	}
 	sync = ch->mib.sync;
 	assert(!lab_wire_send(l, m, n) && !memcmp(&first, &l->reply, sizeof(first)));
 	assert(ch->mib.sync == sync && ch->revision == revision);
-	if ((op == 0x44 || op == 0x46 || op == 0x48) && l->r[0] && l->r[0] != 9) {
+	if ((op == 0x44 || op == 0x46 || op == 0x48 || op == 0x5d) && l->r[0] && l->r[0] != 9) {
 		assert(!changed);
 		l->refused++;
 	}
@@ -247,6 +248,41 @@ static void lab_expect(struct lab *l, enum uf_handoff state, unsigned int native
 static const struct lab_rule untagged_600 = { 15, 4096, 15, 4096, 0, 0, 0, 15, 0, 600, 4 };
 static const struct lab_rule drop_single = { 15, 4096, 14, 4096, 0, 0, 3, 15, 15, 0, 0 };
 static const struct lab_rule drop_double = { 14, 4096, 14, 4096, 0, 0, 3, 15, 15, 0, 0 };
+
+static void test_set_table(void)
+{
+	struct lab l = { .ext = 1 };
+	unsigned char rows[50] = { 4, 0 }, snapshot[48];
+	struct lab_rule updated = untagged_600;
+
+	lab_open(&l, &lab_profile);
+	lab_pack(&untagged_600, rows + 2);
+	lab_pack(&drop_single, rows + 18);
+	lab_pack(&drop_double, rows + 34);
+	assert(lab_send(&l, 0x5d, 171, LAB_UNI, rows, sizeof(rows)) == 5);
+	assert(!LAB(&l, CREATE, 171, LAB_UNI, 2, W(LAB_UNI)));
+	assert(!LAB(&l, GET, 171, LAB_UNI, W(UF_ME_TABLE)));
+	memcpy(snapshot, l.b.ch.bridge.rule, sizeof(snapshot));
+	assert(!lab_send(&l, 0x5d, 171, LAB_UNI, rows, sizeof(rows)) && l.reply.len == 15);
+	assert(!LAB(&l, NEXT, 171, LAB_UNI, W(UF_ME_TABLE), W(0)));
+	assert(!memcmp(l.r + 3, snapshot, sizeof(snapshot)));
+	assert(!LAB(&l, GET, 171, LAB_UNI, W(UF_ME_TABLE)));
+	assert(!LAB(&l, NEXT, 171, LAB_UNI, W(UF_ME_TABLE), W(0)));
+	assert(memcmp(l.r + 3, snapshot, sizeof(snapshot)));
+	updated.vid = 601;
+	lab_pack(&updated, rows + 18);
+	assert(!lab_send(&l, 0x5d, 171, LAB_UNI, rows, 34));
+	assert(!memcmp(l.b.ch.bridge.rule[2], rows + 18, 16));
+	rows[21] |= 1;
+	assert(lab_send(&l, 0x5d, 171, LAB_UNI, rows, 34) == 3);
+	assert(lab_send(&l, 0x5d, 171, LAB_UNI, rows, 33) == 3);
+	assert(lab_send(&l, 0x5d, 171, LAB_UNI, rows, 2) == 3);
+	rows[0] = 6;
+	assert(lab_send(&l, 0x5d, 171, LAB_UNI, rows, 18) == 3);
+	rows[0] = 4;
+	l.ext = 0;
+	assert(lab_send(&l, 0x5d, 171, LAB_UNI, rows, 18) == 2);
+}
 
 /* The fixed inventory and GEMs have no bridge class descriptor. */
 static unsigned int lab_upload_size(unsigned int entity, unsigned int mask)
@@ -761,7 +797,9 @@ static void test_refusals(struct lab *l)
 	assert(lab_port(l, 2, 1, 2, 11, LAB_VEIP) == 3); /* Second subscriber port. */
 	MASK(0x2000);
 	assert(lab_port(l, 2, 1, 1, 5, 8) == 3);         /* Repeated port number. */
+	MASK(0x4000);
 	assert(!lab_port(l, 2, 1, 2, 5, 8) && lab_port(l, 3, 1, 3, 5, 8) == 1);
+	assert(LAB(l, SET, 47, 2, W(0x4000), 1) == 3);
 	assert(LAB(l, SET, 47, 2, 0x20, 0, 1) == 3);
 	assert(LAB(l, SET, 47, 1, 0x30, 0, 11, W(LAB_VEIP)) == 0);
 	assert(LAB(l, SET, 47, 1, 0x30, 0, 1, W(LAB_UNI)) == 0);
@@ -872,7 +910,7 @@ static void test_refusals(struct lab *l)
 		assert(!l->ext || uf_be16(l->reply.bytes + 8) == 1);
 		assert(LAB(l, 0x58, 257, 0, 0) == 2 && LAB(l, 0x18, 256, 0, 0) == -EOPNOTSUPP);
 		assert(LAB(l, CREATE, 131, 1, 0) == 2 && LAB(l, DELETE, 11, LAB_UNI, 0) == 2 &&
-		       LAB(l, CREATE, 264, 5, 0) == 2 && LAB(l, 0x5d, 171, 1, 4, 0) == 2);
+		       LAB(l, CREATE, 264, 5, 0) == 2 && LAB(l, 0x5d, 171, 1, 4, 0) == (l->ext ? 3 : 2));
 	}
 	/* These replies carry no result code, or none was requested. */
 	assert(LAB(l, 0x4d, 45, 1, 0) == -EOPNOTSUPP && LAB(l, 0x4b, 2, 1, 0) == -EOPNOTSUPP);
@@ -930,7 +968,7 @@ static void test_table(struct lab *l)
 	assert(!memcmp(got, want, sizeof(want)));
 	assert(LAB(l, NEXT, 171, 1, 4, 0, W(i)) == 3 && LAB(l, NEXT, 171, 1, 4, 0, W(0xffff)) == 3);
 	assert(LAB(l, NEXT, 171, 1, 0x80, 0, W(0)) == 3 && LAB(l, NEXT, 171, 1, 0x84, 0, W(0)) == 3);
-	assert(LAB(l, NEXT, 45, 1, 0x80, 0, W(0)) == 3 && LAB(l, NEXT, 171, 2, 4, 0, W(0)) == 5);
+	assert(LAB(l, NEXT, 45, 1, 0x80, 0, W(0)) == 5 && LAB(l, NEXT, 171, 2, 4, 0, W(0)) == 5);
 	l->b.end += 59999999999ULL;
 	assert(!LAB(l, NEXT, 171, 1, 4, 0, W(0)));
 	l->b.end += 60000000000ULL;
@@ -990,6 +1028,9 @@ static unsigned int test_truncated(void)
 			assert(lab_send(&l, item[i].op, item[i].entity, item[i].id, body, n) == -EMSGSIZE);
 		assert(lab_send(&l, item[i].op, item[i].entity, item[i].id, body, n) >= 0);
 	}
+	/* A downstream descriptor is optional but cannot be half present. */
+	assert(LAB(&l, CREATE, 268, 7, W(0x555), W(0x8001), 3, W(0), W(0), W(0), 1) == -EMSGSIZE);
+	assert(!l.b.ch.path.created);
 	/* A baseline message is always whole. Its mask can still ask for more. */
 	l.ext = 0;
 	lab_open(&l, &lab_profile);
@@ -1140,17 +1181,18 @@ static void test_inventory_rules(void)
 	p.queue = downstream;
 	p.queues = 1;
 	assert(!uf_inventory_valid(&p));
-	/* Without a subscriber side the earlier MIB stays as it was. */
+	/* The common control operations do not need a subscriber side.
+	 * Its bridge entities must still report unknown class. */
 	p = lab_profile;
 	p.ethernet = p.ethernet_type = p.veip = 0;
 	assert(!uf_inventory_valid(&p));
 	p.queue = NULL;
 	assert(uf_inventory_valid(&p));
 	lab_open(&l, &p);
-	assert(lab_bridge(&l, 1) == 4 && LAB(&l, 0x58, 256, 0, 0) == -EOPNOTSUPP);
+	assert(lab_bridge(&l, 1) == 4 && !LAB(&l, 0x58, 256, 0, 0));
 	assert(LAB(&l, CREATE, 134, 1, 0) == 4 && LAB(&l, DELETE, 134, 1, 0) == 4);
 	assert(LAB(&l, SET, 134, 1, 0x80, 0, 0) == 4 && !l.b.ch.mib.sync);
-	assert(LAB(&l, GET, 45, 1, 0x80, 0) == 4 && LAB(&l, 0x4b, 2, 0, 0) == -EOPNOTSUPP);
+	assert(LAB(&l, GET, 45, 1, 0x80, 0) == 4 && !LAB(&l, 0x4b, 2, 0, 0));
 	assert(!LAB(&l, SET, 262, 0x8001, 0x80, 0, W(0x100)));
 	assert(!LAB(&l, CREATE, 268, 7, W(0x555), W(0x8001), 3, W(0), 0, 0, W(1), 0, 0, 0));
 	assert(!LAB(&l, CREATE, 272, 9, W(48)));

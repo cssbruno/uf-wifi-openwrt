@@ -9,7 +9,6 @@ const client = '/etc/init.d/uf-ipoe';
 const store = '/usr/libexec/uf-saved';
 const in_use = '/sys/class/net/pon0/onu_identity';
 const guard = '/sys/class/net/pon0/onu_guard';
-const named = '/sys/class/net/pon0/onu_offers';
 const failure = '/tmp/uf-laser.failed';		// Why the last order did not turn the laser on
 const orders = '/tmp/uf-laser.lock';		// Held by whoever gives orders to the laser
 const outdated = '/tmp/uf-laser.changed';	// The internet client may still run with the data of before
@@ -101,18 +100,19 @@ function problem(net, data) {
 
 // A verified OLT configuration can authorize the WAN even while the
 // independent measurement is unknown. Check the whole live binding.
-function gem_pending(line) {
+function gem_pending(line, service) {
     return line?.state == 'running' && line.phase == 5 &&
-        !!require('luci.controller.ufgpon').grant()?.encryption_pending;
+        !!(service ?? require('luci.controller.ufgpon').current_service()).grant?.encryption_pending;
 }
 
 // No path selected can mean the OLT offered only other VLANs, even with
 // T-CONTs already allocated. Use the same evidence and grace period on GPON.
-function vlan_mismatch(line, data) {
+function vlan_mismatch(line, data, offers) {
     if (!data?.vlan || line?.state != 'running' || line.phase != 5) return null;
-    let found = match(fs.readfile(named, 4096) ?? '', /^offers=v1 connections=([1-9][0-9]*) open=0 vlans=([0-9,]+) lost=(-|[0-9]{1,4}(,[0-9]{1,4}){0,7})\n$/);
-    if (!found) return null;
-    let offered = require('luci.controller.ufgpon').offered_vlans(found[2]);
+    // A named VID is only a hint while a bridge is incomplete or a
+    // subscriber port still admits other VIDs.
+    if (!offers?.connections || offers.open) return null;
+    let offered = offers.vlans;
     if (!length(offered) || index(offered, data.vlan) >= 0) return null;
     let up = filter(events.read().list, item => item.code == 'line' && item.args[0] == 'up')[-1];
     if (up && events.uptime() - up.last < 10) return null;
@@ -122,7 +122,7 @@ function vlan_mismatch(line, data) {
     // Several GEM ports can be branches of a single priority mapper.
     // Report what the driver saw without assuming why the path is missing.
     if (data.vlan == 'untagged' && length(vids) == 1)
-        return +found[1] > 1 ? sprintf(_('The provider lists VLAN %s and several GEM ports. Check the internet service with the provider.'), vids[0]) : null;
+        return offers.connections > 1 ? sprintf(_('The provider lists VLAN %s and several GEM ports. Check the internet service with the provider.'), vids[0]) : null;
     let more = length(vids) - 12;
     let list = join(', ', slice(vids, 0, 12));
     list = more > 0 ? sprintf(_('VLAN %s and %d more'), list, more) : 'VLAN ' + list;
@@ -135,9 +135,11 @@ function vlan_mismatch(line, data) {
 // provider takes a few seconds for its settings after each registration.
 function unserved(line, net, data) {
     if (net.grant || line?.state != 'running' || line.phase != 5) return null;
-    if (gem_pending(line))
+    let gpon = require('luci.controller.ufgpon'), service = gpon.current_service();
+    if (gem_pending(line, service))
         return _('GPON registered. Internet access is on hold because the router cannot confirm the GEM encryption status.');
-    return vlan_mismatch(line, data);
+    if (service.waiting_tcont) return null;
+    return vlan_mismatch(line, data, gpon.offers());
 }
 
 // The way to the internet in the order it happens, for the page and the
@@ -146,6 +148,8 @@ function summary(line, data, net, trouble, wrong, get_address) {
     let lit = !!line?.on && wrong?.step != 1, stopped = line?.state == 'ended' || line?.state == 'stuck';
     let phase = lit && line.state == 'running' ? line.phase : 0;
     let registered = phase == 5;
+    // An accepted startup is not a confirmed release of the transmitter.
+    let pending = lit && (phase < 3 || line.releases == 0);
     let active = registered && net.step == 'active';
     let address = active ? get_address(net) : null;
     let online = !!address;
@@ -154,10 +158,10 @@ function summary(line, data, net, trouble, wrong, get_address) {
           text: !data ? _('Router memory not responding') : !data.vlan ? _('Nothing saved') :
             (data.login ? 'PPPoE' : 'DHCP') + ', ' + (data.vlan == 'untagged' ? _('automatic VLAN') : 'VLAN ' + data.vlan) +
             ', ' + (data.slid ? _('with GPON password') : _('no GPON password')) },
-        { name: _('Laser'), level: stopped ? 'bad' : phase >= 6 ? 'idle' : lit ? 'good' : line ? 'idle' : 'bad',
+        { name: _('Laser'), pending, level: stopped ? 'bad' : phase >= 6 ? 'idle' : lit ? 'good' : line ? 'idle' : 'bad',
           text: !line ? _('Reading unavailable') : !lit || stopped ? line.text :
             phase >= 6 ? _('Transmission blocked') :
-            phase < 3 || line.releases == 0 ? _('Startup accepted. Transmission not yet enabled.') : _('On') },
+            pending ? _('Startup accepted. Transmission not yet enabled.') : _('On') },
         { name: _('Registration with the provider'), level: registered ? 'good' : lit && !stopped ? 'busy' : 'idle',
           text: lit && !stopped ? line.text + (phase ? ' (O' + phase + ')' : '') : _('Waits for the laser') },
         { name: _('Internet'), level: online ? 'good' : trouble ? 'bad' : registered ? 'busy' : 'idle',
@@ -483,13 +487,17 @@ const told = (done) => [done[0], words.read(done[1])];
 function change(write, done, failed) {
     let line = patient(), off = [false, _('Fiber driver busy or unavailable.')];
     if (line?.on) {
+        // PPPoE can report the interruption before the write even starts.
+        events.note('owner', 'changing');
         hang_up();
         off = told(laser.order('laser-off'));
+        if (!off[0]) events.note('owner', 'cancel');
     } else if (line) {
         off = [true];
     }
     if (!off[0]) return [false, off[1] + ' ' + _('Nothing was saved.')];
     let written = write();
+    if (!written && line.on) events.note('owner', 'stopped');
     let result = written === null ? [false, _('The router could not confirm the save. Check the settings before trying again.')] :
         written ? [true, done] : [false, failed];
     let on = told(light());
@@ -500,11 +508,11 @@ function change(write, done, failed) {
 // starts again with them.
 function apply_details(fields) {
     let started = true;
-    events.note('owner', 'save');
     let result = change(function() {
         fs.writefile(outdated, '');
         let written = saved.save(fields);
         if (!written) return written;
+        events.note('owner', 'save');
         started = client_restarts();
         return true;
     }, _('Data saved. Connecting with it now.'),
@@ -591,10 +599,11 @@ function update(action) {
     if (action === 'use-vlan') return use_vlan();
     if (action === 'save') return save();
     if (action === 'erase') {
-        events.note('owner', 'erase');
         return change(function() {
             system([client, 'stop']);
-            return saved.save({ vlan: '', priority: '', label: '', user: '', secret: '', slid: '', six: '' });
+            let written = saved.save({ vlan: '', priority: '', label: '', user: '', secret: '', slid: '', six: '' });
+            if (written) events.note('owner', 'erase');
+            return written;
         }, _('Provider details erased.'), _('Could not erase. Try again.'));
     }
     return [false, _('Invalid option.')];

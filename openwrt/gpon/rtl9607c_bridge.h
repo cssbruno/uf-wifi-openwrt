@@ -111,6 +111,27 @@ static inline unsigned int uf_me_size(const struct uf_me_class *c, unsigned int 
 	return size;
 }
 
+/* G.988 9.3.4 and 9.3.13. Compare the complete proposed instance with
+ * its peers, even if the service does not currently select either port. */
+static inline unsigned int uf_me_conflict(const struct uf_me *me, const struct uf_me *peers,
+					  unsigned int count)
+{
+	unsigned int i;
+
+	for (i = 0; me && i < count; i++) {
+		const struct uf_me *other = &peers[i];
+
+		if (!other->present || other->entity != me->entity || other->id == me->id)
+			continue;
+		if (me->entity == 47 && !memcmp(me->value, other->value, 3))
+			return 0x4000; /* Port number within this bridge. */
+		if (me->entity == 171 && me->value[0] == other->value[0] &&
+		    uf_be16(me->value + 8) == uf_be16(other->value + 8))
+			return 0x0200; /* Associated ME pointer within this type. */
+	}
+	return 0;
+}
+
 static inline struct uf_me *uf_me_find(struct uf_bridge_mib *b, unsigned int entity,
 				       unsigned int id)
 {
@@ -266,24 +287,22 @@ static inline unsigned int uf_bridge_get(const struct uf_mib_profile *p, const s
 }
 
 /* A.2.37 and A.3.37. An extended reply has room for the whole table. */
-static inline unsigned int uf_bridge_next(const struct uf_bridge_mib *b, struct uf_table_copy *copy,
+static inline unsigned int uf_bridge_next(const struct uf_mib_profile *p,
+					  const struct uf_bridge_mib *b, struct uf_table_copy *copy,
 					  unsigned long long now, const struct uf_me_class *c,
 					  const unsigned char *m, unsigned char *r, int ext)
 {
 	unsigned int id = uf_be16(m + 6), mask = uf_be16(m + 8), seq = uf_be16(m + 10);
-	unsigned int chunk = ext ? sizeof(copy->data) : 29, i, size;
+	unsigned int chunk = ext ? sizeof(copy->data) : 29, size;
+	int table = c->entity == 171 && mask == UF_ME_TABLE;
 
-	if (c->entity != 171 || mask != UF_ME_TABLE) {
-		r[0] = 3;
-		return 3;
-	}
 	/* Table 11.2.2-1 and Figure A.1.2-1. A Delete can remove the live
 	 * instance while Get Next is still reading the snapshot. */
-	if (!copy->valid || copy->id != id) {
-		for (i = 0; i < UF_SLOTS; i++)
-			if (b->me[i].present && b->me[i].entity == 171 && b->me[i].id == id)
-				break;
-		r[0] = i == UF_SLOTS ? 5 : 1;
+	if (!table || !copy->valid || copy->id != id) {
+		struct uf_me me;
+
+		/* Queues are generated from the inventory, outside b->me. */
+		r[0] = !uf_me_read(p, b, c->entity, id, &me) ? 5 : table ? 1 : 3;
 		return 3;
 	}
 	/* A.1.2: a continuation of an expired table is a parameter error. */
@@ -583,16 +602,24 @@ static inline int uf_tag_store(struct uf_bridge_mib *b, const unsigned char *row
 	return 0;
 }
 
+/* The three rules every new table starts with. Forward unchanged. */
+static const unsigned char uf_tag_defaults[3][16] = {
+	{ 0xe8, 0, 0, 0, 0xe8, 0, 0, 0, 0, 15, 0, 0, 0, 15 },
+	{ 0xf8, 0, 0, 0, 0xe8, 0, 0, 0, 0, 15, 0, 0, 0, 15 },
+	{ 0xf8, 0, 0, 0, 0xf8, 0, 0, 0, 0, 15, 0, 0, 0, 15 },
+};
+
+/* Some OLTs use the reserved instance ID for a multicast bridge port.
+ * The port must stay multicast when a Set changes its termination point. */
+static inline int uf_bridge_reserved(const struct uf_mib_profile *p, const struct uf_me *me)
+{
+	return me->id == 0xffff && (!p->tconts || me->entity != 47 || me->value[3] != 6);
+}
+
 static inline unsigned int uf_bridge_create(const struct uf_mib_profile *p, struct uf_bridge_mib *b,
 					    const struct uf_me_class *c, unsigned int id,
 					    const unsigned char *v, size_t len, unsigned int *bad)
 {
-	/* The three rules every new table starts with. Forward unchanged. */
-	static const unsigned char rule[3][16] = {
-		{ 0xe8, 0, 0, 0, 0xe8, 0, 0, 0, 0, 15, 0, 0, 0, 15 },
-		{ 0xf8, 0, 0, 0, 0xe8, 0, 0, 0, 0, 15, 0, 0, 0, 15 },
-		{ 0xf8, 0, 0, 0, 0xf8, 0, 0, 0, 0, 15, 0, 0, 0, 15 },
-	};
 	struct uf_me *me = NULL;
 	unsigned int i, reserved;
 
@@ -621,11 +648,10 @@ static inline unsigned int uf_bridge_create(const struct uf_mib_profile *p, stru
 		uf_put16(me->value + 1, UF_TAG_RULES);
 		uf_put16(me->value + 3, 0x8100);
 		uf_put16(me->value + 5, 0x8100);
-		memcpy(b->rule, rule, sizeof(rule));
+		memcpy(b->rule, uf_tag_defaults, sizeof(uf_tag_defaults));
 		b->rules = 3;
 	}
-	/* Some OLTs give the port of the multicast TP the reserved ID. */
-	reserved = id == 0xffff && (!p->tconts || c->entity != 47 || me->value[3] != 6);
+	reserved = uf_bridge_reserved(p, me);
 	*bad = reserved ? 0 : uf_me_refused(p, b, me);
 	return *bad || reserved ? 3 : 0;
 }
@@ -684,7 +710,7 @@ static inline int uf_bridge_set(const struct uf_mib_profile *p, struct uf_bridge
 			return 3;
 		b->queue[queue.present - 1].weight = queue.value[11];
 		b->queue[queue.present - 1].pressure = queue.value[13];
-	} else if (uf_me_refused(p, b, me)) {
+	} else if (uf_bridge_reserved(p, me) || uf_me_refused(p, b, me)) {
 		return 3;
 	}
 	*bad = mask & ~c->known;

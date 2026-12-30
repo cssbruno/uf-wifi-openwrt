@@ -34,7 +34,7 @@ Linux cannot do this alone. Its flow table forgets the priority of a VLAN.
  		memcpy(f->password, service->password, sizeof(f->password));
 --- a/rtl9607c_onu.c
 +++ b/rtl9607c_onu.c
-@@ -1502,6 +1502,22 @@
+@@ -1502,6 +1502,30 @@
  	unregister_netdevice_notifier(&onu->lower_events);
  }
  
@@ -43,21 +43,29 @@ Linux cannot do this alone. Its flow table forgets the priority of a VLAN.
 +static void uf_service_priority(const struct uf_onu *onu, struct sk_buff *skb)
 +{
 +	u8 *tag = skb->data + 2 * ETH_ALEN + UF_TAG_LEN;
-+	unsigned int priority;
++	unsigned int mark, priority;
 +	u16 tci;
 +
 +	if (get_unaligned_be16(tag) != ETH_P_8021Q)
 +		return;
 +	tci = get_unaligned_be16(tag + 2);
-+	priority = uf_vlan_priority(&onu->service.vlans, tci & VLAN_VID_MASK);
++	mark = uf_vlan_mark(&onu->service.vlans, tci & VLAN_VID_MASK);
++	if (!mark)
++		return;
++	priority = mark & UF_PCP_MASK;
 +	if (priority)
-+		put_unaligned_be16((tci & ~VLAN_PRIO_MASK) | (priority - 1) << VLAN_PRIO_SHIFT, tag + 2);
++		tci = (tci & ~VLAN_PRIO_MASK) | (priority - 1) << VLAN_PRIO_SHIFT;
++	if (mark & UF_CLEAR_DEI)
++		tci &= ~0x1000U;
++	else if (mark & UF_SET_DEI)
++		tci |= 0x1000U;
++	put_unaligned_be16(tci, tag + 2);
 +}
 +
  static netdev_tx_t uf_onu_xmit(struct sk_buff *skb, struct net_device *ndev)
  {
  	struct uf_onu *onu = netdev_priv(ndev);
-@@ -1527,6 +1543,7 @@
+@@ -1527,6 +1551,7 @@
  		goto count_drop;
  	if (uf_tx_frame(skb, onu->service.tx_sid, lower->needed_headroom))
  		goto drop;

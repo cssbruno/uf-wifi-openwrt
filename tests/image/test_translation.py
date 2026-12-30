@@ -23,10 +23,10 @@ TABLES = {'title', 'more', 'text[0]', 'seen.types[key][0]'}
 UNUSED = {'ufipoe.uc': ('function start(', 'return {\n'), 'ufgpon.uc': ('function configure_vlans(', 'function apply('),
           'ufconn.uc': ('function report_file()', None)}
 # Names, and technical words that are the same in both languages.
-NAMES = re.compile(r'(Wi-Fi|PPPoE|DHCP|TCP|UDP|VLAN|GPON|MAC|OLT|WAN|T-CONT|Alloc-ID|MIB|RX|TX|O5|O|UF-WIFI|IPv4|Internet|Cloudflare|'
+NAMES = re.compile(r'(Wi-Fi|PPPoE|DHCP|TCP|UDP|VLAN|GPON|OMCI|GEM|MAC|OLT|WAN|T-CONT|Alloc-ID|MIB|RX|TX|O5|O|UF-WIFI|IPv4|Internet|Cloudflare|'
                    r'Google|Quad9|OpenWrt|LuCI|[·0-9/.,: ()-])*')
 # Units, keys, formats, the code that a phone reads, and commands. The last line is about services that this image lists on no page.
-ALLOWED = {'POST', ':scope ul a, :scope > li > a:not(.menu)', 'ArrowDown', 'ArrowUp', 'Enter', 'Escape', 'NFD', 'GB', 'MB', 'TB', '%.2f TB',
+ALLOWED = {'POST', ':scope ul a, :scope > li > a:not(.menu)', 'ArrowDown', 'ArrowUp', 'Home', 'End', 'Enter', 'Escape', 'NFD', 'GB', 'MB', 'TB', '%.2f TB',
            'Gbit/s', 'Mbit/s', 'uf-eye ic i-eye', 'UF-WIFI settings 1', 'uf-settings get all 2>/dev/null', 'uf-settings get slid-raw',
            'uf-settings get lan',
            'GET / HTTP/1.1rnHost:', 'WIFI:T:', 'SAE', 'WPA', 'H:true;',

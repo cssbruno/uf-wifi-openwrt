@@ -166,20 +166,24 @@ function view() {
         sentence: sprintf(!since ? '%s.' : online ? _('%s for %s.') : _('%s. Offline for %s.'), state.headline, since) };
 }
 
+function channel_flags() {
+    let x = require('luci.controller.ufgpon').counter_readers.onu_channel();
+    return length(x) > 1 ? { los: +x[3], lof: +x[4], lom: +x[5], fec: +x[6], crc: +x[7] } : null;
+}
+
 // What the driver tells about the line itself. It has no optical level and no
 // count of bit errors, only these alarms and sums.
 function line() {
-    let x = match(read(pon + 'onu_channel'), / los=([01]) lof=([01]) lom=([01]) fec=([01]) rx_crc=([0-9]+) /);
-    let g = require('luci.controller.ufgpon').gtc_counts(), out = [];
-    let alarm = (v) => v == '1' ? _('Active now') : _('Not active');
-    if (x) push(out, [ _('Loss of signal (LOS)'), alarm(x[1]) ], [ _('No frame (LOF)'), alarm(x[2]) ], [ _('No multiframe (LOM)'), alarm(x[3]) ],
-        [ _('Error correction (FEC)'), x[4] == '1' ? _('In use by the provider') : _('Not in use') ]);
+    let x = channel_flags();
+    let gpon = require('luci.controller.ufgpon'), g = gpon.gtc_counts(), out = [];
+    let alarm = (v) => v ? _('Active now') : _('Not active');
+    if (x) push(out, [ _('Loss of signal (LOS)'), alarm(x.los) ], [ _('No frame (LOF)'), alarm(x.lof) ], [ _('No multiframe (LOM)'), alarm(x.lom) ],
+        [ _('Error correction (FEC)'), x.fec ? _('In use by the provider') : _('Not in use') ]);
     // rx_crc is the enable bit of the PLOAM receive filter.
-    if (x && (x[5] == '0' || x[5] == '1'))
-        push(out, [ _('PLOAM CRC filter'), x[5] == '1' ? _('On') : _('Off') ]);
+    if (x) push(out, [ _('PLOAM CRC filter'), x.crc ? _('On') : _('Off') ]);
     if (!x && g) push(out, [ _('Fiber alarms'), _('Reading unavailable') ]);
     // Returning from O6 also counts as an O5 entry, even without a new registration.
-    if (g) push(out, [ _('Entries into O5 since power-on'), g[1] ], [ _('TO1 timeouts'), g[2] ]);
+    if (g) push(out, [ _('Entries into O5 since power-on'), gpon.count_text(g[1]) ], [ _('TO1 timeouts'), gpon.count_text(g[2]) ]);
     return out;
 }
 
@@ -223,8 +227,8 @@ function steps() {
         return good;
     };
     let lit = net.line, on = lit?.on && lit.state != 'ended' && lit.state != 'stuck';
-    let channel = match(read(pon + 'onu_channel'), /^channel=sampled .* los=([01]) lof=([01]) /);
-    if (!step(_('Light'), on && channel && channel[1] == '0' && channel[2] == '0' && lit.state == 'running' && lit.phase > 0,
+    let channel = channel_flags();
+    if (!step(_('Light'), on && channel && !channel.los && !channel.lof && lit.state == 'running' && lit.phase > 0,
         _('The GPON receiver reports no signal or frame loss.'),
         !lit ? _('The fiber driver did not answer. Try again in a moment.') :
         net.summary.steps[1].level == 'bad' ? net.summary.steps[1].text :
@@ -237,7 +241,8 @@ function steps() {
         sprintf(_('The provider has not accepted the router yet (O%d). Wait a minute and test again. If it stays, ask the provider if the serial number and the GPON password are registered.'), lit.phase))) return out;
     let grant = net.net.grant;
     if (!step('VLAN', net.data?.vlan && grant && !net.problem, _('The provider delivers the internet service.'),
-        !net.data?.vlan ? _('No provider details are saved. Fill them in on the Internet page.') :
+        !net.data ? net.summary.steps[0].text :
+        !net.data.vlan ? _('No provider details are saved. Fill them in on the Internet page.') :
         net.problem ?? _('The provider has not delivered a service yet. Wait a minute and test again, then call the provider.'))) return out;
     let address = net.net.phase ?? _('The router has no address yet.');
     if (net.net.step == 'active') address = net.summary.steps[3].text;
@@ -430,6 +435,20 @@ function masked(text, known) {
     return { text, hidden };
 }
 
+// Name the counters at their limit without changing any raw driver lines.
+function counter_limit(out) {
+    let limits = [];
+    for (let row in out) {
+        let sample = match(row, /^(onu_(guard|gtc|dma|ingress|data|vlans)): (.+)$/);
+        if (!sample) continue;
+        for (let field in split(sample[3], ' ')) {
+            let full = match(field, /^([a-z0-9_]+)=4294967295$/);
+            if (full) push(limits, sample[1] + '.' + full[1] + '>=4294967295');
+        }
+    }
+    if (length(limits)) push(out, 'saturated_counters: ' + join(', ', limits));
+}
+
 function report_file() {
     let s = events.read(), sum = events.totals(s), known = secrets(), net = require('luci.controller.ufnet').status(), l = net.line;
     let out = [ 'UF-WIFI diagnostics', 'Made on the router by its owner. Private data is left out or replaced by words in [brackets].' ];
@@ -449,6 +468,7 @@ function report_file() {
         'uf_gmac_rings: ' + (require('luci.uflaser').gmac() ?? 'no reading'),
         'laser: ' + (!l ? 'no reading' : sprintf('state=%s error=%d ended=%d restarts=%d releases=%d registration=%d',
             l.state, l.error, l.ended, l.restarts, l.releases, l.phase)));
+    counter_limit(out);
     part('Interfaces (bytes, packets, errors, dropped: received, then sent)');
     for (let row in split(fs.readfile('/proc/net/dev', 16384) ?? '', '\n')) {
         let x = split(trim(row), /[: ]+/);
@@ -498,7 +518,16 @@ function fiber_file() {
         }
         push(out, name + ': ' + (join(' ', fields) || missing));
     }
-    let grant = l?.state == 'running' && l.phase == 5 ? require('luci.controller.ufgpon').grant() : null;
+    counter_limit(out);
+    // Keep the bridge decision in the fiber file without the subscriber's VLAN list.
+    let provision = match(read(pon + 'onu_provision'),
+        /^provision=v1 (handoff=(none|waiting|any|exact) mapper=[01] untagged=[01]) vlans=(-|[0-9]{1,4}(,[0-9]{1,4}){0,16})$/);
+    push(out, 'onu_provision: ' + (provision ? provision[1] : missing));
+    // An active priority gap can outlast the kernel log. Omit all GEM IDs.
+    let gpon = l?.state == 'running' && l.phase == 5 ? require('luci.controller.ufgpon') : null;
+    let lost = gpon?.offers()?.lost;
+    push(out, 'onu_offers: ' + (lost == null ? missing : 'priority_gems_not_carried=' + lost));
+    let grant = gpon?.grant();
     if (grant?.encryption_pending)
         push(out, 'WAN: GEM encryption status unconfirmed. Internet access on hold.');
     else if (grant?.olt_config === 0 || grant?.olt_config === 1)
@@ -545,9 +574,9 @@ function fiber_file() {
         /^GPON startup signal check failed at (lane|downstream|receiver|activation|initial|interrupt): -[0-9]{1,4}$/,
         /^GPON DMA (before-ack|after-ack|popup|open|periodic|message) check (tx|layout|descriptors|poller|quiet|gate|verify|watch|tx-reserve|tx-idle|tx-recheck|tx-open|tx-verify|rx-owner|rx-binding|rx-ready|rx-recheck|rx-route|rx-mask|rx2-write|rx2-read|rx2-clear|rx2-set|rx2-full|rx2-frame|rx2-confirm|rx2-event|rx2-silent) failed: -[0-9]{1,4}$/,
         /^GPON RX activity omci=[01x] drop=[01x] crc=[01x] pon1=[01] err1=[01] pos2=[01x] swept=[01]$/,
-        /^GPON OMCC TX armed, RX2 supervised$/,
+        /^GPON OMCC TX armed, RX2 supervised(, RX1 (armed|unavailable))?$/,
         /^GPON O5 stop=(direct|broadcast) ms=[0-9]{1,14} config=[0-9]{1,4} first_ms=[0-9]{1,14} alloc=[0-9]{1,4} mode=[0-9]{1,4} ignored=[0-9]{1,4} other=[0-9]{1,4} asked=[0-9]{1,4} answered=[0-9]{1,4} ack=[0-9]{1,4} pending=[01]( reason=(-1|[0-9]|1[0-6]))?$/,
-        /^GPON RX1 stage=[1-7] size=[0-9]{1,4}$/,
+        /^GPON RX[12] stage=[1-7] size=[0-9]{1,4}$/,
         /^GPON activation stopped at (mode|reset|clock|sample)$/,
         /^GPON activation state=([0-9]|1[0-5]) unassigned=[01] alarms=[0-3a-b89] clk=[0-9a-f]{2} burst=[01] opt=[0-9a-f]{4} iface=[01] ds=[0-9a-f]{3} dp=[0-7]00 us=[0-9a-f]{4} up=[0-1][0-3] proc=[02]$/,
         /^PON MAC setting refused at [0-9a-f]{6}, reads [0-9a-f]{8}: -?[0-9]{1,4}$/,
@@ -563,6 +592,14 @@ function fiber_file() {
     }
     count = 0;
     for (let row in split(recent ?? '', '\n')) {
+        // The OMCI RX2 owner reports through the GMAC on eth0.
+        // Keep just the time and the two fixed warnings.
+        let rx2 = match(row, /^(\[ *([0-9]{1,10}[.][0-9]{1,6})\] )?(rtl960x-gmac 18012000[.]ethernet )?eth0: (GMAC stopped, ring 2 remains claimed|GMAC IRQ retirement failed, retaining any RX2 claim)$/);
+        if (rx2) {
+            push(out, (rx2[2] ? '[' + rx2[2] + '] ' : '') + rx2[4]);
+            count++;
+            continue;
+        }
         // The bank 1 kernel prints the switch prefix without a timestamp.
         // Strip it and apply the same full-message checks in both formats.
         // Device diagnostics have the switch prefix without a port name.

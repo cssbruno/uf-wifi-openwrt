@@ -40,12 +40,16 @@ class Joined(unittest.TestCase):
             for path in folder.glob('*.h'):
                 path.write_text(re.sub(r'^#include <(linux|net)/.*\n', '', path.read_text(), flags=re.M))
         onu = (self.gpon/'rtl9607c_onu.c').read_text()
+        (self.gpon/'vlan_sample.h').write_text(section(onu, 'struct uf_vlan_sample {', 'struct uf_onu {'))
         (self.gpon/'onu_code.h').write_text(
             section(onu, 'static int uf_tx_frame(', '/* Exercise both transformations')
             + section(onu, 'static bool uf_service_live_at(', 'static int uf_onu_begin(')
             + section(onu, 'static bool uf_service_frame(', '/* Keep exclusive use of the lower RX handler')
             + section(onu, 'static void uf_service_priority(', 'static const struct net_device_ops'))
         gmac = (self.ethernet/'rtl960x_gmac.c').read_text()
+        (self.ethernet/'inband_code.h').write_text(
+            section((self.gpon/'rtl9607c_controller.c').read_text(),
+                    'static bool uf_omcc_publish_inband(', '/* Publish only after a fresh check'))
         (self.ethernet/'gmac_code.h').write_text(
             section(gmac, 'struct uf_gmac_tx_port *rtl9607c_gmac_data_port(', 'const struct uf_gmac_irq_owner *')
             + section(gmac, 'int rtl9607c_gmac_data_submit(', 'struct uf_omcc_poller *rtl9607c_gmac_rx_poller('))

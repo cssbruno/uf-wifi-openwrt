@@ -31,12 +31,14 @@ static int gpiod_is_active_low(struct gpio_desc *p) { return p->low; }
 static int gpiod_set_value(struct gpio_desc *p, int value) { p->pad = value ^ p->low; return 0; }
 static int gpiod_get_value(struct gpio_desc *p) { return p->pad ^ p->low; }
 static u64 ktime_get_boottime_ns(void) { return now += 100; }
+static u64 ktime_get_ns(void) { return now; }
 static void usleep_range(unsigned int lo, unsigned int hi) { assert(lo <= hi); now += lo * NSEC_PER_USEC; }
 static void msleep(unsigned int ms) { now += ms * NSEC_PER_MSEC; }
 
 #include "rtl8290_profile.h"
 #include "rtl8290_transceiver.h"
 #include "rtl8290_start.h"
+#include "rtl9607c_ani.h"
 
 #define UF_FIBER_CHIP 0x8290U
 struct i2c_adapter { int unused; };
@@ -48,12 +50,18 @@ struct uf_uplink {
 	struct uf_supply_gpio supply;
 	struct { struct uf_uplink_optics optics; } cfg;
 };
-struct uf_fiber { struct uf_uplink line; struct uf_ldd chip; struct uf_controller *c; };
+struct uf_fiber {
+	struct uf_uplink line;
+	struct uf_ldd chip;
+	struct uf_controller *c;
+	struct uf_ani_source ani;
+};
 #define netdev_err(dev, ...) ((void)(dev), (void)snprintf((char[160]){ 0 }, 160, __VA_ARGS__))
 
 union i2c_smbus_data { u8 byte; };
 enum { I2C_SMBUS_WRITE, I2C_SMBUS_READ, I2C_SMBUS_BYTE_DATA };
 static struct { u8 reg[4][256]; u64 from, to; unsigned int resets; } chip;	/* 0x50, 0x51, 0x54, 0x55 */
+static unsigned int readings[14], reading = ARRAY_SIZE(readings);
 
 static u8 *cell(unsigned int dev, unsigned int reg)
 {
@@ -87,6 +95,12 @@ static int i2c_smbus_xfer(struct i2c_adapter *bus, u16 dev, unsigned int flags, 
 		return -EIO;
 	if (rw == I2C_SMBUS_READ) {
 		data->byte = *cell(dev, reg);
+		if (dev == 0x55 && reading < ARRAY_SIZE(readings)) {
+			if (reg == 0x02)
+				data->byte = readings[reading] >> 1;
+			if (reg == 0x03)
+				data->byte = (readings[reading++] & 1) << 7;
+		}
 		if (dev == 0x55 && reg == 0x83)
 			data->byte = (data->byte & ~8) | (pins[TXDIS].pad ? 8 : 0);
 		return 0;
@@ -168,16 +182,90 @@ static void up(void)
 	assert(!uf_eu_apply(&profile, &target) && !uf_fiber_start(&f));
 	gpiod_set_value(pins + TXDIS, 0);
 	assert(!uf_gpio_witness(&f.line.supply.wiring, UF_GPIO_IS_OPEN));
+	f.ani.supported = UF_ANI_TEMPERATURE;
+	f.ani.max_age_ns = 2000 * NSEC_PER_MSEC;
 	assert(!uf_fiber_settled(&f) && !uf_fiber_track(&f));
+	assert(f.ani.temperature_mc == 24850 && f.ani.stamp_ns == now);
+	assert(uf_ani_current(&f.ani, now) == UF_ANI_TEMPERATURE);
 }
 
 /* What uf_board_unbind() asks before it gives the line back. */
 static int idle(void) { return uf_gpio_idle(&f.line.supply.wiring); }
 
+/* Feed all possible trimmed means through the chip, board cache and
+ * OMCI encoder. The two largest and two smallest samples are outliers. */
+static void temperature_sweep(void)
+{
+	struct uf_ani_control ani = { 0 };
+	u8 bytes[15];
+
+	for (unsigned int dk = 2329; dk <= 3831; dk++) {
+		int mc = (int)dk * 100 - 273150;
+		int encoded, error;
+		u64 stamp;
+
+		readings[0] = readings[12] = 511;
+		readings[1] = readings[13] = 0;
+		for (unsigned int i = 0; i < 10; i++)
+			readings[2 + i] = dk / 10 + (i < dk % 10);
+		reading = 0;
+		assert(!uf_fiber_track(&f) && reading == ARRAY_SIZE(readings));
+		stamp = now;
+		if (dk < 2330 || dk > 3830) {
+			assert(!f.ani.valid && !uf_ani_test(&f.ani, &ani, now, bytes));
+			assert(!memcmp(bytes, (u8[15]){ 0 }, sizeof(bytes)) && now == stamp);
+			continue;
+		}
+		assert(f.ani.temperature_mc == mc && f.ani.stamp_ns == stamp);
+		assert(uf_ani_test(&f.ani, &ani, now, bytes) == 1 && now == stamp);
+		assert(!memcmp(bytes, (u8[12]){ 0 }, 12) && bytes[12] == 12);
+		encoded = (bytes[13] << 8) | bytes[14];
+		if (encoded >= 32768)
+			encoded -= 65536;
+		/* The signed wire value must be within half a 1/256 °C step. */
+		error = encoded * 1000 - mc * 256;
+		assert(error >= -500 && error <= 500);
+	}
+	puts("ANI-G temperature: 1501 trimmed means and two invalid endpoints passed");
+}
+
 int main(void)
 {
 	unsigned int ms, on = 0, first = 0, second = 0, resets;
 	int stop;
+
+	up();
+	{
+		struct uf_ani_control ani = { 0 };
+		u8 bytes[15];
+		u64 stamp = now;
+
+		assert(uf_ani_test(&f.ani, &ani, now, bytes) == 1 && bytes[12] == 12);
+		assert(bytes[13] == 24 && bytes[14] == 218 && now == stamp);
+		assert(!uf_ani_test(&f.ani, NULL, now + f.ani.max_age_ns, bytes));
+		/* Recover well inside the two-second cache lifetime. Only
+		 * tracking can publish a new sample. Test never polls I2C. */
+		now += 50 * NSEC_PER_MSEC;
+		uf_ani_restart(&ani, now);
+		stamp = now;
+		assert(!uf_ani_test(&f.ani, &ani, now, bytes) && now == stamp);
+		assert(!memcmp(bytes, (u8[15]){ 0 }, sizeof(bytes)));
+		*cell(0x55, 0x03) = 0x80;
+		assert(!uf_fiber_track(&f) && f.ani.temperature_mc == 25850 && f.chip.kelvin == 298);
+		stamp = now;
+		assert(uf_ani_test(&f.ani, &ani, now, bytes) == 1 && now == stamp);
+		assert(bytes[12] == 12 && bytes[13] == 25 && bytes[14] == 218);
+		chip.to = ~0ULL;
+		assert(uf_fiber_track(&f) && !f.ani.valid);
+		assert(!uf_ani_test(&f.ani, &ani, now, bytes));
+		chip.to = 0;
+		assert(!uf_fiber_track(&f) && f.ani.valid);
+		assert(uf_ani_test(&f.ani, &ani, now, bytes) == 1 && bytes[12] == 12);
+		temperature_sweep();
+		gpiod_set_value(pins + TXDIS, 1);
+		assert(!uf_fiber_discard(&f) && !f.ani.valid);
+		assert(!uf_ani_test(&f.ani, &ani, now, bytes));
+	}
 
 	for (ms = 0; ms <= 120; ms += 5) {
 		up();

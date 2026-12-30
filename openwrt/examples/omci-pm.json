@@ -1,0 +1,18 @@
+{
+  "omci_profile": "v1",
+  "inventory": "extended",
+  "capabilities": ["fec_pm"],
+  "tcont": 32769,
+  "ctp": null,
+  "gal": null,
+  "iw": null,
+  "requests": [
+    {"format":"basic","class":256,"instance":0,"operation":"synchronize_time","mask":"0000","pm_offset_s":899},
+    {"format":"basic","class":312,"instance":1,"operation":"create","mask":"0000"},
+    {"format":"basic","class":312,"instance":1,"operation":"get_current_data","mask":"a000","elapsed_ms":999},
+    {"format":"basic","class":312,"instance":1,"operation":"get","mask":"a000","elapsed_ms":1},
+    {"format":"extended","class":2,"instance":0,"operation":"mib_reset","mask":"0000"},
+    {"format":"extended","class":312,"instance":1,"operation":"create","mask":"0000","elapsed_ms":229500000},
+    {"format":"extended","class":312,"instance":1,"operation":"get","mask":"8000"}
+  ]
+}

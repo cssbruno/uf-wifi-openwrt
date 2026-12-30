@@ -260,7 +260,7 @@ if grep -Fxq $'\tregister_mtd_blktrans_devs();' drivers/mtd/mtdcore.c; then
 fi
 grep -q 'IS_ENABLED(CONFIG_MTD_BLKDEVS)' drivers/mtd/mtdcore.c
 cp "$here"/gpon/rtl9607c_{service,dma,queues}.h "$dsa/"
-cp "$here"/gpon/rtl9607c_{mib,bridge,links}.h "$dsa/"
+cp "$here"/gpon/rtl9607c_{mib,bridge,links,pm,actions,ani}.h "$dsa/"
 patch --batch --fuzz=0 "$dsa/rtl9607c_bridge.h" < "$here/gpon/tag-rows.patch"
 patch --batch --fuzz=0 -d "$dsa" -p1 < "$here/gpon/olt-answers.patch"
 cp "$here"/gpon/{onu_storage,rtl8290_profile}.h "$dsa/"

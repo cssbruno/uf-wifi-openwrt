@@ -80,6 +80,7 @@ struct uf_ldd {
 	const struct uf_europa *profile;
 	unsigned char image[UF_LDD_REGS];	/* what the settings must read */
 	unsigned int kelvin;			/* of the last correction */
+	unsigned int measured_dk;		/* current trimmed mean in 0.1 K, zero if invalid */
 	unsigned int bad;			/* device << 8 | register, for the log */
 	bool loaded, started, steering, changing;
 };
@@ -219,6 +220,7 @@ static inline int uf_ldd_reset(struct uf_ldd *l)
 		return err;
 	l->loaded = l->started = l->steering = l->changing = false;
 	l->kelvin = 0;
+	l->measured_dk = 0;
 	l->ops->write(l->ctx, UF_LDD_STAT, 0x99, value | 1);
 	l->ops->wait(l->ctx, UF_LDD_RESET_US);
 	return uf_ldd_witness(l, UF_LDD_IS_OFF);
@@ -345,6 +347,7 @@ static inline int uf_ldd_temperature(struct uf_ldd *l, unsigned int *kelvin)
 	unsigned char hi, lo;
 	int err;
 
+	l->measured_dk = 0;
 	for (i = 0; i < 14; i++) {
 		err = uf_ldd_get(l, UF_LDD_STAT, 0x02, &hi);
 		if (!err)
@@ -358,6 +361,10 @@ static inline int uf_ldd_temperature(struct uf_ldd *l, unsigned int *kelvin)
 	}
 	for (i = 2; i < 12; i++)
 		sum += t[i];
+	/* Keep the measured temperature separate from the clamped table
+	 * index. A correction may also skip a one-degree change. */
+	if (t[2] >= UF_LDD_KELVIN && t[11] < UF_LDD_KELVIN + sizeof(l->profile->apd))
+		l->measured_dk = sum;
 	sum /= 10;
 	if (sum < UF_LDD_KELVIN)
 		sum = UF_LDD_KELVIN;

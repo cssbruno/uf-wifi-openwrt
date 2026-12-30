@@ -75,6 +75,16 @@ esac
         self.assertEqual(self.reconcile(idle, 'auto'), '600')
         self.assertEqual(sorted(p.name for p in (self.root/'net').iterdir()), ['pon0','pon0.600'])
 
+    def test_full_grant_with_saved_vlans(self):
+        tags = 'live=1 untagged=0 other=0 ' + ' '.join(f'{i}=1' for i in range(101, 118))
+        # Manual entries and the boot VLAN keep their places. The last
+        # automatic entry may not fit, but it must still be validated.
+        self.assertEqual(self.reconcile(tags), '600 ' + ' '.join(map(str, range(101, 117))))
+        saved = '201 202 203 204 205 206 207 208'
+        self.assertEqual(self.reconcile(tags, 'auto '+saved), '600 '+saved+' 101 102 103 104 105 106 107 108')
+        self.assertIsNone(self.reconcile(tags.replace('117=1', '4094=1')))
+        self.assertIsNone(self.reconcile(tags.replace('117=1', '108=1')))
+
     def test_unmanaged_and_busy_devices(self):
         self.add(400)
         live = 'live=1 untagged=0 other=0 400=3 401=1'
@@ -187,7 +197,7 @@ next
     def test_bad_data_cannot_add_or_delete(self):
         self.assertEqual(self.reconcile('live=1 untagged=0 other=0 300=5'), '600 300')
         for token in ('4084=1', '4094=3', '4095=3', '0=1', '1=0', '1=yes', '../1=1', '003=1',
-                      '1=4294967296', '13=1 13=2', '1=1 2=2 3=3 4=4 5=5 6=6 7=1 8=1 9=1'):
+                      '1=4294967296', '13=1 13=2', ' '.join(f'{i}=1' for i in range(1, 19))):
             self.assertIsNone(self.reconcile('live=1 untagged=0 other=0 '+token))
             self.assertFalse((self.root/'net/pon0.13').exists())
         for line in ('live=0 untagged=0 other=0 300=1', 'live=0 untagged=1 other=0',

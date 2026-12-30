@@ -1,7 +1,7 @@
 """Tests run with a pseudo-terminal only. No router or network is accessed."""
 import os
 import json
-from itertools import product
+from itertools import combinations, product
 from pathlib import Path
 import pty
 import select
@@ -737,6 +737,26 @@ int main(void)
             with self.assertRaises(ValueError):
                 offline.check_queues(dict(sample, **change), sample['crc32'], session, service)
 
+    def test_queue_table_needs_evidence_for_other_tconts(self):
+        binding = offline.parse_binding((EXAMPLES/'onu.status').read_bytes())
+        for doc in (self.legacy_queue_sample(), json.loads((EXAMPLES/'queues.json').read_bytes())):
+            def check():
+                return offline.check_queues(doc, doc['crc32'], *binding)
+            doc['routes'].append(dict(doc['routes'][1], tcont=32770, queue_us=32776, slot=18))
+            self.assertTrue(check()[1])
+            doc['tcont_range'] = dict(first=32769, count=2)
+            result, issues = check()
+            self.assertFalse(issues)
+            self.assertEqual(result['route'], 2)
+            doc['routes'][1]['tcont'] = 32770
+            self.assertIsNone(check()[0]['route'])
+            for invalid in (None, {}, dict(first=32769, count=True), dict(first=32769, count=0),
+                            dict(first=32769, count=9), dict(first=65534, count=2),
+                            dict(first=32770, count=1), dict(first=32769, count=2, extra=0)):
+                doc['tcont_range'] = invalid
+                with self.assertRaises(ValueError):
+                    check()
+
     def test_queue_cycle(self):
         gpon = firmware.HERE/'gpon'
         sample = json.loads((EXAMPLES/'queues.json').read_bytes())
@@ -1052,6 +1072,18 @@ int main(void)
                     self.assertEqual(len(output['omci_profile']['sequence']), len(data['requests']))
                     self.assertEqual(bool(output['differences']), bool(code))
 
+    def test_omci_zero_instances(self):
+        p = json.loads((EXAMPLES/'omci-sequence.json').read_bytes())
+        p.update(ctp=0, gal=0, iw=0)
+        for row in p['requests']:
+            if row['class'] in (268, 266, 272):
+                row['instance'] = 0
+        plan, issues = offline.check_sequence(p)
+        self.assertFalse(issues)
+        lines = [r['line'] for r in plan['sequence'] if 'line' in r]
+        self.assertEqual([(r['class'], r['instance']) for r in lines if r['class'] in (268, 266, 272)],
+                         [(268, 0), (272, 0), (266, 0)])
+
     def test_omci_malformed(self):
         p = json.loads((EXAMPLES/'omci-profile.json').read_bytes())
         row = p['requests'][2]
@@ -1061,7 +1093,7 @@ int main(void)
             with self.assertRaises(ValueError):
                 offline.check_profile(dict(p, requests=[dict(row, **change)]))
         for change in ({'requests': []}, {'inventory': 1}, {'omci_profile': 'v2'}, {'tcont': False},
-                       {'gal': 0}, {'ctp': -1}, {'iw': 0}, {'secret': 'private'}):
+                       {'gal': -1}, {'ctp': -1}, {'iw': -1}, {'tcont': 65535}, {'secret': 'private'}):
             with self.assertRaises(ValueError):
                 offline.check_profile(dict(p, **change))
 
@@ -1471,6 +1503,561 @@ int main(void)
                 offline.compare(json.dumps(pair))
         with self.assertRaises(ValueError):
             offline.compare(self.example.replace(b'"olt":', b'"olt": {}, "olt":'))
+
+
+class SubscriberTests(unittest.TestCase):
+    def setUp(self):
+        self.p = json.loads((EXAMPLES/'omci-subscriber.json').read_bytes())
+
+    @staticmethod
+    def row(cls, i, op='create', mask='0000', fmt='basic', **kwargs):
+        return {'format': fmt, 'class': cls, 'instance': i, 'operation': op, 'mask': mask, **kwargs}
+
+    def run_rows(self, *rows):
+        plan, issues = offline.check_sequence(dict(self.p, requests=list(rows)))
+        self.assertEqual(len(plan['sequence']), len(rows), issues)
+        return [row['request'] for row in plan['sequence'] if not row['consistent']]
+
+    def test_omci_subscriber(self):
+        plan, issues = offline.check_sequence(self.p)
+        self.assertFalse(issues)
+        run = offline_cli('--omci-sequence', EXAMPLES/'omci-subscriber.json')
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(json.loads(run.stdout)['omci_profile'], plan)
+        self.assertEqual(plan['mib_readings'][0]['read_count'], 1)
+        self.assertIn({'class': 266, 'instance': 0, 'ctp': 32, 'gal': 0}, plan['instances'])
+        sub = self.p['subscriber']
+        for change in (dict(queues=[]), dict(queues=[1, 2]), dict(queues=[32768]*2),
+                       dict(queues=[True, 32768]), dict(queues=list(range(32768, 32900))),
+                       dict(ethernet=0, veip=0), dict(veip=258), dict(veip=32770), dict(veip=256),
+                       dict(tconts=9), dict(tconts=True), dict(router=1), dict(raw='data')):
+            with self.assertRaises(ValueError):
+                offline.check_profile(dict(self.p, subscriber=dict(sub, **change)))
+        for change in (dict(inventory='missing'), dict(tcont=65534), dict(subscriber=None)):
+            with self.assertRaises(ValueError):
+                offline.check_profile(dict(self.p, **change))
+
+    def test_subscriber_queue_tcont_inventory(self):
+        sub = self.p['subscriber']
+        for invalid in (None, 'other', [], [32769], [32769, 32770, 32770],
+                        [32768, 32769], [32769, 32771], [True, 32769]):
+            with self.subTest(ports=invalid), self.assertRaises(ValueError):
+                offline.check_profile(dict(self.p, subscriber=dict(sub, queue_tconts=invalid)))
+        sub['queues'] = [32768, 1, 32784, 2]
+        with self.assertRaisesRegex(ValueError, 'T-CONT'):
+            offline.check_profile(self.p)
+        sub['queue_tconts'] = [32769, 32770]
+        self.assertFalse(offline.check_sequence(self.p)[1])
+        del sub['queue_tconts']
+        self.assertFalse(offline.check_sequence(self.p)[1])
+
+    def test_omci_structure_only(self):
+        args = [sys.executable, '-B', offline.__file__, '--structure-only']
+        example = EXAMPLES/'omci-management.json'
+        with tempfile.TemporaryDirectory() as tmp:
+            def check(*flags):
+                return subprocess.run([*args, *flags], cwd=tmp, text=True, capture_output=True)
+            completed = check('--json', '--omci-sequence', example)
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            result = json.loads(completed.stdout)
+            self.assertTrue(result['structure_only'])
+            self.assertFalse(result['physical_trial'])
+            self.assertNotIn('crc32', result)
+            self.assertEqual(result['omci_profile']['requests'], 22)
+            self.assertEqual(result['omci_profile']['pm_clock'],
+                             dict(sync_request=5, interval=0, remaining_ms=900000))
+            steps = result['omci_profile']['sequence']
+            self.assertEqual(steps[0]['table_sizes'], {'8000': 60, '4000': 22})
+            self.assertEqual(steps[1]['fragment'], dict(index=0, offset=0, size=60))
+            self.assertEqual(steps[2]['fragment'], dict(index=0, offset=0, size=22))
+            output = check('--omci-sequence', example).stdout
+            self.assertIn('ME 287 · supported classes · 2 5 6 7', output)
+            self.assertIn('ME 287 · 4000 · Get Next 0 · 22 bytes at offset 0', output)
+            self.assertIn('Autonomous notifications · basic until request 1, then extended', output)
+            self.assertIn('Request 5 · PM interval 0 · 900000 ms until next boundary', output)
+            self.assertIn('Request 8 · class 312 · current interval counters', output)
+            self.assertIn('Request 9 · class 312 · previous interval counters', output)
+            clock = check('--omci-sequence', EXAMPLES/'omci-pm.json')
+            self.assertEqual(clock.returncode, 0, clock.stderr)
+            self.assertIn('Request 3 · PM interval 0 · 1 ms until next boundary', clock.stdout)
+            self.assertIn('Request 4 · PM interval 1 · 900000 ms until next boundary', clock.stdout)
+            self.assertIn('Request 7 · PM interval 0 · 900000 ms until next boundary', clock.stdout)
+            self.assertEqual(result['differences'], [])
+            self.assertIn('firmware image unchecked', check('--omci-profile', example).stdout)
+            self.assertEqual(check().returncode, 2)
+            self.assertEqual(check('--compare', example).returncode, 2)
+            self.assertEqual(check('--omci-sequence', example, '--compare', example).returncode, 2)
+            self.assertEqual(check('--omci-profile', Path(tmp)/'missing.json').returncode, 2)
+            record = json.loads(example.read_text())
+            record['capabilities'] = []
+            path = Path(tmp)/'unsupported.json'
+            path.write_text(json.dumps(record))
+            self.assertEqual(check('--omci-sequence', path).returncode, 1)
+
+    def test_omci_ani_diagnostics(self):
+        example = json.loads((EXAMPLES/'omci-ani.json').read_bytes())
+        plan_example, issues = offline.check_sequence(example)
+        self.assertFalse(issues)
+        self.assertEqual(plan_example['mib_readings'][0]['lines'], 97)
+        self.assertTrue(offline.check_sequence(dict(example, capabilities=[]))[1])
+
+        def plan(caps, *requests):
+            return offline.check_sequence(dict(self.p, capabilities=caps, requests=list(requests)))
+        r = self.row
+        probe = r(263, 32769, 'test')
+        self.assertTrue(plan([], probe)[1])
+        self.assertFalse(plan(['ani_test'], probe)[1])
+        self.assertTrue(plan(['ani_test'], r(263, 1, 'test'))[1])
+        self.assertTrue(plan(['ani_test'], r(263, 32769, 'get', '0040'))[1])
+        for cap, mask in [('ani_rx_power', '0040'), ('ani_tx_power', '0004')]:
+            self.assertFalse(plan([cap], probe, r(263, 32769, 'get', mask))[1])
+            self.assertTrue(plan([cap], r(263, 32769, 'get', '0044'))[1])
+            self.assertTrue(plan([cap], r(263, 32769, 'set', mask))[1])
+            own, other = ('01b0', '0003') if cap == 'ani_rx_power' else ('0183', '0030')
+            self.assertFalse(plan([cap], r(263, 32769, 'set', own), r(263, 32769, 'get', own))[1])
+            self.assertTrue(plan([cap], r(263, 32769, 'set', other))[1])
+            self.assertTrue(plan(['ani_test'], r(263, 32769, 'get', own))[1])
+        self.assertFalse(plan(['ani_rx_power', 'ani_tx_power'], r(263, 32769, 'get', 'fff7'))[1])
+        read = r(2, 0, 'mib_upload')
+        caps = ['ani_rx_power', 'ani_tx_power']
+        initial, issues = plan(caps, read)
+        self.assertFalse(issues)
+        n = initial['mib_readings'][0]['lines']
+        result, issues = plan(caps, read, *([r(2, 0, 'mib_upload_next')] * n))
+        self.assertFalse(issues)
+        self.assertEqual([entry['line']['mask'] for entry in result['sequence'][1:]
+                          if entry['line']['class'] == 263], ['fff7'])
+
+    def test_omci_catalog_fragments(self):
+        get = self.row(287, 0, 'get', 'c000')
+        classes = self.row(287, 0, 'get_next', '8000')
+        messages = self.row(287, 0, 'get_next', '4000')
+        rows = [get, classes, messages, dict(get, mask='4000'), classes, messages,
+                classes, dict(classes, sequence=65535), dict(classes, sequence=0), classes]
+        plan, issues = offline.check_sequence(dict(self.p, requests=rows))
+        self.assertEqual(len(issues), 2)
+        self.assertEqual([s['request'] for s in plan['sequence'] if not s['consistent']], [7, 8])
+        self.assertEqual(plan['sequence'][0]['table_sizes'], {'8000': 54, '4000': 14})
+        self.assertEqual(plan['sequence'][3]['table_sizes'], {'4000': 14})
+        self.assertEqual([s['fragment'] for s in plan['sequence'] if s['mask'] == '8000' and s['consistent']],
+                         [dict(index=0, offset=0, size=29), dict(index=1, offset=29, size=25)] * 2)
+        self.assertEqual(self.run_rows(dict(get, mask='4000'), classes, messages, messages), [2, 4])
+        extended = dict(classes, format='extended')
+        self.assertEqual(self.run_rows(get, extended, extended), [3])
+        self.assertEqual(self.run_rows(get, extended, classes), [])
+        self.assertEqual(self.run_rows(get, classes, dict(classes, sequence=65535), classes), [3])
+        for bad in (dict(get, sequence=0), dict(classes, sequence=True), dict(classes, sequence=-1),
+                    dict(classes, sequence=65536), dict(classes, sequence='0'),
+                    self.row(171, 1, 'get', '0400', sequence=0)):
+            with self.assertRaises(ValueError):
+                offline.check_sequence(dict(self.p, requests=[bad]))
+
+    def test_omci_vlan_fragments(self):
+        r = self.row
+        get = r(171, 1, 'get', '0400')
+        more = dict(get, operation='get_next')
+        repeat = dict(more, sequence=0)
+        rows = [r(171, 1), get, more, dict(more, sequence=2), more, more,
+                repeat, r(171, 1, 'delete'), more, dict(repeat, format='extended'),
+                dict(more, format='extended'), r(2, 0, 'mib_reset'), repeat]
+        plan, issues = offline.check_sequence(dict(self.p, requests=rows))
+        self.assertEqual([s['request'] for s in plan['sequence'] if not s['consistent']], [4, 6, 11, 13], issues)
+        self.assertEqual(plan['sequence'][1]['table_sizes'], {'0400': 48})
+        first, second = dict(index=0, offset=0, size=29), dict(index=1, offset=29, size=19)
+        self.assertEqual([s['fragment'] for s in plan['sequence'] if 'fragment' in s],
+                         [first, second, first, second, dict(index=0, offset=0, size=48)])
+        self.assertEqual(self.run_rows(r(171, 1), get, dict(more, sequence=2, elapsed_ms=59999),
+                                       dict(repeat, elapsed_ms=1)), [3, 4])
+        self.assertEqual(self.run_rows(r(171, 1), get, r(171, 2), dict(get, instance=2), repeat), [5])
+        for bad in (dict(more, sequence=True), dict(more, sequence=-1), dict(more, sequence=65536),
+                    dict(get, table_rows=True), dict(get, table_rows=13), dict(more, table_rows=3),
+                    dict(get, mask='8000', table_rows=3)):
+            with self.assertRaises(ValueError):
+                offline.check_sequence(dict(self.p, requests=[bad]))
+
+    def test_omci_vlan_table_edits(self):
+        r = self.row
+        get = r(171, 1, 'get', '0400')
+        more = dict(get, operation='get_next')
+        edit = r(171, 1, 'set', '0400')
+        batch = r(171, 1, 'set_table', '0400', 'extended')
+        rows = [r(171, 1), get, edit, more, more, get, dict(more, sequence=2), more,
+                dict(get, table_rows=5), dict(get, table_rows=4), dict(more, sequence=2),
+                batch, dict(get, table_rows=12), dict(more, sequence=6), more,
+                batch, dict(get, table_rows=0), more, r(171, 1, 'delete'), r(171, 1), get, more]
+        plan, issues = offline.check_sequence(dict(self.p, requests=rows))
+        steps = plan['sequence']
+        self.assertEqual([s['request'] for s in steps if not s['consistent']], [8, 9, 15, 18], issues)
+        self.assertEqual(steps[4]['fragment']['size'], 19)  # The edit did not change the snapshot.
+        self.assertIsNone(steps[5]['table_sizes']['0400'])
+        self.assertIsNone(steps[6]['fragment']['size'])
+        self.assertEqual(steps[10]['fragment'], dict(index=2, offset=58, size=6))
+        self.assertEqual(steps[13]['fragment'], dict(index=6, offset=174, size=18))
+        self.assertEqual(steps[20]['table_sizes'], {'0400': 48})
+        with tempfile.TemporaryDirectory() as folder:
+            profile = Path(folder)/'rows.json'
+            profile.write_text(json.dumps(dict(self.p, requests=rows[:7])))
+            run = offline_cli('--omci-sequence', profile, module=offline)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            text = run.stdout.decode()
+            self.assertIn('ME 171 · 0400 · 48 bytes', text)
+            self.assertIn('ME 171 · 0400 · Get Next 1 · 19 bytes at offset 29', text)
+            self.assertIn('ME 171 · 0400 · Get Next 2 · unknown size at offset 58', text)
+
+    def test_omci_catalog_without_bridge(self):
+        p = dict(self.p, requests=[self.row(287, 0, 'get', 'c000')], inventory='basic',
+                 capabilities=['upstream_pm', 'downstream_pm', 'ani_test'])
+        del p['subscriber']
+        plan, issues = offline.check_sequence(p)
+        self.assertFalse(issues)
+        self.assertEqual(plan['catalog']['classes'], [2, 5, 7, 256, 257, 262, 263, 266, 268, 272, 287])
+        self.assertEqual(plan['catalog']['messages'], [4, 6, 8, 9, 11, 12, 13, 14, 15, 18, 24, 26, 27])
+        for cls in (273, 274, 321, 322):
+            self.assertTrue(offline.check_profile(dict(p, requests=[self.row(cls, 1)]))[1])
+        p['capabilities'].append('gem_pm')
+        plan, issues = offline.check_sequence(p)
+        self.assertFalse(issues)
+        self.assertIn(341, plan['catalog']['classes'])
+        self.assertIn(28, plan['catalog']['messages'])
+        self.assertNotIn(16, plan['catalog']['messages'])
+        self.assertNotIn('notifications', plan)
+        p['capabilities'].append('fec_pm')
+        plan, issues = offline.check_sequence(p)
+        self.assertFalse(issues)
+        self.assertIn(16, plan['catalog']['messages'])
+        self.assertNotIn(17, plan['catalog']['messages'])
+        self.assertEqual(plan['notifications'], dict(format='basic', first_extended_request=None))
+
+    def test_omci_alarm_audit(self):
+        example = EXAMPLES/'omci-alarms.json'
+        plan, issues = offline.check_sequence(json.loads(example.read_bytes()))
+        self.assertFalse(issues)
+        self.assertEqual(plan['alarm_readings'], [
+            dict(request=4, format='basic', mode=0, count=2, max_count=2, next_requests=3,
+                 records=[{'index': 0, 'class': 263, 'instance': 1}, {'index': 1, 'class': 312, 'instance': 1}]),
+            dict(request=10, format='extended', mode=1, count=0, max_count=0, next_requests=1, ani_arc=1)])
+        self.assertEqual([s['alarm_next'] for s in plan['sequence'] if 'alarm_next' in s], [
+            dict(snapshot=4, index=0, reply='record'), dict(snapshot=4, index=1, reply='record'),
+            dict(snapshot=4, index=1, reply='record'), dict(snapshot=10, index=0, reply='empty')])
+        output = subprocess.check_output([sys.executable, '-B', offline.__file__, '--structure-only',
+                                          '--omci-sequence', example], text=True)
+        self.assertIn('Alarms · request 4 · basic · mode 0 · 2 records', output)
+        self.assertEqual(output.count('Alarm 1 · class 312 · instance 1'), 1)
+        self.assertIn('ANI-G ARC 1', output)
+        self.assertIn('Request 11 · Get All Alarms Next 0 · empty', output)
+
+    def test_omci_alarm_limits(self):
+        r = self.row
+        get = r(2, 0, 'get_all_alarms')
+        more = r(2, 0, 'get_all_alarms_next')
+        reset = r(2, 0, 'mib_reset')
+        p = dict(self.p, capabilities=['ani_rx_power', 'ani_tx_power', 'fec_pm', 'gem_pm',
+                                       'upstream_pm', 'downstream_pm'])
+        rows = [r(273, 7), r(312, 32769), r(268, 3), r(341, 3), r(47, 5), r(321, 5), r(322, 5)]
+        plan, issues = offline.check_sequence(dict(p, requests=[*rows, get, more, dict(more, sequence=4)]))
+        self.assertFalse(issues)
+        audit, = plan['alarm_readings']
+        self.assertEqual(audit['max_count'], 4)  # ANI-G, FEC and two Ethernet directions
+        self.assertIsNone(audit['count'])
+        self.assertEqual(plan['sequence'][-2]['alarm_next']['reply'], 'possible')
+        self.assertEqual(plan['sequence'][-1]['alarm_next']['reply'], 'empty')
+        self.assertTrue(offline.check_sequence(dict(p, requests=[*rows, dict(get, alarm_count=5)]))[1])
+        self.assertEqual(self.run_rows(get, more, reset, more), [4])
+        self.assertEqual(self.run_rows(more, get, dict(more, format='extended'), more), [1, 3])
+        for bad in (dict(get, alarm_mode=True), dict(get, alarm_mode=2), dict(get, alarm_count=None),
+                    dict(get, alarm_count=-1), dict(get, alarm_count=65536), dict(get, sequence=0),
+                    dict(more, sequence=True), dict(more, sequence=65536), dict(more, alarm_mode=1),
+                    dict(reset, alarm_count=1), dict(reset, elapsed_ms=True), dict(get, elapsed_ms=-1),
+                    dict(more, elapsed_ms=1.5), dict(reset, elapsed_ms=2**32)):
+            with self.assertRaises(ValueError):
+                offline.check_profile(dict(self.p, requests=[bad]))
+
+    def test_omci_alarm_observations(self):
+        r = self.row
+        get = r(2, 0, 'get_all_alarms')
+        more = r(2, 0, 'get_all_alarms_next')
+        p = dict(self.p, capabilities=['ani_rx_power', 'fec_pm', 'upstream_pm', 'downstream_pm'])
+        # Use non-numeric order. FEC takes the slot released by downstream PM.
+        rows = [r(47, 5), r(321, 5), r(322, 5), r(321, 5, 'delete'), r(312, 32769), r(321, 5)]
+        entities = [(263, 32769), (312, 32769), (322, 5), (321, 5)]
+
+        def record(i, target):
+            return dict(more, sequence=i, alarm_class=target[0], alarm_instance=target[1])
+
+        def check(audit, *steps):
+            return offline.check_sequence(dict(p, requests=[*rows, audit, *steps]))
+
+        for mode, arc in product((0, 1), repeat=2):
+            eligible = entities[2:] if mode and arc else entities
+            for size in range(len(eligible) + 1):
+                audit = dict(get, alarm_count=size, alarm_mode=mode, ani_arc=arc)
+                for subset in combinations(eligible, size):
+                    # Read backwards after Delete, then request every index again.
+                    reads = [record(i, e) for i, e in enumerate(subset)]
+                    plan, issues = check(audit, r(322, 5, 'delete'), *reversed(reads), *reads)
+                    self.assertFalse(issues, (mode, arc, subset))
+                    frozen, = plan['alarm_readings']
+                    self.assertEqual(frozen['max_count'], len(eligible))
+                    self.assertEqual(frozen.get('records', []), [
+                        {'index': i, 'class': cls, 'instance': instance}
+                        for i, (cls, instance) in enumerate(subset)])
+        suppressed = dict(get, alarm_mode=1, ani_arc=1)
+        self.assertTrue(check(dict(suppressed, alarm_count=3))[1])
+        for target in (entities[0], entities[1], (341, 5), (321, 55)):
+            self.assertTrue(check(suppressed, record(0, target))[1])
+        self.assertFalse(check(dict(get, alarm_mode=1, alarm_count=4))[1])
+        self.assertTrue(check(dict(get, alarm_count=4), record(0, entities[1]))[1])
+        self.assertTrue(check(dict(get, alarm_count=0), record(0, entities[0]))[1])
+        self.assertTrue(check(get, record(0, entities[0]), record(0, entities[1]))[1])
+        self.assertTrue(check(get, record(0, entities[1]), record(2, entities[2]))[1])
+        self.assertTrue(check(get, record(2, entities[2]), record(0, entities[1]))[1])
+        self.assertTrue(check(get, record(0, entities[1]), record(1, entities[1]))[1])
+        plan, issues = check(get, record(1, entities[3]), dict(more, sequence=0), dict(more, sequence=2))
+        self.assertFalse(issues)
+        self.assertEqual(plan['alarm_readings'][0]['max_count'], 2)
+        self.assertEqual([s['alarm_next']['reply'] for s in plan['sequence'][-3:]],
+                         ['record', 'record', 'empty'])
+        self.assertTrue(offline.check_profile(dict(self.p, requests=[suppressed]))[1])
+        for bad in (dict(get, ani_arc=True), dict(get, ani_arc=2), dict(get, ani_arc=None),
+                    dict(more, ani_arc=1), dict(get, alarm_class=263, alarm_instance=1),
+                    dict(more, alarm_class=263), dict(more, alarm_instance=1),
+                    record(0, (True, 0)), record(0, (263, 65536)), record(0, (263, -1))):
+            with self.assertRaises(ValueError):
+                offline.check_profile(dict(p, requests=[bad]))
+
+    def test_omci_pm_clock(self):
+        r = self.row
+        make = r(312, 32769)
+        history = r(312, 32769, 'get', 'a000')
+        current = r(312, 32769, 'get_current_data', 'a000', elapsed_ms=1)
+        sync = r(256, 0, 'synchronize_time')
+        p = dict(self.p, capabilities=['fec_pm'])
+        rows = [make, history, dict(sync, pm_offset_s=899), dict(history, elapsed_ms=999),
+                current, dict(history, mask='4000'), r(2, 0, 'mib_reset'),
+                dict(make, elapsed_ms=255 * 900000), dict(history, mask='8000'), sync]
+        result, issues = offline.check_sequence(dict(p, requests=rows))
+        self.assertFalse(issues)
+        steps = result['sequence']
+        self.assertNotIn('pm_clock', steps[1])
+        self.assertEqual(steps[1]['pm_bin'], 'previous')
+        self.assertEqual(steps[2]['pm_clock'], dict(sync_request=3, interval=0, remaining_ms=1000))
+        self.assertEqual(steps[3]['pm_clock'], dict(sync_request=3, interval=0, remaining_ms=1))
+        self.assertEqual(steps[4]['pm_clock'], dict(sync_request=3, interval=1, remaining_ms=900000))
+        self.assertEqual(steps[4]['pm_bin'], 'current')
+        self.assertNotIn('pm_clock', steps[5])
+        self.assertNotIn('pm_bin', steps[5])
+        self.assertEqual(steps[8]['pm_clock'], dict(sync_request=3, interval=0, remaining_ms=900000))
+        self.assertNotIn('pm_bin', steps[8])
+        self.assertEqual(result['pm_clock'], dict(sync_request=10, interval=0, remaining_ms=900000))
+        result, issues = offline.check_sequence(dict(p, requests=[sync, history]))
+        self.assertTrue(issues)
+        self.assertNotIn('pm_clock', result)
+        self.assertNotIn('pm_bin', result['sequence'][1])
+        for bad in (-1, 900, True, 0.5, None, '1'):
+            with self.assertRaises(ValueError):
+                offline.check_profile(dict(p, requests=[dict(sync, pm_offset_s=bad)]))
+        for row in (make, current, history, r(256, 0, 'get', '8000'), r(2, 0, 'mib_reset')):
+            with self.assertRaises(ValueError):
+                offline.check_profile(dict(p, requests=[dict(row, pm_offset_s=0)]))
+
+    def test_omci_shared_pm_clock(self):
+        r = self.row
+        rows = [r(256, 0, 'synchronize_time', pm_offset_s=899), r(312, 32769),
+                r(268, 17), r(341, 17, elapsed_ms=999), r(47, 8), r(321, 8),
+                r(322, 8, elapsed_ms=1), r(273, 7), r(273, 7, 'get', '8000')]
+        monitors = [(312, 32769, 'fe00'), (341, 17, 'fc00'), (321, 8, 'ffff'), (322, 8, 'ffff')]
+        for cls, instance, mask in monitors:
+            rows.extend((r(cls, instance, 'get', mask, 'extended'),
+                         r(cls, instance, 'get_current_data', 'a000')))
+        result, issues = offline.check_sequence(dict(self.p, requests=rows, capabilities=[
+            'fec_pm', 'gem_pm', 'downstream_pm', 'upstream_pm']))
+        self.assertFalse(issues)
+        self.assertNotIn('pm_clock', result['sequence'][8])
+        self.assertNotIn('pm_bin', result['sequence'][8])
+        reads = result['sequence'][9:]
+        self.assertEqual([row['pm_bin'] for row in reads], ['previous', 'current'] * 4)
+        for row in reads:
+            self.assertEqual(row['pm_clock'], dict(sync_request=1, interval=1, remaining_ms=900000))
+
+    def test_omci_snapshot_timeouts(self):
+        r = self.row
+        get = r(2, 0, 'get_all_alarms', alarm_count=1)
+        more = r(2, 0, 'get_all_alarms_next', sequence=0)
+        cap = r(287, 0, 'get', 'c000')
+        classes = r(287, 0, 'get_next', '8000', sequence=0)
+        messages = dict(classes, mask='4000')
+        upload = r(2, 0, 'mib_upload')
+        line = r(2, 0, 'mib_upload_next')
+        p = dict(self.p, capabilities=['ani_rx_power'])
+        rows = [get, upload, cap, dict(more, elapsed_ms=30000), dict(classes, elapsed_ms=29999),
+                dict(line, elapsed_ms=1), messages, dict(more, sequence=1, elapsed_ms=29999),
+                dict(more, elapsed_ms=1), classes, get, more]
+        plan, issues = offline.check_sequence(dict(p, requests=rows))
+        self.assertEqual([s['request'] for s in plan['sequence'] if not s['consistent']], [6, 7, 9])
+        self.assertEqual(len(issues), 3)
+        self.assertTrue(all('expired' in message for message in issues))
+        self.assertEqual([s['alarm_next']['reply'] for s in plan['sequence'] if 'alarm_next' in s],
+                         ['record', 'empty', 'empty', 'record'])
+        for start, read in ((upload, line), (cap, classes), (get, more)):
+            rows = [start, dict(read, elapsed_ms=59999), dict(read, elapsed_ms=59999),
+                    dict(read, elapsed_ms=60000), start, read]
+            plan, issues = offline.check_sequence(dict(p, requests=rows))
+            self.assertEqual([s['request'] for s in plan['sequence'] if not s['consistent']], [4], issues)
+        table = r(171, 1, 'get', '0400')
+        next_row = dict(table, operation='get_next')
+        self.assertEqual(self.run_rows(r(171, 1), table, dict(next_row, elapsed_ms=59999),
+                                       dict(next_row, elapsed_ms=60000), table, next_row), [4])
+        self.assertEqual(self.run_rows(r(268, 17), r(272, 10), r(266, 19, ctp=17, gal=10, elapsed_ms=1)), [])
+
+    def test_omci_notification_format(self):
+        p = dict(self.p, capabilities=['ani_rx_power'])
+        get = self.row(287, 0, 'get', 'c000')
+        reset = self.row(2, 0, 'mib_reset')
+        plan, issues = offline.check_sequence(dict(p, requests=[get, reset]))
+        self.assertFalse(issues)
+        self.assertEqual(plan['notifications'], dict(format='basic', first_extended_request=None))
+        rows = [get, dict(get, format='extended'), reset, get]
+        plan, issues = offline.check_sequence(dict(p, requests=rows))
+        self.assertFalse(issues)
+        self.assertEqual(plan['notifications'], dict(format='extended', first_extended_request=2))
+        plan, issues = offline.check_sequence(dict(p, requests=rows + [self.row(2, 0, 'mib_upload_next')]))
+        self.assertTrue(issues)
+        self.assertNotIn('notifications', plan)
+
+    def test_omci_owner_capabilities(self):
+        r = self.row
+        catalog = [r(287, 0, 'get', 'c000'), r(287, 0, 'get_next', '8000'),
+                   r(287, 0, 'get_next', '4000')]
+        self.assertEqual(self.run_rows(*catalog), [])
+        self.assertEqual(self.run_rows(catalog[0], r(2, 0, 'mib_reset'), catalog[1]), [3])
+        self.assertTrue(offline.check_profile(dict(self.p, requests=[dict(catalog[1], mask='c000')]))[1])
+        caps = ['gem_pm', 'fec_pm', 'upstream_pm', 'downstream_pm', 'software_download',
+                'activate_software', 'commit_software', 'reboot']
+        rows = [r(273, 7), r(312, 32769), r(312, 32769, 'get_current_data', 'fe00'),
+                r(268, 17), r(341, 17), r(341, 17, 'get_current_data', 'fc00', 'extended'),
+                r(47, 8), r(321, 8), r(322, 8), r(321, 8, 'get_current_data', 'ffff', 'extended'),
+                r(6, 384, 'test'), r(256, 0, 'test'), r(2, 0, 'mib_upload')]
+        def plan(*items):
+            return offline.check_sequence(dict(self.p, capabilities=caps, requests=list(items)))
+        result, issues = plan(*rows)
+        self.assertFalse(issues)
+        n = result['mib_readings'][0]['lines']
+        result, issues = plan(*rows, *([r(2, 0, 'mib_upload_next')] * n))
+        self.assertFalse(issues)
+        self.assertEqual([(s['line']['class'], s['line']['mask']) for s in result['sequence'][-6:]],
+                         [(273, 'fc00'), (273, '0200'), (312, '4000'), (341, '4000'),
+                          (321, '4000'), (322, '4000')])
+        for profile_id in (0, 65535):
+            self.assertFalse(plan(r(273, profile_id), r(274, profile_id),
+                                  r(273, profile_id, 'get', '8000'),
+                                  r(274, profile_id, 'delete'), r(273, profile_id, 'delete'))[1])
+        for item in (r(312, 1), r(341, 17), r(321, 8), r(7, 0, 'test'),
+                     r(312, 32769, 'get_current_data', 'ff00')):
+            self.assertTrue(plan(item)[1], item)
+        self.assertTrue(plan(*rows, r(321, 8, 'get_current_data', 'ffff'))[1])
+        self.assertTrue(plan(*rows, r(47, 8, 'delete'))[1])
+        self.assertTrue(plan(*rows, r(268, 17, 'delete'))[1])
+        self.assertFalse(plan(*rows, r(341, 17, 'delete'), r(268, 17, 'delete'),
+                              r(321, 8, 'delete'), r(322, 8, 'delete'), r(47, 8, 'delete'))[1])
+        self.assertTrue(offline.check_profile(dict(self.p, requests=rows))[1])
+        actions = [r(7, 1, op) for op in ('start_software_download', 'download_section',
+                                          'end_software_download', 'activate_software', 'commit_software')]
+        self.assertFalse(plan(*actions, r(256, 0, 'reboot'))[1])
+        self.assertTrue(plan(actions[0], actions[2])[1])
+        self.assertTrue(plan(actions[0], r(7, 0, 'download_section'))[1])
+        self.assertTrue(plan(actions[0], r(2, 0, 'mib_reset'), actions[1])[1])
+        interrupted = (actions[0], actions[1], r(2, 0, 'mib_reset'))
+        for action in actions[3:]:
+            self.assertTrue(plan(*interrupted, action)[1])
+            self.assertFalse(plan(*interrupted, dict(action, instance=0))[1])
+        self.assertFalse(plan(*interrupted, *actions)[1])
+        self.assertTrue(plan(actions[0], r(256, 0, 'reboot'))[1])
+        for bad in (['gem_pm', 'gem_pm'], ['bogus'], True, [3]):
+            with self.assertRaises(ValueError):
+                offline.check_profile(dict(self.p, capabilities=bad))
+
+    def test_omci_masks_and_operations(self):
+        r = self.row
+        table = r(171, 1, 'set_table', '0400', 'extended')
+        self.assertFalse(offline.check_sequence(dict(self.p, requests=[r(171, 1), table]))[1])
+        for request in (table, dict(table, mask='0600'), dict(table, mask='8000'), dict(table, **{'class': 47})):
+            self.assertTrue(offline.check_sequence(dict(self.p, requests=[request]))[1])
+        for row in (r(5, 256, 'get', '8000'), r(6, 384, 'get', 'f738'),
+                    r(277, 32770, 'get', '0400'), r(277, 32768, 'set', '0400'),
+                    r(131, 0, 'set', 'e000'), r(84, 1, 'get', 'e000'), r(262, 32771, 'set', '8000'),
+                    r(263, 1, 'get', '8000'), r(171, 1, 'get_next', '0200'), r(45, 65535),
+                    r(256, 0, 'get_all_alarms'), r(2, 0, 'synchronize_time'),
+                    r(2, 0, 'get_current_data', '8000'), r(309, 1, 'get', '0380', 'extended'),
+                    r(7, 0, 'activate_software'), r(256, 0, 'reboot'), r(171, 1, 'set_table', '0400')):
+            self.assertTrue(offline.check_profile(dict(self.p, requests=[row]))[1], row)
+        rows = [r(131, 0, 'set', '0000', 'extended'), r(171, 1, 'get', 'fe00'),
+                r(131, 0, 'set', 'e000', 'extended'), r(309, 1, 'set', '0380', 'extended'),
+                r(310, 2, 'set', '0600', 'extended'), r(281, 3, 'set', '00c0', 'extended')]
+        self.assertFalse(offline.check_profile(dict(self.p, requests=rows))[1])
+        for row in (r(266, 3), r(281, 2, ctp=1), r(266, 3, ctp=True, gal=0),
+                    r(268, 1, direction='invalid'), r(266, 1, 'set', '0200', ctp=0), r(266, 1, 'set', '8200'),
+                    r(266, 1, 'get', '8000', ctp=0), r(45, 1, payload='data')):
+            with self.assertRaises(ValueError):
+                offline.check_profile(dict(self.p, requests=[row]))
+
+    def test_omci_table_copy_and_capacity(self):
+        r = self.row
+        table = r(171, 1, 'get', '0400')
+        more = dict(table, operation='get_next')
+        self.assertEqual(self.run_rows(r(171, 1), more, table, r(171, 1, 'delete'), more,
+                                       r(171, 2), r(171, 3), r(171, 4), dict(table, instance=2), more,
+                                       r(2, 0, 'mib_reset'), dict(more, instance=2)), [2, 8, 10, 12])
+        for entity, limit in ((272, 4), (268, 12), (45, 48)):
+            rows = [r(entity, i) for i in range(limit+1)]
+            self.assertEqual(self.run_rows(*rows, r(entity, 0, 'delete'), rows[-1]), [limit+1])
+        self.p['subscriber']['tconts'] = 0
+        self.assertEqual(self.run_rows(r(47, 1), r(47, 2), r(47, 3), r(45, 1), r(45, 2)), [3, 5])
+        self.assertTrue(offline.check_profile(dict(self.p, requests=[r(280, 0)]))[1])
+
+    def test_omci_pointer_changes_are_atomic(self):
+        r = self.row
+        move = r(266, 0, 'set', '8200', ctp=33, gal=2)
+        self.assertEqual(self.run_rows(r(268, 32), r(272, 0), r(266, 0), r(268, 33), move,
+                                       r(268, 32, 'delete'), r(272, 0, 'delete'), r(272, 2), move,
+                                       r(268, 32, 'delete'), r(272, 0, 'delete'), r(268, 33, 'delete'),
+                                       r(266, 1, ctp=33, gal=2), r(272, 2, 'delete')), [5, 6, 7, 12, 13, 14])
+        self.p['subscriber']['router'] = False
+        self.assertEqual(self.run_rows(r(268, 32), r(268, 33), r(272, 0), r(272, 2), r(266, 0),
+                                       move, r(268, 32, 'delete'), r(268, 33, 'delete')), [6, 7])
+        self.assertTrue(offline.check_profile(dict(self.p, requests=[r(280, 1)]))[1])
+
+    def test_downstream_direction_repeat(self):
+        r = self.row
+        rows = [r(268, 32, direction='downstream'),
+                r(268, 32, 'set', '2000', direction='downstream')]
+        change = r(268, 32, 'set', '6000', direction='bidirectional')
+        for router in (True, False):
+            self.p['subscriber']['router'] = router
+            self.assertEqual(self.run_rows(*rows, change), [] if router else [3])
+            self.assertEqual(self.run_rows(r(268, 32), rows[1]), [] if router else [2])
+
+    def test_omci_downstream_references(self):
+        r = self.row
+        change = r(268, 0, 'set', '6000', direction='bidirectional')
+        self.assertEqual(self.run_rows(r(268, 0, direction='downstream'), r(272, 0),
+                                       r(281, 1, ctp=0, gal=0), r(272, 0, 'delete'), r(268, 0, 'delete'),
+                                       change, r(281, 1, 'set', '8000', ctp=1), r(266, 2, ctp=0, gal=None),
+                                       change, r(266, 2, 'delete'), dict(change, mask='2000'), change,
+                                       r(266, 2, ctp=0, gal=None)), [5, 6, 9, 11, 13])
+
+    def test_broadcast_default_gal(self):
+        r = self.row
+        self.p.update(ctp=32, iw=0, gal=None)
+        for refs in ({}, {'ctp': 32, 'gal': None}):
+            iw = r(266, 0, **refs)
+            self.assertEqual(self.run_rows(r(268, 32, direction='downstream'), iw), [])
+            self.assertEqual(self.run_rows(r(268, 32), iw), [2])
+        for router in (True, False):
+            self.p['subscriber']['router'] = router
+            self.assertEqual(self.run_rows(r(268, 32, direction='downstream'), r(266, 0),
+                                           r(266, 0, 'set', '0200', gal=65535),
+                                           r(266, 0, 'set', '0200', gal=0),
+                                           r(266, 0, 'set', '0200', gal=5)), [5])
 
 
 class OfflineTests(unittest.TestCase):

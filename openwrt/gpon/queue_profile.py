@@ -9,7 +9,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 import offline
 from bench_records import fields, header
-from queue_routes import LIMITS, number
+from queue_routes import LIMITS, number, table_tconts
 
 # Format v1 records the table of image 21d1b9a1, whose driver took the whole
 # two-bit field. The chip has downstream queues 0 to 2, which v2 enforces.
@@ -27,16 +27,19 @@ def route_key(row):
     return (*(row[k] for k in KEY), row['untagged'], tuple(row['vlans']))
 
 
-def _route_index(profile, crc, tcont):
+def _route_index(profile, crc, tcont, tconts=None):
     """Check every selector and route before a queue cycle is available."""
-    header(profile, ('crc32', 'sid_omcc', 'slot_omcc', 'routes'), tuple(DOWNSTREAM))
+    keys = ('crc32', 'sid_omcc', 'slot_omcc', 'routes')
+    if type(profile) is dict and 'tcont_range' in profile:
+        keys += ('tcont_range',)
+    header(profile, keys, tuple(DOWNSTREAM))
     last = DOWNSTREAM[profile['format']]
     limits = {**LIMITS, **SELECTORS, 'selector_ds': last, 'idle_ds': last}
     if not isinstance(crc, str) or not re.fullmatch('[0-9a-f]{8}', crc) or profile['crc32'] != crc:
         raise ValueError('The image does not match')
     number(profile['sid_omcc'], 127)
     number(profile['slot_omcc'], 31)
-    number(tcont, 65535)
+    tconts = table_tconts(profile, tcont, tconts)
     routes = profile['routes']
     if type(routes) is not list or not routes:
         raise ValueError('Selector table empty')
@@ -52,7 +55,7 @@ def _route_index(profile, crc, tcont):
                 any(type(v) is not int or not 1 <= v <= 4083 for v in vids) or
                 vids != sorted(set(vids))):
             raise ValueError(f'Invalid Ethernet service in route {i}')
-        if (p['tcont'] != tcont or p['traffic'] not in (2, 3, 18, 19) or
+        if (p['tcont'] not in tconts or p['traffic'] not in (2, 3, 18, 19) or
                 profile['sid_omcc'] in (p['sid_rx'], p['sid_tx'])):
             raise ValueError(f'T-CONT, traffic or SID does not match in route {i}')
         key = route_key(p)
@@ -67,16 +70,17 @@ def _route_index(profile, crc, tcont):
                 downstream.setdefault(p['sid_rx'], p['idle_ds']) != p['idle_ds']):
             raise ValueError(f'Idle does not match between routes in pair {i}')
         selected[key] = dict(route=i, physical_queue_us=queue, selector_ds=p['selector_ds'])
-    return selected
+    return selected, tconts
 
 
-def validate_table(profile, crc, tcont):
-    return list(_route_index(profile, crc, tcont).values())
+def validate_table(profile, crc, tcont, *, tconts=None):
+    index, _ = _route_index(profile, crc, tcont, tconts)
+    return list(index.values())
 
 
-def select(profile, crc, request, implicit):
+def select(profile, crc, request, implicit, *, tconts=None):
     """The offer supplies the key. Slot and traffic type are outputs of selection."""
-    index = _route_index(profile, crc, request['tcont'])
+    index, _ = _route_index(profile, crc, request['tcont'], tconts)
     selected = index.get(route_key(request))
     if selected is None:
         raise ValueError('No route for the requested combination of queues, SIDs and VLANs')
@@ -86,12 +90,13 @@ def select(profile, crc, request, implicit):
     return dict(selected, slot=route['slot'], traffic=route['traffic'])
 
 
-def check(profile, record, crc, binding):
+def check(profile, record, crc, binding, *, tconts=None):
     """Require the same full, ordered route table, including unused entries."""
-    selected = validate_table(profile, crc, binding[1]['tcont'])
+    index, tconts = _route_index(profile, crc, binding[1]['tcont'], tconts)
+    selected = list(index.values())
     if type(record) is not dict or record.get('format') != 'v3':
         raise ValueError('The v3 queue cycle is missing')
-    cycle, issues = offline.check_queues(record, crc, *binding)
+    cycle, issues = offline.check_queues(record, crc, *binding, tconts=tconts)
     if issues or not cycle['drain_checked'] or binding[1]['state'] != 5:
         raise ValueError('Cycle or binding in O5 not confirmed')
     if any(profile[k] != record[k] for k in ('source', 'sid_omcc', 'slot_omcc')):

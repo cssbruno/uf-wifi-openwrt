@@ -6,6 +6,21 @@ accepted. The VLAN of the service still needs a grant. For the router images
 only, because the recorded passive image compiles these headers too. Applied
 after tag-rows.patch. Checked by tests/driver/test_fuzz.py.
 ---
+--- a/rtl9607c_service.h
++++ b/rtl9607c_service.h
+@@ -471,6 +471,12 @@
+ 			if (p->queue[j].id == q->id)
+ 				return 0;
+ 	}
++	/* One cardholder and circuit pack per nonzero slot. A collision
++	 * would duplicate the MIB row and make one pack unreachable. */
++	if (p->tconts && ((p->ethernet >> 8) == 128 || (p->veip >> 8) == 128 ||
++	    ((p->ethernet >> 8) && (p->ethernet >> 8) == (p->veip >> 8))))
++		return 0;
++
+ 	return !!up;
+ }
+ 
 --- a/rtl9607c_bridge.h
 +++ b/rtl9607c_bridge.h
 @@ -18,9 +18,12 @@
@@ -118,7 +133,7 @@ after tag-rows.patch. Checked by tests/driver/test_fuzz.py.
  	}
  	before = *me;
 +	/* Real OLTs send this to the OLT-G. */
-+	if (!mask && b->several)
++	if (!mask && b->several && c->entity == 131)
 +		return 0;
  	if (!mask || (mask & c->known & ~c->write))
  		return 3;
@@ -197,19 +212,7 @@ after tag-rows.patch. Checked by tests/driver/test_fuzz.py.
  			memcpy(&ch->draft, bridge, sizeof(ch->draft));
 --- a/rtl9607c_links.h
 +++ b/rtl9607c_links.h
-@@ -294,6 +294,11 @@
- 	const struct uf_me *me = uf_me_find(b, entity, id);
- 	unsigned int i, at = UF_LINK_MES, tag = UF_LINK_TAGS;
- 
-+	/* The ONU created this one. A second copy would be uploaded twice. */
-+	if (me && me < &b->me[UF_SLOT_BRIDGE]) {
-+		uf_links_stage(l, 0, 0, b);
-+		return 0;
-+	}
- 	for (i = UF_LINK_MES; i--; )
- 		if (l->me[i].present ? l->me[i].entity == entity && l->me[i].id == id :
- 		    at == UF_LINK_MES || !l->me[at].present)
-@@ -365,7 +370,7 @@
+@@ -370,7 +370,7 @@
  		mapper = uf_links_me(l, 130, pointer);
  		if (!mapper)
  			return 0;

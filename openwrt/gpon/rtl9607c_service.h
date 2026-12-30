@@ -9,6 +9,7 @@
 #endif
 #include "rtl9607c_ploam.h"
 #include "rtl9607c_data.h"
+#include "rtl9607c_ani.h"
 
 /* G.984.3 (01/2014) 5.5.3-5, 9.2.3.10, 9.2.3.14 and 9.2.4.9.
  * Store additional GEM allocations separately from the implicit ONU-ID.
@@ -245,21 +246,34 @@ struct uf_omci_frame {
 	unsigned int len;
 };
 
+/* Attached only to the original positive reply. The IRQ callback may
+ * queue work, never sleep or operate on the GMAC under its queue lock. */
+struct uf_omci_effect {
+	void *ctx;
+	void (*confirmed)(void *, unsigned long long, unsigned int, unsigned int);
+	unsigned int action, instance;
+};
+
 struct uf_omci_retry {
 	struct uf_omci_frame reply;
 	unsigned int valid;
 };
 
-static inline unsigned int uf_omci_crc_n(const unsigned char *p, size_t len)
+static inline unsigned int uf_omci_crc_update(unsigned int crc, const unsigned char *p, size_t len)
 {
-	unsigned int crc = ~0U, i, bit;
+	unsigned int i, bit;
 
 	for (i = 0; i < len; i++) {
 		crc ^= (unsigned int)p[i] << 24;
 		for (bit = 0; bit < 8; bit++)
 			crc = (crc << 1) ^ ((crc >> 31) ? 0x04c11db7U : 0);
 	}
-	return ~crc;
+	return crc;
+}
+
+static inline unsigned int uf_omci_crc_n(const unsigned char *p, size_t len)
+{
+	return ~uf_omci_crc_update(~0U, p, len);
 }
 
 static inline unsigned int uf_omci_crc(const unsigned char *p)
@@ -325,10 +339,20 @@ static inline int uf_omci_extended_check(const unsigned char *p, size_t len)
 	entity = uf_be16(p + 4);
 	switch (p[2]) {
 	case 0x44:
+		/* ME 268 may end before the optional downstream descriptor.
+		 * Do not turn its first byte into a different pointer by padding. */
+		if (entity == 268 && body == 12)
+			return -EMSGSIZE;
 		need = entity == 268 ? 11 : entity == 266 ? 9 : entity == 272 ? 2 : 0;
 		break;
-	case 0x46: case 0x4d: case 0x4f:
+	case 0x46: case 0x4d: case 0x4f: case 0x58:
 		need = 0;
+		break;
+	case 0x4b: /* Get All Alarms: retrieval mode */
+		need = 1;
+		break;
+	case 0x5a: /* Get Next: attribute mask and sequence */
+		need = 4;
 		break;
 	case 0x48:
 		if (body < 2)
@@ -342,12 +366,14 @@ static inline int uf_omci_extended_check(const unsigned char *p, size_t len)
 			unsigned int mask = uf_be16(p + 10);
 
 			need += (mask & 0x2000 ? 2 : 0) + !!(mask & 0x0400) + !!(mask & 0x0200);
+			need += !!(mask & UF_ANI_ARC) + !!(mask & UF_ANI_INTERVAL) +
+				!!(mask & 0x0020) + !!(mask & 0x0010) + !!(mask & 2) + !!(mask & 1);
 		} else if (entity == 256)
 			need += !!(p[10] & 4) + !!(p[10] & 2);
-		else
+		else if (uf_be16(p + 10))
 			need++;
 		break;
-	case 0x49: case 0x4e:
+	case 0x49: case 0x4c: case 0x4e: case 0x5c:
 		need = 2;
 		break;
 	default:
@@ -377,7 +403,8 @@ static inline int uf_omci_check(const unsigned char *p, size_t len)
 	if (uf_omci_integrity(p, len))
 		return -EBADMSG;
 	entity = uf_be16(p + 4);
-	if (p[2] == 0x49 || (entity == 2 && p[2] == 0x48) ||
+	if (p[2] == 0x4b || p[2] == 0x4c || p[2] == 0x58 || p[2] == 0x5a || p[2] == 0x5c ||
+	    p[2] == 0x49 || (entity == 2 && p[2] == 0x48) ||
 	    (entity == 2 && !uf_be16(p + 6) && p[2] >= 0x4d && p[2] <= 0x4f) ||
 	    ((entity == 262 || entity == 5 || entity == 256 || entity == 257 ||
 	      entity == 263) && p[2] == 0x48) ||
@@ -412,13 +439,49 @@ struct uf_queue_profile {
  * `ethernet` and `veip` are the instances of the subscriber side. With
  * neither, the MIB has no bridge model and refuses its MEs. The queue
  * list has `queues` entries and must outlive the attachment. */
+struct uf_software_image {
+	unsigned char version[14], committed, active, valid;
+};
+
+#define UF_PM_FEC 1U
+#define UF_PM_GEM 2U
+#define UF_PM_DOWN 4U
+#define UF_PM_UP 8U
+#define UF_PM_ALL (UF_PM_FEC | UF_PM_GEM | UF_PM_DOWN | UF_PM_UP)
+#define UF_PM_PERIOD 900000000000ULL
+
+/* A non-destructive snapshot from a board-owned counter cache. Use
+ * monotonic nanoseconds, the actual CTP's GEM port (zero for other MEs)
+ * and cumulative 64-bit totals in G.988 attribute order. The provider
+ * extends narrow hardware counters and advances series on a reset. */
+struct uf_pm_sample {
+	unsigned long long epoch, stamp_ns, series;
+	unsigned int revision, entity, id, gem, count;
+	unsigned long long total[14];
+};
+
+struct uf_pm_source {
+	unsigned int supported;
+	unsigned long long max_age_ns;
+	void *ctx;
+	/* Called under RTNL. Copy cached readings only, without hardware I/O. */
+	int (*read)(void *, unsigned int, unsigned int, struct uf_pm_sample *);
+};
+
+static inline int uf_pm_source_valid(const struct uf_pm_source *s)
+{
+	return s && s->supported && !(s->supported & ~UF_PM_ALL) && s->read &&
+	       s->max_age_ns && s->max_age_ns < UF_PM_PERIOD;
+}
+
 struct uf_mib_profile {
 	unsigned int present, extended, traffic, queues, schedulers, security, unit;
 	unsigned char version[14];
-	struct {
-		unsigned char version[14], committed, active, valid;
-	} image[2];
+	struct uf_software_image image[2];
 	unsigned int ethernet, ethernet_type, veip;
+	const struct uf_pm_source *counters;
+	const struct uf_ani_source *ani;
+	const struct uf_omci_owner *management;
 	const struct uf_queue_profile *queue;
 	/* Number of consecutive T-CONT instances from the attachment's one on.
 	 * Zero keeps the MIB of a single connection. With more, `service_vid`
@@ -430,6 +493,14 @@ struct uf_mib_profile {
 static inline int uf_bridged(const struct uf_mib_profile *p)
 {
 	return p->ethernet || p->veip;
+}
+
+static inline unsigned int uf_pm_sources(const struct uf_mib_profile *p)
+{
+	unsigned int sources = p->present && uf_pm_source_valid(p->counters) ? p->counters->supported : 0;
+
+	/* Both Ethernet histories require a bridge port (ME 47) as parent. */
+	return uf_bridged(p) ? sources : sources & ~(UF_PM_DOWN | UF_PM_UP);
 }
 
 /* G.988 9.2.10, 9.5.1 and 9.5.5. Slot and port bytes, distinct instances.
@@ -486,7 +557,12 @@ static inline int uf_inventory_valid(const struct uf_mib_profile *p)
 
 	if (!p || p->present != 1 || p->extended > 1 || p->traffic > 2 ||
 	    p->queues > 65535 || p->schedulers > 255 || !p->unit || p->unit > 255 ||
-	    p->security != 1)
+	    p->security != 1 || (p->counters && !uf_pm_source_valid(p->counters)))
+		return 0;
+	if (p->ani && (!p->ani->max_age_ns || !p->ani->supported || (p->ani->supported & ~UF_ANI_ALL)))
+		return 0;
+	if (p->ani && p->ani->power && ((p->ani->supported & (UF_ANI_RX | UF_ANI_TX)) ||
+				       !uf_ani_power_valid(p->ani->power)))
 		return 0;
 	for (i = 0; i < 2; i++)
 		if (p->image[i].committed > p->image[i].valid ||
@@ -519,11 +595,11 @@ static inline int uf_gem_set(const struct uf_assignments *set, unsigned int tcon
 			v += 2;
 		}
 		if (mask & 0x4000) {
-			if (uf_be16(v) != tcont)
+			if (uf_be16(v) != (candidate.passive ? candidate.tcont : tcont))
 				return -EINVAL;
 			v += 2;
 		}
-		if ((mask & 0x2000) && *v++ != 3)
+		if ((mask & 0x2000) && *v++ != (candidate.passive ? 2 : 3))
 			return -EINVAL;
 		if (mask & 0x1000) {
 			candidate.upstream = uf_be16(v);
@@ -551,13 +627,14 @@ static inline int uf_gem_set(const struct uf_assignments *set, unsigned int tcon
 		}
 		if (mask & 0x4000) {
 			candidate.mapper = *v == 5;
-			if (*v != 1 && (!bridged || *v != 5))
+			if (candidate.passive ? *v != 6 : (*v != 1 && (!bridged || *v != 5)))
 				return -EINVAL;
 			v++;
 		}
 		if (mask & 0x2000) {
 			candidate.bridge = uf_be16(v);
-			if (!candidate.bridge && !bridged)
+			if ((!candidate.bridge && !bridged) || (candidate.passive &&
+			    candidate.bridge && candidate.bridge != 0xffff))
 				return -EINVAL;
 			v += 2;
 		}
@@ -568,8 +645,11 @@ static inline int uf_gem_set(const struct uf_assignments *set, unsigned int tcon
 			v += 2;
 		}
 		if (mask & 0x0200) {
-			if (!next->gal_present || uf_be16(v) != next->gal)
+			unsigned int gal = uf_be16(v);
+
+			if (candidate.passive ? (gal && gal != 0xffff) : (!next->gal_present || gal != next->gal))
 				return -EINVAL;
+			candidate.gal = gal;
 			v += 2;
 		}
 		if ((mask & 0x0100) && *v)
@@ -706,7 +786,9 @@ static inline int uf_path_request(const struct uf_assignments *set, unsigned int
 		if (m[2] != 0x44 && (m[2] != 0x48 || uf_be16(m + 8) != 0x8000))
 			return -EOPNOTSUPP;
 		id = uf_be16(m + (m[2] == 0x44 ? 8 : 10));
-		if (!instance || !id || id > 4095)
+		/* G.988 clauses 9 and 9.2.7 allow instance zero. Presence
+		 * is explicit, and the payload must still be nonzero. */
+		if (!id || id > 4095)
 			return -EINVAL;
 		next->gal_present = 1;
 		next->gal = instance;
@@ -724,7 +806,7 @@ static inline int uf_path_request(const struct uf_assignments *set, unsigned int
 				return -ENOENT;
 			/* With a bridge model the pointer can name a mapper, may
 			 * be zero and is resolved once both MEs exist. */
-			if (!instance || (m[10] != 1 && (!bridged || m[10] != 5)) ||
+			if ((m[10] != 1 && (!bridged || m[10] != 5)) ||
 			    (!uf_be16(m + 11) && !bridged) ||
 			    (uf_be16(m + 13) && (!bridged || uf_be16(m + 13) != 0xffff)))
 				return -EINVAL;

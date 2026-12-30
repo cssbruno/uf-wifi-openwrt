@@ -56,10 +56,13 @@ reconcile() {
                 for token in $tags; do
                     vid=${token%%=*} frames=${token#*=}
                     [ "$frames" != "$token" ] && [ "$frames" != 0 ] && counter "$frames" || return 1
-                    [ "$samples" -lt 8 ] && add "$vid" || return 1
+                    # Validate the whole sample, even when the boot and
+                    # saved VLANs leave fewer slots for automatic devices.
+                    [ "$samples" -lt 17 ] && valid "$vid" || return 1
                     case " $seen " in *" $vid "*) return 1;; esac
                     seen="$seen $vid"
                     samples=$((samples+1))
+                    [ "$count" -ge 17 ] || add "$vid" || return 1
                 done ;;
             *) return 1 ;;
         esac

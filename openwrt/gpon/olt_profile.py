@@ -16,7 +16,7 @@ import zlib
 import queue_profile
 import gem_history
 from bench_records import fields
-from omci_profile import check_sequence
+from omci_profile import check_sequence, inventory_ids, upstream_tconts
 from queue_profile import offline
 from queue_routes import LIMITS
 
@@ -51,8 +51,8 @@ RULES = {
                     for k in ('onu_id', 'omcc_gem', 'alloc_id', 'gem')},
     'service': {
         **{k: integer(0, LIMITS[k]) for k in queue_profile.KEY},
-        'gal': lambda v: v == 'missing' or integer(1, 65535)(v),
-        'iw': lambda v: v == 'missing' or integer(1, 65535)(v),
+        'gal': lambda v: v == 'missing' or integer(0, 65535)(v),
+        'iw': lambda v: v == 'missing' or integer(0, 65535)(v),
         'untagged': flag, 'encrypted': flag,
         'vlans': lambda v: (type(v) is list and len(v) <= 17 and
                             all(integer(1, 4083)(n) for n in v) and v == sorted(set(v))),
@@ -118,7 +118,12 @@ def inspect_plan(plan, crc):
 def check_omci(service, omci):
     """Match structural requirements. SET masks never establish attribute values."""
     trace, issues = check_sequence(omci)
-    for key in ('inventory', 'tcont', 'ctp', 'gal', 'iw'):
+    # The profile starts the inventory at omci.tcont. The active service
+    # can use any of its T-CONTs, but needs a Set for that exact instance.
+    tconts = inventory_ids(omci)[262]
+    if service['tcont'] not in tconts:
+        issues.append('OMCI · service T-CONT outside the inventory')
+    for key in ('inventory', 'ctp', 'gal', 'iw'):
         expected = service[key]
         if key in ('gal', 'iw') and expected == 'missing':
             expected = None
@@ -126,6 +131,9 @@ def check_omci(service, omci):
             issues.append(f'OMCI · {key} differs from the profile')
     summary = dict(requests=trace['requests'], mib_readings=trace['mib_readings'],
                    last_change_format=None)
+    for key in ('catalog', 'notifications', 'alarm_readings', 'pm_clock'):
+        if key in trace:
+            summary[key] = trace[key]
     if issues:
         return summary, issues
 
@@ -139,7 +147,7 @@ def check_omci(service, omci):
             configured = False
             formats.clear()
         elif op == 'set':
-            if cls == 262:
+            if cls == 262 and row['instance'] == service['tcont']:
                 configured = True
             if cls != 2:
                 formats.add(row['format'])
@@ -147,10 +155,40 @@ def check_omci(service, omci):
             formats = {row['format']}
     if not configured:
         issues.append('OMCI · T-CONT Set missing after the last reset')
+    instances = {(row['class'], row['instance']): row for row in trace.get('instances', [])}
+    if 'subscriber' in omci:
+        sub = omci['subscriber']
+        queues = sub['queues']
+        up, down = service['queue_us'], service['queue_ds']
+        if up is not None and (up not in queues or not up & 0x8000):
+            issues.append('OMCI · upstream queue outside the subscriber inventory')
+        elif up is not None:
+            parent = upstream_tconts(sub, tconts).get(up)
+            if parent is None:
+                issues.append('OMCI · upstream queue T-CONT not confirmed')
+            elif parent != service['tcont']:
+                issues.append('OMCI · upstream queue belongs to another T-CONT')
+        if down not in (None, 0, 65535) and (down not in queues or down & 0x8000):
+            issues.append('OMCI · downstream queue outside the subscriber inventory')
+        # Subscriber data needs an Ethernet IW and both bridge endpoints.
+        # A passive CTP with a multicast IW cannot provide an upstream.
+        if service['iw'] == 'missing':
+            if any(cls == 266 and row['ctp'] == service['ctp'] for (cls, _), row in instances.items()):
+                issues.append('OMCI · class 266 present for the service CTP but declared missing')
+            else:
+                issues.append('OMCI · subscriber data requires Ethernet interworking (class 266)')
+        # ME 47 instance 0xffff is reserved for multicast (TP type 6).
+        data_ports = sum(cls == 47 and instance != 0xffff for cls, instance in instances)
+        if not any(cls == 45 for cls, _ in instances) or data_ports < 2:
+            issues.append('OMCI · subscriber data requires a bridge and two bridge ports')
     active = trace['sequence'][-1]['dynamic_classes']
     for cls, name in ((268, 'ctp'), (272, 'gal'), (266, 'iw')):
-        if service[name] != 'missing' and cls not in active:
+        present = (cls, service[name]) in instances if 'instances' in trace else cls in active
+        if service[name] != 'missing' and not present:
             issues.append(f'OMCI · class {cls} missing at the end of the sequence')
+    iw = instances.get((266, service['iw']))
+    if iw and (iw['ctp'], iw['gal']) != (service['ctp'], service['gal']):
+        issues.append('OMCI · Ethernet interworking points to another service')
     if len(formats) == 1:
         summary['last_change_format'] = next(iter(formats))
         if service['omci'] not in formats:
@@ -198,6 +236,7 @@ def check_intervals(plan, crc, scheduler, record, changed=None):
     if type(scheduler) is not dict or record['source'] != plan['source'] or scheduler.get('source') != plan['source']:
         raise ValueError('The scheduler, the readings and the profile must have the same source')
     previous = None
+    previous_id = None
     end = last_olt = 0
     selection = None
     for index, row in enumerate(readings, 1):
@@ -277,7 +316,10 @@ def check_intervals(plan, crc, scheduler, record, changed=None):
                     issues.append(prefix + 'New registration without a new session')
             elif session['epoch'] != previous['epoch'] or session['revision'] <= previous['revision']:
                 issues.append(prefix + 'Reconfiguration without a newer revision in the same session')
+            elif observed['onu_id'] != previous_id:
+                issues.append(prefix + 'ONU-ID changed without a new registration')
         previous = session
+        previous_id = observed['onu_id']
         if expected is not None:
             issues.extend(prefix + msg for msg in offline.differences(expected, observed))
         if engine is not None:
@@ -353,8 +395,12 @@ def check(plan, crc, *, omci=None, scheduler=None, olt=None, onu=None, queues=No
     result['stage'] = 'planning'
     result['omci'], problems = check_omci(service, omci)
     issues.extend(problems)
+    if problems:
+        return result
+    tconts = inventory_ids(omci)[262]
     try:
-        choice = queue_profile.select(scheduler, crc, service, plan['assignments']['alloc_id'] == 'onu_id')
+        choice = queue_profile.select(scheduler, crc, service, plan['assignments']['alloc_id'] == 'onu_id',
+                                      tconts=tconts)
     except ValueError as exc:
         issues.append(f'Scheduler · {exc}')
         return result
@@ -371,7 +417,7 @@ def check(plan, crc, *, omci=None, scheduler=None, olt=None, onu=None, queues=No
     session, observed = offline.parse_binding(onu)
     issues.extend(compare_assignment(plan, expected))
     issues.extend(offline.differences(expected, observed))
-    cycle = queue_profile.check(scheduler, queues, crc, (session, observed))
+    cycle = queue_profile.check(scheduler, queues, crc, (session, observed), tconts=tconts)
     result['generation'] = cycle['generation']
     result['observed_route'] = cycle['active_route']
     if choice['route'] != cycle['active_route']:

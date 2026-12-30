@@ -230,12 +230,15 @@ static void test_flow(void)
 	*cell(0x55, 0x03) = 0x80;
 	i = lab.puts;
 	assert(!uf_ldd_track(&lab.l) && lab.puts == i);
+	assert(lab.l.measured_dk == 2990 && lab.l.kelvin == 298);
 	*cell(0x55, 0x02) = 150;
 	assert(!uf_ldd_track(&lab.l) && lab.puts == i + 1 && *cell(0x54, 0x64) == 71);
 	*cell(0x55, 0x02) = 100;
 	assert(!uf_ldd_track(&lab.l) && *cell(0x54, 0x64) == lab.p.apd[0]);
+	assert(!lab.l.measured_dk);
 	*cell(0x55, 0x02) = 0xff;
 	assert(!uf_ldd_track(&lab.l) && *cell(0x54, 0x64) == lab.p.apd[sizeof(lab.p.apd) - 1]);
+	assert(!lab.l.measured_dk);
 	lab.held = true;
 	assert(!uf_ldd_stop(&lab.l) && !lab.l.started && !lab.l.loaded && !lab.l.profile);
 	assert(!uf_ldd_witness(&lab.l, UF_LDD_IS_OFF) && lab.on == 1);

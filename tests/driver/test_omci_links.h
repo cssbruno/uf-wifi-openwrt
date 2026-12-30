@@ -581,12 +581,72 @@ static void test_many_multicast_refs(struct lab *l)
 	assert(lab_audit(l) > 50);
 }
 
+/* G.988 clause 9 discourages ID zero without reserving it. Distinguish
+ * a data IW's real GAL 0 from the unused pointer in broadcast/multicast. */
+static void test_many_zero_ids(struct lab *l)
+{
+	const unsigned int value = l->ext ? 7 : 3;
+	unsigned int step;
+
+	many_open(l, MANY_VID(0), 1);
+	many_base(l);
+	for (step = 0; step < 4; step++)
+		assert(!many_step(l, 0, step));
+	assert(LAB(l, CREATE, 266, 0, W(MANY_CTP(0)), 5, W(0x40), W(0), W(0)) == 3);
+	assert(uf_be16(l->r + 1) == 0x0200);
+	assert(LAB(l, CREATE, 272, 0, W(0)) == 3);
+	assert(!LAB(l, CREATE, 272, 0, W(1500)));
+	assert(LAB(l, CREATE, 272, 0, W(1510)) == 7);
+	assert(!LAB(l, CREATE, 266, 0, W(MANY_CTP(0)), 5, W(0x40), W(0), W(0)));
+	many_closed(l); /* All mapper pointers are still 0xffff. */
+	assert(!LAB(l, SET, 130, 0x40, W(0x7f80), W(0), W(0), W(0), W(0), W(0), W(0), W(0), W(0)));
+	many_expect(l, 0);
+	assert(!LAB(l, SET, 272, 0, W(0x8000), W(1518)));
+	assert(!LAB(l, GET, 272, 0, W(0x8000)) && uf_be16(l->r + value) == 1518);
+	assert(!LAB(l, GET, 266, 0, W(0x8200)) && uf_be16(l->r + value) == MANY_CTP(0) &&
+	       !uf_be16(l->r + value + 2));
+	assert(many_drop(l, 272, 0) == 6 && lab_audit(l) > 50);
+	if (many_answers()) {
+		assert(!LAB(l, SET, 266, 0, W(0x0200), W(5)));
+		assert(!many_drop(l, 272, 0));
+		assert(LAB(l, SET, 266, 0, W(0x0200), W(0)) == 3);
+		assert(!LAB(l, GET, 266, 0, W(0x0200)) && uf_be16(l->r + value) == 5);
+		assert(!LAB(l, CREATE, 272, 0, W(1550)));
+		assert(!LAB(l, SET, 266, 0, W(0x0200), W(0)));
+		assert(many_drop(l, 272, 0) == 6);
+		many_expect(l, 0);
+	}
+	assert(!many_drop(l, 266, 0));
+	many_closed(l);
+	/* A multicast CTP pointer of zero still names a real CTP. */
+	assert(!LAB(l, CREATE, 268, 0, W(0x701), W(0), 2, W(0), W(0), W(0), W(0), 0));
+	assert(!LAB(l, SET, 281, 1, W(0x8200), W(0), W(0)));
+	assert(many_drop(l, 268, 0) == 6);
+	assert(LAB(l, CREATE, 266, 2, W(1), 6, W(1), W(3), W(5)) == 3);
+	assert(uf_be16(l->r + 1) == 0x3200);
+	assert(!LAB(l, CREATE, 266, 2, W(1), 6, W(0), W(0), W(0)));
+	/* Repeating a broadcast option is valid on both builds. Neither
+	 * a bridge nor a mapper can replace it on a downstream-only CTP. */
+	assert(!LAB(l, SET, 266, 2, W(0x4000), 6));
+	assert(LAB(l, SET, 266, 2, W(0x4000), 1) == 3);
+	assert(LAB(l, SET, 266, 2, W(0x4000), 5) == 3);
+	assert(!LAB(l, GET, 266, 2, W(0x4000)) && l->r[value] == 6);
+	assert(!LAB(l, SET, 266, 2, W(0x7200), 6, W(0xffff), W(0xffff), W(0xffff)));
+	assert(LAB(l, SET, 266, 2, W(0x2000), W(1)) == 3);
+	assert(LAB(l, SET, 266, 2, W(0x0200), W(5)) == 3);
+	assert(!LAB(l, GET, 266, 2, W(0x0200)) && uf_be16(l->r + value) == 0xffff);
+	assert(!LAB(l, SET, 266, 2, W(0x7200), 6, W(0), W(0), W(0)));
+	assert(!many_drop(l, 272, 0));
+	assert(LAB(l, GET, 272, 0, W(0x8000)) == 5 && LAB(l, GET, 266, 0, W(0x8000)) == 5);
+	assert(lab_audit(l) > 50);
+}
+
 /* G.988 9.2.3 and 9.2.10. Even a downstream-only CTP needs a valid
  * downstream queue or a null pointer. Reuse the slot with a new direction. */
 static void test_many_queues(struct lab *l)
 {
 	const unsigned int value = l->ext ? 7 : 3;
-	unsigned int i, maps, revision;
+	unsigned int i, maps, revision, rows, slot;
 	static const unsigned int invalid[] = { 0x8000, 9 };
 
 	many_open(l, MANY_VID(0), MANY);
@@ -598,7 +658,19 @@ static void test_many_queues(struct lab *l)
 		assert(uf_be16(l->r + 1) == 0x0200);
 	}
 	assert(LAB(l, GET, 268, 0x91, W(0x0200)) == 5);
-	assert(!LAB(l, CREATE, 268, 0x91, W(0x91), W(0), 2, W(0), W(0), W(1), W(0), 0));
+	/* The OLT may include a real T-CONT even for downstream only.
+	 * Get and Upload must echo it, without binding that T-CONT. */
+	rows = lab_audit(l);
+	assert(!LAB(l, CREATE, 268, 0x91, W(0x91), W(0x8002), 2, W(0), W(0), W(1), W(0), 0));
+	assert(!LAB(l, GET, 268, 0x91, W(0x6000)) && uf_be16(l->r + value) == 0x8002 &&
+	       l->r[value + 2] == 2);
+	assert(lab_audit(l) == rows + 1);
+	assert(!LAB(l, SET, 268, 0x91, W(0x2000), 2));
+	assert(!LAB(l, SET, 268, 0x91, W(0x6000), W(0x8002), 2));
+	assert(!LAB(l, SET, 268, 0x91, W(0x4000), W(0x8002)));
+	assert(LAB(l, SET, 268, 0x91, W(0x4000), W(0x8001)) == 3);
+	slot = uf_links_path(&l->b.ch.links, 268, 0x91);
+	assert(slot < UF_LINKS && l->b.ch.links.path[slot].passive && !l->b.ch.links.path[slot].assigned);
 	for (i = 0; i < 2; i++)
 		assert(LAB(l, SET, 268, 0x91, W(0x8200), W(0x92), W(invalid[i])) == 3);
 	assert(!LAB(l, GET, 268, 0x91, W(0x8200)) && uf_be16(l->r + value) == 0x91 &&
@@ -606,6 +678,16 @@ static void test_many_queues(struct lab *l)
 	assert(!LAB(l, SET, 268, 0x91, W(0x0200), W(0xffff)));
 	assert(!LAB(l, SET, 268, 0x91, W(0x0200), W(0)));
 	assert(!LAB(l, SET, 268, 0x91, W(0x0200), W(2)));
+	assert(!LAB(l, GET, 268, 0x91, W(0x6000)) && uf_be16(l->r + value) == 0x8002 &&
+	       l->r[value + 2] == 2);
+	if (many_answers()) {
+		/* The saved pointer never authorizes an upstream by itself. */
+		assert(LAB(l, SET, 268, 0x91, W(0x3000), 3, W(0x8008)) == 3);
+		assert(!LAB(l, SET, 268, 0x91, W(0x7000), W(0x8001), 3, W(0x8000)));
+		assert(!LAB(l, SET, 268, 0x91, W(0x6000), W(0x8002), 2));
+		assert(!LAB(l, GET, 268, 0x91, W(0x6000)) && uf_be16(l->r + value) == 0x8002 &&
+		       l->r[value + 2] == 2);
+	}
 	assert(!many_drop(l, 268, 0x91));
 	assert(!LAB(l, CREATE, 268, 0x91, W(0x92), W(0x8002), 3, W(0x8008), W(0), W(1), W(0), 0));
 	assert(!LAB(l, GET, 268, 0x91, W(0x1200)) && uf_be16(l->r + value) == 0x8008 &&
@@ -659,12 +741,12 @@ static void test_many_answers(struct lab *l)
 	assert(l->b.ch.path.created && l->b.ch.path.gem == 0x91 &&
 	       uf_channel_tcont(&l->b.ch) == 0x8002);
 	lab_expect(l, UF_HANDOFF_EXACT, 0, 1, (const unsigned int[]){ MANY_VID(0) });
-	/* One priority only. It is the only way out. With two, there is none. */
+	/* A null PCP 0 pointer means discard, even with only one GEM left. */
 	assert(!many_map(l, 0x40, voice));
-	many_expect(l, 0);
+	many_closed(l);
 	assert(!many_map(l, 0x40, two));
 	many_closed(l);
-	assert(!many_map(l, 0x40, voice));
+	assert(!many_step(l, 0, 5)); /* Restore the original eight pointers. */
 	many_expect(l, 0);
 	/* The VLAN filter decides as before. */
 	assert(!many_drop(l, 84, 3) && !lab_filter(l, 3, 0x10, 1, (const unsigned int[]){ 900 }));
@@ -709,8 +791,10 @@ static void test_many_answers(struct lab *l)
 	assert(!LAB(l, GET, 263, 0x8001, W(0x2000)) && uf_be16(l->r + value) == 64);
 	/* Multicast profiles are kept. No multicast is forwarded. */
 	assert(!LAB(l, CREATE, 310, 5, 0, W(0x309), W(0), W(0), W(0), 0) && !LAB(l, CREATE, 311, 5, 0));
-	/* A Set without attributes changes nothing. */
-	assert(l->ext || !LAB(l, SET, 131, 0, 0, 0));
+	/* OLT-G tolerates an empty Set in either format. This is not a
+	 * general exemption for other managed entities. */
+	assert(!LAB(l, SET, 131, 0, W(0)));
+	assert(LAB(l, SET, 11, LAB_UNI, W(0)) == 3);
 	many_expect(l, 0);
 	assert(lab_audit(l) > 80);
 }
@@ -718,6 +802,16 @@ static void test_many_answers(struct lab *l)
 static void test_many_inventory(void)
 {
 	struct uf_mib_profile p = many_profile;
+	static struct lab fixed;
+
+	for (fixed.ext = 0; fixed.ext < 2; fixed.ext++) {
+		many_open(&fixed, 0, 0);
+		assert(!LAB(&fixed, SET, 11, LAB_UNI, W(0x0800), 1));
+		assert(!LAB(&fixed, SET, 329, LAB_VEIP, W(0x8000), 1));
+		assert(!uf_links_me(&fixed.b.ch.links, 11, LAB_UNI));
+		assert(!uf_links_me(&fixed.b.ch.links, 329, LAB_VEIP));
+		assert(lab_audit(&fixed) > MANY_TCONTS * 8);
+	}
 
 	assert(uf_inventory_valid(&p) && uf_subscriber_tcont(&p, 0x8001) &&
 	       !uf_subscriber_tcont(&p, 0x8000) && !uf_subscriber_tcont(&p, 0x8002));
@@ -729,6 +823,17 @@ static void test_many_inventory(void)
 	p = many_profile;
 	p.service_vid = UF_DSA_FIRST_VID;
 	assert(!uf_inventory_valid(&p));
+	if (many_answers()) {
+		struct uf_queue_profile queues[sizeof(many_queue) / sizeof(many_queue[0])];
+
+		p = many_profile;
+		memcpy(queues, many_queue, sizeof(queues));
+		p.queue = queues;
+		queues[p.queues - 1].port = p.veip = LAB_UNI + 1;
+		assert(!uf_inventory_valid(&p));
+		queues[p.queues - 1].port = p.veip = 0x8002;
+		assert(!uf_inventory_valid(&p));
+	}
 	p = lab_profile;
 	p.service_vid = 10;
 	assert(!uf_inventory_valid(&p));
@@ -815,11 +920,29 @@ static void test_many_reconfigure(struct lab *l)
 	assert(!LAB(l, GET, 268, 0x20, W(0x6200)) && uf_be16(l->r + value) == 0x8001 &&
 	       l->r[value + 2] == 3 && uf_be16(l->r + value + 3) == 1);
 	assert(!LAB(l, SET, 268, 0x20, W(0x6000), W(0), 2));
+	assert(!LAB(l, GET, 268, 0x20, W(0x6000)) && !uf_be16(l->r + value) && l->r[value + 2] == 2);
 	assert(!LAB(l, SET, 268, 0x20, W(0xf000), W(0x400), W(0x8001), 3, W(0x8006)));
 	for (step = 1; step < MANY_STEPS; step++)
 		assert(!many_step(l, 0, step));
 	many_expect(l, 0);
 	assert(LAB(l, SET, 268, 0x20, W(0x2000), 2) == 6);
+	/* Once the IW is gone, a direction-only Set keeps the T-CONT in
+	 * Get and Upload. Restoring the upstream still needs an explicit Set. */
+	assert(!many_drop(l, 266, 0x30));
+	many_closed(l);
+	maps = l->b.maps;
+	rev = ch->revision;
+	assert(!LAB(l, SET, 268, 0x20, W(0x2000), 2));
+	assert(!LAB(l, GET, 268, 0x20, W(0x6000)) && uf_be16(l->r + value) == 0x8001 &&
+	       l->r[value + 2] == 2);
+	assert(lab_audit(l) > 60);
+	assert(!LAB(l, SET, 268, 0x20, W(0x4000), W(0x8001)));
+	assert(LAB(l, SET, 268, 0x20, W(0x2000), 3) == 3);
+	assert(!LAB(l, SET, 268, 0x20, W(0x6000), W(0x8001), 3));
+	assert(l->b.maps == maps && ch->revision == rev);
+	many_closed(l);
+	assert(!many_step(l, 0, 4));
+	many_expect(l, 0);
 	assert(!many_step(l, 1, 0));
 	assert(!LAB(l, CREATE, 272, 6, W(1550)));
 	maps = l->b.maps;
@@ -1102,10 +1225,37 @@ static void test_many_offers(struct lab *l)
 		       !lab_rule(l, 2, &drop));
 		offered(l, MANY, 0, 3, rows);
 		assert(!many_drop(l, 171, 1) && !many_drop(l, 171, 2) && !lab_filter(l, 1, 0x10, 1, mine));
+		/* The Ethernet filter says nothing about the unfiltered VEIP. */
+		offered(l, MANY, MANY, 1, mine);
+		assert(!many_drop(l, 47, 2));
 		offered(l, MANY, 0, 1, mine);
 		assert(!lab_send(l, 0x4f, 2, 0, lab_empty, 0));
 		offered(l, 0, 0, 0, NULL);
 	}
+	/* A named pass is not an allowlist when the default passes all
+	 * other VIDs. Losing the allocation must not blame the owner's VID. */
+	many_some(l, mine[0], 1);
+	assert(!many_drop(l, 47, 2) && !many_drop(l, 84, 3));
+	assert(!many_drop(l, 171, 1) && !many_drop(l, 171, 2));
+	assert(!LAB(l, CREATE, 171, 1, 2, W(LAB_UNI)) && !lab_rule(l, 1, &keep));
+	assert(l->b.ch.path.handoff == UF_HANDOFF_OPEN);
+	offered(l, 1, 1, 1, rows);
+	if (many_answers()) {
+		many_alloc(l, MANY_ALLOC(0), 0xff);
+		offered(l, 1, 1, 1, rows);
+		many_alloc(l, MANY_ALLOC(0), 1);
+		assert(uf_path_ready(&l->b.ch.assignments, 42, &l->b.ch.path));
+	}
+	assert(!lab_rule(l, 1, &drop_single));
+	offered(l, 1, 0, 1, rows);
+	/* A dangling ANI filter is still inventory, not a finished bridge. */
+	many_some(l, all[0], 1);
+	assert(!many_drop(l, 45, 1));
+	offered(l, 1, 1, 1, all);
+	assert(!lab_bridge(l, 1));
+	offered(l, 1, 0, 1, all);
+	assert(!many_drop(l, 47, 1) && !many_drop(l, 47, 2));
+	offered(l, 1, 1, 1, all);
 	/* A second GEM port for the priorities 5 and 6 of the service. */
 	many_open(l, MANY_VID(0), MANY);
 	many_all(l);
@@ -1118,6 +1268,201 @@ static void test_many_offers(struct lab *l)
 		assert(lost_ports(l, &gem) == 1 && gem == 0x91);
 	} else {
 		assert(!l->b.ch.path.created && !lost_ports(l, &gem));
+	}
+}
+
+/* A port number belongs to a bridge, not just to the two ports that
+ * happen to be carrying the service. Validate the final pair on Set. */
+static void test_many_port_numbers(struct lab *l)
+{
+	struct uf_channel *ch = &l->b.ch;
+	unsigned int revision, sync;
+
+	many_some(l, MANY_VID(0), 1);
+	assert(!many_drop(l, 47, 1));
+	many_expect(l, 0);
+	revision = ch->revision;
+	sync = ch->mib.sync;
+	assert(LAB(l, SET, 47, 3, W(0x4000), 2) == 3);
+	assert(lab_port(l, 4, 1, 3, 3, 0x41) == 3 && uf_be16(l->r + 1) == 0x4000);
+	assert(lab_port(l, 4, 1, 255, 3, 0x41) == 3 && uf_be16(l->r + 1) == 0x4000);
+	assert(!LAB(l, GET, 47, 3, W(0xc000)) && uf_be16(l->r + (l->ext ? 7 : 3)) == 1 &&
+	       l->r[l->ext ? 9 : 5] == 3);
+	assert(ch->revision == revision && ch->mib.sync == sync);
+	many_expect(l, 0);
+	assert(!lab_bridge(l, 2) && !lab_port(l, 4, 2, 3, 3, 0x41));
+	assert(LAB(l, SET, 47, 4, W(0x8000), W(1)) == 3);
+	assert(!LAB(l, SET, 47, 4, W(0xc000), W(1), 4));
+	assert(!LAB(l, SET, 47, 4, W(0x4000), 4));
+	assert(!many_drop(l, 47, 4) && !lab_port(l, 5, 1, 4, 3, 0x41));
+	assert(ch->revision == revision);
+	many_expect(l, 0);
+}
+
+/* Port 0xffff is the OLT's multicast exception. Turning it into a second
+ * port on the active mapper would make the service ambiguous. */
+static void test_many_reserved_port(struct lab *l)
+{
+	static const unsigned int other[][2] = { { 3, 0x40 }, { 5, 0x30 }, { 1, LAB_UNI }, { 11, LAB_VEIP } };
+	const unsigned int value = l->ext ? 7 : 3;
+	struct uf_channel *ch = &l->b.ch;
+	unsigned int rows, rev, maps, sync, i;
+
+	many_open(l, 0, 1);
+	assert(!lab_bridge(l, 1) && !lab_port(l, 2, 1, 2, 11, LAB_VEIP));
+	assert(!LAB(l, CREATE, 268, 1, W(0xfff), W(0), 2, W(0), W(0), W(0), W(0), 0));
+	assert(!LAB(l, CREATE, 281, 1, W(1), 0, W(0), W(0), W(0), 0));
+	assert(!LAB(l, CREATE, 272, 5, W(1600)));
+	assert(!many_step(l, 0, 0) && !many_step(l, 0, 4));
+	assert(!lab_mapper(l, 0x40, 0x30) && !lab_port(l, 3, 1, 3, 3, 0x40));
+	assert(uf_path_ready(&ch->assignments, 42, &ch->path));
+	rev = ch->revision;
+	maps = l->b.maps;
+	rows = lab_audit(l);
+	assert(lab_port(l, 0xffff, 1, 255, 3, 0x40) == 3);
+	assert(!lab_port(l, 0xffff, 1, 255, 6, 1));
+	assert(!LAB(l, SET, 47, 0xffff, W(0x7000), 254, 6, W(1)));
+	sync = ch->mib.sync;
+	for (i = 0; i < sizeof(other) / sizeof(other[0]); i++)
+		assert(LAB(l, SET, 47, 0xffff, W(0x3000), other[i][0], W(other[i][1])) == 3);
+	assert(LAB(l, SET, 47, 0xffff, W(0x2000), 3) == 3);
+	assert(!LAB(l, GET, 47, 0xffff, W(0x7000)) && l->r[value] == 254 &&
+	       l->r[value + 1] == 6 && uf_be16(l->r + value + 2) == 1);
+	assert(lab_audit(l) == rows + 1);
+	assert(ch->mib.sync == sync && ch->revision == rev && l->b.maps == maps);
+	assert(uf_path_ready(&ch->assignments, 42, &ch->path) && ch->path.iw == 0x30);
+	/* The same change on an ordinary port still switches the service. */
+	assert(!LAB(l, SET, 47, 3, W(0x3000), 6, W(1)));
+	many_closed(l);
+	assert(!LAB(l, SET, 47, 3, W(0x3000), 3, W(0x40)));
+	assert(uf_path_ready(&ch->assignments, 42, &ch->path) && ch->path.iw == 0x30);
+}
+
+static void test_many_tag_targets(struct lab *l)
+{
+	unsigned int order;
+
+	for (order = 0; order < 2; order++) {
+		many_some(l, MANY_VID(0), 1);
+		assert(!many_drop(l, 47, 2) && !many_drop(l, 84, 3));
+		assert(!many_drop(l, 171, 1) && !many_drop(l, 171, 2));
+		assert(!LAB(l, CREATE, 171, 11, 2, W(LAB_UNI)));
+		assert(LAB(l, CREATE, 171, 12, 2, W(LAB_UNI)) == 3 && uf_be16(l->r + 1) == 0x0200);
+		assert(!many_drop(l, 171, 11));
+		/* Distinct attachments on the same path. The bridge port discards
+		 * tagged frames even when the Ethernet table was created first. */
+		if (!order)
+			assert(!LAB(l, CREATE, 171, 11, 2, W(LAB_UNI)));
+		assert(!LAB(l, CREATE, 171, 12, 0, W(1)));
+		if (order)
+			assert(!LAB(l, CREATE, 171, 11, 2, W(LAB_UNI)));
+		assert(LAB(l, SET, 171, 12, W(0x8200), 2, W(LAB_UNI)) == 3);
+		assert(l->b.ch.path.handoff == UF_HANDOFF_OPEN);
+		assert(!lab_rule(l, 12, &drop_single));
+		many_closed(l);
+		assert(!many_drop(l, 171, 11));
+		many_closed(l);
+		assert(!many_drop(l, 171, 12) && l->b.ch.path.handoff == UF_HANDOFF_OPEN);
+	}
+}
+
+/* Both null encodings leave the installed route alone. Keep the
+ * exact value for the OLT, even across a new resolution of that route. */
+static void test_many_null_pointers(struct lab *l)
+{
+	struct uf_channel *ch = &l->b.ch;
+	const unsigned int value = l->ext ? 7 : 3;
+	unsigned int revision, maps;
+
+	many_some(l, MANY_VID(0), 1);
+	revision = ch->revision;
+	maps = l->b.maps;
+	assert(!LAB(l, SET, 266, 0x30, W(0x1000), W(0xffff)));
+	assert(!LAB(l, GET, 266, 0x30, W(0x1000)) && uf_be16(l->r + value) == 0xffff);
+	assert(!ch->path.iw_tp && ch->revision == revision && l->b.maps == maps);
+	assert(!LAB(l, SET, 268, MANY_CTP(0), W(0x0200), W(0xffff)));
+	assert(!LAB(l, GET, 268, MANY_CTP(0), W(0x0200)) && uf_be16(l->r + value) == 0xffff);
+	assert(lab_audit(l) > 60);
+	if (many_answers())
+		many_alloc(l, 0x700, 1);
+	assert(!ch->path.downstream && ch->revision == revision && l->b.maps == maps);
+	assert(!LAB(l, SET, 266, 0x30, W(0x1000), W(0)));
+	assert(!LAB(l, GET, 266, 0x30, W(0x1000)) && !uf_be16(l->r + value));
+	assert(!LAB(l, SET, 268, MANY_CTP(0), W(0x0200), W(0)));
+	assert(!LAB(l, GET, 268, MANY_CTP(0), W(0x0200)) && !uf_be16(l->r + value));
+	assert(ch->revision == revision && l->b.maps == maps);
+	assert(!LAB(l, SET, 268, MANY_CTP(0), W(0x0200), W(1)));
+	assert(ch->path.downstream == 1 && ch->revision == revision + 1 && l->b.maps == maps + 1);
+	assert(!LAB(l, SET, 268, MANY_CTP(0), W(0x0200), W(0xffff)));
+	assert(!ch->path.downstream && ch->revision == revision + 2 && l->b.maps == maps + 2);
+	many_expect(l, 0);
+}
+
+/* Two CTPs and IWs on the same GEM. A priority may use the other IW only
+ * while both directions share the same transport and mapper. */
+static void test_many_mapper_alias(struct lab *l)
+{
+	const unsigned int split[] = { 0x30, 0x30, 0x30, 0x30, 0x30, 0x91, 0x30, 0x30 };
+	const unsigned char dscp[26] = { 0, 0x20, 0xa0 }; /* DSCP 0 uses PCP 5, the rest PCP 0. */
+	const unsigned int tci = (5U << 13) | MANY_VID(0);
+	struct uf_channel *ch = &l->b.ch;
+	const struct uf_path *p = &ch->path;
+	unsigned int native, revision;
+
+	for (native = 0; native < 2; native++) {
+		many_some(l, native ? 0 : MANY_VID(0), 1);
+		if (native)
+			assert(!many_drop(l, 84, 3) && !many_drop(l, 171, 1) && !many_drop(l, 171, 2));
+		assert(!LAB(l, CREATE, 268, 0x91, W(MANY_GEM(0)), W(0x8001), 3,
+			    W(0x8006), W(0), W(0xffff), W(0), 0));
+		assert(!LAB(l, CREATE, 266, 0x91, W(0x91), 5, W(0x40), W(0), W(5)));
+		revision = ch->revision;
+		assert(!many_map(l, 0x40, split));
+		assert(ch->revision == revision && p->iw == 0x30);
+		if (native)
+			assert(!lab_send(l, SET, 130, 0x40, dscp, sizeof(dscp)));
+		/* The IW TP pointer is unused here. Both null encodings must
+		 * survive readback without changing the selected transport. */
+		revision = ch->revision;
+		for (unsigned int i = 0; i < 2; i++) {
+			unsigned int tp = i ? 0 : 0xffff, maps = l->b.maps;
+
+			assert(!LAB(l, SET, 266, 0x91, W(0x1000), W(tp)));
+			assert(!LAB(l, GET, 266, 0x91, W(0x1000)) &&
+			       uf_be16(l->r + (l->ext ? 7 : 3)) == tp);
+			assert(uf_path_ready(&ch->assignments, 42, p));
+			assert(native ? !!p->grant.native : uf_tx_vlan_permitted(&p->grant, 1, tci));
+			assert(ch->revision == revision && l->b.maps == maps);
+		}
+		if (native) {
+			assert(p->iw == 0x91 && p->ctp == 0x91 && p->grant.native &&
+			       uf_path_ready(&ch->assignments, 42, p));
+			assert(!LAB(l, SET, 268, 0x91, W(0x5000), W(0x8002), W(0x800e)));
+			many_closed(l);
+			assert(!LAB(l, SET, 268, 0x91, W(0x5000), W(0x8001), W(0x8006)));
+			assert(p->iw == 0x91 && p->grant.native);
+			assert(!many_step(l, 0, 5) && p->iw == 0x30);
+			continue;
+		}
+		assert(uf_tx_vlan_permitted(&p->grant, 1, tci));
+		assert(!LAB(l, SET, 268, 0x91, W(0x1000), W(0x8005)));
+		assert(!uf_tx_vlan_permitted(&p->grant, 1, tci));
+		assert(!LAB(l, SET, 268, 0x91, W(0x1200), W(0x8006), W(1)));
+		assert(!uf_tx_vlan_permitted(&p->grant, 1, tci));
+		assert(!LAB(l, SET, 268, 0x91, W(0x0280), W(0), W(7)));
+		assert(!uf_tx_vlan_permitted(&p->grant, 1, tci));
+		assert(!LAB(l, SET, 268, 0x91, W(0x0880), W(7), W(0)));
+		assert(!uf_tx_vlan_permitted(&p->grant, 1, tci));
+		assert(!LAB(l, SET, 268, 0x91, W(0x0800), W(0)));
+		assert(uf_tx_vlan_permitted(&p->grant, 1, tci));
+		assert(!LAB(l, SET, 266, 0x91, W(0x0200), W(1)));
+		assert(!uf_tx_vlan_permitted(&p->grant, 1, tci));
+		assert(!LAB(l, SET, 266, 0x91, W(0x2200), W(0x41), W(5)));
+		assert(!uf_tx_vlan_permitted(&p->grant, 1, tci));
+		assert(!LAB(l, SET, 266, 0x91, W(0x2000), W(0x40)));
+		assert(uf_tx_vlan_permitted(&p->grant, 1, tci));
+		assert(!many_drop(l, 266, 0x91) && !uf_tx_vlan_permitted(&p->grant, 1, tci));
+		many_expect(l, 0);
 	}
 }
 
@@ -1135,11 +1480,17 @@ static void test_many_model(void)
 		RUN(test_many_rows(&l));
 		RUN(test_many_choice(&l));
 		RUN(test_many_limits(&l));
+		RUN(test_many_port_numbers(&l));
+		RUN(test_many_reserved_port(&l));
+		RUN(test_many_tag_targets(&l));
 		RUN(test_many_multicast_refs(&l));
+		RUN(test_many_zero_ids(&l));
 		RUN(test_many_queues(&l));
+		RUN(test_many_null_pointers(&l));
 		RUN(test_many_offers(&l));
 		if (many_answers()) {
 			RUN(test_many_answers(&l));
+			RUN(test_many_mapper_alias(&l));
 			RUN(test_many_assignments(&l));
 			RUN(test_many_automatic(&l));
 			RUN(test_many_places(&l));

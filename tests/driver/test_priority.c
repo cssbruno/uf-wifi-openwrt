@@ -26,8 +26,8 @@ static unsigned int granted(void)
 	struct uf_service_vlans v;
 
 	assert(path->created && !uf_plan_vlans(&plan, path, &v) && v.count == 1 && v.vid[0] == VID);
-	assert(uf_vlan_priority(&v, VID) == v.priority[0] && !uf_vlan_priority(&v, VID + 1));
-	return v.priority[0];
+	assert(uf_vlan_mark(&v, VID) == v.priority[0] && !uf_vlan_priority(&v, VID + 1));
+	return uf_vlan_priority(&v, VID);
 }
 
 static struct lab_rule tagged(unsigned int from, unsigned int match, unsigned int add, unsigned int to)
@@ -283,6 +283,19 @@ static void test_limits(void)
 	assert(!uf_vlans_equal(&a, &b));
 	b.priority[0] = 9;
 	assert(!uf_vlans_valid(&b));
+	b.priority[0] = UF_CLEAR_DEI | 8;
+	assert(uf_vlans_valid(&b) && uf_vlan_priority(&b, 5) == 8);
+	b.priority[0] = UF_CLEAR_DEI | 9;
+	assert(!uf_vlans_valid(&b));
+	b.priority[0] = UF_SET_DEI | 8;
+	assert(uf_vlans_valid(&b) && uf_vlan_priority(&b, 5) == 8);
+	b.priority[0] |= UF_CLEAR_DEI;
+	assert(!uf_vlans_valid(&b));
+	b.priority[0] = 0x40;
+	assert(!uf_vlans_valid(&b));
+	b = a;
+	b.blocked_pcp = 1U << 5;
+	assert(!uf_vlans_equal(&a, &b));
 }
 
 /* The step of the transmit path, on a frame that has its switch tag. */
@@ -323,28 +336,167 @@ static void test_stamp(void)
 	}
 }
 
-/* Verify the actual VLAN plan, priority write and GMAC admission together. */
-static void check_frame(unsigned int vid, int priority)
+/* A negative input means no tag. A negative result means refusal. */
+static void check_tci(int before, int after)
 {
 	const struct uf_path *path = &lab.b.ch.path;
-	const struct uf_data_plan plan = { .vlans = { .native = 1 } };
+	const struct uf_data_plan plan = { .vlans = { .count = 1, .vid = { VID } } };
 	struct uf_onu onu = { 0 };
 	struct uf_service_vlans *v = &onu.service.vlans;
 	u8 frame[72] = { 0 };
 	struct sk_buff skb = { frame };
 
 	assert(!uf_plan_vlans(&plan, path, v) && !uf_tag_tx(frame + 12, 1));
-	if (vid) {
+	if (before >= 0) {
 		uf_put16(frame + 20, ETH_P_8021Q);
-		uf_put16(frame + 22, 0xe000 | vid);
+		uf_put16(frame + 22, before);
 		uf_put16(frame + 24, 0x0800);
 	} else {
 		uf_put16(frame + 20, 0x0800);
 	}
 	uf_service_priority(&onu, &skb);
-	assert(uf_gmac_data_frame(frame, sizeof(frame), 1, v) == (priority < 0 ? -EACCES : 0));
-	if (priority >= 0 && vid)
-		assert((uf_be16(frame + 22) >> 13) == (unsigned int)priority);
+	assert(uf_gmac_data_frame(frame, sizeof(frame), 1, v) == (after < 0 ? -EACCES : 0));
+	if (after >= 0 && before >= 0)
+		assert(uf_be16(frame + 22) == (unsigned int)after);
+}
+
+static void check_frame(unsigned int vid, int priority)
+{
+	check_tci(vid ? (int)(0xe000 | vid) : -1, priority < 0 ? -1 : (priority << 13) | (int)vid);
+}
+
+/* A mapper Set can move a Linux priority without changing the selected
+ * GEM. Verify the revised grant even when the ANI filter is the only rule. */
+static void test_linux_pcp(unsigned int vid)
+{
+	unsigned int map[] = { 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30 };
+	const int high = (5 << 13) | VID;
+	unsigned int revision;
+
+	split_mapper(vid, map);
+	selected(0);
+	check_tci(high, high);
+	revision = lab.b.ch.revision;
+	map[5] = 0x31;
+	assert(!many_map(&lab, 0x40, map) && lab.b.ch.revision > revision);
+	selected(0);
+	check_tci(high, -1);
+	check_tci(VID, VID);
+	assert(!many_drop(&lab, 171, 1) && !many_drop(&lab, 171, 2));
+	selected(0);
+	check_tci(high, -1);
+	check_frame(VID, 7);
+	map[5] = 0xffff;
+	assert(!many_map(&lab, 0x40, map));
+	check_tci(high, -1);
+	map[5] = 0x30;
+	assert(!many_map(&lab, 0x40, map));
+	check_tci(high, high);
+	if (!vid)
+		return;
+	/* An open grant gets its VID from the board and its PCPs from OMCI. */
+	assert(!LAB(&lab, SET, 84, 3, W(0x4000), 0x02));
+	map[5] = 0x31;
+	assert(!many_map(&lab, 0x40, map) && lab.b.ch.path.handoff == UF_HANDOFF_OPEN);
+	check_tci(high, -1);
+	check_tci(VID, VID);
+	/* A fixed PCP is written before admission. Reassigning another
+	 * priority should not interrupt this service. */
+	lab.b.ch.profile.service_prio = 5;
+	assert(!many_map(&lab, 0x40, map));
+	selected(1);
+	check_tci(VID, high);
+	revision = lab.b.ch.revision;
+	map[3] = 0x31;
+	assert(!many_map(&lab, 0x40, map) && lab.b.ch.revision == revision);
+	check_tci(3 << 13 | VID, high);
+}
+
+static void test_uni_dei(unsigned int vid)
+{
+	const unsigned int map[] = { 0x30, 0x30, 0x30, 0x30, 0x30, 0x31, 0x30, 0x30 };
+	struct lab_rule mark = tagged(VID, 8, 5, VID);
+	unsigned int revision;
+
+	split_mapper(vid, map);
+	assert(!many_drop(&lab, 47, 1) && !many_drop(&lab, 84, 3));
+	mark.kind = 2;
+	assert(!lab_rule(&lab, 2, &mark));
+	selected(1);
+	check_tci(0x1000 | VID, 0xb000 | VID);
+	revision = lab.b.ch.revision;
+	mark.kind = 6;
+	assert(!lab_rule(&lab, 2, &mark) && lab.b.ch.revision > revision && granted() == 6);
+	selected(1);
+	check_tci(0x1000 | VID, 0xa000 | VID);
+	revision = lab.b.ch.revision;
+	mark.kind = 7;
+	assert(!lab_rule(&lab, 2, &mark) && lab.b.ch.revision > revision && granted() == 6);
+	selected(1);
+	check_tci(VID, 0xb000 | VID);
+	check_tci(0xf000 | VID, 0xb000 | VID);
+	/* Both explicit DEI treatments require a supported output TPID. */
+	assert(!LAB(&lab, SET, 171, 2, W(0x1000), W(0x88a8)));
+	many_closed(&lab);
+	assert(!LAB(&lab, SET, 171, 2, W(0x1000), W(0x8100)));
+	selected(1);
+	mark.add = 8; /* Copy PCP independently of DEI. */
+	assert(!lab_rule(&lab, 2, &mark) && !granted());
+	selected(0);
+	check_tci(0x6000 | VID, 0x7000 | VID);
+	check_tci(0xa000 | VID, -1);
+	mark.kind = 6;
+	assert(!lab_rule(&lab, 2, &mark) && !granted());
+	selected(0);
+	check_tci(0x7000 | VID, 0x6000 | VID);
+	check_tci(0xb000 | VID, -1);
+	lab.b.ch.profile.service_prio = 5;
+	assert(!lab_rule(&lab, 2, &mark) && granted() == 6);
+	selected(1);
+	check_tci(0x1000 | VID, 0xa000 | VID);
+	mark.kind = 2;
+	assert(!lab_rule(&lab, 2, &mark));
+	check_tci(0x1000 | VID, 0xb000 | VID);
+	if (vid) {
+		const struct lab_rule all = { 15, ANY, 14, ANY, 0, 0, 0, 15, 15, 0, 0 };
+
+		mark.kind = 6;
+		assert(!lab_rule(&lab, 2, &mark) && !lab_rule(&lab, 2, &all));
+		assert(lab.b.ch.path.handoff == UF_HANDOFF_OPEN);
+		selected(1);
+		check_tci(0x1000 | VID, 0xa000 | VID);
+		mark.kind = 7;
+		assert(!lab_rule(&lab, 2, &mark) && granted() == 6);
+		selected(1);
+		check_tci(VID, 0xb000 | VID);
+	}
+}
+
+/* A tag without an explicit priority uses PCP 0. A fixed priority for
+ * unmarked traffic applies only to frames without a tag (G.988 9.3.10). */
+static void test_mapper_default(unsigned int vid)
+{
+	unsigned int map[] = { 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0x31, 0xffff, 0xffff };
+	const struct lab_rule copy = tagged(VID, 8, 8, VID);
+	const struct lab_rule plain = { 15, ANY, 15, ANY, 0, 0, 0, 15, 15, 0, 0 };
+
+	split_mapper(vid, map);
+	many_closed(&lab);
+	assert(!lab_rule(&lab, 2, &copy) && !LAB(&lab, SET, 130, 0x40, W(0x0050), 1, 5));
+	many_closed(&lab);
+	map[0] = 0x30;
+	assert(!many_map(&lab, 0x40, map));
+	selected(0);
+	assert(!granted());
+	map[0] = 0xffff;
+	assert(!many_map(&lab, 0x40, map));
+	many_closed(&lab);
+	if (vid)
+		return;
+	assert(!LAB(&lab, SET, 84, 3, W(0x4000), 0x03) && !lab_rule(&lab, 2, &plain));
+	selected(1);
+	check_frame(0, 0);
+	check_frame(VID, -1);
 }
 
 /* The same mapper can split one filter across GEMs. Neither the other
@@ -398,6 +550,8 @@ static void test_mapper_native(unsigned int vid)
 	assert(!LAB(&lab, SET, 130, 0x40, W(0x0050), 1, 5));
 	selected(1);
 	check_frame(0, 0);
+	check_tci(0, -1); /* VID zero still has an explicit PCP. */
+	check_tci(5 << 13, 5 << 13);
 	check_frame(VID, 5);
 	assert(!LAB(&lab, SET, 130, 0x40, W(0x0010), 0));
 	selected(vid ? 1 : 0);
@@ -513,6 +667,22 @@ static void test_mapper_offers(void)
 	assert(!many_drop(&lab, 84, 3));
 	offered(&lab, 1, 1, 0, NULL);
 
+	/* 0xffff discards a mapper priority, but can name a real direct IW. */
+	many_some(&lab, VID, 1);
+	assert(!many_drop(&lab, 266, 0x30));
+	assert(!LAB(&lab, CREATE, 266, 0xffff, W(MANY_CTP(0)), 5, W(0x40), W(0), W(5)));
+	assert(!many_map(&lab, 0x40, (const unsigned int[]){
+		0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff }));
+	many_closed(&lab);
+	offered(&lab, 0, 0, 0, NULL);
+	assert(!LAB(&lab, SET, 47, 3, W(0x3000), 5, W(0xffff)));
+	assert(!LAB(&lab, SET, 266, 0xffff, W(0x6000), 1, W(1)));
+	selected(0);
+	offered(&lab, 1, 0, 1, vids);
+	assert(!many_drop(&lab, 266, 0xffff));
+	many_closed(&lab);
+	offered(&lab, 0, 0, 0, NULL);
+
 	/* Several CTPs can share a GEM Port-ID. Never warn about losing
 	 * the very GEM that the board is carrying. */
 	split_mapper(VID, map);
@@ -549,6 +719,9 @@ static void test_ani_remark(unsigned int vid)
 	rule.kind = 6; /* Clear DEI. */
 	assert(!lab_rule(&lab, 9, &rule));
 	many_closed(&lab);
+	rule.kind = 7; /* The ANI cannot set DEI either. */
+	assert(!lab_rule(&lab, 9, &rule));
+	many_closed(&lab);
 	rule.kind = 2; /* Output TPID is 0x8100. Keep DEI. */
 	assert(!lab_rule(&lab, 9, &rule));
 	selected(0);
@@ -561,6 +734,291 @@ static void clear_row(unsigned int table, const struct lab_rule *rule)
 	lab_pack(rule, body + 2);
 	memset(body + 10, 0xff, 8);
 	assert(!lab_send(&lab, SET, 171, table, body, sizeof(body)));
+}
+
+/* Two source VLANs reach one output VID. A copied PCP is a decision
+ * even though the internal mark for "copy" is zero. */
+static void test_first_output_priority(unsigned int vid)
+{
+	const unsigned int map[] = { 0x30, 0x30, 0x30, 0x30, 0x30, 0x31, 0x30, 0x30 };
+	struct lab_rule first = tagged(VID, 5, 8, VID);
+	unsigned int revision;
+
+	split_mapper(vid, map);
+	lab.b.ch.profile.service_prio = 5;
+	row(first);
+	selected(1);
+	check_tci(0xa000 | VID, 0xa000 | VID);
+	revision = lab.b.ch.revision;
+	row(tagged(900, 8, 0, VID));
+	selected(1);
+	check_tci(0xa000 | VID, 0xa000 | VID);
+	first.add = 5; /* An explicit 5 and copying an input 5 are equivalent. */
+	row(first);
+	assert(lab.b.ch.revision == revision);
+	selected(1);
+	check_tci(0xa000 | VID, 0xa000 | VID);
+	clear_row(1, &first);
+	clear_row(2, &first);
+	selected(0);
+	check_tci(0xa000 | VID, VID);
+}
+
+/* A protocol-specific copy for PCP 5 cannot overlap a drop for PCP 3. */
+static void test_disjoint_priorities(void)
+{
+	const unsigned int map[] = { 0x30, 0x30, 0x30, 0x30, 0x30, 0x31, 0x30, 0x30 };
+	struct lab_rule drop = { 15, ANY, 3, VID, 0, 0, 3, 15, 15, 0, 0 };
+	struct lab_rule copy = tagged(VID, 5, 8, ANY);
+	unsigned int revision;
+
+	split_mapper(VID, map);
+	lab.b.ch.profile.service_prio = 5;
+	assert(!many_drop(&lab, 84, 3));
+	row(tagged(ANY, 14, 8, ANY));
+	row(drop);
+	selected(1);
+	revision = lab.b.ch.revision;
+	copy.type = 1;
+	row(copy);
+	assert(lab.b.ch.revision == revision);
+	selected(1);
+	check_frame(VID, 5);
+	drop.inner = 5;
+	row(drop);
+	many_closed(&lab);
+}
+
+/* A secondary VLAN starts at PCP 0 even when the owner chose another
+ * priority for the primary service. Check both rules and the actual TCI. */
+static void test_secondary_priority(void)
+{
+	const unsigned int both[] = { VID, 900 };
+	struct lab_rule zero = tagged(900, 0, 2, 900);
+	unsigned int revision;
+
+	open_with(VID, 5);
+	assert(!many_drop(&lab, 84, 3) && !lab_filter(&lab, 3, 0x10, 2, both));
+	row(tagged(ANY, 5, 7, ANY));
+	row(tagged(900, 8, 2, 900));
+	check_tci(900, 0x4000 | 900);
+	revision = lab.b.ch.revision;
+	row(zero);
+	assert(lab.b.ch.revision == revision);
+	lab_expect(&lab, UF_HANDOFF_EXACT, 0, 2, both);
+	check_tci(900, 0x4000 | 900);
+	zero.add = 3;
+	row(zero);
+	check_tci(900, 0x6000 | 900);
+	check_tci(VID, 0xe000 | VID);
+}
+
+static void test_stacked_defaults(void)
+{
+	const unsigned int map[] = { 0x30, 0x30, 0x30, 0x30, 0x30, 0x31, 0x30, 0x30 };
+	const struct lab_rule service = tagged(VID, 8, 5, VID);
+	const struct lab_rule pass = { 14, ANY, 14, ANY, 0, 0, 0, 15, 15, 0, 0 };
+	unsigned int revision;
+
+	/* Both directions of the pair matter. First the ANI filter is the
+	 * only source of VID 110 and the bridge port is transparent. */
+	split_mapper(VID, map);
+	assert(!many_drop(&lab, 47, 1) && !many_drop(&lab, 171, 1));
+	assert(!LAB(&lab, CREATE, 171, 9, 0, W(2)));
+	selected(0);
+	revision = lab.b.ch.revision;
+	assert(!lab_rule(&lab, 9, &drop_double));
+	selected(0);
+	clear_row(9, &drop_double);
+	selected(0);
+	assert(!lab_rule(&lab, 9, &pass) && lab.b.ch.revision == revision);
+	/* Now the VEIP is transparent and the port assigns priority 5. */
+	assert(!many_drop(&lab, 84, 3) && !many_drop(&lab, 171, 2));
+	assert(!LAB(&lab, CREATE, 171, 2, 10, W(LAB_VEIP)));
+	assert(!lab_rule(&lab, 9, &drop_single) && !lab_rule(&lab, 9, &service));
+	selected(1);
+	revision = lab.b.ch.revision;
+	assert(!lab_rule(&lab, 2, &drop_double));
+	selected(1);
+	check_frame(VID, 5);
+	assert(!lab_rule(&lab, 2, &pass) && lab.b.ch.revision == revision);
+	assert(!lab_rule(&lab, 2, &drop_single));
+	many_closed(&lab);
+}
+
+/* Either stage can be transparent. A conditional copy cannot establish
+ * full coverage or conceal a second real rewrite. */
+static void test_transparent_pair(unsigned int vid)
+{
+	const unsigned int map[] = { 0x30, 0x30, 0x30, 0x30, 0x30, 0x31, 0x30, 0x30 };
+	const struct lab_rule service = tagged(VID, 8, 5, VID);
+	const struct lab_rule wildcard = { 15, ANY, 8, ANY, 0, 0, 0, 15, 15, 0, 0 };
+	struct lab_rule same = tagged(VID, 5, 8, VID);
+	struct lab_rule pass = tagged(ANY, 14, 8, ANY);
+	unsigned int order;
+
+	same.kind = pass.kind = 0;
+	for (order = 0; order < 2; order++) {
+		unsigned int id = order ? 2 : 9, active = order ? 9 : 2, revision;
+		struct lab_rule protocol = wildcard;
+
+		split_mapper(vid, map);
+		assert(!many_drop(&lab, 47, 1));
+		if (vid)
+			assert(!many_drop(&lab, 84, 3));
+		assert(!many_drop(&lab, 171, 1) && !many_drop(&lab, 171, 2));
+		assert(!LAB(&lab, CREATE, 171, 2, 10, W(LAB_VEIP)));
+		assert(!LAB(&lab, CREATE, 171, 9, 0, W(2)));
+		assert(!lab_rule(&lab, active, &drop_single) && !lab_rule(&lab, active, &service));
+		selected(1);
+		revision = lab.b.ch.revision;
+		assert(!lab_rule(&lab, id, &same) && lab.b.ch.revision == revision);
+		selected(1);
+		check_tci(0x1000 | VID, 0xb000 | VID);
+		assert(!lab_rule(&lab, id, &pass) && lab.b.ch.revision == revision);
+		clear_row(id, &pass);
+		many_closed(&lab);
+		assert(!lab_rule(&lab, id, &pass));
+		selected(1);
+		clear_row(id, &same);
+		selected(1);
+		pass.add = 3;
+		assert(!lab_rule(&lab, id, &pass));
+		many_closed(&lab);
+		pass.add = 8;
+		assert(!lab_rule(&lab, id, &pass));
+		selected(1);
+		/* The wildcard preserves all one-tag frames. A shadowed
+		 * default cannot close the path, even when it is deleted. */
+		revision = lab.b.ch.revision;
+		assert(!lab_rule(&lab, id, &wildcard));
+		assert(!lab_rule(&lab, id, &drop_single));
+		selected(1);
+		check_frame(VID, 5);
+		clear_row(id, &drop_single);
+		assert(lab.b.ch.revision == revision);
+		selected(1);
+		check_frame(VID, 5);
+		clear_row(id, &wildcard);
+		many_closed(&lab);
+		/* A wildcard restricted to one EtherType is not universal. */
+		protocol.type = 1;
+		assert(!lab_rule(&lab, id, &protocol));
+		many_closed(&lab);
+	}
+}
+
+/* Two different ME 171 attachments on the same path. The VEIP table
+ * assigns priority before the bridge port restricts the resulting VIDs. */
+static void test_port_after_veip(void)
+{
+	const unsigned int map[] = { 0x30, 0x30, 0x30, 0x30, 0x30, 0x31, 0x30, 0x30 };
+	const unsigned int named[] = { 90, VID, 120 };
+	const struct lab_rule lower = tagged(90, 8, 0, 90);
+	const struct lab_rule service = tagged(VID, 8, 5, VID);
+	const struct lab_rule allow = { 15, ANY, 8, VID, 0, 0, 0, 15, 15, 0, 0 };
+	const struct lab_rule other = { 15, ANY, 8, 120, 0, 0, 0, 15, 15, 0, 0 };
+	const struct lab_rule exclude = { 15, ANY, 8, VID, 0, 0, 3, 15, 15, 0, 0 };
+	const struct lab_rule open = { 15, ANY, 14, ANY, 0, 0, 0, 15, 15, 0, 0 };
+	struct lab_rule copy = tagged(VID, 8, 8, VID);
+	unsigned int order, revision;
+
+	for (order = 0; order < 2; order++) {
+		split_mapper(VID, map);
+		assert(!many_drop(&lab, 47, 1) && !many_drop(&lab, 84, 3));
+		assert(!many_drop(&lab, 171, 1) && !many_drop(&lab, 171, 2));
+		if (!order)
+			assert(!LAB(&lab, CREATE, 171, 2, 10, W(LAB_VEIP)));
+		assert(!LAB(&lab, CREATE, 171, 9, 0, W(2)));
+		if (order)
+			assert(!LAB(&lab, CREATE, 171, 2, 10, W(LAB_VEIP)));
+		assert(!lab_rule(&lab, 2, &drop_single) && !lab_rule(&lab, 2, &lower) &&
+		       !lab_rule(&lab, 2, &service));
+		selected(1);
+		assert(!lab_rule(&lab, 9, &drop_single) && !lab_rule(&lab, 9, &other));
+		many_closed(&lab);
+		assert(!lab_rule(&lab, 9, &allow));
+		offered(&lab, 2, 0, 3, named);
+		selected(1);
+		check_frame(VID, 5);
+		check_frame(90, -1);
+		check_frame(120, -1);
+		/* Removing and rebuilding the exact tag has the same effect
+		 * as pass. A real change to VID, PCP or DEI still suspends it. */
+		revision = lab.b.ch.revision;
+		copy.kind = 0;
+		assert(!lab_rule(&lab, 9, &copy) && lab.b.ch.revision == revision);
+		selected(1);
+		check_tci(0x1000 | VID, 0xb000 | VID);
+		copy.vid++;
+		assert(!lab_rule(&lab, 9, &copy));
+		many_closed(&lab);
+		copy.vid--;
+		copy.add = 1;
+		assert(!lab_rule(&lab, 9, &copy));
+		many_closed(&lab);
+		copy.add = 8;
+		copy.kind = 6;
+		assert(!lab_rule(&lab, 9, &copy));
+		many_closed(&lab);
+		assert(!lab_rule(&lab, 9, &allow));
+		selected(1);
+		/* An open first stage narrowed to an exact list still needs PCP 5. */
+		assert(!lab_rule(&lab, 2, &open));
+		selected(1);
+		check_frame(VID, 5);
+		assert(!lab_rule(&lab, 9, &open) && !lab_rule(&lab, 9, &exclude));
+		many_closed(&lab);
+		clear_row(9, &exclude);
+		selected(1);
+		assert(!lab_rule(&lab, 9, &lower)); /* A second rewrite is unsupported. */
+		many_closed(&lab);
+		assert(!many_drop(&lab, 171, 9));
+		selected(1);
+	}
+}
+
+/* G.988 9.3.13. A UNI rule for one protocol or DEI can leave a
+ * tagged service intact. Remove the ANI filter to isolate the UNI. */
+static void test_uni_tag_subset(void)
+{
+	const unsigned int map[] = { 0x30, 0x30, 0x30, 0x30, 0x30, 0x31, 0x30, 0x30 };
+	struct lab_rule fallback = tagged(ANY, 14, 8, ANY);
+	struct lab_rule rule = tagged(VID, 8, 8, ANY);
+
+	split_mapper(VID, map);
+	assert(!many_drop(&lab, 84, 3));
+	fallback.kind = rule.kind = 0;
+	assert(!lab_rule(&lab, 2, &fallback));
+	selected(0);
+	for (rule.type = 1; rule.type <= 5; rule.type++) {
+		rule.remove = 1;
+		assert(!lab_rule(&lab, 2, &rule));
+		selected(0);
+		rule.remove = 3;
+		assert(!lab_rule(&lab, 2, &rule));
+		many_closed(&lab);
+		clear_row(2, &rule);
+		selected(0);
+	}
+	rule.type = 0;
+	rule.remove = 1;
+	rule.inner_vid = ANY;
+	for (rule.tpid = 6; rule.tpid <= 7; rule.tpid++) {
+		assert(!lab_rule(&lab, 2, &rule));
+		selected(0);
+		/* A partial pass cannot replace a missing default, nor
+		 * extend a different treatment to the whole VLAN. */
+		clear_row(2, &fallback);
+		many_closed(&lab);
+		fallback.add = 5;
+		assert(!lab_rule(&lab, 2, &fallback));
+		many_closed(&lab);
+		fallback.add = 8;
+		assert(!lab_rule(&lab, 2, &fallback));
+		selected(0);
+		clear_row(2, &rule);
+	}
 }
 
 /* G.988 9.3.13. A rule for one untagged protocol precedes the default,
@@ -744,13 +1202,23 @@ int main(void)
 		test_filtered_mapper(VID);
 		test_unmarked_mapper();
 		test_unmarked_protocol();
+		test_stacked_defaults();
+		test_port_after_veip();
+		test_uni_tag_subset();
 		test_ani_after_uni();
 		test_ani_tag_subset();
 		test_mapper_other_ani();
 		test_mapper_offers();
+		test_disjoint_priorities();
+		test_secondary_priority();
 		for (unsigned int i = 0; i < 2; i++) {
 			unsigned int vid = i ? VID : 0;
 
+			test_transparent_pair(vid);
+			test_mapper_default(vid);
+			test_first_output_priority(vid);
+			test_linux_pcp(vid);
+			test_uni_dei(vid);
 			test_mapper_grant(vid);
 			test_mapper_native(vid);
 			test_mapper_preferred(vid);

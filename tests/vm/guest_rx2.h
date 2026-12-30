@@ -358,7 +358,7 @@ static int guest_rx2_allocate(void)
 		case 1: format.count--; break;
 		case 2: format.stride++; break;
 		case 3: format.shift = U32_MAX; break;
-		case 4: format.stride = 64; expected = -EMSGSIZE; break;
+		case 4: format.stride = 1984; expected = -EMSGSIZE; break; /* shift consumes two bytes */
 		case 5: guest_port.extended = false; expected = -EOPNOTSUPP; break;
 		case 6: rx_hw.status = GUEST_MGMT; expected = -EBUSY; break;
 		case 7:

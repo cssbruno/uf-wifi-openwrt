@@ -102,7 +102,7 @@ function add(s, t, code, args, n) {
 function lost(s, t, why, args) {
     if (!s.online) return;
     s.online = false;
-    s.counted = why != 'stop' && t - s.asked > 90;
+    s.counted = why != 'stop' && t - s.asked > 90 && (!number(s.changing) || t - s.changing > 90);
     // A new address from the provider takes a moment. That is no interruption,
     // unless the moment gets long.
     s.renewing = s.counted && why == 'renew';
@@ -121,6 +121,7 @@ function found(s, t, args) {
     if (s.online) return;
     // What the owner asked for ends here. The next interruption counts again.
     s.asked = s.stopped = -day;
+    delete s.changing;
     let quick = s.renewing && quickRenewal(s, t);
     if (s.renewing && !quick) {
         s.drops++;
@@ -151,9 +152,18 @@ function take(s, t, words) {
     let what = shift(words), x;
     switch (what) {
     case 'owner':
+        // Keep the in-flight hangup separate from a confirmed settings change.
+        // A refused stop must not cancel an earlier, unrelated owner request.
+        if (words[0] == 'changing') {
+            s.changing = t;
+            return;
+        }
+        delete s.changing;
+        if (words[0] == 'cancel') return;
         s.asked = t;
         // The laser goes off and on again, often between two looks at the line.
-        if (words[0] == 'save' || words[0] == 'erase') s.registered = false;
+        if (words[0] == 'save' || words[0] == 'erase' || words[0] == 'stopped') s.registered = false;
+        if (words[0] == 'stopped') return; // Confirmed stop, unsuccessful write.
         return add(s, t, what, words);
     case 'laser':
         if (words[0] == 'on') {
@@ -172,7 +182,8 @@ function take(s, t, words) {
         if (+x[3] > s.trips + 1) add(s, t, 'unreported', [], +x[3] - s.trips - 1);
         add(s, t, what, [ x[1], x[2] ]);
         s.trips = +x[3];
-        s.stopped = t;
+        // A failed shutdown does not confirm that the laser stopped.
+        s.stopped = x[1] == 'shutdown' ? -day : t;
         s.registered = false;
         return;
     case 'line':

@@ -7,6 +7,13 @@ const busy = 'The GPON lane is not available for editing. Check the driver state
 function read(name) {
     return trim(fs.readfile(pon + name) ?? '');
 }
+// These counters stop at U32_MAX. Keep raw samples for the driver reports.
+function count_text(value) {
+    return value === '4294967295' ? '>=' + value : value;
+}
+function count_labels(sample) {
+    return sample ? map(sample, count_text) : null;
+}
 function write(name, value) {
     return fs.writefile(pon + name, value) == length(value);
 }
@@ -49,6 +56,7 @@ function guard() {
     if (index(keys(reasons), x[2]) < 0)
         return unknown;
     let phase = x[3] == '0' ? 'outside a session' : 'O' + x[3];
+    x[4] = count_text(x[4]);
     return { state: states[x[1]], last: reasons[x[2]] + ' · ' + phase + ' · Total ' + x[4] };
 }
 // Show a coherent digital snapshot only. Never infer optical power or
@@ -107,21 +115,37 @@ function offered_vlans(text) {
     }
     return ids;
 }
+// Only a complete inventory can distinguish zero lost ports from a failed
+// read. The driver lists distinct GEM ports, in no particular order.
+function offers() {
+    let x = match(fs.readfile(pon + 'onu_offers', 4096) ?? '',
+        /^offers=v1 connections=(0|[1-9][0-9]?) open=(0|[1-9][0-9]?) vlans=([-0-9,]+) lost=([-0-9,]+)\n$/);
+    if (!x || +x[1] > 12 || +x[2] > 48) return null;
+    let vlans = offered_vlans(x[3]), ports = [];
+    if (vlans == null || (!+x[1] && (+x[2] || length(vlans)))) return null;
+    if (x[4] != '-') for (let id in split(x[4], ',')) {
+        if (!match(id, /^(0|[1-9][0-9]{0,3})$/) || +id > 4095 || index(ports, id) >= 0 ||
+            length(ports) >= 8 || length(ports) + 1 >= +x[1]) return null;
+        push(ports, id);
+    }
+    return { connections: +x[1], open: +x[2], vlans, lost: length(ports) };
+}
 function observed_vlans(sample) {
     if (sample == 'live=0 untagged=0 other=0')
         return 'Waiting for GPON service';
-    let x = match(sample, /^live=1 untagged=(0|[1-9][0-9]{0,9}) other=(0|[1-9][0-9]{0,9})(( [1-9][0-9]{0,3}=[1-9][0-9]{0,9}){0,8})$/);
+    let x = match(sample, /^live=1 untagged=(0|[1-9][0-9]{0,9}) other=(0|[1-9][0-9]{0,9})(( [1-9][0-9]{0,3}=[1-9][0-9]{0,9}){0,17})$/);
     if (!x || +x[1] > 4294967295 || +x[2] > 4294967295)
         return 'No reading';
-    if (!x[3]) return 'No VLAN identified';
+    if (!x[3] && !+x[2]) return 'No VLAN identified';
     let ids = [], tags = [];
-    for (let item in split(trim(x[3]), ' ')) {
+    for (let item in x[3] ? split(trim(x[3]), ' ') : []) {
         let pair = split(item, '=');
         if (+pair[1] > 4294967295) return 'No reading';
         push(ids, pair[0]);
-        push(tags, pair[0] + ' (' + pair[1] + ')');
+        push(tags, pair[0] + ' (' + count_text(pair[1]) + ')');
     }
-    return vlan_list(ids, 8) ? join(', ', tags) : 'No reading';
+    if (+x[2]) push(tags, 'Frames on other VLANs' + ' (' + count_text(x[2]) + ')');
+    return vlan_list(ids, 17) ? join(', ', tags) : 'No reading';
 }
 // Only display a stable, complete grant from the same active generation.
 function binding(line, extended) {
@@ -146,6 +170,7 @@ function binding(line, extended) {
     }
     if (+x[13]) push(vids, 'untagged');
     return {
+        gem: +x[8],
         ids: 'ONU-ID ' + x[4] + ' · Management GEM ' + x[5] + ' · Data GEM ' + x[8],
         path: 'T-CONT ' + x[7] + ' · Alloc-ID ' + x[6],
         queues: 'Send ' + x[9] + ' · Receive ' + x[10],
@@ -181,14 +206,17 @@ function service(raw) {
          x[2] == '7' ? 'Blocked by the provider' : 'Registration in progress');
     if (ready)
         stage = 'O5 · ' + (x[4] == '1' ? 'Basic and extended OMCI' : 'Basic OMCI') + ' · MIB ' + x[5];
-    // tcont describes the selected path. Even several assigned T-CONTs
-    // can leave it unset when two connections match the same VLAN.
+    // A selected GEM can outlive its allocation or precede the T-CONT Set.
+    let unassigned = ready && !+x[11] && !+x[8];
+    let no_path = unassigned && x[9] == '0', waiting_tcont = unassigned && x[9] == '1';
     let data = !ready ? 'No service' : +x[11] ? 'Administrative lock' :
-        !+x[8] ? 'No data path selected' : !+x[9] ? 'Waiting for GEM' :
+        no_path ? 'No data path selected' : waiting_tcont ? 'Waiting for T-CONT assignment' :
+        !+x[9] ? 'Waiting for GEM' :
         live ? 'Data interface active' : 'GEM configured, interface inactive';
     let grant = live && before == read('onu_binding') ? binding(before, +x[4]) : null;
-    return { omcc: stage, queues: 'RX ' + x[6] + '/8 · TX ' + x[7] + '/8', data, live, grant,
-        no_path: ready && !+x[11] && !+x[8] };
+    return { omcc: stage, queues: 'RX ' + x[6] + '/8 · TX ' + x[7] + '/8', phase: +x[2], data, live, grant,
+        mib: ready ? +x[5] : null, fault: x[1] == 'fault',
+        no_path, waiting_tcont };
 }
 function counters(x) {
     if (!x)
@@ -199,11 +227,19 @@ function counters(x) {
     return x;
 }
 // One complete, validated sample for GPON, Connection and both downloads.
+function channel_sample() {
+    let raw = read('onu_channel');
+    if (raw == 'channel=unavailable') return [raw];
+    // The channel snapshot carries a 4-bit controller code (not the
+    // registration stage), a 30-bit superframe and single-bit flags.
+    let x = match(raw, /^channel=sampled state=([0-9]|1[0-5]) superframe=(0|[1-9][0-9]{0,9}) los=([01]) lof=([01]) lom=([01]) fec=([01]) rx_crc=([01]) tx_checks=[01] us_fec=[01] normal_empty=[01] urgent_empty=[01] suppression=[01]$/);
+    return x && +x[2] <= 0x3fffffff ? x : null;
+}
 function gtc_counts() {
     return counters(match(read('onu_gtc'), /^gtc=v1 o5=([0-9]+) to1=([0-9]+) polled=([0-9]+) irq_faults=([0-9]+)$/));
 }
 function gtc() {
-    let x = gtc_counts();
+    let x = count_labels(gtc_counts());
     if (!x) return { phases: 'No reading', events: 'No reading' };
     return {
         phases: 'Entries into O5 ' + x[1] + ' · TO1 timeouts ' + x[2],
@@ -214,11 +250,11 @@ function dma_counts() {
     return counters(match(read('onu_dma'), /^dma=v1 rx=([0-9]+) tx=([0-9]+) stalled=([0-9]+) stale=([0-9]+) recovered=([0-9]+) expired=([0-9]+)$/));
 }
 function dma() {
-    let x = dma_counts();
+    let x = count_labels(dma_counts());
     if (!x) return { totals: 'No reading', events: 'No reading' };
     return {
-        totals: 'RX accepted ' + x[1] + ' · TX completed ' + x[2],
-        events: 'Queue full ' + x[3] + ' · Dropped by revision ' + x[4] +
+        totals: 'RX accepted ' + x[1] + ' · OMCI replies transmitted ' + x[2],
+        events: 'Queue full ' + x[3] + ' · Stale frames dropped ' + x[4] +
                 ' · Resumed ' + x[5] + ' · Expired ' + x[6]
     };
 }
@@ -230,7 +266,7 @@ function data_counts() {
     return x;
 }
 function data_tx() {
-    let x = data_counts();
+    let x = count_labels(data_counts());
     if (!x) return { totals: 'No reading', events: 'No reading' };
     return {
         totals: 'Posted ' + x[1] + ' · Completed ' + x[2] + ' · Pending ' + x[4],
@@ -241,7 +277,7 @@ function ingress_counts() {
     return counters(match(read('onu_ingress'), /^ingress=v1 accepted=([0-9]+) stale=([0-9]+) inactive=([0-9]+) rejected=([0-9]+)$/));
 }
 function ingress() {
-    let x = ingress_counts();
+    let x = count_labels(ingress_counts());
     if (!x) return { totals: 'No reading', drops: 'No reading' };
     return {
         totals: 'Accepted ' + x[1] + ' · Rejected ' + x[4],
@@ -265,7 +301,8 @@ function wan(grant) {
 function status() {
     let raw = read('onu_status');
     let mode = read('onu_profile');
-    let channel = read('onu_channel');
+    let storage = match(read('onu_storage'), /^profile_v1 state=(loaded|fallback) generation=([1-9][0-9]{0,9})$/);
+    let channel = channel_sample();
     let sample = read('onu_vlans');
     let sample_status = match(raw, /^rtl9607c-onu-v1 serial=(configured|unset) mac=(configured|random) mode=(0x[01][0-9a-f]) rst_done=([01]) soft_rst=([01]) driver_tx=(disabled|enabled) registration=(unsupported|managed)$/);
     let current = service(sample_status ? raw : '');
@@ -288,9 +325,9 @@ function status() {
         ingress: ingress(),
         startup: preflight(sample_status),
         service: current, wan: wan(current.grant),
-        mode, profile: !!match(read('onu_storage'), /^profile_v1 state=loaded generation=[1-9]/),
-        rx: channel == 'channel=unavailable' ? 'Channel unavailable' :
-            match(channel, /^channel=sampled /) ? 'Sample available' : 'No reading',
+        mode, profile: storage && +storage[2] <= 4294967295 ? storage[1] : null,
+        rx: !channel ? 'No reading' : length(channel) == 1 ? 'Channel unavailable' : 'Sample available',
+        tx_enabled: sample_status?.[6] == 'enabled',
         tx: sample_status ? (sample_status[6] == 'enabled' ? 'Enabled' : 'Disabled') : 'No reading',
         vlan: !!match(fs.readfile('/proc/net/vlan/config') ?? '', /(^|\n)pon0\.600\s*\|\s*600\s*\|\s*pon0(\n|$)/),
         observed: observed_vlans(sample),
@@ -384,9 +421,12 @@ function apply(http) {
 
 return {
     status,
+    current_service: () => service(read('onu_status')),
+    offers,
     offered_vlans,
+    count_text,
     gtc_counts,
-    counter_readers: { onu_gtc: gtc_counts, onu_dma: dma_counts, onu_data: data_counts, onu_ingress: ingress_counts },
+    counter_readers: { onu_channel: channel_sample, onu_gtc: gtc_counts, onu_dma: dma_counts, onu_data: data_counts, onu_ingress: ingress_counts },
     apply: function() {
         include('gpon', { feedback: apply(http) });
     },

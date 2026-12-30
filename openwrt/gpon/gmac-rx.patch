@@ -145,7 +145,7 @@ The interrupt handler reads its latch directly, like the mask and the doorbell.
  
  static void rtl960x_gmac_init_hw(struct rtl960x_gmac *priv)
  {
-@@ -297,72 +314,101 @@
+@@ -297,72 +314,114 @@
  	writew(INTR_NAPI, priv->base + GMAC_IMR);
  }
  
@@ -246,10 +246,23 @@ The interrupt handler reads its latch directly, like the mask and the doorbell.
 +					   priv->rx_buf_dma[index], RX_MAX_FRAME_LEN);
 +		if (len == -EAGAIN)
 +			break;
-+		/* The LAN ring keeps the in-band DSA tag and Ethernet FCS.
-+		 * Never reinterpret short frames as management traffic. */
-+		if (len < 0 || len < ETH_ZLEN + ETH_FCS_LEN) {
-+			dev->stats.rx_errors++;
++		/* A tagged baseline OMCI PDU can arrive without LAN padding.
++		 * Inspect the two exact lengths while retaining the mapping. */
++		if (len < ETH_ZLEN + ETH_FCS_LEN) {
++			bool accepted = false;
++
++			if (priv->management.dedicated_pon &&
++			    (len == UF_9607C_OMCI_BYTES + UF_TAG_LEN ||
++			     len == UF_9607C_OMCI_BYTES + UF_TAG_LEN + UF_9607C_OMCI_EXTRA)) {
++				dma_addr_t dma = priv->rx_buf_dma[index];
++
++				dma_sync_single_for_cpu(priv->dma_dev, dma, RX_BUF_SIZE, DMA_FROM_DEVICE);
++				accepted = uf_gmac_ingress_compact(&priv->management, index,
++							buf + RX_HEADROOM + RX_SHIFT, len);
++				dma_sync_single_for_device(priv->dma_dev, dma, RX_BUF_SIZE, DMA_FROM_DEVICE);
++			}
++			if (!accepted)
++				dev->stats.rx_errors++;
 +			goto rearm;
 +		}
 +		len -= ETH_FCS_LEN;
@@ -313,7 +326,7 @@ The interrupt handler reads its latch directly, like the mask and the doorbell.
  
  /* Reclaim TX descriptors the HW has finished with. Caller holds tx_lock and
   * frees the finished frames after releasing it. */
-@@ -426,8 +471,7 @@
+@@ -426,8 +484,7 @@
  	bool management = uf_gmac_rx_irq(&priv->management.poller);
  
  	/* A simultaneous Ethernet event still needs its normal ACK and poll. */

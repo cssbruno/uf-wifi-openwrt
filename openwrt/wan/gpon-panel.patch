@@ -139,7 +139,7 @@
  <h3>ONU status</h3>
  <dl>
 @@ -46,7 +47,7 @@
- <dt>Startup profile</dt><dd>{{ state.profile ? 'Loaded from flash' : 'No confirmed profile' }}</dd>
+ <dt>Startup profile</dt><dd>{{ state.profile == 'fallback' ? 'Loaded from backup copy' : state.profile ? 'Loaded from flash' : 'No confirmed profile' }}</dd>
  </dl>
  </section>
 -<p class="uf-note">Changes last until reboot. The profile stored on the board stays intact.</p>

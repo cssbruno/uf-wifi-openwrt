@@ -98,6 +98,16 @@ struct uf_rx2_format {
 	bool extended;
 };
 
+/* Only a GMAC qualified for variable-length replies can advertise
+ * extended OMCI. Its RX descriptors also need the shift and GMAC tail. */
+static inline struct uf_rx2_format uf_rx2_omci_format(bool extended)
+{
+	return (struct uf_rx2_format){
+		.count = UF_RING2_COUNT, .shift = UF_RING2_SHIFT,
+		.stride = extended ? 2048U : UF_RING2_STRIDE, .extended = extended,
+	};
+}
+
 int uf_rx2_acquire(struct uf_rx2 *b, struct uf_controller *c, struct net_device *lower,
 		   struct uf_rx_gate *gate, const struct uf_rx_irq_route *route,
 		   const struct uf_rx2_format *format);

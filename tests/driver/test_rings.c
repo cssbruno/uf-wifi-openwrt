@@ -203,6 +203,13 @@ static dma_addr_t dma_map_page(struct device *dev, u8 *buf, u32 offset, u32 size
 	return dma_map_single(dev, buf + offset, size, dir);
 }
 #define dma_unmap_page dma_unmap_single
+static void dma_sync_single_for_cpu(struct device *dev, dma_addr_t dma, u32 size, enum dma_data_direction dir)
+{
+	struct sk_buff *skb = frame_at(lower_32_bits(dma));
+
+	assert(dir == DMA_FROM_DEVICE && dir == skb->dir && size == skb->size);
+	memcpy(skb->data, skb->device, size);
+}
 static void net_prefetch(const u8 *p)
 {
 	/* A line fetched while the device owns the buffer could go stale. */
@@ -1989,7 +1996,7 @@ static void second_ring(u32 count, u32 stride, u32 steps)
 	struct uf_gmac_tx_port port = { .ring = &tx, .extended = true };
 	struct uf_gmac_rx_owner record = { 0 };
 	struct uf_gmac_omcc_rx *r;
-	bool extended = stride - 2 >= UF_9607C_OMCI_MAX;
+	bool extended = uf_gmac_omci_fits(stride, 2, true);
 	u32 n;
 
 	memset(&hw, 0, sizeof(hw));
@@ -2120,7 +2127,7 @@ int main(void)
 #endif
 #ifndef UF_DRIVER
 	memset(&seen, 0, sizeof(seen));
-	second_ring(8, 52, 40000);
+	second_ring(8, 56, 40000);
 	second_ring(16, 2044, 20000);
 	second_ring(256, 1600, 20000);
 	printf("OMCI ring: %u moves, %u failed allocations, %u stops, %u overruns, %u damaged descriptors\n",

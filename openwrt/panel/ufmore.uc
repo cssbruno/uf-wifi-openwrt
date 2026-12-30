@@ -320,7 +320,7 @@ function update_names() {
 
 // ------------------------------------------------------------------ networks
 
-const role_names = () => ({ home: _('Home'), guest: _('Guests'), smart: _('Smart home'), tv: _('Television of the provider (IPTV)'), spare: _('Another internet connection') });
+const role_names = () => ({ home: _('Home'), guest: _('Guests'), smart: _('Smart home'), tv: _('Provider TV (IPTV)'), spare: _('Backup internet') });
 
 function networks() {
     let o = extra.load();

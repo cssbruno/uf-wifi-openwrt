@@ -939,15 +939,17 @@ class Panel(unittest.TestCase):
         style = (HERE/'panel/uf.css').read_text()
         known = set(re.findall(r'\.i-([a-z]+) \{ --n:[0-9]+ \}', style))
         used = set()
-        for name in ('net.ut', 'gpon.ut', 'connection.ut', 'access.ut', 'devices.ut', 'forwards.ut', 'security.ut', 'backup.ut', 'wifi.ut', 'restart.ut', 'update.ut', 'guide.ut', '05_internet.js', 'uf-page.js'):
+        for name in ('net.ut', 'gpon.ut', 'connection.ut', 'access.ut', 'devices.ut', 'forwards.ut', 'security.ut', 'backup.ut', 'wifi.ut', 'restart.ut', 'update.ut', 'guide.ut', '05_internet.js', 'uf-page.js', 'ufpath.ut', 'uftraffic.ut'):
             text = (HERE/'panel'/name).read_text()
             used.update(re.findall(r'\bi-([a-z]+)', text))
-            for names in re.findall(r"const icons = \[(.*?)\];|, '([a-z]+)', now\.steps", text):
+            for names in re.findall(r"const (?:icons|channels) = \[(.*?)\];|, '([a-z]+)', now\.steps", text):
                 used.update(re.findall('[a-z]+', ' '.join(names)))
         kinds = re.findall(r"[a-z]: \[ '[^']*', '([a-z]+)' \]", (HERE/'panel/ufseen.uc').read_text())
         self.assertEqual(len(kinds), 7)
         used.update(kinds, re.findall(r"\?\? '(unknown)'", (HERE/'panel/devices.ut').read_text()))
-        self.assertLessEqual({'provider', 'globe', 'laser'}, used)
+        self.assertLessEqual({'provider', 'globe', 'laser', 'onu', 'omci', 'gem', 'vlan'}, used)
+        nodes = re.findall(r'\.uf-path \.i-[a-z]+ \{ --n:([0-9]+) \}', style)
+        self.assertEqual(sorted(map(int, nodes)), list(range(8)))
         used.update(re.findall(r"\? '(done)' : '(todo)'", (HERE/'panel/guide.ut').read_text())[0])
         self.assertEqual(used, known)
 

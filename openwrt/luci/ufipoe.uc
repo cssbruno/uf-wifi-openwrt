@@ -83,23 +83,24 @@ function options() {
 }
 
 function progress(service, grant, line) {
-    if (service?.running && service.mode === 'await' &&
-        line === 'ipoe=pending request=' + service.selected + '\n')
+    // procd may have recorded the exit before the state file was removed.
+    if (!service?.running) return null;
+    if (service.mode === 'await' && line === 'ipoe=pending request=' + service.selected + '\n')
         return 'Waiting for the first GPON authorization. Connection stopped.';
     let x = match(line, /^ipoe=v1 generation=([1-9][0-9]{0,9}) vid=(0|[1-9][0-9]{0,3}) index=([1-9][0-9]{0,9}) mode=(watch|run) phase=(discover|retry|auth|active|waiting)\n$/);
     if (!x || +x[1] > 4294967295 || +x[2] > 4083 || +x[3] > 2147483647)
         return null;
     let key = x[2] == '0' ? 'untagged' : x[2];
-    if (service?.running && ((key !== service.selected && service.selected !== 'auto') ||
-        x[4] !== (service.mode === 'await' ? 'watch' : service.mode)))
+    if ((key !== service.selected && service.selected !== 'auto') ||
+        x[4] !== (service.mode === 'await' ? 'watch' : service.mode))
         return null;
     if (x[5] == 'waiting')
         return x[4] == 'watch' ? 'Waiting for a new GPON authorization' : null;
     if (!grant || grant.generation !== x[1]) return null;
-    if (service?.selected === 'auto' && length(grant.services) != 1) return null;
+    if (service.selected === 'auto' && length(grant.services) != 1) return null;
     for (let item in grant.services) {
         if (item.key !== key || item.index !== x[3] || !item.carrier || item.stale) continue;
-        if (service?.access === 'pppoe') {
+        if (service.access === 'pppoe') {
             // The address belongs to the PPP interface, never to the PON.
             if (item.addresses) return null;
             if (x[5] == 'active') return 'PPPoE connected. Server and DNS routes checked';

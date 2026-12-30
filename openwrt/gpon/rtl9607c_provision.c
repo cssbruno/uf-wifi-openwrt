@@ -124,19 +124,30 @@ void uf_provision_row(const struct uf_provision *p, unsigned int tcont,
 	};
 }
 
+/* A GEM can disappear and return under another CTP in the same session. */
+static bool uf_provision_first(u32 *seen, unsigned int gem)
+{
+	u32 bit = 1U << (gem % 32);
+
+	if (gem >= UF_PORT_LIMIT || (seen[gem / 32] & bit))
+		return false;
+	seen[gem / 32] |= bit;
+	return true;
+}
+
 /* An OLT can use one GEM port per priority. The service has one of them, and
- * downstream frames on the others are lost. Say it once per session. */
+ * downstream frames on the others are lost. */
 static void uf_provision_lost(struct uf_provision *p)
 {
 	unsigned int i;
 
-	if (p->lost)
-		return;
 	uf_links_offers(&p->c->gtc.links, &p->c->gtc.path, &p->offers);
-	for (i = 0; i < p->offers.lost; i++)
+	for (i = 0; i < p->offers.lost; i++) {
+		if (!uf_provision_first(p->lost, p->offers.gem[i]))
+			continue;
 		netdev_warn(p->c->net.pon, "The GEM port %u of the OLT for other priorities is not carried\n",
 			    p->offers.gem[i]);
-	p->lost = !!i;
+	}
 }
 
 /* After that many attempts in a row the next round waits this much longer. */
@@ -244,31 +255,39 @@ static void uf_provision_broadcast(struct uf_provision *p)
 	const struct uf_links *l = &p->c->gtc.links;
 	unsigned int i;
 
-	for (i = 0; i < UF_LINKS && !p->broadcast; i++) {
-		if (!l->path[i].passive || !l->path[i].iw_present)
+	for (i = 0; i < UF_LINKS; i++) {
+		if (!l->path[i].passive || !l->path[i].iw_present ||
+		    !uf_provision_first(p->broadcast, l->path[i].gem))
 			continue;
-		p->broadcast = true;
 		netdev_warn(p->c->net.pon, "The broadcast GEM port %u of the OLT is not carried\n",
 			    l->path[i].gem);
 	}
 }
 
-/* Only note the revision. An offer from here would run before the OMCI
- * reply that the OLT is waiting for. Copies do not extend the wait. */
+/* Report other GEMs even if the selected path did not change. Only a new
+ * revision needs work, after the OMCI reply that the OLT is waiting for. */
 void uf_provision_revised(struct uf_provision *p)
 {
 	const struct uf_channel *ch = &p->c->gtc;
 
 	ASSERT_RTNL();
-	if (!p->ready || (p->seen_epoch == ch->epoch && p->seen_revision == ch->revision))
+	if (!p->ready)
 		return;
-	if (p->seen_epoch != ch->epoch)
-		p->broadcast = p->lost = false;
+	if (p->seen_epoch != ch->epoch) {
+		memset(p->broadcast, 0, sizeof(p->broadcast));
+		memset(p->lost, 0, sizeof(p->lost));
+	}
+	uf_provision_broadcast(p);
+	if (p->seen_epoch == ch->epoch && p->seen_revision == ch->revision) {
+		/* A pending offer will check for lost priorities itself. */
+		if (p->c->stream.epoch == ch->epoch && p->c->stream.revision == ch->revision)
+			uf_provision_lost(p);
+		return;
+	}
 	p->seen_epoch = ch->epoch;
 	p->seen_revision = ch->revision;
 	p->tries = 0;
 	p->warned = false;
-	uf_provision_broadcast(p);
 	WRITE_ONCE(p->armed, true);
 	mod_delayed_work(system_wq, &p->work, msecs_to_jiffies(p->settle_ms));
 }
@@ -295,7 +314,7 @@ int uf_provision_init(struct uf_provision *p)
 	p->stage = (struct uf_queue_stage){};
 	p->epoch = p->seen_epoch = 0;
 	p->seen_revision = p->tries = p->refused = 0;
-	p->broadcast = p->lost = p->warned = false;
+	p->warned = false;
 	p->last = 0;
 	p->armed = p->pinned = false;
 	p->ready = true;

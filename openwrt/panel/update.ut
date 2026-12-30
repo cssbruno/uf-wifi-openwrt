@@ -78,6 +78,9 @@ include('header');
 {% if (old): %}
 <p>{{ sprintf(_('Image in the router now: %s.'), '<strong>' + old + '</strong>') }}</p>
 {% endif %}
+<ol class="uf-install" aria-label="{{ _('Update') }}">
+<li aria-current="step">{{ _('Send and check') }}</li><li>{{ _('Confirm installation') }}</li><li>{{ _('Install and restart') }}</li>
+</ol>
 <form id="uf-image" action="{{ url }}" method="post" data-most="10223727">
 <input type="hidden" name="token" value="{{ ctx.authtoken }}">
 <input type="hidden" name="action" value="check">

@@ -390,6 +390,11 @@ static void dma_sync_single_for_device(struct device *dev, dma_addr_t dma, u32 s
 	struct sk_buff *skb = frame_at(lower_32_bits(dma));
 
 	(void)dev;
+	if (dir == DMA_FROM_DEVICE) {
+		assert(skb->dir == dir && size == skb->size && !memcmp(skb->data, skb->device, size));
+		memset(skb->data, 0xa5, 64);
+		return;
+	}
 	assert(dir == DMA_TO_DEVICE && !skb->fetched && size == skb_written(skb));
 	memcpy(skb->device, skb->data, size);
 	partly_written++;

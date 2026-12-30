@@ -1,0 +1,39 @@
+{
+  "omci_profile": "v1",
+  "inventory": "extended",
+  "capabilities": ["fec_pm", "software_download", "activate_software", "commit_software", "reboot"],
+  "tcont": 32769,
+  "ctp": null,
+  "gal": null,
+  "iw": null,
+  "subscriber": {
+    "ethernet": 257,
+    "veip": 1537,
+    "tconts": 2,
+    "queues": [32768, 32769, 1, 2]
+  },
+  "requests": [
+    {"format":"extended","class":287,"instance":0,"operation":"get","mask":"c000"},
+    {"format":"extended","class":287,"instance":0,"operation":"get_next","mask":"8000"},
+    {"format":"extended","class":287,"instance":0,"operation":"get_next","mask":"4000"},
+    {"format":"extended","class":256,"instance":0,"operation":"test","mask":"0000"},
+    {"format":"extended","class":256,"instance":0,"operation":"synchronize_time","mask":"0000"},
+    {"format":"extended","class":273,"instance":7,"operation":"create","mask":"0000"},
+    {"format":"extended","class":312,"instance":32769,"operation":"create","mask":"0000"},
+    {"format":"extended","class":312,"instance":32769,"operation":"get_current_data","mask":"fe00"},
+    {"format":"extended","class":312,"instance":32769,"operation":"get","mask":"fe00"},
+    {"format":"extended","class":2,"instance":0,"operation":"get_all_alarms","mask":"0000"},
+    {"format":"extended","class":171,"instance":257,"operation":"create","mask":"0000"},
+    {"format":"extended","class":171,"instance":257,"operation":"set_table","mask":"0400"},
+    {"format":"extended","class":171,"instance":257,"operation":"get","mask":"0400"},
+    {"format":"extended","class":171,"instance":257,"operation":"get_next","mask":"0400"},
+    {"format":"extended","class":2,"instance":0,"operation":"mib_upload","mask":"0000"},
+    {"format":"extended","class":2,"instance":0,"operation":"mib_upload_next","mask":"0000"},
+    {"format":"extended","class":7,"instance":1,"operation":"start_software_download","mask":"0000"},
+    {"format":"extended","class":7,"instance":1,"operation":"download_section","mask":"0000"},
+    {"format":"extended","class":7,"instance":1,"operation":"end_software_download","mask":"0000"},
+    {"format":"extended","class":7,"instance":1,"operation":"activate_software","mask":"0000"},
+    {"format":"extended","class":7,"instance":1,"operation":"commit_software","mask":"0000"},
+    {"format":"extended","class":256,"instance":0,"operation":"reboot","mask":"0000"}
+  ]
+}

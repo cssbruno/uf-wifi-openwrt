@@ -43,14 +43,20 @@
 		const named = () => parts.find(part => '#' + part.id === location.hash);
 		bar.className = 'uf-tabs';
 		bar.setAttribute('role', 'tablist');
+		bar.setAttribute('data-count', parts.length);
 		bar.append(...tabs);
 		bar.addEventListener('keydown', ev => {
-			const step = { ArrowRight: 1, ArrowLeft: -1 }[ev.key], next = tabs[(tabs.indexOf(ev.target) + step + tabs.length) % tabs.length];
-			if (step) { next.click(); next.focus(); }
+			const step = { ArrowRight: 1, ArrowLeft: -1 }[ev.key];
+			const next = ev.key === 'Home' ? tabs[0] : ev.key === 'End' ? tabs[tabs.length - 1] :
+				step && tabs[(tabs.indexOf(ev.target) + step + tabs.length) % tabs.length];
+			if (next) { ev.preventDefault(); next.click(); next.focus(); }
 		});
 		parts[0].before(bar);
 		open(parts.find(part => 'open' in part.dataset) ?? named() ?? parts[0]);
-		window.addEventListener('hashchange', () => { if (named()) open(named()); });
+		window.addEventListener('hashchange', () => {
+			const part = named() ?? (!location.hash && parts[0]);
+			if (part) { open(part); bar.scrollIntoView({ block: 'start' }); }
+		});
 		parts.forEach(part => part.addEventListener('submit', ev => {
 			const to = ev.target.getAttribute('action') || '';
 			if (!to.includes('#')) ev.target.setAttribute('action', to + '#' + part.id);
@@ -107,6 +113,114 @@
 
 	document.querySelectorAll('form[data-sure]').forEach(form =>
 		form.addEventListener('submit', ev => { if (!confirm(form.dataset.sure)) ev.preventDefault(); }));
+
+	// Filter only the visible client list. Bulk actions always cover the full
+	// list on the router, so leave them out while a subset is being shown.
+	const finder = page.querySelector('.uf-filter');
+	if (finder) {
+		const field = finder.querySelector('input'), buttons = finder.querySelectorAll('button');
+		const table = page.querySelector('#uf-clients'), empty = page.querySelector('.uf-empty');
+		const plain = s => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+		const rows = [...table.rows].slice(1).map(row => ({
+			row, text: plain([...row.cells].slice(0, 4).map(cell => cell.textContent).join(' ')),
+			mac: row.cells[2].textContent.replace(/:/g, '').toLowerCase(),
+			online: row.querySelector('[data-presence=online]'),
+			paused: row.querySelector('[value=resume]'), new: row.querySelector('.uf-new')
+		}));
+		const group = table.parentNode.querySelectorAll('form.uf-action');
+		let mode = 'all';
+		function filter() {
+			const terms = plain(field.value).trim().split(/\s+/);
+			let found = 0;
+			for (const item of rows) {
+				const hit = terms.every(term => item.text.includes(term) ||
+					/^[a-f0-9][a-f0-9:-]+$/.test(term) && item.mac.includes(term.replace(/[:-]/g, '')));
+				item.row.hidden = !(hit && (mode === 'all' || item[mode]));
+				if (!item.row.hidden) found++;
+			}
+			table.hidden = !found;
+			empty.hidden = !!found;
+			finder.querySelector('[role=status]').textContent = found + ' / ' + rows.length;
+			for (const form of group) form.hidden = found !== rows.length;
+			for (const button of buttons) button.setAttribute('aria-pressed', mode === button.value);
+		}
+		for (const button of buttons) button.addEventListener('click', () => { mode = button.value; filter(); });
+		field.addEventListener('input', filter);
+		field.addEventListener('keydown', ev => {
+			if (ev.key === 'Escape') { field.value = ''; mode = 'all'; filter(); }
+		});
+		filter();
+		finder.hidden = false;
+	}
+
+	// These previews stay in this tab. Only the actual form submits a change.
+	const blink = page.querySelector('#blink'), sample = page.querySelector('.uf-tempo');
+	if (blink && sample) {
+		for (const option of blink.options) option.label = option.dataset.short;
+		function pace() {
+			sample.querySelector('i').classList.toggle('fast', blink.value === 'fast');
+			sample.querySelector('small').textContent = blink.selectedOptions[0].textContent;
+		}
+		blink.addEventListener('change', pace);
+		pace();
+		sample.hidden = false;
+	}
+	const trial = page.querySelector('.uf-trial');
+	if (trial) {
+		const strip = trial.querySelector('.uf-lamps');
+		const selects = [...trial.closest('form').querySelectorAll('select[name^=lamp]')];
+		function pattern() {
+			const names = selects.map((select, i) => {
+				strip.children[i].className = ({ 0: 'off', 1: 'on', 2: 'blink', 3: 'blink fast' })[select.value] ?? 'own';
+				return select.labels[0].textContent + ' · ' + select.selectedOptions[0].textContent;
+			});
+			strip.title = names.join(', ');
+			strip.setAttribute('aria-label', strip.title);
+		}
+		for (const select of selects) select.addEventListener('change', pattern);
+		pattern();
+		trial.hidden = false;
+	}
+
+	// A touch or an arrow key selects a day. Keep the same date selected
+	// across the five-second refresh, even when the month changes.
+	let picked;
+	function daily() {
+		const panel = page.querySelector('.uf-daily');
+		if (!panel) return;
+		const svg = panel.querySelector('svg'), days = [...svg.querySelectorAll('g')];
+		const output = panel.querySelector('output');
+		const index = days.findIndex(g => g.textContent.startsWith(picked + ' '));
+		const last = days.length - 1;
+		function show(n) {
+			const point = days[Math.max(0, Math.min(last, n))];
+			if (!point) return;
+			for (const day of days) day.classList.toggle('uf-picked', day === point);
+			output.textContent = point.textContent;
+			picked = point.textContent.split(' ')[0];
+			svg.setAttribute('aria-valuenow', days.indexOf(point) + 1);
+			svg.setAttribute('aria-valuetext', point.textContent);
+		}
+		const at = ev => {
+			const box = svg.getBoundingClientRect();
+			show(Math.floor((ev.clientX - box.left) * days.length / box.width));
+		};
+		svg.setAttribute('role', 'slider');
+		svg.setAttribute('aria-valuemin', 1);
+		svg.setAttribute('aria-valuemax', days.length);
+		svg.setAttribute('tabindex', 0);
+		svg.addEventListener('pointerdown', at);
+		svg.addEventListener('pointermove', at);
+		svg.addEventListener('keydown', ev => {
+			const i = +svg.getAttribute('aria-valuenow') - 1;
+			const next = { Home: 0, End: last, ArrowLeft: i - 1, ArrowDown: i - 1, ArrowRight: i + 1, ArrowUp: i + 1 }[ev.key];
+			if (typeof next !== 'number') return;
+			ev.preventDefault();
+			show(next);
+		});
+		show(index < 0 ? last : index);
+	}
+	daily();
 
 	// Leave a part alone while its owner is using it.
 	const inUse = part => part.contains(document.activeElement) || part.querySelector('input:checked');
@@ -174,6 +288,7 @@
 				part.className = fresh.className;
 				if (part.innerHTML !== fresh.innerHTML) {
 					part.innerHTML = fresh.innerHTML;
+					if (part.id === 'uf-data') daily();
 					if (tabFor.has(part)) nameTab(tabFor.get(part), part);
 				}
 				// A guest timer may outlast Wi-Fi startup.
@@ -204,43 +319,126 @@
 	// is not in view, and the router keeps no list.
 	const tiles = page.querySelectorAll('[data-traffic] > div');
 	if (tiles.length !== 4) return;
+	const decimal = document.documentElement.lang === 'pt-BR' ? ',' : '.';
 	const scale = (value, units, step) => {
 		let i = 0;
 		while (value >= step && i < units.length - 1) { value /= step; i++; }
-		return value.toFixed(i && value < 100 ? 1 : 0) + ' ' + units[i];
+		return value.toFixed((i || value < 1) && value < 100 && !Number.isInteger(value) ? 1 : 0).replace('.', decimal) + ' ' + units[i];
 	};
 	// A counter of 32 bits starts again after 4 GB. After any other step back
 	// the difference says nothing.
 	const more = (now, old) => now >= old ? now - old : old < 2 ** 32 && old - now > 2 ** 31 ? now - old + 2 ** 32 : null;
+	const speed = bits => scale(bits, [ 'bit/s', 'kbit/s', 'Mbit/s', 'Gbit/s' ], 1000);
+	const plot = page.querySelector('.uf-plot'), graph = plot.querySelector('.uf-graph');
+	const message = plot.firstElementChild, waiting = message.textContent;
+	const lines = graph.querySelectorAll('path'), axis = graph.querySelector('.uf-axis');
+	const cursor = graph.querySelector('.uf-cursor'), readout = cursor.firstElementChild.children;
+	const samples = [];
+	let selected = null;
+	// Follow one measured sample as it moves left. There are no estimates
+	// between readings and no points before the tab was opened.
+	function inspect(sample) {
+		const last = samples[samples.length - 1];
+		if (!last) return;
+		selected = sample;
+		cursor.hidden = !selected;
+		const point = selected ?? last;
+		const age = Math.round(last.time - point.time);
+		const when = age ? '−' + age + ' s' : graph.querySelector('.uf-time').lastElementChild.textContent;
+		const values = point.rates.map((rate, i) => (i ? 'TX' : 'RX') + ' ' + speed(rate));
+		graph.setAttribute('aria-valuenow', samples.indexOf(point));
+		graph.setAttribute('aria-valuetext', [when, ...values].join(', '));
+		if (!selected) return;
+		cursor.style.left = (100 * (1 - age / 60)) + '%';
+		cursor.classList.toggle('uf-left', age < 30);
+		[when, ...values].forEach((text, i) => { readout[i].textContent = text; });
+	}
+	function pointAt(ev) {
+		if (samples.length < 2) return;
+		const box = graph.getBoundingClientRect();
+		const time = samples[samples.length - 1].time - 60 * (1 - (ev.clientX - box.left) / box.width);
+		if (time < samples[0].time - 1) return inspect(null);
+		inspect(samples.reduce((a, b) => Math.abs(a.time - time) < Math.abs(b.time - time) ? a : b));
+	}
+	graph.addEventListener('pointermove', pointAt);
+	graph.addEventListener('pointerdown', pointAt);
+	graph.addEventListener('pointerleave', ev => { if (ev.pointerType === 'mouse') inspect(null); });
+	graph.addEventListener('blur', () => inspect(null));
+	graph.addEventListener('keydown', ev => {
+		const last = samples.length - 1, i = selected ? samples.indexOf(selected) : last;
+		const next = { Home: 0, End: last, ArrowLeft: i - 1, ArrowDown: i - 1, ArrowRight: i + 1, ArrowUp: i + 1 }[ev.key];
+		if (ev.key === 'Escape') inspect(null);
+		if (typeof next !== 'number') return;
+		ev.preventDefault();
+		inspect(samples[Math.max(0, Math.min(last, next))]);
+	});
 	let old = null, asking = false;
+	plot.hidden = false;
+	for (const tile of tiles) tile.hidden = false;
+
+	// Share the time and speed scales. Only draw the part of the last minute
+	// actually observed in this tab. A restarted counter cannot bridge a gap.
+	function clearPlot(failed) {
+		old = null;
+		selected = null;
+		samples.length = 0;
+		graph.hidden = true;
+		message.textContent = failed ? message.dataset.failed : waiting;
+		message.hidden = false;
+		for (let i = 0; i < (failed ? 4 : 2); i++) tiles[i].lastElementChild.textContent = '–';
+	}
+	function draw(time, rates) {
+		samples.push({ time, rates });
+		while (samples[0].time < time - 60) samples.shift();
+		if (samples.length < 2) return;
+		const peak = Math.max(2, ...samples.map(s => Math.max(...s.rates)));
+		const unit = 10 ** Math.floor(Math.log10(peak));
+		const top = [ 1, 2, 5, 10 ].find(n => n * unit >= peak) * unit;
+		axis.children[0].textContent = speed(top);
+		axis.children[1].textContent = speed(top / 2);
+		const x = s => Math.round(10 * (60 + s.time - time));
+		for (let i = 0; i < 2; i++) {
+			const d = 'M' + samples.map(s => x(s) + ',' + (120 - 120 * s.rates[i] / top).toFixed(2)).join(' L');
+			lines[i + 1].setAttribute('d', d);
+			if (!i) lines[0].setAttribute('d', d + ' V120 H' + x(samples[0]) + ' Z');
+		}
+		message.hidden = true;
+		graph.hidden = false;
+		graph.setAttribute('aria-valuemax', samples.length - 1);
+		inspect(samples.includes(selected) ? selected : null);
+	}
 	async function measure(traffic) {
-		if (asking) return;
-		if (paused()) { old = null; return; }
+		if (asking || paused()) return;
 		asking = true;
 		try {
 			const now = await traffic();
-			if (paused()) { old = null; return; }
-			if (!now || ![now.rx, now.tx, now.time].every(Number.isFinite)) throw Error();
+			if (paused()) { clearPlot(false); return; }
+			if (!now || ![now.rx, now.tx, now.time].every(n => Number.isFinite(n) && n >= 0)) throw Error();
 			const time = old ? now.time - old.time : 0;
-			// Two successful replies may be on opposite sides of a restart.
-			if (!old || time < 0) {
-				tiles[0].lastElementChild.textContent = tiles[1].lastElementChild.textContent = '–';
+			if (!old || time < 0 || time > 9) clearPlot(false);
+			else if (time >= 1) {
+				const rates = [ 'rx', 'tx' ].map(way => {
+					const bytes = more(now[way], old[way]);
+					return bytes === null ? null : bytes * 8 / time;
+				});
+				if (rates.includes(null)) clearPlot(false);
+				else draw(now.time, rates);
+				rates.forEach((rate, i) => {
+					tiles[i].lastElementChild.textContent = rate === null ? '–' : speed(rate);
+				});
 			}
-			if (time >= 1) [ 'rx', 'tx' ].forEach((way, i) => {
-				const bytes = more(now[way], old[way]);
-				tiles[i].hidden = false;
-				tiles[i].lastElementChild.textContent = bytes === null ? '–' : scale(bytes * 8 / time, [ 'bit/s', 'kbit/s', 'Mbit/s', 'Gbit/s' ], 1000);
-			});
 			[ 'rx', 'tx' ].forEach((way, i) => {
 				tiles[i + 2].lastElementChild.textContent = scale(now[way], [ 'B', 'kB', 'MB', 'GB', 'TB' ], 1000);
 			});
-			if (!old || time < 0 || time >= 1) old = now.time > 0 ? now : null;
+			if (!old || time >= 1) old = now.time > 0 ? now : null;
 		} catch (e) {
-			old = null;
-			if (!paused()) for (const tile of tiles) tile.lastElementChild.textContent = '–';
+			clearPlot(!paused());
 		}
 		finally { asking = false; }
 	}
+	document.addEventListener('visibilitychange', () => {
+		if (document.hidden) clearPlot(false);
+	});
 	L.require('rpc').then(rpc => {
 		const traffic = rpc.declare({ object: 'uf-panel', method: 'traffic', reject: true });
 		measure(traffic);

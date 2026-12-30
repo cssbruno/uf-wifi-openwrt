@@ -10,7 +10,12 @@ const count = (n) => sprintf(N_(n, '%d time', '%d times'), n);
 include('header');
 %}
 <div class="uf" data-page-url="{{ dispatcher.build_url('admin/status/connection') }}" data-summary="12" data-stale="{{ _('Readings may be out of date') }}">
-<div class="uf-title"><h2>{{ _('Connection') }}</h2><span id="uf-state" data-live class="uf-pill {{ now.state.level }}">{{ now.state.headline }}</span></div>
+<div class="uf-title uf-heading">
+<h2>{{ _('Connection') }}</h2>
+<div id="uf-state" data-live class="uf-pill {{ now.state.level }}" role="status"><p>{{ entityencode(now.sentence) }}</p></div>
+<div class="uf-tools"><a href="{{ dispatcher.build_url('admin/network/gpon') }}" class="ic i-fiber">GPON</a>
+<a href="#uf-help" class="btn ic i-search">{{ _('Diagnostics') }}</a></div>
+</div>
 {% if (feedback): %}
 <div role="status" class="alert-message {{ feedback[0] ? 'success' : 'error' }}">{{ entityencode(feedback[1]) }}</div>
 {% endif %}
@@ -24,8 +29,11 @@ include('header');
 </ol>
 </section>
 {% endif %}
+<div id="uf-route" data-live>{% include('ufpath', { steps: now.state.steps, optical: false }) %}</div>
+<div class="uf-monitor">
+{% include('uftraffic') %}
 <section class="uf-now" id="uf-now" data-live>
-<p>{{ entityencode(now.sentence) }}</p>
+<h3>{{ _('Connection stability') }}</h3>
 <dl class="uf-tiles">
 <div><dt>{{ now.online ? _('Connected for') : _('Offline for') }}</dt><dd>{{ now.since ?? '–' }}</dd></div>
 <div><dt>{{ _('Interruptions since power-on') }}</dt><dd>{{ count(sum.all.drops) }}, {{ conn.lasting(sum.all.offline) }}</dd></div>
@@ -38,6 +46,7 @@ include('header');
 {% endif %}
 <small>{{ _('What you did on this panel is not counted, nor the time before the first connection.') }}{{ sum.from ? ' ' + _('The older part of the history is lost, so the sums are too low.') : '' }}</small>
 </section>
+</div>
 <section class="cbi-section" id="uf-history" data-live data-part>
 <h3>{{ _('History') }}</h3>
 <ol class="uf-steps uf-events">
@@ -48,7 +57,7 @@ include('header');
 <small>{{ _('The last 200 events since power-on. They are only in memory, so a restart erases them.') }}{{ now.clock ? '' : ' ' + _('Dates appear once the router gets the time from the internet.') }}</small>
 </section>
 <section class="cbi-section" id="uf-help" data-part>
-<h3>{{ _('If something is wrong') }}</h3>
+<h3>{{ _('Diagnostics') }}</h3>
 <form action="{{ url }}" method="post" class="uf-action">
 <input type="hidden" name="token" value="{{ ctx.authtoken }}">
 <button class="btn cbi-button ic i-search" name="action" value="test">{{ _('Test connection') }}</button>
@@ -66,7 +75,7 @@ include('header');
 </form>
 </section>
 <section class="cbi-section" id="uf-alarms" data-live data-part>
-<h3>{{ _('Fiber alarms and sums') }}</h3>
+<h3>{{ _('Fiber alarms') }}</h3>
 {% if (length(line)): %}
 <dl>
 {% for (let row in line): %}<dt>{{ row[0] }}</dt><dd>{{ row[1] }}</dd>{% endfor %}

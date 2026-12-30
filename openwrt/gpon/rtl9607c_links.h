@@ -95,6 +95,10 @@ static inline int uf_links_multicast_ref(const struct uf_links *l, unsigned int 
 {
 	unsigned int i, offset = entity == 268 ? 0 : uf_me_offset(uf_me_class(281), 0x0200);
 
+	/* G.988 9.2.5: zero in the GAL field of ME 281 means unused.
+	 * The CTP connectivity pointer has no such exception. */
+	if (entity == 272 && !id)
+		return 0;
 	for (i = 0; i < UF_LINK_MES; i++)
 		if (l->me[i].present && l->me[i].entity == 281 &&
 		    uf_be16(l->me[i].value + offset) == id)
@@ -137,7 +141,7 @@ static inline void uf_links_view(const struct uf_mib_profile *p, const struct uf
 		v->path.payload = l->gal[g].payload;
 		for (i = 0; i < UF_LINKS; i++)
 			v->path.iw_present |= l->path[i].iw_present && l->gal[g].present &&
-					      l->path[i].gal == id;
+					      l->path[i].gal_present && l->path[i].gal == id;
 		return;
 	case 266:
 	case 268:
@@ -159,13 +163,30 @@ static inline void uf_links_view(const struct uf_mib_profile *p, const struct uf
 				v->tcont = id;
 		}
 		/* The IW TP keeps its profile. A new one names it. */
-		if (entity == 266 && !v->path.iw_present && create) {
+		if (entity == 266 && !v->path.iw_present && create && !v->path.passive) {
 			g = uf_links_gal(l, uf_be16(m + 15));
 			v->path.gal_present = g < UF_LINK_GALS;
 			v->path.gal = g < UF_LINK_GALS ? l->gal[g].id : 0;
 		}
 		return;
 	}
+}
+
+/* Only for fields with two null encodings. A mapper entry of 0xffff
+ * still discards that priority and GAL 0 may name a real profile. */
+static inline unsigned int uf_path_optional(unsigned int pointer)
+{
+	return pointer == 0xffff ? 0 : pointer;
+}
+
+/* G.988 9.2.4 option 6 has three null pointers. Use the same checks
+ * for admission and the failed-attribute mask in a Create reply. */
+static inline unsigned int uf_links_broadcast_mask(const unsigned char *m)
+{
+	unsigned int bridge = uf_be16(m + 11), tp = uf_be16(m + 13), gal = uf_be16(m + 15);
+
+	return (m[10] == 6 ? 0 : 0x40) | (uf_path_optional(bridge) ? 0x20 : 0) |
+		(uf_path_optional(tp) ? 0x10 : 0) | (uf_path_optional(gal) ? 0x02 : 0);
 }
 
 /* Downstream-only connections. Direction 2 belongs to multicast and to
@@ -181,8 +202,11 @@ static inline int uf_links_passive(const struct uf_assignments *set, const unsig
 			return -EEXIST;
 		if (id >= UF_PORT_LIMIT || (set->configured && id == set->omcc))
 			return -EINVAL;
+		/* Retain the OLT's pointer for Get and Upload. A passive CTP
+		 * never selects a T-CONT or uses its upstream queue. */
 		*path = (struct uf_path){
 			.created = 1, .passive = 1, .ctp = uf_be16(m + 6), .gem = id,
+			.tcont = uf_be16(m + 10),
 			.upstream = uf_be16(m + 13), .us_descriptor = uf_be16(m + 15),
 			.downstream = uf_be16(m + 17), .ds_descriptor = uf_be16(m + 19),
 			.keyring = m[21],
@@ -191,12 +215,13 @@ static inline int uf_links_passive(const struct uf_assignments *set, const unsig
 	}
 	if (path->iw_present)
 		return -EEXIST;
-	if (m[10] != 6)
+	if (uf_links_broadcast_mask(m))
 		return -EINVAL;
 	path->iw_present = 1;
 	path->iw = uf_be16(m + 6);
 	path->bridge = uf_be16(m + 11);
 	path->iw_tp = uf_be16(m + 13);
+	path->gal_present = 0;
 	path->gal = uf_be16(m + 15);
 	return 0;
 }
@@ -318,6 +343,11 @@ static inline unsigned int uf_links_keep(struct uf_links *l, unsigned int entity
 	const struct uf_me *me = uf_me_find(b, entity, id);
 	unsigned int i, at = UF_LINK_MES, tag = UF_LINK_TAGS;
 
+	/* Fixed instances are already stored and uploaded in the bridge. */
+	if (me && me < &b->me[UF_SLOT_BRIDGE]) {
+		uf_links_stage(l, 0, 0, b);
+		return 0;
+	}
 	for (i = UF_LINK_MES; i--; )
 		if (l->me[i].present ? l->me[i].entity == entity && l->me[i].id == id :
 		    at == UF_LINK_MES || !l->me[at].present)
@@ -354,21 +384,124 @@ static inline int uf_links_grants(const struct uf_path *path, unsigned int vid)
 	return path->handoff == UF_HANDOFF_OPEN && (vid ? !listed : listed);
 }
 
-/* The tagging table that belongs to one subscriber port. */
-static inline const struct uf_me *uf_links_tags(const struct uf_links *l, const struct uf_me *uni)
+/* The termination point and its MAC bridge port are distinct targets,
+ * even when their instance numbers happen to match. */
+static inline const struct uf_me *uf_links_table(const struct uf_links *l, const struct uf_me *uni,
+						int port)
 {
-	unsigned int i;
+	unsigned int i, type = port ? 0 : uni->value[3] == 1 ? 2 : 10;
+	unsigned int id = port ? uni->id : uf_be16(uni->value + 4);
 
 	for (i = 0; i < UF_LINK_MES; i++) {
 		const struct uf_me *t = &l->me[i];
-		unsigned int id = uf_be16(t->value + 8);
 
-		if (t->present && t->entity == 171 &&
-		    (t->value[0] ? (t->value[0] == 2) == (uni->value[3] == 1) &&
-				   id == uf_be16(uni->value + 4) : id == uni->id))
+		if (t->present && t->entity == 171 && t->value[0] == type && uf_be16(t->value + 8) == id)
 			return t;
 	}
 	return NULL;
+}
+
+static inline int uf_links_default_tags(const struct uf_links *l, const struct uf_me *t)
+{
+	unsigned int i, j, single = 0, plain = 0;
+
+	/* Only the untagged and single-tag defaults can reach pon0. Editing
+	 * a stacked rule must not turn this into a second processing stage. */
+	for (i = 0; i < UF_LINK_TAGS; i++) {
+		if (!l->tags[i].present || l->tags[i].id != t->id)
+			continue;
+		for (j = 0; j < l->tags[i].rules; j++) {
+			const unsigned char *row = l->tags[i].rule[j];
+
+			if (row[0] >> 4 != 15)
+				continue;
+			if (!memcmp(row, uf_tag_defaults[1], sizeof(uf_tag_defaults[1])))
+				single = 1;
+			else if (!memcmp(row, uf_tag_defaults[2], sizeof(uf_tag_defaults[2])))
+				plain = 1;
+			else
+				return 0;
+		}
+		return single && plain;
+	}
+	return 0;
+}
+
+/* Apply a second pass/drop table to the output of the termination point.
+ * Only tagged VIDs in both sets survive. For an open handoff the stored
+ * VIDs are exclusions, so the union must fit without truncation. */
+static inline int uf_links_intersect(struct uf_path *path, const struct uf_tag_range *port)
+{
+	struct uf_service_vlans *g = &path->grant;
+	unsigned int i, n = 0;
+
+	g->native &= port->to.native;
+	if (path->handoff == UF_HANDOFF_EXACT) {
+		for (i = 0; i < g->count; i++) {
+			unsigned int id = g->vid[i];
+
+			if (uf_vid_listed(&port->to, id) ||
+			    (port->any && !uf_vid_listed(&port->not, id))) {
+				g->vid[n++] = id;
+			}
+		}
+		g->count = n;
+	} else if (path->handoff == UF_HANDOFF_OPEN && port->any) {
+		for (i = 0; i < port->not.count; i++) {
+			unsigned int id = port->not.vid[i];
+
+			if (uf_vid_listed(&port->to, id))
+				continue;
+			uf_vid_add(g, id);
+			if (!uf_vid_listed(g, id))
+				return 0;
+		}
+	} else if (path->handoff == UF_HANDOFF_OPEN) {
+		struct uf_service_vlans was = *g;
+
+		path->handoff = UF_HANDOFF_EXACT;
+		g->count = 0;
+		for (i = 0; i < port->to.count; i++) {
+			unsigned int id = port->to.vid[i];
+
+			if (!uf_vid_listed(&was, id))
+				uf_vid_add(g, id);
+		}
+	}
+	return 1;
+}
+
+/* Upstream, the TP runs first. A default table at either point is
+ * transparent. With two programmed tables only a pass/drop stage can
+ * follow a rewrite: a second classifier would see different P bits. */
+static inline int uf_links_tables(const struct uf_links *l, const struct uf_me *uni,
+				   struct uf_bridge_mib *view, const struct uf_me **table,
+				   struct uf_tag_range *limit)
+{
+	const struct uf_me *tp = uf_links_table(l, uni, 0);
+	const struct uf_me *port = uf_links_table(l, uni, 1);
+	unsigned int i;
+
+	*table = tp ? tp : port;
+	if (!tp || !port || uf_links_default_tags(l, port))
+		return 0;
+	if (uf_links_default_tags(l, tp)) {
+		*table = port;
+		return 0;
+	}
+	uf_links_place(l, view, UF_SLOT_TAGS, port);
+	for (i = 0; i < view->rules; i++) {
+		const unsigned char *row = view->rule[i];
+		unsigned int inner = row[4] >> 4;
+		struct uf_tag_rule r;
+
+		if (row[0] >> 4 != 15)
+			continue; /* Stacked frames never reach this stage. */
+		if (inner < 8 || uf_tag_rule(row, uf_be16(port->value + 3), uf_be16(port->value + 5), &r) ||
+		    (r.action != UF_TAG_DROP && (r.action != UF_TAG_PASS || row[8] >> 6)))
+			return -EINVAL;
+	}
+	return uf_tag_range(view, limit) ? -EINVAL : 1;
 }
 
 /* Judge one pair of ports. Return 2 when the MIB alone grants the VLAN.
@@ -384,7 +517,12 @@ static inline int uf_links_judge(const struct uf_mib_profile *p, const struct uf
 {
 	unsigned int pointer = uf_be16(ani->value + 4), i, vid = p->service_vid;
 	const struct uf_me *mapper = NULL, *filter = uf_links_me(l, 84, ani->id);
+	const struct uf_me *table;
+	struct uf_tag_range limit;
+	int paired = uf_links_tables(l, uni, view, &table, &limit);
 
+	if (paired < 0)
+		return 0;
 	if (ani->value[3] == 3) {
 		mapper = uf_links_me(l, 130, pointer);
 		if (!mapper)
@@ -400,11 +538,13 @@ static inline int uf_links_judge(const struct uf_mib_profile *p, const struct uf
 	uf_links_place(l, view, UF_SLOT_OTHER_PORT, ani);
 	uf_links_place(l, view, UF_SLOT_FILTER, filter);
 	uf_links_place(l, view, UF_SLOT_MAPPER, mapper);
-	uf_links_place(l, view, UF_SLOT_TAGS, uf_links_tags(l, uni));
+	uf_links_place(l, view, UF_SLOT_TAGS, table);
 	*path = l->path[i];
-	if (!uf_bridge_derive(p, view, path) && uf_links_grants(path, vid))
+	if (uf_bridge_derive(p, view, path) || (paired && !uf_links_intersect(path, &limit)))
+		return 0;
+	if (uf_links_grants(path, vid))
 		return 2;
-	if (!vid || !filter || !(uf_filter_kind(filter->value[24]) & 4))
+	if (paired || !vid || !filter || !(uf_filter_kind(filter->value[24]) & 4))
 		return 0;
 	view->me[UF_SLOT_TAGS].present = 0;
 	*path = l->path[i];
@@ -461,6 +601,10 @@ static inline void uf_links_resolve(const struct uf_mib_profile *p, const struct
 		next->assigned = l->tcont[i].assigned;
 		next->alloc = l->tcont[i].alloc;
 		next->chosen = l->tcont[i].chosen;
+		/* Normalize only the selected route. Get and MIB Upload still
+		 * read the original pointers from the CTP and IW in links. */
+		next->downstream = uf_path_optional(best.downstream);
+		next->iw_tp = uf_path_optional(best.iw_tp);
 	}
 	next->admin = now->admin;
 	next->battery = now->battery;

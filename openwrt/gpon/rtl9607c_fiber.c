@@ -136,8 +136,10 @@ static int uf_fiber_witness(void *ctx, enum uf_gpio_state want)
 static int uf_fiber_start(void *ctx)
 {
 	struct uf_fiber *f = ctx;
-	int err = uf_ldd_start(&f->chip);
+	int err;
 
+	f->ani.valid = 0;
+	err = uf_ldd_start(&f->chip);
 	/* The factory does this when it leaves O1, before any grant. */
 	if (!err)
 		err = uf_ldd_steering(&f->chip);
@@ -156,8 +158,16 @@ static int uf_fiber_settled(void *ctx)
 static int uf_fiber_track(void *ctx)
 {
 	struct uf_fiber *f = ctx;
+	int err;
 
-	return uf_fiber_result(f, "temperature", uf_ldd_track(&f->chip));
+	f->ani.valid = 0;
+	err = uf_ldd_track(&f->chip);
+	if (!err && f->chip.measured_dk && !f->chip.steering) {
+		f->ani.temperature_mc = (int)f->chip.measured_dk * 100 - 273150;
+		f->ani.stamp_ns = ktime_get_ns();
+		f->ani.valid = UF_ANI_TEMPERATURE;
+	}
+	return uf_fiber_result(f, "temperature", err);
 }
 
 /* The four parts of the profile, each as its own window. */
@@ -235,6 +245,7 @@ static int uf_fiber_discard(void *ctx)
 {
 	struct uf_fiber *f = ctx;
 
+	f->ani.valid = 0;
 	return uf_fiber_result(f, "stop", uf_ldd_stop(&f->chip));
 }
 
@@ -390,10 +401,13 @@ int uf_fiber_describe(struct uf_fiber *f, struct uf_controller *c, const struct 
 		.policy = UF_RX_ACTIVE_HIGH_W1C, .enable = UF_RING2_ENABLE,
 		.pending = UF_RING2_PENDING, .reserved = UF_RX_ISR1_OTHERS,
 	};
+	struct uf_rx2_format format;
 	int err;
 
 	if (!f || !c || !c->map || !c->net.pon || !board || !board->dev || !board->lower ||
 	    !!board->gem != !!board->gem_interval_ns ||
+	    (board->counters && !uf_pm_source_valid(board->counters)) ||
+	    (board->optics && !uf_ani_power_valid(board->optics)) ||
 	    !board->packet || !service || !cfg || f->c || f->line.stage || service->vid >= UF_DSA_FIRST_VID)
 		return -EINVAL;
 	*f = (struct uf_fiber){ .c = c, .chip = { .ops = &uf_fiber_chip, .ctx = f } };
@@ -414,6 +428,7 @@ int uf_fiber_describe(struct uf_fiber *f, struct uf_controller *c, const struct 
 	}
 	rtnl_lock();
 	f->ring = (struct uf_ring2){ rtl9607c_gmac_data_port(board->lower), &f->source };
+	format = uf_rx2_omci_format(f->ring.port && f->ring.port->extended);
 	rtnl_unlock();
 	f->gate = (struct uf_rx_gate){
 		.ring = &f->ring, .policy = UF_GATE_ISOLATED_RX2, .route = UF_OMCI_ROUTE,
@@ -426,6 +441,13 @@ int uf_fiber_describe(struct uf_fiber *f, struct uf_controller *c, const struct 
 	f->registered = service->password;
 	if (service->password)
 		memcpy(f->password, service->password, sizeof(f->password));
+	f->mib.extended = format.extended;
+	/* Tracking runs once per second. Expire the sample after two periods. */
+	f->ani.supported = UF_ANI_TEMPERATURE;
+	f->ani.max_age_ns = 2000ULL * NSEC_PER_MSEC;
+	f->ani.power = board->optics;
+	f->mib.ani = &f->ani;
+	f->mib.counters = board->counters;
 
 	*cfg = (struct uf_uplink_config){
 		.dev = board->dev, .lane = board->lane ?: c->map, .packet = board->packet,
@@ -457,7 +479,7 @@ int uf_fiber_describe(struct uf_fiber *f, struct uf_controller *c, const struct 
 		},
 		.lane_ms = { 200, 400, 600, 800, 1000 }, .frames_ms = 4000,
 		.lower = board->lower, .gate = &f->gate, .route = &route,
-		.format = { .count = UF_RING2_COUNT, .stride = UF_RING2_STRIDE, .shift = UF_RING2_SHIFT },
+		.format = format,
 		.management = {
 			.sid = UF_OMCC_SID, .tcont_slot = UF_OMCC_TCONT, .rx_reason = UF_OMCC_REASON,
 			.completion_timeout_ms = 1000, .rx_timeout_ms = 1000, .upstream = &f->omcc,

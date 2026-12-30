@@ -200,6 +200,7 @@ void uf_omcc_flush(struct uf_controller *c)
 	q->accepting = false;
 	q->inband_active = false;
 	q->inband_check = q->inband_reported = 0;
+	q->rx2_check = q->rx2_reported = 0;
 	WRITE_ONCE(q->awaiting_rx, false);
 	q->epoch = 0;
 	q->rx_revision = q->prior_revision = 0;
@@ -215,6 +216,11 @@ void uf_omcc_flush(struct uf_controller *c)
 	}
 	q->rx_head = 0;
 	memzero_explicit(q->rx, sizeof(q->rx));
+	/* POPUP retains the MIB. Commit only a notification reclaimed
+	 * before the fence. An unconfirmed alarm remains reportable. */
+	uf_pm_confirm(&c->gtc.mib.pm, q->notice_done);
+	c->gtc.mib.pm.pending.cookie = 0;
+	q->notice_done = 0;
 	q->tx_head = 0;
 	WRITE_ONCE(q->tx_count, 0);
 	q->failure = 0;
@@ -222,6 +228,7 @@ void uf_omcc_flush(struct uf_controller *c)
 	spin_unlock_irqrestore(&q->lock, flags);
 	/* A submission failure may call flush from the worker itself. */
 	cancel_delayed_work(&q->drain);
+	uf_download_clear(&c->gtc.download, c->gtc.profile.management);
 	/* Never reuse an old completion cookie after a new assignment. */
 }
 
@@ -268,6 +275,7 @@ static bool uf_omcc_read_request(const u8 *wire)
 	case 0x4b: case 0x4c: /* Get All Alarms, Next */
 	case 0x4d: case 0x4e: /* MIB Upload, Next */
 	case 0x5a: /* Get Next */
+	case 0x5c: /* Get Current Data */
 		return true;
 	default:
 		return false;
@@ -277,6 +285,29 @@ static bool uf_omcc_read_request(const u8 *wire)
 static unsigned int uf_omcc_priority(const u8 *wire)
 {
 	return wire[3] == 11 ? 2 : wire[0] >> 7;
+}
+
+/* A self-test can emit an acknowledgement followed by a Test Result.
+ * Keep the RX slot intact until both have room in the ordered ring. */
+static unsigned int uf_omcc_replies(const u8 *wire)
+{
+	return wire[2] == 0x14 ? 0 : wire[2] == 0x52 ? 2 : 1;
+}
+
+static bool uf_omcc_tx_room(const struct uf_omcc_queues *q)
+{
+	const struct uf_omcc_packet *head = &q->rx[q->rx_head];
+
+	return q->tx_count + uf_omcc_replies(head->long_wire ?: head->frame.bytes) <= UF_OMCC_DEPTH;
+}
+
+static bool uf_omcc_request(const struct uf_controller *c, const u8 *wire)
+{
+	/* Only a valid Start can precede an unacknowledged section. NAPI
+	 * need not inspect the mutable transfer state owned by RTNL. */
+	return (wire[2] & 0xe0) == 0x40 ||
+		(wire[2] == 0x14 && !c->queues.awaiting_rx && uf_be16(wire + 4) == 7 &&
+		 uf_image_sink(&c->gtc.profile));
 }
 
 /* Both NAPI paths have checked their own hardware metadata before copying. */
@@ -304,6 +335,10 @@ static int uf_omcc_copy_locked(struct uf_controller *c, u64 epoch, unsigned int 
 		len = uf_omci_received(wire, len);
 		err = wire[3] == 11 && !c->gtc.profile.extended ? -EOPNOTSUPP :
 		      uf_omci_integrity(wire, len);
+		/* A reflected reply or an autonomous notification cannot
+		 * establish the downstream request path or consume a TX slot. */
+		if (!err && !uf_omcc_request(c, wire))
+			err = -EOPNOTSUPP;
 		/* RTNL can still be committing a Set. Copies keep the queue's
 		 * earlier revision until the worker rechecks them. For old DMA
 		 * slots filter uncached writes without reading the live cache. */
@@ -342,21 +377,21 @@ static int uf_omcc_enqueue_locked(struct uf_controller *c, u64 epoch, unsigned i
 				  size_t len, u64 deadline, bool prior)
 {
 	struct uf_omcc_queues *q = &c->queues;
-	int err = uf_gmac_mgmt_rx_size(desc, q->reason, q->sid, len,
-				       c->gtc.profile.extended && len >= 14 && wire[3] == 11);
+	int err = uf_gmac_mgmt_rx_size(desc, q->reason, q->sid, len, len >= 14 && wire[3] == 11);
 
 	return err ?: uf_omcc_copy_locked(c, epoch, revision, gem, wire, len, deadline, prior);
 }
 
-/* RX1 has the switch tag after byte 12, not in the descriptor. Only
- * the reserved PON trap, a baseline request and a complete G.988 MIC
- * can qualify this path. Never infer a missing CRC from Ethernet padding.
+/* RX1 has the switch tag after byte 12, not in the descriptor. Require
+ * the reserved PON trap, a complete request and the full G.988 MIC.
+ * The device identifier and declared length determine the MIC offset.
  * The caller holds the GMAC binding lock until the copy completes. */
 static int uf_omcc_inband(struct uf_controller *c, u64 epoch, u32 revision, u32 sid,
 			   u32 gem, const u8 *frame, size_t len)
 {
 	struct uf_omcc_queues *q = &c->queues;
-	u8 wire[UF_OMCI_SIZE];
+	u8 local[UF_OMCI_SIZE], *wire = local;
+	size_t size = UF_OMCI_SIZE;
 	unsigned long flags;
 	u32 stage = 1;
 	int err = -EACCES;
@@ -378,15 +413,29 @@ static int uf_omcc_inband(struct uf_controller *c, u64 epoch, u32 revision, u32 
 	if ((((frame[16] & 31U) << 2) | (frame[17] >> 6)) != sid)
 		goto record;
 	stage = 3;
-	if (len != 60 && len != 64 && len != 68)
+	if (frame[3] == 11)
+		size = 14U + uf_be16(frame + 8);
+	if (size > UF_OMCI_MAX || len < size + UF_TAG_LEN ||
+	    (len != size + UF_TAG_LEN && len != 60 && len != 64 && len != 68))
 		goto record;
-	memcpy(wire, frame, 12);
-	memcpy(wire + 12, frame + 12 + UF_TAG_LEN, sizeof(wire) - 12);
 	stage = 4;
-	if (wire[3] != 10 || (wire[2] & 0xe0) != 0x40 || uf_be16(wire + 42) != 40)
-		goto wipe;
+	if (!uf_omcc_request(c, frame) ||
+	    (frame[3] == 11 ? !c->gtc.profile.extended :
+	     frame[3] != 10 || uf_be16(frame + 42 + UF_TAG_LEN) != 40))
+		goto record;
+	/* Keep the baseline path allocation-free. The two-byte length is
+	 * bounded above before any allocation or copy from the DMA buffer. */
+	if (size > sizeof(local)) {
+		wire = kmalloc(size, GFP_ATOMIC);
+		if (!wire) {
+			err = -ENOMEM;
+			goto record;
+		}
+	}
+	memcpy(wire, frame, 12);
+	memcpy(wire + 12, frame + 12 + UF_TAG_LEN, size - 12);
 	stage = 5;
-	err = uf_omcc_copy_locked(c, epoch, revision, gem, wire, sizeof(wire), 0, false);
+	err = uf_omcc_copy_locked(c, epoch, revision, gem, wire, size, 0, false);
 	if (err == -EBADMSG)
 		goto wipe;
 	/* RX1 releases the frame on refusal. Unlike a held RX2 descriptor,
@@ -400,7 +449,10 @@ static int uf_omcc_inband(struct uf_controller *c, u64 epoch, u32 revision, u32 
 		WRITE_ONCE(q->awaiting_rx, false);
 	}
 wipe:
-	memzero_explicit(wire, sizeof(wire));
+	if (wire != local)
+		kfree_sensitive(wire);
+	else
+		memzero_explicit(local, sizeof(local));
 record:
 	if (stage > (q->inband_check >> 16))
 		WRITE_ONCE(q->inband_check, (stage << 16) | len);
@@ -671,6 +723,31 @@ static void uf_omcc_mark_stale_locked(struct uf_omcc_queues *q, const struct uf_
 		}
 }
 
+/* Track hardware progress only. A held descriptor may advance on a
+ * later poll. Pre-open completions and old assignments are not evidence. */
+static void uf_omcc_rx2_progress(struct uf_omcc_queues *q, u32 opts, int rc)
+{
+	u32 stage;
+
+	lockdep_assert_held(&q->lock);
+	if (rc == -ESTALE || rc == -ENOLINK)
+		return;
+	if ((opts & 0xb9200000U) != 0x30000000U)
+		stage = 1;
+	else if (rc == -EACCES)
+		stage = 2;
+	else if (rc == -EMSGSIZE)
+		stage = 3;
+	else if (rc == -EOPNOTSUPP)
+		stage = 4;
+	else if (rc == -EBADMSG)
+		stage = 5;
+	else
+		stage = rc ? 6 : 7;
+	if (stage > (q->rx2_check >> 16))
+		WRITE_ONCE(q->rx2_check, (stage << 16) | (opts & 0xfffU));
+}
+
 /* One serialized poller. Count both accepted and dropped frames against
  * budget. Report the first drop, unless a stall or fault takes priority.
  * -ENOSPC leaves the descriptor with the CPU until rx_ready(). A changed
@@ -725,6 +802,8 @@ static int uf_omcc_poll(struct uf_controller *c, unsigned int budget, unsigned i
 			if (!rc && q->awaiting_rx)
 				WRITE_ONCE(q->awaiting_rx, false);
 		}
+		if (!prior)
+			uf_omcc_rx2_progress(q, READ_ONCE(d->opts1), rc);
 		if (rc == -ENOSPC || q->failure) {
 			if (prior)
 				__set_bit(r->head, q->stale);
@@ -1027,8 +1106,11 @@ int uf_omcc_drain_one(struct uf_controller *c)
 		return err;
 	}
 	/* Preserve a pending request until TX completion frees capacity. */
-	if (q->tx_count == UF_OMCC_DEPTH || q->last_cookie == U64_MAX) {
-		err = q->tx_count == UF_OMCC_DEPTH ? -ENOSPC : -EOVERFLOW;
+	wire = q->rx[q->rx_head].long_wire ?: q->rx[q->rx_head].frame.bytes;
+	if (!uf_omcc_tx_room(q) || U64_MAX - q->last_cookie < uf_omcc_replies(wire)) {
+		err = !uf_omcc_tx_room(q) ? -ENOSPC : -EOVERFLOW;
+		if (err == -EOVERFLOW)
+			q->failure = err;
 		spin_unlock_irqrestore(&q->lock, flags);
 		return err;
 	}
@@ -1069,7 +1151,7 @@ static void uf_omcc_kick(struct uf_omcc_queues *q, unsigned long delay)
 	unsigned long flags;
 
 	spin_lock_irqsave(&q->lock, flags);
-	if (q->failure || (q->accepting && q->rx_count && q->tx_count < UF_OMCC_DEPTH))
+	if (q->failure || (q->accepting && q->rx_count && uf_omcc_tx_room(q)))
 		schedule_delayed_work(&q->drain, delay);
 	spin_unlock_irqrestore(&q->lock, flags);
 }
@@ -1097,14 +1179,14 @@ static void uf_omcc_worker(struct work_struct *work)
 	for (budget = UF_OMCC_DEPTH; budget && READ_ONCE(q->tx_count) < UF_OMCC_DEPTH; budget--) {
 		int rc = uf_omcc_drain_one(c);
 
-		if (rc == -EOVERFLOW && q->last_cookie == U64_MAX) {
+		if (rc == -EOVERFLOW && q->last_cookie >= U64_MAX - 1) {
 			uf_rxtx_stop(c);
 			break;
 		}
 		/* Bad or stale frames have been consumed. A rejected frame
 		 * must not prevent the next valid request from progressing.
 		 */
-		if (rc == -EAGAIN || rc == -ENOLINK || rc == -EIO || rc == -ETIMEDOUT)
+		if (rc == -EAGAIN || rc == -ENOSPC || rc == -ENOLINK || rc == -EIO || rc == -ETIMEDOUT)
 			break;
 	}
 	uf_omcc_kick(q, 0);
@@ -1154,10 +1236,17 @@ int uf_omcc_complete(struct uf_controller *c, u64 cookie, bool success)
 		if (!err && !success)
 			err = q->failure = -EIO;
 		if (!err) {
+			if (slot->effect.confirmed)
+				slot->effect.confirmed(slot->effect.ctx, slot->epoch,
+						       slot->effect.action, slot->effect.instance);
+			/* Autonomous messages are not replies to accepted requests. */
+			if (slot->frame.bytes[2] & 0x20)
+				uf_omcc_count(&q->stats.tx);
+			else if (slot->frame.bytes[2] == 0x10 || slot->frame.bytes[2] == 0x11)
+				q->notice_done = cookie;
 			memzero_explicit(slot, sizeof(*slot));
 			q->tx_head = (q->tx_head + 1) % UF_OMCC_DEPTH;
 			WRITE_ONCE(q->tx_count, q->tx_count - 1);
-			uf_omcc_count(&q->stats.tx);
 		}
 		/* Teardown takes RTNL, so defer to process context even when
 		 * there is no pending RX to wake the worker. */
@@ -1791,16 +1880,17 @@ static void uf_ctl_retire_stale(struct uf_controller *c);
 /* Called under RTNL, never under the OMCC lock. Freeze the assignment
  * seen by RX1 NAPI only after marking every pre-cutover completion stale.
  * Releasing the TX reservation removes the callback under this same lock. */
-static void uf_omcc_publish_inband(struct uf_controller *c)
+static bool uf_omcc_publish_inband(struct uf_controller *c)
 {
 	struct uf_gmac_tx_port *p = rtl9607c_gmac_data_port(c->omcc.ops.tx_dev);
 	struct uf_gmac_omcc_binding *b;
+	bool armed = false;
 
 	ASSERT_RTNL();
 	if (!p || p->ndev != c->net.conduit || !p->ring || !p->lock ||
 	    !p->rx || p->rx != c->omcc.rx || !p->rx->no_echo ||
 	    !uf_gmac_ingress_valid(p))
-		return;
+		return false;
 	spin_lock_bh(p->lock);
 	b = &p->ring->omcc;
 	if (b->owner == c && b->epoch == c->gtc.epoch && b->sid == UF_OMCC_SID &&
@@ -1809,8 +1899,10 @@ static void uf_omcc_publish_inband(struct uf_controller *c)
 		uf_gmac_ingress_snapshot(p);
 		b->rx_revision = c->gtc.revision;
 		b->inband = uf_omcc_inband;
+		armed = true;
 	}
 	spin_unlock_bh(p->lock);
+	return armed;
 }
 
 /* Publish only after a fresh check of every route and the closed gate.
@@ -1855,10 +1947,13 @@ static int uf_omcc_activate(struct uf_controller *c, unsigned int gem, const cha
 		spin_unlock_irqrestore(&c->queues.lock, flags);
 		uf_omcc_rx_ready(c);
 		err = uf_omcc_health(c);
-		if (!err && c->omcc.rx->no_echo)
-			uf_omcc_publish_inband(c);
-		if (!err && c->omcc.rx->no_echo && net_ratelimit())
-			netdev_info(c->net.pon, "GPON OMCC TX armed, RX2 supervised\n");
+		if (!err && c->omcc.rx->no_echo) {
+			bool armed = uf_omcc_publish_inband(c);
+
+			if (net_ratelimit())
+				netdev_info(c->net.pon, "GPON OMCC TX armed, RX2 supervised, RX1 %s\n",
+					    armed ? "armed" : "unavailable");
+		}
 	}
 	return err;
 }
@@ -2201,6 +2296,9 @@ int uf_ctl_popup_pause(struct uf_controller *c)
 	if (!err && (netif_running(c->net.pon) || c->fabric.owned || c->net.bank.blocked))
 		err = -EBUSY;
 	ch->popup_revision = !err && retained ? ch->revision : 0;
+	/* Keep provisioned service and retry history. Autonomous messages
+	 * start in baseline again after re-activation (G.988 11.1). */
+	ch->extended_rx = 0;
 	return err;
 }
 
@@ -2224,6 +2322,8 @@ int uf_ctl_popup_restore(struct uf_controller *c)
 			err = uf_omcc_activate(c, gem, "popup");
 	}
 	/* The RX2 and TX gate checks require a suspended packet path. */
+	if (!err && (uf_pm_sources(&ch->profile) || ch->profile.ani))
+		uf_pm_resume(&ch->mib.pm, ch->now(ch->ctx));
 	if (!err)
 		uf_channel_flag(&ch->operational, 1);
 	if (!err && ch->oam.interval)
@@ -2375,7 +2475,7 @@ static void uf_omcc_advance_revision(struct uf_controller *c)
 		uf_omcc_publish_inband(c);
 }
 
-static void uf_ctl_retire_stale(struct uf_controller *c)
+static void uf_ctl_recheck_service(struct uf_controller *c, bool mib_changed)
 {
 	uf_omcc_advance_revision(c);
 	if (c->gtc.fault || !c->gtc.operational || c->stream.epoch != c->gtc.epoch ||
@@ -2389,15 +2489,25 @@ static void uf_ctl_retire_stale(struct uf_controller *c)
 			return;
 		if (netif_running(c->net.pon))
 			dev_close(c->net.pon);
-		if (c->revised && !c->gtc.fault && c->gtc.operational)
-			c->revised(c);
+	} else if (!mib_changed) {
+		return;
 	}
+	/* The OLT may add a broadcast or priority GEM without changing
+	 * the selected service. Let the owner report those too. */
+	if (c->revised && !c->gtc.fault && c->gtc.operational)
+		c->revised(c);
+}
+
+static void uf_ctl_retire_stale(struct uf_controller *c)
+{
+	uf_ctl_recheck_service(c, false);
 }
 
 static int uf_ctl_omci(struct uf_controller *c, unsigned long long epoch,
 		       unsigned int revision, unsigned int omcc, const unsigned char *wire,
 		       size_t len, struct uf_omci_frame *reply)
 {
+	unsigned int sync;
 	int err;
 
 	ASSERT_RTNL();
@@ -2406,10 +2516,13 @@ static int uf_ctl_omci(struct uf_controller *c, unsigned long long epoch,
 			memset(reply, 0, sizeof(*reply));
 		return -ENOLINK;
 	}
+	sync = c->gtc.mib.sync;
 	err = uf_channel_frame(&c->gtc, &c->state, epoch, revision, omcc, wire, len, reply);
-	uf_ctl_retire_stale(c);
+	uf_ctl_recheck_service(c, sync != c->gtc.mib.sync);
 	return err;
 }
+
+static int uf_omcc_alarm(struct uf_controller *c);
 
 int uf_check_paths(struct uf_controller *c, bool periodic)
 {
@@ -2451,7 +2564,14 @@ int uf_check_paths(struct uf_controller *c, bool periodic)
 			c->queues.inband_reported = observed;
 			netdev_info(c->net.pon, "GPON RX1 stage=%u size=%u\n", observed >> 16, observed & 0xffff);
 		}
+		observed = READ_ONCE(c->queues.rx2_check);
+		if (observed && observed != c->queues.rx2_reported && net_ratelimit()) {
+			c->queues.rx2_reported = observed;
+			netdev_info(c->net.pon, "GPON RX2 stage=%u size=%u\n", observed >> 16, observed & 0xffff);
+		}
 		err = uf_omcc_watch_rx(c);
+		if (!err)
+			err = uf_omcc_alarm(c);
 		if (err)
 			return uf_dma_trip(c, stage, "watch", err);
 	}
@@ -2469,12 +2589,124 @@ static int uf_omcc_check(struct uf_controller *c)
 	return uf_check_paths(c, false);
 }
 
+static int uf_omcc_transmit(struct uf_controller *c, const struct uf_omci_frame *frame,
+			     const struct uf_omci_effect *effect)
+{
+	struct uf_omcc *m = &c->omcc;
+	struct uf_omcc_queues *q = &c->queues;
+	struct uf_omcc_packet *slot;
+	struct uf_gmac_omcc_tx tx = {
+		.owner = c, .epoch = m->service.epoch, .sid = m->ops.sid,
+		.gem = m->service.gem, .extended = frame->bytes[3] == 11,
+	};
+	unsigned long flags;
+	int err;
+
+	ASSERT_RTNL();
+	err = uf_gmac_mgmt_tx(&tx.route, tx.sid);
+	if (err)
+		return err;
+	spin_lock_irqsave(&q->lock, flags);
+	err = uf_omcc_status_locked(q);
+	if (!err && (!q->accepting || q->awaiting_rx || q->epoch != tx.epoch ||
+		     q->sid != tx.sid || q->gem != tx.gem || q->tx_count >= UF_OMCC_DEPTH ||
+		     q->last_cookie == U64_MAX))
+		err = -ENOLINK;
+	if (err) {
+		spin_unlock_irqrestore(&q->lock, flags);
+		return err;
+	}
+	slot = &q->tx[(q->tx_head + q->tx_count) % UF_OMCC_DEPTH];
+	tx.cookie = ++q->last_cookie;
+	*slot = (struct uf_omcc_packet){
+		.epoch = tx.epoch, .cookie = tx.cookie, .revision = c->gtc.revision,
+		.deadline_ns = ktime_get_ns() + (u64)m->ops.completion_timeout_ms * NSEC_PER_MSEC,
+		.sid = tx.sid, .gem = tx.gem, .frame = *frame,
+	};
+	if (effect)
+		slot->effect = *effect;
+	WRITE_ONCE(q->tx_count, q->tx_count + 1);
+	spin_unlock_irqrestore(&q->lock, flags);
+	/* The completion may free the slot before submit returns. */
+	err = rtl9607c_gmac_submit(m->ops.tx_dev, &tx, frame->bytes, frame->len);
+	return err ?: uf_omcc_health(c);
+}
+
+/* Only the completion cookie crosses from the reclaim lock to RTNL.
+ * Read the full 64-bit value under the queue lock on 32-bit MIPS. */
+static void uf_omcc_finish_notice(struct uf_controller *c)
+{
+	struct uf_omcc_queues *q = &c->queues;
+	unsigned long flags;
+	u64 done;
+
+	if (!c->gtc.mib.pm.pending.cookie)
+		return;
+	spin_lock_irqsave(&q->lock, flags);
+	done = q->notice_done;
+	spin_unlock_irqrestore(&q->lock, flags);
+	uf_pm_confirm(&c->gtc.mib.pm, done);
+}
+
+/* Use the already audited periodic path. Give requests priority and leave
+ * a pending alert intact while backpressured or waiting for initial RX. */
+static int uf_omcc_alarm(struct uf_controller *c)
+{
+	struct uf_omci_frame notice;
+	struct uf_pm_notice next;
+	struct uf_channel *ch = &c->gtc;
+	struct uf_omcc_queues *q = &c->queues;
+	u64 now;
+	int err;
+
+	ASSERT_RTNL();
+	if (!ch->profile.present || (!uf_pm_sources(&ch->profile) && !uf_ani_mask(ch->profile.ani)) ||
+	    !ch->operational || ch->fault || !ch->automatic ||
+	    !c->omcc.active || !c->io.running || c->state.phase != UF_OPERATION ||
+	    !ch->assignments.configured || ch->assignments.omcc != c->omcc.service.gem ||
+	    ch->epoch != c->omcc.service.epoch)
+		return 0;
+	uf_omcc_finish_notice(c);
+	now = ch->now(ch->ctx);
+	if (uf_pm_sources(&ch->profile)) {
+		uf_pm_tick(&ch->mib.pm, now, ch->profile.counters);
+		uf_channel_pm_collect(ch, now, 0, 0, 0);
+	}
+	uf_pm_watch_ani(&ch->mib.pm, &ch->profile, now);
+	if (READ_ONCE(q->awaiting_rx) || READ_ONCE(q->rx_count) ||
+	    READ_ONCE(q->tx_count) >= UF_OMCC_DEPTH || q->last_cookie == U64_MAX)
+		return 0;
+	if (!uf_pm_prepare(&ch->mib.pm, ch->profile.extended && ch->extended_rx, &notice, &next))
+		return 0;
+	if (uf_check_assignment(ch->ctx, ch->read, c->state.id))
+		return -ENOLINK;
+	err = uf_omcc_transmit(c, &notice, NULL);
+	/* Only RTNL holders allocate cookies. TX may already have
+	 * completed, even before submit returned. */
+	uf_pm_submitted(&ch->mib.pm, &next, err ? 0 : q->last_cookie);
+	return err;
+}
+
+/* A synchronous refusal of a reply must leave the same cause as a
+ * failed TX completion. The route check records its own cause. */
+static int uf_omcc_reply(struct uf_controller *c, const struct uf_omci_frame *frame,
+			 const struct uf_omci_effect *effect)
+{
+	int err = uf_omcc_check(c);
+
+	if (err)
+		return err;
+	err = uf_omcc_transmit(c, frame, effect);
+	return err ? uf_guard_trip(c, UF_TRIP_OMCC, err) : 0;
+}
+
 static int uf_omcc_rx(struct uf_controller *c, unsigned long long epoch,
 		      unsigned int revision, unsigned int sid, unsigned int gem,
 		      const unsigned char *wire, size_t len)
 {
 	struct uf_omci_frame reply;
 	struct uf_omcc *m = &c->omcc;
+	unsigned int sync;
 	int err;
 
 	ASSERT_RTNL();
@@ -2486,58 +2718,29 @@ static int uf_omcc_rx(struct uf_controller *c, unsigned long long epoch,
 	    gem != m->service.gem || gem != c->gtc.assignments.omcc)
 		return -ESTALE;
 	/* Reserve capacity before any MIB side effect. */
-	if (READ_ONCE(c->queues.tx_count) == UF_OMCC_DEPTH)
+	if (!wire || len < 14)
+		return -EMSGSIZE;
+	if (READ_ONCE(c->queues.tx_count) + uf_omcc_replies(wire) > UF_OMCC_DEPTH)
 		return -ENOSPC;
-	if (c->queues.last_cookie == U64_MAX)
+	if (U64_MAX - c->queues.last_cookie < uf_omcc_replies(wire))
 		return -EOVERFLOW;
 	err = uf_omcc_check(c);
 	if (err)
 		goto halt;
+	uf_omcc_finish_notice(c);
+	sync = c->gtc.mib.sync;
 	err = uf_channel_frame(&c->gtc, &c->state, epoch, revision, gem, wire, len, &reply);
-	uf_ctl_retire_stale(c);
+	uf_ctl_recheck_service(c, sync != c->gtc.mib.sync);
 	if (c->gtc.fault)
 		goto halt;
-	if (err)
+	if (err || !reply.len)
 		return err;
-	/* A successful request may have advanced the provisioning
-	 * revision. Check the same management route again after closing
-	 * any expired Ethernet service. Never retry an uncertain enqueue.
-	 */
-	err = uf_omcc_check(c);
-	if (!err) {
-		struct uf_omcc_queues *q = &c->queues;
-		struct uf_omcc_packet *slot;
-		struct uf_gmac_omcc_tx tx = {
-			.owner = c, .epoch = epoch, .sid = sid, .gem = gem,
-			.extended = reply.bytes[3] == 11,
-		};
-		unsigned long flags;
-
-		err = uf_gmac_mgmt_tx(&tx.route, sid);
-		if (err)
-			goto halt;
-
-		spin_lock_irqsave(&q->lock, flags);
-		err = uf_omcc_status_locked(q);
-		if (err) {
-			spin_unlock_irqrestore(&q->lock, flags);
-			goto halt;
-		}
-		/* Only this RTNL holder can add frames. IRQ completions can
-		 * only increase the available space since the earlier check. */
-		slot = &q->tx[(q->tx_head + q->tx_count) % UF_OMCC_DEPTH];
-		tx.cookie = ++q->last_cookie;
-		*slot = (struct uf_omcc_packet){
-			.epoch = epoch, .cookie = tx.cookie, .revision = c->gtc.revision,
-			.deadline_ns = ktime_get_ns() + (u64)m->ops.completion_timeout_ms * NSEC_PER_MSEC,
-			.sid = sid, .gem = gem, .frame = reply,
-		};
-		WRITE_ONCE(q->tx_count, q->tx_count + 1);
-		spin_unlock_irqrestore(&q->lock, flags);
-		/* The completion may free the slot before submit returns. */
-		err = rtl9607c_gmac_submit(m->ops.tx_dev, &tx, reply.bytes, reply.len);
-		if (!err)
-			err = uf_omcc_health(c);
+	/* Recheck the route after any MIB commit and before each transmission. */
+	err = uf_omcc_reply(c, &reply, &c->gtc.effect);
+	memset(&c->gtc.effect, 0, sizeof(c->gtc.effect));
+	if (!err && c->gtc.notification.len) {
+		err = uf_omcc_reply(c, &c->gtc.notification, NULL);
+		c->gtc.notification.len = 0;
 	}
 	if (!err)
 		return 0;

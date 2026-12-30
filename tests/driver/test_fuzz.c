@@ -889,7 +889,7 @@ static void fuzz_full(void)
  * a row that this ONU cannot follow. `type` stands for the Ethertype. The
  * priority changes with the frame: 8 stays the same, 10 is left open. */
 static int frame_out(unsigned char (*row)[16], unsigned int rows, unsigned int vid, unsigned int *prio,
-		     unsigned int type)
+		     unsigned int type, unsigned int *dei)
 {
 	unsigned int i, pass;
 
@@ -920,10 +920,11 @@ static int frame_out(unsigned char (*row)[16], unsigned int rows, unsigned int v
 			if (second == 15)
 				return drop ? 0 : vid;
 			/* Two tags or another TPID. */
-			if (drop != !!vid || (second > 7 && second != 10 && (second != 8 || !vid)) || kind == 5 || kind == 7 ||
+			if (drop != !!vid || (second > 7 && second != 10 && (second != 8 || !vid)) || kind == 5 ||
 			    (!vid && kind < 4) || kind == 1 || kind == 3)
 				return -2;
 			*prio = second;
+			*dei = kind >= 6 ? kind : 0;
 			return to == 4096 && vid ? (int)vid : to < 4096 ? (int)to : -2;
 		}
 	return -1;
@@ -993,7 +994,7 @@ static unsigned int fuzz_rows(unsigned int rounds)
 		/* 7 stands for every VID that no row names. */
 		for (i = 0; i < 9; i++) {
 			unsigned int vid = i < 8 ? i : 4083, from, type, found = 0;
-			unsigned int stated = uf_tag_priority(&p, &range, vid);
+			unsigned int mark = uf_tag_mark(&p, &range, vid), stated = mark & UF_PCP_MASK;
 			int says = !vid ? !!range.to.native : uf_vid_listed(&range.to, vid) ||
 					  (range.any && !uf_vid_listed(&range.not, vid));
 
@@ -1009,15 +1010,17 @@ static unsigned int fuzz_rows(unsigned int rounds)
 					tag = (uf_be32(b.rule[from - 4] + 4) >> 15) & 4095;
 				for (type = 0; !found && type < 5; type++) {
 					unsigned int sent = !p.service_vid || tag == p.service_vid ?
-							    p.service_prio : 0, prio = sent;
+							    p.service_prio : 0, prio = sent, dei = 0;
 
-					if (frame_out(b.rule, b.rules, tag, &prio, type) != (int)vid)
+					if (frame_out(b.rule, b.rules, tag, &prio, type, &dei) != (int)vid)
 						continue;
 					/* Copied: what this VLAN gets from its owner. */
 					if (prio == 8)
 						prio = stated && (!p.service_vid || vid == p.service_vid) ?
 						       p.service_prio : 0;
-					found = !vid || prio == 10 || prio == stated - !!stated;
+					found = !vid || ((dei == 6) == !!(mark & UF_CLEAR_DEI) &&
+							 (dei == 7) == !!(mark & UF_SET_DEI) &&
+							 (prio == 10 || prio == stated - !!stated));
 				}
 			}
 			assert(found);

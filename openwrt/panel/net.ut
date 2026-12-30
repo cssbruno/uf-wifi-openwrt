@@ -1,13 +1,10 @@
 {%
 const net = require('luci.controller.ufnet');
-const conn = require('luci.controller.ufconn'), sum = conn.traffic();
 const state = net.status(), id = net.identity(), tag = net.internet(), six = net.six();
 const url = dispatcher.build_url('admin/network/wan/apply');
 const page = dispatcher.build_url('admin/network/wan');
 const line = state.line, data = state.data, now = state.summary;
 const uses = net.uses();
-// The steps in order: provider details, laser, registration and internet.
-const icons = ['form', 'laser', 'provider', 'globe'];
 const offer = state.problem ? net.offer(state) : null;
 // What was typed and refused comes back.
 const again = form && form('access') != null, typed = (name, value) => (again ? form(name) : null) ?? value;
@@ -25,11 +22,7 @@ include('header');
 <div class="uf-hero">
 <section class="cbi-section" id="uf-line" data-live>
 <h3>{{ _('Fiber connection') }}</h3>
-<ol class="uf-path">
-{% for (let i, step in now.steps): %}
-<li class="{{ step.level }}"><i class="ic i-{{ icons[i] }}" aria-hidden="true"></i><strong>{{ step.name }}</strong><span>{{ entityencode(step.text) }}</span></li>
-{% endfor %}
-</ol>
+{% include('ufpath', { steps: now.steps, optical: false }) %}
 {% if (now.address): %}
 <p class="uf-address">{{ _('Internet address:') }} <strong>{{ now.address.ip }}</strong></p>
 {% if (reach[now.address.kind]): %}<p class="uf-note">{{ reach[now.address.kind] }} {{ _('Port forwarding, a server at home or remote access will not work. Browsing is not affected. Ask the provider for a public IP address if you need one.') }}</p>{% endif %}
@@ -44,12 +37,7 @@ include('header');
 </form>
 {% endif %}
 </section>
-<dl class="uf-tiles" data-traffic>
-<div hidden><dt>{{ _('Download now') }}</dt><dd>–</dd></div>
-<div hidden><dt>{{ _('Upload now') }}</dt><dd>–</dd></div>
-<div><dt>{{ _('Received since power-on') }}</dt><dd>{{ sum ? conn.amount(sum.rx) : '–' }}</dd></div>
-<div><dt>{{ _('Sent since power-on') }}</dt><dd>{{ sum ? conn.amount(sum.tx) : '–' }}</dd></div>
-</dl>
+{% include('uftraffic') %}
 </div>
 <section class="cbi-section" id="uf-details" data-part>
 <h3>{{ _('In use') }}</h3>

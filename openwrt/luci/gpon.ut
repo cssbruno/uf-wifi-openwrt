@@ -43,7 +43,7 @@
 <dt>Optical power</dt><dd>Not measured</dd>
 <dt>WAN VLAN</dt><dd>{{ state.vlan ? '600 · pon0.600' : 'Not confirmed' }}</dd>
 <dt>Automatic detection</dt><dd>{{ state.observed }}</dd>
-<dt>Startup profile</dt><dd>{{ state.profile ? 'Loaded from flash' : 'No confirmed profile' }}</dd>
+<dt>Startup profile</dt><dd>{{ state.profile == 'fallback' ? 'Loaded from backup copy' : state.profile ? 'Loaded from flash' : 'No confirmed profile' }}</dd>
 </dl>
 </section>
 <p class="uf-note">Changes last until reboot. The profile stored on the board stays intact.</p>

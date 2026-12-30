@@ -615,8 +615,8 @@ msgstr "Nenhuma ainda"
 msgid "Last monitored fault"
 msgstr "Última falha monitorada"
 
-msgid "The laser turns on with the router."
-msgstr "O laser liga junto com o roteador."
+msgid "The router requests laser startup automatically. Optical power is not measured."
+msgstr "O roteador solicita a ativação do laser ao ligar. A potência óptica não é medida."
 
 msgid "The ONU identifies itself to the provider with this data."
 msgstr "A ONU se identifica para a operadora com estes dados."
@@ -707,6 +707,9 @@ msgstr "Perfil de inicialização"
 
 msgid "Loaded from flash"
 msgstr "Carregado da flash"
+
+msgid "Loaded from backup copy"
+msgstr "Carregado da cópia de reserva"
 
 msgid "No confirmed profile"
 msgstr "Nenhum perfil confirmado"
@@ -836,9 +839,6 @@ msgstr "Não conta o que você fez neste painel, nem o tempo antes da primeira c
 msgid "The older part of the history is lost, so the sums are too low."
 msgstr "A parte mais antiga do histórico se perdeu, por isso os totais estão abaixo do real."
 
-msgid "If something is wrong"
-msgstr "Se algo não vai bem"
-
 msgid "Test connection"
 msgstr "Testar a conexão"
 
@@ -871,9 +871,6 @@ msgstr "Os últimos 200 eventos desde que o roteador ligou. Eles ficam só na me
 
 msgid "Dates appear once the router gets the time from the internet."
 msgstr "As datas aparecem quando o roteador receber a hora da internet."
-
-msgid "Fiber alarms and sums"
-msgstr "Alarmes e totais da fibra"
 
 msgid "The driver has no reading of the light level and no count of bit errors."
 msgstr "O driver não mede o nível da luz nem conta os erros de bit."
@@ -2601,6 +2598,12 @@ msgstr "Aguardando o serviço GPON"
 msgid "No VLAN identified"
 msgstr "Nenhuma VLAN identificada"
 
+msgid "Frames on other VLANs"
+msgstr "Quadros de outras VLANs"
+
+msgid "GEM ports not carried for other priorities"
+msgstr "Portas GEM de outras prioridades sem transporte"
+
 msgid "ONU-ID %s · Management GEM %s · Data GEM %s"
 msgstr "ONU-ID %s · GEM de gerência %s · GEM de dados %s"
 
@@ -2643,6 +2646,9 @@ msgstr "Bloqueio administrativo"
 msgid "No data path selected"
 msgstr "Nenhum caminho de dados selecionado"
 
+msgid "Waiting for T-CONT assignment"
+msgstr "Aguardando a atribuição do T-CONT"
+
 msgid "Waiting for GEM"
 msgstr "Aguardando o GEM"
 
@@ -2658,11 +2664,11 @@ msgstr "Entradas em O5 %s · Expirações de TO1 %s"
 msgid "GTC polling cycles %s · Interrupt faults %s"
 msgstr "Ciclos de consulta do GTC %s · Falhas de interrupção %s"
 
-msgid "RX accepted %s · TX completed %s"
-msgstr "RX aceitos %s · TX concluídos %s"
+msgid "RX accepted %s · OMCI replies transmitted %s"
+msgstr "RX aceitos %s · Respostas OMCI transmitidas %s"
 
-msgid "Queue full %s · Dropped by revision %s · Resumed %s · Expired %s"
-msgstr "Fila cheia %s · Descartados por revisão %s · Retomados %s · Vencidos %s"
+msgid "Queue full %s · Stale frames dropped %s · Resumed %s · Expired %s"
+msgstr "Fila cheia %s · Quadros desatualizados descartados %s · Retomados %s · Vencidos %s"
 
 msgid "Posted %s · Completed %s · Pending %s"
 msgstr "Colocados %s · Concluídos %s · Pendentes %s"
@@ -3592,11 +3598,11 @@ msgstr "Visitas"
 msgid "Smart home"
 msgstr "Casa inteligente"
 
-msgid "Television of the provider (IPTV)"
-msgstr "Televisão do provedor (IPTV)"
+msgid "Provider TV (IPTV)"
+msgstr "TV do provedor (IPTV)"
 
-msgid "Another internet connection"
-msgstr "Outra conexão com a internet"
+msgid "Backup internet"
+msgstr "Internet reserva"
 
 msgid "In use on %s"
 msgstr "Em uso na %s"
@@ -3913,8 +3919,8 @@ msgstr "O decodificador do provedor ganha um caminho direto para a fibra nesta V
 msgid "Second internet connection"
 msgstr "Segunda conexão com a internet"
 
-msgid "“Another internet connection” is for a second modem or a 4G router. It takes over by itself when the fiber has no internet, and goes back when the fiber returns."
-msgstr "“Outra conexão com a internet” serve para um segundo modem ou um roteador 4G. Ela assume sozinha quando a fibra fica sem internet e sai quando a fibra volta."
+msgid "Choose “Backup internet” for a second modem or a 4G router. The router switches to it if the fiber connection fails and switches back when it recovers."
+msgstr "Escolha “Internet reserva” para um segundo modem ou roteador 4G. Se a internet da fibra cair, o roteador usa a reserva até a conexão voltar."
 
 msgid "Wi-Fi of the smart home"
 msgstr "Wi-Fi da casa inteligente"
@@ -4343,3 +4349,51 @@ msgstr "Televisão"
 
 msgid "GPON registered. Internet access is on hold because the router cannot confirm the GEM encryption status."
 msgstr "Registro GPON concluído. A internet aguarda a confirmação do estado da criptografia GEM pelo roteador."
+
+msgid "Fiber traffic"
+msgstr "Tráfego da fibra"
+
+msgid "Connection stability"
+msgstr "Estabilidade da conexão"
+
+msgid "Waiting for traffic readings"
+msgstr "Aguardando leituras de tráfego"
+
+msgid "O5 confirms registration. Check the IP address on the Internet page."
+msgstr "O5 confirma o registro na operadora. Confira o endereço IP na página Internet."
+
+msgid "Find a device"
+msgstr "Buscar aparelho"
+
+msgid "Name, IP or MAC address"
+msgstr "Nome, IP ou MAC"
+
+msgid "All devices"
+msgstr "Todos"
+
+msgid "No matching devices. Try another name or filter."
+msgstr "Nenhum aparelho encontrado. Tente outro nome ou filtro."
+
+msgid "Blink preview"
+msgstr "Prévia das piscadas"
+
+msgid "Profile preview"
+msgstr "Prévia do perfil"
+
+msgid "Monthly usage"
+msgstr "Consumo mensal"
+
+msgid "Monthly limit of %d GB"
+msgstr "Franquia de %d GB por mês"
+
+msgid "Data received"
+msgstr "Recepção"
+
+msgid "Last speed test"
+msgstr "Último teste de velocidade"
+
+msgid "Confirm installation"
+msgstr "Confirmar instalação"
+
+msgid "Install and restart"
+msgstr "Instalar e reiniciar"

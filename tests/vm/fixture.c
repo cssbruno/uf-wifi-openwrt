@@ -753,6 +753,15 @@ static const u8 create[48] = { 0x80, 10, 0x44, 10, 1, 12, 1, 0x45,
 
 #include "guest_mib.h"
 
+/* Reprovisioning and both withdrawal events use the same Create.
+ * The held TX response is never valid as a request on the RX ring. */
+static void withdrawal_retry(u8 *wire)
+{
+	memcpy(wire, create, sizeof(create));
+	wire[1] = 12;
+	uf_omci_finish(wire);
+}
+
 /* Delete a live CTP under RTNL. A retry of the old high-priority Create
  * returns its previous success without reopening the withdrawn service.
  */
@@ -778,9 +787,7 @@ static int reprovision(void)
 	    ctl->offer(ctl, &old) != -ESTALE || hw.published || hw.reserved ||
 	    ctl->online || netif_running(ctl->net.pon) || rtnl_dereference(gmac->rx_handler))
 		return -EPROTO;
-	memcpy(next, create, 48);
-	next[1] = 12;
-	uf_omci_finish(next);
+	withdrawal_retry(next);
 	/* Complete the reply before the IP test uses the same DMA ring. */
 	if (exchange_omci(bound_epoch, bound_revision, 0x1ab, next, 48, &reply) ||
 	    reply.bytes[8] || !ctl->gtc.path.created || maps != n + 2 ||
@@ -1080,6 +1087,11 @@ static int publish(const char *value, const struct kernel_param *kp)
 		rtnl_unlock();
 		return err ?: guest_status_finish();
 	}
+	/* Event 21 tests retirement with two pending requests. deliver()
+	 * drops RTNL to run the IRQ thread. Keep the separate RX worker
+	 * from consuming the very backlog this test must retire. */
+	if (next == 21)
+		disable_delayed_work_sync(&ctl->queues.drain);
 	rtnl_lock();
 	if (next >= 28) {
 		err = next == 31 ? binding_faults() : service_recovery(next);
@@ -1171,7 +1183,9 @@ static int publish(const char *value, const struct kernel_param *kp)
 		unsigned int writes = ack_bus.writes, rx = dequeues, extras = line.extras;
 		struct uf_gmac_omcc_binding replacement = guest_tx.omcc;
 		unsigned int admitted = ctl->queues.stats.rx;
+		u8 retry[UF_OMCI_SIZE];
 
+		withdrawal_retry(retry);
 		replacement.epoch++;
 		/* Admit the descriptor under RTNL before deliver() releases it.
 		 * Otherwise the watchdog can find it just before withdrawal, or
@@ -1180,20 +1194,26 @@ static int publish(const char *value, const struct kernel_param *kp)
 		    guest_tx.slot[guest_tx.tail].cookie != management.cookie ||
 		    !(guest_tx.desc[guest_tx.tail].opts1 & BIT(31)) ||
 		    guest_post(NULL, guest_lan) ||
-		    guest_supply(guest_rx->head, &mgmt_rx, management.reply.bytes) || guest_poll(1, 1) ||
 		    ctl->enqueue_omcc(ctl, ctl->gtc.epoch, ctl->gtc.revision, &mgmt_rx, 0x1ab,
-				      management.reply.bytes, UF_OMCI_SIZE) ||
+				      management.reply.bytes, UF_OMCI_SIZE) != -EOPNOTSUPP ||
+		    guest_supply(guest_rx->head, &mgmt_rx, retry) || guest_poll(1, 1) ||
+		    ctl->enqueue_omcc(ctl, ctl->gtc.epoch, ctl->gtc.revision, &mgmt_rx, 0x1ab,
+				      retry, sizeof(retry)) ||
 		    ctl->queues.rx_count != 2 || ctl->queues.stats.rx != admitted + 2) {
-			rtnl_unlock();
-			return -EPROTO;
+			pr_err("Guest could not stage two requests before withdrawal\n");
+			err = -EPROTO;
+			goto withdrawal_done;
 		}
 		head = withdraw;
 		ack_bus.full = true;
 		if (deliver(0x400, 0) || head || deq_low || !ctl->io.running || ctl->gtc.fault ||
 		    !ctl->gtc.operational || dequeues != rx + 1 || ack_bus.writes != writes + 1 ||
-		    ack_bus.words || ack_bus.applied || line.stops || line.extras != extras + 1) {
-			rtnl_unlock();
-			return -EPROTO;
+		    ack_bus.words || ack_bus.applied || line.stops || line.extras != extras + 1 ||
+		    ctl->queues.rx_count != 2 || ctl->queues.tx_count != 1) {
+			pr_err("Guest repeated withdrawal: running %u, fault %u, rx %u, tx %u\n",
+			       ctl->io.running, ctl->gtc.fault, ctl->queues.rx_count, ctl->queues.tx_count);
+			err = -EPROTO;
+			goto withdrawal_done;
 		}
 		writes++;
 		rx++;
@@ -1230,8 +1250,11 @@ static int publish(const char *value, const struct kernel_param *kp)
 			       guest_rx2.tx.closing, dequeues, rx + 1, ack_bus.writes, writes + 1, ack_bus.words,
 			       ack_bus.applied, ack_bus.commits, ctl->omcc.active, ctl->queues.rx_count,
 			       ctl->queues.tx_count);
+		err = ack_fault_retired ? 0 : -EIO;
+withdrawal_done:
+		enable_delayed_work(&ctl->queues.drain);
 		rtnl_unlock();
-		return ack_fault_retired ? 0 : -EIO;
+		return err;
 	}
 	if (next != 19)
 		WRITE_ONCE(fault, next);
@@ -1248,9 +1271,7 @@ static int publish(const char *value, const struct kernel_param *kp)
 
 		/* Hold a cached response over withdrawal after the last data
 		 * transfer. A busy OMCI head blocks the entire shared ring. */
-		memcpy(retry, create, sizeof(retry));
-		retry[1] = 12;
-		uf_omci_finish(retry);
+		withdrawal_retry(retry);
 		management.defer = true;
 		if (exchange_omci(bound_epoch, bound_revision, 0x1ab, retry, sizeof(retry), &out) ||
 		    out.bytes[8] || guest_tx.pending != 1 || guest_tx.data_pending) {

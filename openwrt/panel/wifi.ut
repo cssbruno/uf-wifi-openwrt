@@ -44,6 +44,15 @@ include('header');
 {% if (!wifi.radio): %}
 <p>{{ _('Radio not found. Restart the router.') }}</p>
 {% else %}
+{% if (wifi.name): %}
+<div class="uf-wlan">
+<svg aria-hidden="true" viewBox="0 0 48 48" width="44" height="44" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round"><path d="M4 16a30 30 0 0 1 40 0M10 23a21 21 0 0 1 28 0M16 30a12 12 0 0 1 16 0"/><circle cx="24" cy="37" r="3.2" fill="currentColor" stroke="none"/></svg>
+<div><strong>{{ entityencode(wifi.name) }}</strong>
+<small>{{ _('Channel') }} {{ wifi.channel == 'auto' ? _('Automatic') : entityencode(wifi.channel) }} · {{ wifi.security == 'open' ? _('None. Anyone can join.') : wifi.protection == 'both' ? 'WPA2 / WPA3' : wifi.protection ? uc(wifi.protection) : _('As set on the Wireless page') }}</small></div>
+<form action="{{ url }}" method="post"><input type="hidden" name="token" value="{{ ctx.authtoken }}"><input type="hidden" name="which" value="home">
+<button class="btn ic i-eye" name="action" value="show">{{ _('Show password and QR code') }}</button></form>
+</div>
+{% endif %}
 {% if (wifi.name && wifi.security == 'open'): %}<div class="alert-message warning">{{ _('This network has no password. Anyone nearby can use it and reach your devices.') }}</div>{% endif %}
 <form action="{{ url }}" method="post" autocomplete="off">
 <input type="hidden" name="token" value="{{ ctx.authtoken }}">
@@ -64,8 +73,6 @@ include('header');
 <small>{{ _('Every device has to join again after a change. Older devices often cannot join with WPA3 only. A LAN cable then brings you back to this page.') }}</small></div>
 </form>
 <div class="uf-danger uf-buttons">
-{% if (wifi.name): %}<form action="{{ url }}" method="post"><input type="hidden" name="token" value="{{ ctx.authtoken }}"><input type="hidden" name="which" value="home">
-<button class="btn ic i-eye" name="action" value="show">{{ _('Show password and QR code') }}</button></form>{% endif %}
 {% if (wifi.asleep): %}<form action="{{ url }}" method="post"><input type="hidden" name="token" value="{{ ctx.authtoken }}">
 <button class="btn cbi-button-positive ic i-power" name="action" value="wake">{{ _('Turn on now') }}</button></form>{% endif %}
 {% if (wifi.on): %}<form action="{{ url }}" method="post" data-sure="{{ _('Turn the Wi-Fi off? Without a LAN cable you lose this page too.') }}"><input type="hidden" name="token" value="{{ ctx.authtoken }}">

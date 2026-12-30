@@ -32,8 +32,8 @@ auto-vlan.patch. Checked by tests/driver/test_fuzz.py.
  			uf_vid_add(&path->grant, id);
 --- a/rtl9607c_links.h
 +++ b/rtl9607c_links.h
-@@ -358,6 +358,61 @@
- 	return NULL;
+@@ -476,6 +476,61 @@
+ 	return uf_tag_range(p, view, limit) ? -EINVAL : 1;
  }
  
 +/* The subscriber port can have a VLAN filter of its own. Leave what both let
@@ -94,24 +94,26 @@ auto-vlan.patch. Checked by tests/driver/test_fuzz.py.
  /* Judge one pair of ports. Return 2 when the MIB alone grants the VLAN.
   *
   * Return 1 when only the PON side does: the VLAN filter of the connection
-@@ -373,17 +428,23 @@
+@@ -491,19 +546,24 @@
  				 const struct uf_me *uni, const struct uf_me *ani,
  				 struct uf_bridge_mib *view, struct uf_path *path)
  {
 -	const struct uf_me *mapper = NULL, *filter = uf_links_me(l, 84, ani->id);
--	const struct uf_me *table = uf_links_tags(l, uni), *tags = table;
+-	const struct uf_me *table, *tags;
 -	unsigned int pointer, i, vid = p->service_vid, priority;
 +	const struct uf_me *mapper = NULL, *filter, *table, *tags;
 +	unsigned int pointer = uf_be16(ani->value + 4), i = UF_LINKS, vid = p->service_vid, priority;
- 	struct uf_tag_range range;
+ 	struct uf_tag_range range, limit;
+ 	int paired = uf_links_tables(p, l, uni, view, &table, &limit);
  
+ 	if (paired < 0)
+ 		return 0;
  	if (ani->value[3] == 3) {
 -		mapper = uf_links_me(l, 130, uf_be16(ani->value + 4));
 +		mapper = uf_links_me(l, 130, pointer);
  		if (!mapper)
  			return 0;
 -	}
--	for (;; tags = NULL) {
 +	} else {
 +		/* Dropping a tag table cannot change a direct GEM pointer. */
 +		i = uf_links_path(l, 266, pointer);
@@ -119,12 +121,10 @@ auto-vlan.patch. Checked by tests/driver/test_fuzz.py.
 +			return 0;
 +	}
 +	filter = uf_links_me(l, 84, ani->id);
-+	table = uf_links_tags(l, uni);
-+	for (tags = table;; tags = NULL) {
+ 	for (tags = table;; tags = NULL) {
  		uf_links_stage(l, 0, 0, view);
  		uf_links_place(l, view, UF_SLOT_BRIDGE, uf_links_me(l, 45, uf_be16(uni->value)));
- 		uf_links_place(l, view, UF_SLOT_PORT, uni);
-@@ -392,15 +453,16 @@
+@@ -513,15 +573,16 @@
  		uf_links_place(l, view, UF_SLOT_MAPPER, mapper);
  		uf_links_place(l, view, UF_SLOT_TAGS, tags);
  		range = (struct uf_tag_range){ .any = 1, .to = { .native = 1 } };
@@ -141,10 +141,10 @@ auto-vlan.patch. Checked by tests/driver/test_fuzz.py.
  			*path = l->path[i];
  			if (!uf_bridge_derive(p, view, path)) {
 +				uf_links_narrow(l, uni, vid, path);
+ 				if (paired && !uf_links_intersect(path, &limit, p, &range))
+ 					return 0;
  				if (uf_links_grants(path, vid))
- 					break;
- 				/* No VLAN from the owner: the only one that the OLT names. */
-@@ -438,7 +500,7 @@
+@@ -561,7 +622,7 @@
  
  	for (i = 0; i < UF_LINK_MES; i++) {
  		const struct uf_me *ani = &l->me[i];
@@ -153,7 +153,7 @@ auto-vlan.patch. Checked by tests/driver/test_fuzz.py.
  
  		if (!ani->present || ani->entity != 47 || (ani->value[3] != 3 && ani->value[3] != 5))
  			continue;
-@@ -452,6 +514,11 @@
+@@ -575,6 +636,11 @@
  				    uni->value[3] != (pass ? 1 : 11) ||
  				    uf_be16(uni->value) != uf_be16(ani->value))
  					continue;
@@ -165,7 +165,7 @@ auto-vlan.patch. Checked by tests/driver/test_fuzz.py.
  				rc = uf_links_judge(p, l, uni, ani, view, &found);
  				if (rc <= rank)
  					continue;
-@@ -462,6 +529,7 @@
+@@ -585,6 +651,7 @@
  				if (rank == 2)
  					break;
  			}

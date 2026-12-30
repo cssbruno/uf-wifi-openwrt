@@ -20,6 +20,9 @@ typedef uint32_t dma_addr_t;
 #define dma_wmb() ((void)0)
 #define ETH_ZLEN 60
 #define ETH_FCS_LEN 4
+#define UF_TAG_LEN 8
+#define UF_9607C_OMCI_BYTES 48
+#define UF_9607C_OMCI_EXTRA 4
 #define PAGE_SIZE 4096
 #define SMP_CACHE_BYTES 32
 #define NET_SKB_PAD 64
@@ -69,7 +72,7 @@ struct sk_buff {
 };
 struct uf_gmac_rx { u32 opts1; };
 struct uf_gmac_ingress { u32 count; };
-struct uf_gmac_tx_port { struct uf_gmac_ingress ingress; };
+struct uf_gmac_tx_port { struct uf_gmac_ingress ingress; bool dedicated_pon; };
 struct rtl960x_gmac {
 	struct net_device *dev;
 	int *dma_dev;
@@ -106,7 +109,7 @@ static unsigned int *refuse;
 /* Buffers. The address of buffer n on the bus is (n + 1) << 12. */
 #define BUFFERS 256
 enum owner { FREE, CPU, DEVICE };
-static struct { u8 *mem; enum owner owner; } buffers[BUFFERS];
+static struct buffer { u8 *mem; enum owner owner; } buffers[BUFFERS];
 static unsigned int live, fail_rate, refused_buffer, refused_map, refused_skb;
 static bool quiet;
 
@@ -219,6 +222,32 @@ static u32 produce, sent[4], delivered, pon, batches, widest, last_number, bytes
 static bool held;
 static struct rtl960x_gmac gmac;
 static struct net_device netdev;
+static unsigned int compact;
+
+static void dma_sync_single_for_cpu(int *dev, dma_addr_t dma, unsigned int size, int dir)
+{
+	assert(held && ring[gmac.rx_head].dma == dma && !ring[gmac.rx_head].own);
+	dma_unmap_page(dev, dma, size, dir); /* model the ownership transition */
+}
+
+static void dma_sync_single_for_device(int *dev, dma_addr_t dma, unsigned int size, int dir)
+{
+	struct buffer *b = &buffers[(dma >> 12) - 1];
+
+	assert(held && ring[gmac.rx_head].dma == dma && b->owner == CPU);
+	assert(dev == gmac.dma_dev && size == RX_BUF_SIZE && dir == DMA_FROM_DEVICE);
+	b->owner = DEVICE;
+}
+
+static bool uf_gmac_ingress_compact(struct uf_gmac_tx_port *p, u32 i, const u8 *frame, int len)
+{
+	assert(p == &gmac.management && p->dedicated_pon && i == gmac.rx_head);
+	assert(held && !ring[i].own && (len == 56 || len == 60));
+	assert(frame == (u8 *)gmac.rx_buf[i] + NET_SKB_PAD + RX_SHIFT);
+	assert(buffers[find(gmac.rx_buf[i])].owner == CPU);
+	compact++;
+	return frame[0] == PON;
+}
 
 static void net_prefetch(const void *p)
 {
@@ -453,6 +482,21 @@ int main(void)
 
 	/* An idle ring costs nothing and changes nothing. */
 	assert(!poll(64) && !batches && !tstats.rx_packets);
+
+	/* No short frame reaches the stack or qualifies a wired LAN.
+	 * The tagged path inspects only 56 and 60 byte completions. */
+	for (i = 0; i < RX_RING_SIZE; i++) {
+		ring[i].kind = SHORT;
+		ring[i].len = 48 + i % 16;
+		ring[i].own = false;
+		((u8 *)gmac.rx_buf[i])[NET_SKB_PAD + RX_SHIFT] = i < 16 ? PON : GOOD;
+	}
+	gmac.management.dedicated_pon = true;
+	assert(poll(64) == RX_RING_SIZE && compact == 4);
+	assert(!batches && !tstats.rx_packets && !gmac.rx_head && netdev.stats.rx_errors == RX_RING_SIZE-2);
+	gmac.management.dedicated_pon = false;
+	netdev.stats.rx_errors = 0;
+	check_ring();
 
 	/* Whole batches, in order, and the rest at the end of the poll. */
 	produce_frames(RX_RING_SIZE, true);

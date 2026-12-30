@@ -4,11 +4,15 @@
 
 #include "rtl9607c_service.h"
 #include "rtl9607c_links.h"
+#include "rtl9607c_pm.h"
 
 /* G.988 A.3 and I.1. The serial and T-CONT instance are fixed for the
  * activation epoch. Latch the mutable part once, independently of Get.
  */
 struct uf_mib {
+	struct uf_pm pm;
+	struct uf_ani_levels levels;
+	struct uf_software_image images[2];
 	struct uf_path snapshot;
 	struct uf_bridge_mib bridge;
 	struct uf_links links;
@@ -16,6 +20,35 @@ struct uf_mib {
 	unsigned int count, format;
 	unsigned char sync, snapshot_sync;
 };
+
+/* G.988 Table 11.2.2-1 and A.1.4.2. MIB Reset is neither a new OMCC
+ * session nor Get All Alarms. Keep the delivery sequence and the last
+ * reported ANI bitmap so removing a power limit can clear an old alarm.
+ * Keep the ONU-wide PM clock for any monitors the OLT creates again. */
+static inline void uf_mib_reset(struct uf_mib *mib, unsigned long long now)
+{
+	struct uf_pm *pm = &mib->pm;
+	struct uf_pm_notice pending = pm->pending;
+	unsigned long long boundary = pm->boundary;
+	unsigned int interval = pm->interval, sequence = pm->sequence;
+	unsigned int ani = pm->ani.instance, reported = pm->ani.reported;
+
+	memset(mib, 0, sizeof(*mib));
+	pm->boundary = boundary;
+	pm->interval = interval;
+	pm->sequence = sequence;
+	uf_ani_restart(&pm->ani, now);
+	pm->ani.instance = ani;
+	pm->ani.settings = uf_ani_settings(NULL);
+	pm->ani.reported = reported;
+	if (pending.cookie && pending.sequence) {
+		/* The sequence was consumed at submission. Only mark the bitmap
+		 * reported on TX success. All OLT-created slots are retired. */
+		if (pending.slot != UF_PM_ANI_SLOT)
+			pending.slot = UF_PM_RETIRED_SLOT;
+		pm->pending = pending;
+	}
+}
 
 static inline unsigned char uf_mib_increment(unsigned char value)
 {
@@ -33,7 +66,7 @@ static inline unsigned int uf_mib_mask(const struct uf_mib_profile *p, unsigned 
 	case 256: return p->present ? 0xf600 : 0xa000;
 	case 257: return p->present ? 0xdf00 : 0xc000;
 	case 262: return 0xe000;
-	case 263: return p->present ? 0xfe00 : 0;
+	case 263: return p->present ? 0xfe00 | uf_ani_mask(p->ani) : 0;
 	case 266: return 0xf300;
 	case 268: return 0xfa80;
 	case 272: return 0x8000;
@@ -127,7 +160,7 @@ static inline unsigned int uf_mib_values(const struct uf_mib_profile *profile,
 		break;
 	case 268:
 		UF_WORD(0x8000, path->gem);
-		UF_WORD(0x4000, path->passive ? 0 : tcont);
+		UF_WORD(0x4000, path->passive ? path->tcont : tcont);
 		UF_BYTE(0x2000, path->passive ? 2 : 3);
 		UF_WORD(0x1000, path->upstream);
 		UF_WORD(0x0800, path->us_descriptor);
@@ -160,15 +193,47 @@ static inline int uf_mib_instance(const struct uf_mib_profile *p, unsigned int e
 	}
 }
 
+/* Keep controls and measurements in G.988 attribute order even when
+ * one of the two measurement fields is unavailable. */
+static inline unsigned int uf_ani_append(struct uf_ani_levels levels, unsigned int mask,
+					 unsigned char *out)
+{
+	unsigned int n = 0;
+
+	mask &= levels.mask;
+	if (mask & UF_ANI_ARC)
+		out[n++] = levels.settings.arc;
+	if (mask & UF_ANI_INTERVAL)
+		out[n++] = levels.settings.interval;
+	if (mask & UF_ANI_RX_MASK) {
+		uf_put16(out + n, levels.rx);
+		n += 2;
+	}
+	if (mask & 0x0020)
+		out[n++] = levels.settings.rx_low;
+	if (mask & 0x0010)
+		out[n++] = levels.settings.rx_high;
+	if (mask & UF_ANI_TX_MASK) {
+		uf_put16(out + n, levels.tx);
+		n += 2;
+	}
+	if (mask & 0x0002)
+		out[n++] = levels.settings.tx_low;
+	if (mask & 0x0001)
+		out[n++] = levels.settings.tx_high;
+	return n;
+}
+
 /* A.2.8 reserves the masks before the values. A.3.8 puts them at the
  * end of the message. Return the exact extended content length. */
 static inline unsigned int uf_mib_get(const struct uf_mib_profile *profile,
 				       const struct uf_onu_serial *sn, unsigned int tcont,
 				       const struct uf_path *path, unsigned int sync,
-				       const unsigned char *m, unsigned char *r, int ext)
+				       const unsigned char *m, unsigned char *r, int ext,
+				       unsigned long long now, const struct uf_ani_control *ani)
 {
 	unsigned int entity = uf_be16(m + 4), id = uf_be16(m + 6), mask = uf_be16(m + 8);
-	unsigned int supported = uf_mib_mask(profile, entity), size = 0;
+	unsigned int supported = uf_mib_mask(profile, entity), size = 0, failed = 0;
 	unsigned char values[32];
 
 	if (!supported)
@@ -180,15 +245,22 @@ static inline unsigned int uf_mib_get(const struct uf_mib_profile *profile,
 	else {
 		size = uf_mib_values(profile, sn, tcont, path, sync, entity, id,
 				     mask & supported, values);
+		if (entity == 263 && (mask & uf_ani_mask(profile->ani))) {
+			struct uf_ani_levels levels = uf_ani_levels(profile->ani, ani, now);
+
+			failed = mask & supported & (UF_ANI_RX_MASK | UF_ANI_TX_MASK) & ~levels.mask;
+			size += uf_ani_append(levels, mask, values + size);
+		}
 		if (!ext && size > 25) {
 			r[0] = 3;
 			return 0;
 		}
-		if (mask & ~supported) {
+		if ((mask & ~supported) || failed) {
 			r[0] = 9;
 			uf_put16(r + (ext ? 3 : 28), mask & ~supported);
+			uf_put16(r + (ext ? 5 : 30), failed);
 		}
-		uf_put16(r + 1, mask & supported);
+		uf_put16(r + 1, mask & supported & ~failed);
 		memcpy(r + (ext ? 7 : 3), values, size);
 	}
 	return 7 + size;
@@ -260,6 +332,8 @@ static inline unsigned int uf_mib_upload(struct uf_mib *mib, const struct uf_mib
 	struct uf_me value;
 
 	if (m[2] == 0x4d) {
+		mib->levels = uf_ani_levels(p->ani, &mib->pm.ani, now);
+		memcpy(mib->images, p->image, sizeof(mib->images));
 		mib->snapshot = *now_path;
 		mib->bridge = *bridge;
 		if (p->tconts)
@@ -272,6 +346,7 @@ static inline unsigned int uf_mib_upload(struct uf_mib *mib, const struct uf_mib
 		if (p->tconts)
 			mib->count += uf_links_rows(p, links, tcont, ext, 0, &row.entity, &row.id,
 						    &row.mask);
+		mib->count += uf_pm_freeze(&mib->pm, ext);
 		uf_put16(r, mib->count);
 		return 2;
 	}
@@ -280,6 +355,8 @@ static inline unsigned int uf_mib_upload(struct uf_mib *mib, const struct uf_mib
 	if (seq >= mib->count || mib->format != (unsigned int)ext)
 		return 0;
 	mib->last_ns = now;
+	if (seq >= mib->count - mib->pm.rows)
+		return uf_pm_upload(&mib->pm, seq - (mib->count - mib->pm.rows), r, ext);
 	fixed = uf_mib_rows(p, p->tconts ? &none : &mib->snapshot, tcont, ext, seq, &row);
 	own = fixed;
 	if (seq >= fixed)
@@ -287,6 +364,8 @@ static inline unsigned int uf_mib_upload(struct uf_mib *mib, const struct uf_mib
 				      &row.mask);
 	if (seq >= own)
 		uf_links_rows(p, &mib->links, tcont, ext, seq - own, &row.entity, &row.id, &row.mask);
+	if (row.entity == 263)
+		row.mask |= mib->levels.mask;
 	uf_put16(me, row.entity);
 	uf_put16(me + 2, row.id);
 	uf_put16(me + 4, row.mask);
@@ -297,6 +376,14 @@ static inline unsigned int uf_mib_upload(struct uf_mib *mib, const struct uf_mib
 		uf_links_view(p, &mib->links, tcont, get, &view);
 		size = uf_mib_values(p, sn, view.tcont, &view.path, 0, row.entity, row.id, row.mask,
 				     me + 6);
+	} else if (seq < fixed && row.entity == 7) {
+		const struct uf_software_image *image = &mib->images[row.id];
+
+		memcpy(me + 6, image->version, 14);
+		me[20] = image->committed;
+		me[21] = image->active;
+		me[22] = image->valid;
+		size = 17;
 	} else if (seq < fixed)
 		size = uf_mib_values(p, sn, tcont, &mib->snapshot, mib->snapshot_sync,
 				     row.entity, row.id, row.mask, me + 6);
@@ -308,6 +395,8 @@ static inline unsigned int uf_mib_upload(struct uf_mib *mib, const struct uf_mib
 		size = uf_me_values(uf_me_class(row.entity), &value, 0, row.mask, me + 6);
 	} else
 		return 0;
+	if (row.entity == 263)
+		size += uf_ani_append(mib->levels, row.mask, me + 6 + size);
 	if (ext)
 		uf_put16(r, size);
 	return 8 + size;

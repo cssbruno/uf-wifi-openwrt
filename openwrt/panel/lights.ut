@@ -36,7 +36,15 @@ include('header');
 </div>
 <section class="cbi-section" id="uf-show" data-part>
 <h3>{{ _('What they show') }}</h3>
-<p id="uf-now" data-live>{% if (now.now): %}{{ _('Now') }}: {{ row(now.now) }}{% elif (now.there): %}{{ _('The six lights on the front are as the hardware set them.') }}{% else %}{{ _('No reading') }}{% endif %}</p>
+<div id="uf-now" data-live>
+{% if (now.now): %}
+<div class="uf-face">
+<strong>{{ _('Now') }}</strong>
+{{ row(now.now) }}
+<ol>{% for (let i, name in now.lamps): %}<li>{{ entityencode(name) }}<small>{{ now.meanings[substr(now.now, i, 1)] }}</small></li>{% endfor %}</ol>
+</div>
+{% elif (now.there): %}<p>{{ _('The six lights on the front are as the hardware set them.') }}</p>{% else %}<p>{{ _('No reading') }}</p>{% endif %}
+</div>
 <form action="{{ url }}" method="post">
 <input type="hidden" name="token" value="{{ ctx.authtoken }}">
 <div class="uf-pair"><div><label for="mode">{{ _('By day') }}</label><select id="mode" name="mode">
@@ -49,9 +57,13 @@ include('header');
 <div><label for="to">{{ _('And ends') }}</label><input id="to" name="to" type="time" value="{{ hour('to', now.to) }}"></div></div>
 <div class="uf-pair"><div><label for="blink">{{ _('Internet status blink speed') }}</label>
 <select id="blink" name="blink">
-<option value="slow"{{ fast ? '' : ' selected' }}>{{ _('Slow (1 second on, 1 second off)') }}</option>
-<option value="fast"{{ fast ? ' selected' : '' }}>{{ _('Fast (0.25 seconds on, 0.25 seconds off)') }}</option>
-</select></div></div>
+<option data-short="{{ _('Blink slowly') }}" value="slow"{{ fast ? '' : ' selected' }}>{{ _('Slow (1 second on, 1 second off)') }}</option>
+<option data-short="{{ _('Blink quickly') }}" value="fast"{{ fast ? ' selected' : '' }}>{{ _('Fast (0.25 seconds on, 0.25 seconds off)') }}</option>
+</select></div>
+<div class="uf-tempo" hidden>
+<span class="uf-lamps" aria-hidden="true"><i class="blink"></i></span>
+<div>{{ _('Blink preview') }}<small></small></div>
+</div></div>
 <div class="uf-buttons"><button class="btn cbi-button-apply important" name="action" value="lights">{{ _('Save') }}</button>
 <small>{{ _('The lights of the LAN sockets are part of the sockets and do not change.') }}{{ now.clock ? '' : ' ' + _('The router does not have the time from the internet yet. Until then it is day.') }}</small></div>
 </form>
@@ -77,6 +89,7 @@ include('header');
 <form action="{{ url }}" method="post">
 <input type="hidden" name="token" value="{{ ctx.authtoken }}"><input type="hidden" name="look" value="{{ entityencode(form.id, true) }}">
 <div class="uf-pair"><div><label for="name">{{ _('Name') }}</label><input id="name" name="name" maxlength="40" autocomplete="off" value="{{ entityencode(form.name, true) }}"></div></div>
+<div class="uf-trial" hidden>{{ _('Profile preview') }} {{ row(form.show) }}</div>
 <div class="uf-pair">
 {% for (let i, name in now.lamps): %}
 <div><label for="lamp{{ i }}">{{ entityencode(name) }}</label><select id="lamp{{ i }}" name="lamp{{ i }}">

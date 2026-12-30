@@ -489,6 +489,8 @@ def _path_history(sample, previous, ports, profile):
         if sample['grant'] != previous['grant']:
             if session['generation'] <= old['generation'] or session['epoch'] < old['epoch']:
                 issues.append('Earlier session or generation reused')
+            if session['epoch'] == old['epoch'] and session['revision'] < old['revision']:
+                issues.append('Revision went backwards in the same session')
             if previous['fault'] and session != dict(old, epoch=old['epoch']+1, generation=old['generation']+1):
                 issues.append('Session not renewed after a failure')
         last = _path_counts(previous['after'])
@@ -582,6 +584,8 @@ def main():
     parser.add_argument('--traffic', type=Path, help='Check QEMU measurements, optionally with --qemu-series')
     parser.add_argument('--omci-profile', type=Path, help='Check classes, instances and masks of the test profile')
     parser.add_argument('--omci-sequence', type=Path, help='Check the order of an OMCI sequence from the initial MIB')
+    parser.add_argument('--structure-only', action='store_true',
+                        help='Check an OMCI profile or sequence without reading a firmware image')
     parser.add_argument('--measurements', type=Path, help='Compare optical readings already collected and their uncertainties')
     parser.add_argument('--protection', type=Path, help='Check protection, deadlines and failure history in four or seven trials')
     parser.add_argument('--lan-matrix', type=Path, help='Compare throughput, loss and recovery of the four connectors')
@@ -596,8 +600,10 @@ def main():
         parser.error('--wan requires --olt and --onu')
     if args.queues and not args.onu:
         parser.error('--queues requires --olt and --onu')
+    if args.structure_only and not (args.omci_profile or args.omci_sequence):
+        parser.error('--structure-only requires --omci-profile or --omci-sequence')
     try:
-        result = report()
+        result = {'structure_only': True, 'physical_trial': False} if args.structure_only else report()
         binding = queues_doc = None
         if args.lan_matrix:
             result['lan_matrix'], result['differences'] = check_lan(
@@ -644,13 +650,19 @@ def main():
             result.setdefault('differences', []).extend(issues)
     except (ValueError, OSError, KeyError, IndexError, RecursionError, zlib.error, lzma.LZMAError,
             struct.error, zipfile.BadZipFile, NotImplementedError, EOFError):
-        print('Could not verify the image or the comparison. Check the build and the input files.',
-              file=sys.stderr)
+        if args.structure_only:
+            print('Could not read the OMCI profile. Check the input file.', file=sys.stderr)
+        else:
+            print('Could not verify the image or the comparison. Check the build and the input files.',
+                  file=sys.stderr)
         return 2
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:
-        print(f"UF-WIFI · CRC32 {result['crc32']} · {result['bytes']} bytes")
+        if args.structure_only:
+            print('UF-WIFI · OMCI structure only · firmware image unchecked')
+        else:
+            print(f"UF-WIFI · CRC32 {result['crc32']} · {result['bytes']} bytes")
         if 'session' in result:
             s = result['session']
             print(f"Session {s['epoch']} · revision {s['revision']} · generation {s['generation']}")
@@ -709,14 +721,44 @@ def main():
             if args.omci_sequence:
                 if not profile['sequence']:
                     print('Structure does not match. The order of the requests was not analyzed.')
+                if 'catalog' in profile:
+                    for key in ('classes', 'messages'):
+                        print(f"ME 287 · supported {key} ·", *profile['catalog'][key])
+                if 'notifications' in profile:
+                    first = profile['notifications']['first_extended_request']
+                    print('Autonomous notifications · basic' + (f' until request {first}, then extended' if first else ''))
                 for upload in profile['mib_readings']:
                     print(f"MIB · request {upload['request']} · {upload['format']} · "
                           f"{upload['read_count']}/{upload['lines']} lines requested")
+                for audit in profile.get('alarm_readings', ()):
+                    rows = audit['count'] if audit['count'] is not None else f"up to {audit['max_count']}"
+                    arc = f" · ANI-G ARC {audit['ani_arc']}" if 'ani_arc' in audit else ''
+                    print(f"Alarms · request {audit['request']} · {audit['format']} · mode {audit['mode']} · "
+                          f"{rows} records · {audit['next_requests']} follow-up requests{arc}")
+                    for record in audit.get('records', ()):
+                        print(f"  Alarm {record['index']} · class {record['class']} · instance {record['instance']}")
                 for step in profile['sequence']:
+                    if 'pm_clock' in step:
+                        clock = step['pm_clock']
+                        print(f"Request {step['request']} · PM interval {clock['interval']} · "
+                              f"{clock['remaining_ms']} ms until next boundary")
+                    if 'pm_bin' in step:
+                        print(f"Request {step['request']} · class {step['class']} · {step['pm_bin']} interval counters")
+                    if 'alarm_next' in step:
+                        alarm = step['alarm_next']
+                        print(f"Request {step['request']} · Get All Alarms Next {alarm['index']} · {alarm['reply']}")
+                    for mask, size in step.get('table_sizes', {}).items():
+                        length = 'unknown size' if size is None else f'{size} bytes'
+                        print(f"Request {step['request']} · ME {step['class']} · {mask} · {length}")
+                    if 'fragment' in step:
+                        part = step['fragment']
+                        length = 'unknown size' if part['size'] is None else f"{part['size']} bytes"
+                        print(f"Request {step['request']} · ME {step['class']} · {step['mask']} · Get Next {part['index']} · "
+                              f"{length} at offset {part['offset']}")
                     if step['operation'] in ('create', 'delete', 'mib_reset'):
                         print(f"Request {step['request']} · {step['operation']} · class {step['class']} · "
                               f"dynamic classes after the request · {step['dynamic_classes']}")
-                print('The analysis starts from the initial MIB. Values and times need a separate trial.')
+                print('The analysis starts from the initial MIB. Only declared delays advance the simulated clock.')
             else:
                 print('The analysis covers the structure of the requests. Values and sequence need a separate trial.')
         if 'traffic' in result:

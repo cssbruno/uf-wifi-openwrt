@@ -8,20 +8,31 @@
 
 On [bank 1 build 7e7d18da](../bench/RESULTS.md#bank-1-build-7e7d18da) the startup checks passed with the fiber disconnected. With the fiber connected, [74565027](../bench/RESULTS.md#luci-update-to-74565027) reached O5 and then stopped during the management channel checks. Optical power still needs a [bench test](../bench/CONSOLE.md#before-the-optical-test).
 
+## Reading the connection
+
+**Status → Connection** and **Network → Internet** show the provider settings, the laser request, registration and the internet session. Amber on the laser means startup was accepted and transmission is still pending. **Network → GPON** shows the registration stage, OMCI status, data GEM and authorized VLANs. A router at O5 can still be waiting for an IP address.
+
+The traffic chart uses the byte counters on `pon0`. It keeps up to a minute of samples in the visible browser tab. Hover, tap or use the arrow keys to inspect a reading. The solid line shows download and the dashed line shows upload. If a sample fails or the counter restarts, the chart waits for fresh readings.
+
+In the connection report (`uf-wifi-diagnostics.txt`), `owner save` and `owner erase` record confirmed writes. Check the following events to see whether the connection returned. If the driver is unavailable before any order, the next outage still counts.
+
 ## Fiber logs
 
-Open **Network → GPON → Full diagnostics → Download fiber logs** to save `uf-wifi-gpon.txt`. The authenticated download uses the same history as **Status → Connection**. Save a copy before and after a test, before any restart. Each event has a time in seconds from startup and a count. The report includes recent GPON alarms from the kernel. It omits the subscriber identity, service identifiers, credentials and unrelated system messages.
+Open **Network → GPON → Download fiber logs** to save `uf-wifi-gpon.txt`. The authenticated download uses the same history as **Status → Connection**. Save a copy before and after a test, before any restart. Each event has a time in seconds from startup and a count. The report includes recent GPON alarms from the kernel. It omits the subscriber identity, service identifiers, credentials and unrelated system messages.
 
 - `laser on` records an accepted request. `releases` counts releases of the transmit block. Optical power requires a meter.
+- `stop last=shutdown` means the driver could not confirm that the laser is off. A service interruption immediately afterward appears as `down service` in the connection report because the cause is uncertain.
 - `state=off error=-16` means a resource was busy during startup. A later `state=waiting error=0` means the driver has accepted a request. Compare the history and uptime before drawing conclusions across restarts.
 - `registration=1` means O1. `last=signal` indicates that the controller could not confirm the signal. `registration=5` means O5, and `o5` counts entries into that state since boot.
 - [Build 0738625d](../bench/RESULTS.md#luci-update-to-0738625d) reached O5 and enabled the management transmit queue. `GPON OMCC TX armed, RX2 supervised` confirms the queue is ready. Check `onu_dma` for actual management traffic. The [driver](../../openwrt/gpon/rtl9607c_onu.c) reports `driver_tx=disabled` while the internet interface `pon0` is waiting for service. That field does not measure optical output.
 - `stop last=deactivated phase=5` records a Deactivate_ONU-ID command decoded during O5. See the [O5 session report](#o5-session-report) for the optional reason and the versions that record it.
-- `GPON RX1 stage` shows how far a tagged PON frame got through the [management checks](../driver/RX-RING.md#rx1-management-frames). Only the size and stage appear in the log.
+- `GPON RX1 stage` and `GPON RX2 stage` show how far a frame got through the [RX1](../driver/RX-RING.md#rx1-management-frames) and [RX2](../driver/RX-RING.md#rx2-management-frames) checks. The log records the stage and size. Stage 7 means a request reached the queue. Check `onu_dma` for completed replies.
+- The fiber download includes the bridge decision in `onu_provision`. It reports the handoff, whether a priority mapper is present and whether untagged traffic is allowed. The VLAN list stays out of this line.
 - `stop last=dma phase=5` records a stop during a management channel check in O5. A rising `o5` count with repeated stops means the router keeps registering and losing the session. Check **Status → Connection** for the current WAN address.
 - `GPON DMA open check rx2-clear failed: -5` means the driver read the Ethernet controller's RX2 enable bit as zero after requesting the queue. This is the queue used for GPON management. Check the LAN counters separately.
+- In the fiber download, `GMAC stopped, ring 2 remains claimed` confirms that the management ring stayed reserved after the controller stopped. `GMAC IRQ retirement failed, retaining any RX2 claim` means the interrupt could not be retired. That warning alone does not establish whether RX2 was reserved.
 - In builds `a80cd586` and `2fa72b32`, `rx2-silent` and `rx2-event` recorded a 250 ms timeout without and with a pending event respectively. Build `0738625d` removes that wait. A full ring or a failed configuration check still blocks opening. See [RX2 admission](../driver/RX-RING.md#rx2-readback).
-- `GPON OMCC TX armed, RX2 supervised` means the driver verified and opened the empty management transmit queue. To confirm actual activity, check `onu_dma`. Its `rx` counts accepted requests and its `tx` counts completed replies. The `rx` and `tx` fields on `onu_service` are current queue lengths.
+- `GPON OMCC TX armed, RX2 supervised` means the driver verified and opened the empty management transmit queue. The suffix `RX1 armed` confirms the RX1 management handler was attached at opening. With `RX1 unavailable`, only RX2 could accept requests at that point. Older logs omit this suffix. Check `onu_dma` for actual traffic. Its `rx` counts accepted requests and its `tx` counts completed replies. The `rx` and `tx` fields on `onu_service` are current queue lengths.
 - When comparing updates, record the checksum from **System → Update**. Two different kernels can share the same `image` label in the report.
 - `onu_channel` samples the MAC at download time. Its state and superframe can survive an attempt. The MAC may already show state 2 while the driver still reports O1. A sample taken during a retry pause cannot establish what first stopped the receiver.
 - New builds export kernel messages with or without timestamps. `GPON startup busy at` names the operation that reported a busy resource. `GPON startup signal check failed at` identifies the failed check during startup. The steps cover lane setup, downstream alarms, receiver qualification, activation, the initial channel check and pending interrupts. A missing message can also mean that the log has rotated.

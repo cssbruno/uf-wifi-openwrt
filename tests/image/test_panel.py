@@ -60,7 +60,8 @@ loop.init();
 const conn = require('ubus').connect();
 conn.publish('system', { board: { args: {}, call: () => ({ hostname: 'UF-WIFI' }) } });
 conn.publish('service', { list: { args: { name: '', verbose: true }, call: () => ({ 'uf-ipoe': { instances: { wan: {
-    running: true, pid: 321, command: [ '/usr/libexec/uf-online', 'await', require('fs').readfile('/tmp/test-selection') ?? '600' ],
+    running: !require('fs').stat('/tmp/test-client-stopped'), pid: 321,
+    command: [ '/usr/libexec/uf-online', 'await', require('fs').readfile('/tmp/test-selection') ?? '600' ],
     env: { UF_IPOE_ACCESS: require('fs').readfile('/tmp/test-access') ?? 'pppoe' } } } } }) } });
 // The radio, as the test wrote it down.
 const radio = (what) => ({ args: { device: '' }, call: (req) => json(require('fs').readfile('/tmp/radio/' + what + '.' + req.args.device) ?? '{}') });
@@ -783,6 +784,17 @@ class PanelPages(Panel):
         self.assertEqual(answers, [False, True] + [True]*2*len(good) + [False]*2*len(bad))
 
     @unittest.skipUnless(translation.SOURCE.exists(), "Needs LuCI's own texts")
+    def test_startup_profile(self):
+        storage = GUEST/'sys/class/net/pon0/onu_storage'
+        self.addCleanup(storage.write_bytes, storage.read_bytes())
+        self.addCleanup(self.speak, 'en')
+        for lang, labels in [('en', ('Loaded from flash', 'Loaded from backup copy', 'No confirmed profile')),
+                             ('pt_br', ('Carregado da flash', 'Carregado da cópia de reserva', 'Nenhum perfil confirmado'))]:
+            self.speak(lang)
+            for state, label in zip(('loaded generation=1', 'fallback generation=1', 'empty generation=0'), labels):
+                storage.write_text('profile_v1 state=' + state)
+                self.assertIn(f'<dd>{label}</dd>', self.page('/admin/network/gpon'))
+
     def test_two_languages(self):
         """Every page in both languages, the sign-in too. Only the owner's choice changes the language."""
         self.connected()

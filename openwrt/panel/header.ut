@@ -56,7 +56,7 @@
 		<link rel="stylesheet" href="{{ media }}/uf.css?v={{ pkgs_update_time }}">
 		{# The standard script draws the menu without marking the page that is open. #}
 		{% if (!blank_page && length(ctx.path) > 2): %}
-		<style>#topmenu a[href="{{ entityencode(dispatcher.build_url(...slice(ctx.path, 0, 3)), true) }}"] { background:var(--line); color:var(--text); font-weight:600 }</style>
+		<style>#topmenu a[href="{{ entityencode(dispatcher.build_url(...slice(ctx.path, 0, 3)), true) }}"] { background:var(--tint); color:var(--on-tint); font-weight:600 }</style>
 		{% endif %}
 		<noscript><style>.uf-frame { padding-left:0 } .uf-frame > header { position:static; width:auto } .uf-menu { display:none }</style></noscript>
 		{# With scripts, the parts of a page are tabs. Show one from the start, not all of them for a moment. #}
@@ -82,7 +82,7 @@
 		<header>
 			<button type="button" class="uf-menu" aria-label="{{ _('Menu') }}" aria-controls="topmenu" aria-expanded="false" onclick="this.setAttribute('aria-expanded', this.getAttribute('aria-expanded') != 'true')"><svg width="20" height="20" viewBox="0 0 20 20" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M3 5.5h14M3 10h14M3 14.5h14"/></svg></button>
 			{# A bundle of fibers that opens, with light at the ends. #}
-			<a class="brand" href="/" aria-label="{{ entityencode(striptags(boardinfo.hostname ?? '?'), true) }}"><svg class="uf-mark" viewBox="0 0 112 38" fill="none" aria-hidden="true"><path d="M2 19H38C62 19 68 5 88 5M2 19H38C62 19 68 11.5 99 11.5M2 19H38C62 19 68 19 104 19M2 19H38C62 19 68 26.5 99 26.5M2 19H38C62 19 68 33 88 33"/><circle cx="92" cy="5" r="2.2"/><circle cx="103" cy="11.5" r="2.2"/><circle cx="108" cy="19" r="2.2"/><circle cx="103" cy="26.5" r="2.2"/><circle cx="92" cy="33" r="2.2"/></svg></a>
+			<a class="brand" href="/" aria-label="{{ entityencode(striptags(boardinfo.hostname ?? '?'), true) }}"><svg class="uf-mark" viewBox="0 0 140 36" fill="currentColor" aria-hidden="true"><image width="36" height="36" href="{{ media }}/uf-logo.svg?v={{ pkgs_update_time }}"/><path d="M46 9h3.6v10.5a4 4 0 0 0 8 0V9h3.6v10.5a7.6 7.6 0 0 1-15.2 0zM65 9h12.5v3.2h-8.9v4.3h7.7v3.2h-7.7V27H65zM79 17h7v3h-7zM87 9h3.8l3.4 12.5L98 9h3.2l3.8 12.5L108.4 9h3.7l-5.4 18h-3.3l-3.8-12.4L95.8 27h-3.4zM114.5 9h3.6v18h-3.6zM122 9h12.5v3.2h-8.9v4.3h7.7v3.2h-7.7V27H122zM136.4 9h3.6v18h-3.6z"/></svg></a>
 			<ul class="nav" id="topmenu" style="display:none"></ul>
 			<div id="indicators" class="pull-right"></div>
 		</header>

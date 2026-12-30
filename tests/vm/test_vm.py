@@ -594,6 +594,7 @@ def run_guest(lab, *, gmac=None, scheduler=None, endpoints=None, omci=None, desc
                    'rtl9607c_tables.c', 'rtl9607c_qmap.h', 'vm/guest_qmap.h', 'vm/guest_workqueue.h',
                    'rtl9607c_gem.h', 'rtl9607c_management.h', 'vm/guest_management.h',
                    'rtl9607c_ploam.h', 'rtl9607c_keys.h', 'rtl9607c_oam.h', 'rtl9607c_channel.h', 'rtl9607c_service.h', 'rtl9607c_mib.h', 'rtl9607c_bridge.h', 'rtl9607c_links.h',
+                   'rtl9607c_pm.h', 'rtl9607c_actions.h', 'rtl9607c_ani.h',
                    'reset_writer.c', 'reset_writer.h', 'reset_flow.h',
                    'rtl9607c_lane.c', 'rtl9607c_lane.h', 'rtl9607c_mac.h', 'rtl9607c_serdes.h',
                    'rtl9607c_uplink.c', 'rtl9607c_uplink.h', 'vm/guest_uplink.h',

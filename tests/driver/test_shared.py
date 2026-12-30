@@ -117,15 +117,18 @@ def omcc_duplex_code(folder, source=None):
     src = (source/'rtl9607c_controller.c').read_text()
     header = (source/'rtl9607c_controller.h').read_text()
     (folder/'duplex_types.h').write_text(
-        section(header, 'struct uf_omcc_packet {', 'struct uf_rx_layout {')
+        section(header, 'enum uf_trip {', 'struct uf_rxtx {')
+        + section((source/'rtl9607c_rx2.h').read_text(), 'struct uf_rx2_format {', 'int uf_rx2_acquire(')
+        + section(header, 'struct uf_omcc_packet {', 'struct uf_rx_layout {')
         + section(data, 'struct uf_gmac_omcc_tx {', 'int uf_read_saved_profile(')
         + section(dma, 'struct uf_gmac_rx_desc {', 'static inline void uf_gmac_count('))
     (folder/'duplex_code.h').write_text(
-        section(src, 'void uf_omcc_flush(', '/* A successful command is not proof')
+        section((source/'rtl9607c_rxtx.c').read_text(), 'int uf_guard_trip(', '/* The owner must bound')
+        + section(src, 'void uf_omcc_flush(', '/* A successful command is not proof')
         + section(src, 'static void uf_omcc_mark_stale_locked(', '/* IRQ, NAPI completion')
         + section(src, 'int uf_omcc_drain_one(', 'static void uf_omcc_kick(')
         + section(src, 'int uf_omcc_health(', '/* Configure_Port-ID is the sole')
-        + section(src, 'static int uf_omcc_rx(', '/* Consume a bounded batch'))
+        + section(src, 'static int uf_omcc_transmit(', '/* Consume a bounded batch'))
     (folder/'duplex_cutover.h').write_text(
         section(src, 'c->omcc.active = true;', 'err = uf_omcc_health(c);'))
     (folder/'duplex_advance.h').write_text(
@@ -424,6 +427,8 @@ def main():
                                 TESTS/'driver'/source, gpon/'onu_activation.c', '-o', binary],
                                env=env, check=True, timeout=30)
                 subprocess.run([*runner, binary], check=True, timeout=60)
+                if source == 'test_channel.c':
+                    verify_sequence([*runner, binary])
 
 
 if __name__ == '__main__':

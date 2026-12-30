@@ -23,9 +23,14 @@ include('header');
 <p>{{ _('Each socket of the router can belong to another network.') }}</p>
 <form action="{{ url }}" method="post" data-sure="{{ _('Save? A device on a socket that you change loses its connection for a moment.') }}">
 <input type="hidden" name="token" value="{{ ctx.authtoken }}">
-<div class="uf-pair">
+<div class="uf-sockets">
 {% for (let s in now.sockets): %}
-<div><label for="{{ s.name }}"{{ s.role == 'spare' ? ' id="uf-spare-link" data-live="15"' : '' }}>{{ uc(s.name) }}{{ s.live ? ' · ' + _('in use') : '' }}</label><select id="{{ s.name }}" name="{{ s.name }}">
+<div><label for="{{ s.name }}"{{ s.role == 'spare' ? ' id="uf-spare-link" data-live="15"' : '' }}><svg aria-hidden="true" viewBox="0 0 52 38" width="52" height="38" class="{{ s.live ? 'good' : 'idle' }}">
+<rect x="1" y="1" width="50" height="36" rx="5" fill="var(--card)" stroke="var(--edge)"/>
+<path fill="var(--text)" d="M8 11h36v15h-9v5H17v-5H8z"/>
+<path stroke="var(--page)" stroke-width="2" d="M12 11v6m4-6v6m4-6v6m4-6v6m4-6v6m4-6v6m4-6v6m4-6v6"/>
+<rect x="7" y="5" width="8" height="3" rx="1.5" fill="currentColor"/><rect x="37" y="5" width="8" height="3" rx="1.5" fill="var(--edge)"/>
+</svg>{{ uc(s.name) }}{{ s.live ? ' · ' + _('in use') : '' }}</label><select id="{{ s.name }}" name="{{ s.name }}">
 {% for (let key, text in now.roles): %}<option value="{{ key }}"{{ typed('sockets', s.name, s.role) === key ? ' selected' : '' }}>{{ text }}</option>{% endfor %}
 </select></div>
 {% endfor %}
@@ -37,7 +42,7 @@ include('header');
 {% if (now.screen): %}<p>{{ _('Television') }}: <span class="uf-pill {{ now.screen[0] }}">{{ now.screen[1] }}</span></p>{% endif %}
 {% if (now.backup): %}<p id="uf-backup" data-live="15">{{ _('Second internet connection') }}: <span class="uf-pill {{ now.backup[0] }}">{{ now.backup[1] }}</span></p>{% endif %}
 <div class="uf-buttons"><button class="btn cbi-button-apply important" name="action" value="sockets">{{ _('Save') }}</button>
-<small>{{ _('“Another internet connection” is for a second modem or a 4G router. It takes over by itself when the fiber has no internet, and goes back when the fiber returns.') }}</small></div>
+<small>{{ _('Choose “Backup internet” for a second modem or a 4G router. The router switches to it if the fiber connection fails and switches back when it recovers.') }}</small></div>
 </form>
 </section>
 {% if (now.smart): %}

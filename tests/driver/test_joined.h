@@ -27,6 +27,7 @@ void eth_free(struct sk_buff *skb);
 /* The side of the GPON driver. */
 extern struct net_device pon0;
 extern const size_t pon_layout[JOINED_WORDS];
+void pon_observe_all(void);
 int pon_open(struct uf_gmac_tx_port *port, u32 generation);
 int pon_verify(void);
 int pon_close(void);

@@ -119,6 +119,14 @@ static int guest_fiber_config(struct uf_uplink_config *cfg)
 	if (uf_fiber_describe(&guest_fiber, ctl, &board, &service, own) != -EINVAL)
 		goto out;
 	board.gem_interval_ns = 5ULL * NSEC_PER_SEC;
+	board.counters = &(const struct uf_pm_source){ .supported = UF_PM_FEC, .max_age_ns = NSEC_PER_SEC };
+	if (uf_fiber_describe(&guest_fiber, ctl, &board, &service, own) != -EINVAL)
+		goto out;
+	board.counters = NULL;
+	board.optics = &(const struct uf_ani_source){ .supported = UF_ANI_RX };
+	if (uf_fiber_describe(&guest_fiber, ctl, &board, &service, own) != -EINVAL)
+		goto out;
+	board.optics = NULL;
 	err = uf_fiber_describe(&guest_fiber, ctl, &board, &service, own);
 	if (err)
 		goto out;
@@ -128,6 +136,9 @@ static int guest_fiber_config(struct uf_uplink_config *cfg)
 	uf_provision_row(provision, own->scheduler.tcont, &route, &pair);
 	err = -EPROTO;
 	if (uf_uplink_missing(own) || !uf_inventory_valid(own->scheduler.inventory) ||
+	    own->scheduler.inventory->counters || own->scheduler.inventory->ani != &guest_fiber.ani ||
+	    guest_fiber.ani.supported != UF_ANI_TEMPERATURE || guest_fiber.ani.valid || guest_fiber.ani.power ||
+	    guest_fiber.ani.max_age_ns != 2ULL * NSEC_PER_SEC ||
 	    own->queues.gem != board.gem || own->queues.interval_ns != board.gem_interval_ns ||
 	    !uf_subscriber_tcont(own->scheduler.inventory, own->scheduler.tcont) ||
 	    !uf_qmap_profile_valid(&route, &pair, 1, own->scheduler.tcont,

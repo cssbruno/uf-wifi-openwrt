@@ -1,0 +1,33 @@
+{
+  "omci_profile": "v1",
+  "inventory": "basic",
+  "capabilities": ["ani_test"],
+  "tcont": 32769,
+  "ctp": null,
+  "gal": null,
+  "iw": null,
+  "subscriber": {
+    "ethernet": 257,
+    "veip": 1537,
+    "tconts": 8,
+    "queue_tconts": "uf-wifi",
+    "queues": [
+      32768, 32769, 32770, 32771, 32772, 32773, 32774, 32775,
+      32776, 32777, 32778, 32779, 32780, 32781, 32782, 32783,
+      32784, 32785, 32786, 32787, 32788, 32789, 32790, 32791,
+      32792, 32793, 32794, 32795, 32796, 32797, 32798, 32799,
+      32800, 32801, 32802, 32803, 32804, 32805, 32806, 32807,
+      32808, 32809, 32810, 32811, 32812, 32813, 32814, 32815,
+      32816, 32817, 32818, 32819, 32820, 32821, 32822, 32823,
+      32824, 32825, 32826, 32827, 32828, 32829, 32830, 32831,
+      1, 2
+    ]
+  },
+  "requests": [
+    {"format":"basic","class":287,"instance":0,"operation":"get","mask":"4000"},
+    {"format":"basic","class":287,"instance":0,"operation":"get_next","mask":"4000"},
+    {"format":"basic","class":263,"instance":32769,"operation":"get","mask":"fe00"},
+    {"format":"basic","class":263,"instance":32769,"operation":"test","mask":"0000"},
+    {"format":"basic","class":2,"instance":0,"operation":"mib_upload","mask":"0000"}
+  ]
+}

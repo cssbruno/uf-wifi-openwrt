@@ -8,6 +8,7 @@
 #include "rtl9607c_service.h"
 #include "rtl9607c_oam.h"
 #include "rtl9607c_mib.h"
+#include "rtl9607c_actions.h"
 #ifdef __KERNEL__
 #include <linux/compiler.h>
 #endif
@@ -231,6 +232,10 @@ struct uf_channel {
 	struct uf_table_copy table;
 	struct uf_mib_profile profile;
 	struct uf_omci_frame response;
+	struct uf_omci_frame notification;
+	struct uf_omci_effect effect;
+	struct uf_download download;
+	struct uf_omci_catalog catalog;
 	struct uf_omci_retry retry[3]; /* two baseline priorities and one extended */
 	struct uf_registration_ops registration;
 	struct uf_key_ops keys;
@@ -239,6 +244,7 @@ struct uf_channel {
 	struct uf_oam_state oam;
 	unsigned int tcont, revision;
 	unsigned int path_format; /* Device identifier of the last committed OMCI change. */
+	unsigned int extended_rx; /* Valid extended command since activation (G.988 11.1). */
 	unsigned int refused; /* Attribute mask for the reply to a refused command. */
 	unsigned int altered; /* The last command changed a connection. */
 	unsigned long long epoch, last_ticket, expires;
@@ -255,10 +261,17 @@ struct uf_channel {
 
 static inline void uf_channel_clear_mib(struct uf_channel *ch)
 {
+	uf_download_clear(&ch->download, ch->profile.management);
+	memset(&ch->catalog, 0, sizeof(ch->catalog));
+	ch->notification.len = 0;
+	memset(&ch->effect, 0, sizeof(ch->effect));
 	memset(ch->retry, 0, sizeof(ch->retry));
+	ch->extended_rx = 0;
 	ch->popup_revision = 0;
 	ch->path_format = 0;
 	memset(&ch->mib, 0, sizeof(ch->mib));
+	if (ch->now && ch->profile.present && ch->profile.ani)
+		uf_ani_restart(&ch->mib.pm.ani, ch->now(ch->ctx));
 	memset(&ch->table, 0, sizeof(ch->table));
 	uf_bridge_reset(&ch->bridge, &ch->profile);
 	memset(&ch->links, 0, sizeof(ch->links));
@@ -300,6 +313,14 @@ static inline int uf_channel_revise(struct uf_channel *ch)
 		return uf_channel_fail(ch, -EOVERFLOW);
 	uf_channel_flag(&ch->operational, 0);
 	ch->popup_revision = 0;
+	if (ch->now && uf_pm_sources(&ch->profile)) {
+		unsigned long long now = ch->now(ch->ctx);
+
+		/* Close any completed interval before retiring its reference.
+		 * A threshold Set can precede the next periodic counter read. */
+		uf_pm_tick(&ch->mib.pm, now, ch->profile.counters);
+		uf_pm_rebase(&ch->mib.pm, now);
+	}
 #ifdef __KERNEL__
 	WRITE_ONCE(ch->revision, ch->revision + 1);
 #else
@@ -435,7 +456,30 @@ static inline int uf_channel_bridge(struct uf_channel *ch, const struct uf_activ
 	memcpy(&ch->draft, &ch->bridge, sizeof(ch->draft));
 	if (ch->profile.tconts)
 		uf_links_stage(&ch->links, c->entity, id, &ch->draft);
-	code = uf_bridge_request(&ch->profile, &ch->draft, c, operation, id, v, len, &ch->refused);
+	if (operation == 0x5d) {
+		/* G.988 A.2.42. Rows are ordered, including replacements and
+		 * deletions of a key seen earlier in this command. Validate each
+		 * row on the draft. Publish the resulting route only once. */
+		struct uf_me *me;
+
+		if (c->entity != 171)
+			return 2;
+		if (len < 18 || (len - 2) % 16 || uf_be16(v) != UF_ME_TABLE)
+			return 3;
+		me = uf_me_find(&ch->draft, c->entity, id);
+		if (!me)
+			return 5;
+		ch->refused = 0;
+		for (v += 2, len -= 2; len; v += 16, len -= 16) {
+			if (uf_tag_store(&ch->draft, v))
+				return 1;
+			if (uf_me_refused(&ch->profile, &ch->draft, me))
+				return 3;
+		}
+		code = 0;
+	} else {
+		code = uf_bridge_request(&ch->profile, &ch->draft, c, operation, id, v, len, &ch->refused);
+	}
 	if (code && code != 9)
 		return code;
 	if (ch->profile.tconts) {
@@ -443,6 +487,18 @@ static inline int uf_channel_bridge(struct uf_channel *ch, const struct uf_activ
 		memcpy(&ch->spare, &ch->links, sizeof(ch->spare));
 		if (uf_links_keep(&ch->spare, c->entity, id, &ch->draft))
 			return 1;
+	}
+	if (c->entity == 47 || c->entity == 171) {
+		unsigned int bad = ch->profile.tconts ?
+			uf_me_conflict(uf_links_me(&ch->spare, c->entity, id), ch->spare.me, UF_LINK_MES) :
+			uf_me_conflict(uf_me_find(&ch->draft, c->entity, id), ch->draft.me, UF_SLOTS);
+
+		if (bad) {
+			ch->refused = bad;
+			return 3;
+		}
+	}
+	if (ch->profile.tconts) {
 		*changed = !!memcmp(&ch->draft, &ch->bridge, sizeof(ch->draft));
 		err = uf_channel_select(ch, a, &ch->path, changed);
 		if (!err)
@@ -461,6 +517,97 @@ static inline int uf_channel_bridge(struct uf_channel *ch, const struct uf_activ
 	return code;
 }
 
+/* Collect only from installed monitors. The CTP instance is the OMCI
+ * identifier. The separate GEM port ID must match its live assignment,
+ * including when the target is not the selected subscriber service. */
+static inline void uf_channel_pm_collect(struct uf_channel *ch, unsigned long long now,
+					 unsigned int entity, unsigned int id, int created)
+{
+	struct uf_pm *pm = &ch->mib.pm;
+	unsigned int i, sources = uf_pm_sources(&ch->profile);
+
+	if (!sources)
+		return;
+	for (i = 0; i < UF_PM_SLOTS; i++) {
+		const struct uf_pm_control *c = &pm->control[i];
+		unsigned int gem = 0;
+
+		if (c->entity < 312 || !uf_pm_mask(sources, c->entity) ||
+		    (entity && (entity != c->entity || id != c->id)))
+			continue;
+		if (created)
+			pm->bin[i].since_ns = now;
+		pm->bin[i].usable = 0;
+		if (!uf_pm_parent(&ch->profile, &ch->path, &ch->links, &ch->bridge, c->entity, c->id))
+			continue;
+		if (c->entity == 341) {
+			if (ch->profile.tconts) {
+				unsigned int slot = uf_links_path(&ch->links, 268, c->id);
+
+				if (slot == UF_LINKS)
+					continue;
+				gem = ch->links.path[slot].gem;
+			} else {
+				gem = ch->path.gem;
+			}
+		}
+		uf_pm_measure(pm, i, ch->profile.counters, ch->epoch, ch->revision, gem, now);
+		uf_pm_check_arc(pm, i);
+	}
+}
+
+/* A request can arrive just as ARC is due to expire. Consult the same
+ * cached FEC observation as the periodic path before deciding to release. */
+static inline void uf_channel_watch_ani(struct uf_channel *ch, unsigned long long now)
+{
+	struct uf_pm *pm = &ch->mib.pm;
+	unsigned int id = uf_ani_id(&ch->profile);
+
+	if (pm->ani.settings.arc && uf_pm_fec_configured(pm, uf_pm_slot(pm, 312, id)))
+		uf_channel_pm_collect(ch, now, 312, id, 0);
+	uf_pm_watch_ani(pm, &ch->profile, now);
+}
+
+/* 9.2.1. Decode the entire Set before changing either the service path
+ * or the reporting policy. Threshold-only writes never remap a GEM. */
+static inline int uf_channel_ani_set(struct uf_channel *ch, const struct uf_activation *a,
+				      unsigned long long epoch, unsigned int revision, unsigned int omcc,
+				      unsigned char *m, unsigned long long now)
+{
+	struct uf_ani_control *ani = &ch->mib.pm.ani;
+	struct uf_ani_settings next = uf_ani_settings(ani);
+	unsigned int mask = uf_be16(m + 8);
+	unsigned int before = (mask & 0x2000 ? 2 : 0) + !!(mask & 0x0400) + !!(mask & 0x0200);
+	int err;
+
+	if ((mask & ~(0x2600U | UF_ANI_CONTROLS)) || !uf_ani_decode(&next, mask, m + 10 + before))
+		return -EINVAL;
+	if (before) {
+		uf_put16(m + 8, mask & 0x2600);
+		err = uf_channel_omci(ch, a, epoch, revision, omcc, m, 40);
+		if (err)
+			return err;
+	}
+	if (next.arc != ani->settings.arc || next.interval != ani->settings.interval)
+		ani->timing = 0;
+	if (mask & UF_ANI_ARC) {
+		ani->avc = 0;
+		if (!ch->mib.pm.pending.sequence)
+			ch->mib.pm.pending.cookie = 0;
+	}
+	ani->instance = uf_ani_id(&ch->profile);
+	ani->settings = next;
+	uf_channel_watch_ani(ch, now);
+	return 0;
+}
+
+/* These actions have a result even when the owner does not implement
+ * them. Interior image sections are the only unacknowledged requests. */
+static inline int uf_omci_refusable(unsigned int op)
+{
+	return (op >= 0x52 && op <= 0x57) || op == 0x59 || op == 0x5d || op == 0x14;
+}
+
 /* G.988 11.2.1 and B.2.2. After frame and session checks the last TCI
  * alone identifies a retry within each priority. The saved response
  * carries that TCI. Return it unchanged even if the request or the ME
@@ -477,6 +624,7 @@ static inline int uf_channel_dispatch(struct uf_channel *ch, const struct uf_act
 	struct uf_omci_frame *response = &ch->response;
 	unsigned char *r = baseline;
 	unsigned int body = 0, changed = 0, entity;
+	int self_test = 0;
 	int ext, err, read_more, bridged = uf_bridged(&ch->profile), other = 0;
 
 	if (!wire || len < 4 || len > UF_OMCI_MAX)
@@ -488,15 +636,8 @@ static inline int uf_channel_dispatch(struct uf_channel *ch, const struct uf_act
 			return -EOPNOTSUPP;
 		err = uf_omci_extended_check(wire, len);
 		other = err == -EOPNOTSUPP;
-		if (err && !(other && (bridged || read_more)))
+		if (err && !(other && (bridged || uf_omci_refusable(wire[2]))))
 			return err;
-		/* A.2.9, A.2.11, A.2.37 and A.2.40. Get All Alarms needs a
-		 * mode, its Next a sequence. Get Current Data needs a mask
-		 * and Get Next both a mask and a sequence, even for an unknown ME. */
-		if (wire[2] == 0x4b && len < 15)
-			return -EMSGSIZE;
-		if ((read_more || wire[2] == 0x4c) && len < 14 + (wire[2] == 0x5a ? 4 : 2))
-			return -EMSGSIZE;
 		memcpy(m, wire, 8);
 		m[3] = 10;
 		memcpy(m + 8, wire + 10, len - 14 > 32 ? 32 : len - 14);
@@ -516,21 +657,36 @@ static inline int uf_channel_dispatch(struct uf_channel *ch, const struct uf_act
 	/* Baseline Create, Delete and Set have a result for unknown classes
 	 * even on a profile without a subscriber bridge. Format and MIC
 	 * must still be valid. A foreign format stays unanswered. */
-	if (err && !(other && (bridged || read_more || m[2] == 0x4f ||
+	if (err && !(other && (bridged || uf_omci_refusable(m[2]) || m[2] == 0x4f ||
 			       m[2] == 0x44 || m[2] == 0x46 || m[2] == 0x48)))
 		return err;
-	if (other && ((m[3] != 10) || (m[2] & 0xe0) != 0x40))
+	if (other && ((m[3] != 10) || ((m[2] & 0xe0) != 0x40 && m[2] != 0x14)))
+		return -EOPNOTSUPP;
+	if (m[2] == 0x14 && (entity != 7 || !uf_image_sink(&ch->profile)))
 		return -EOPNOTSUPP;
 	err = uf_check_assignment(ch->ctx, ch->read, a->id);
 	if (err)
 		return uf_channel_fail(ch, err);
 	last = &ch->retry[ext ? 2 : m[0] >> 7];
-	if (!last->valid || uf_be16(last->reply.bytes) != uf_be16(m)) {
+	if (m[2] == 0x14) {
+		unsigned char ignored;
+
+		/* No response or cache entry. The last section in this window
+		 * reports any earlier sequence failure to the OLT. */
+		uf_image_action(&ch->profile, &ch->download, &ch->effect, epoch, m[2],
+				uf_be16(m + 6), wire + (ext ? 10 : 8), ext ? len - 14 : 32,
+				ext, &ignored);
+	} else if (!last->valid || uf_be16(last->reply.bytes) != uf_be16(m)) {
 		unsigned char *content = ext ? response->bytes + 10 : r + 8;
 		const struct uf_me_class *me = bridged ? uf_me_class(entity) : NULL;
 		const struct uf_bridge_mib *bridge = &ch->bridge;
 		const struct uf_path *path = &ch->path;
 		unsigned int tcont = ch->tcont;
+		unsigned int sources = uf_pm_sources(&ch->profile);
+		unsigned int pm_mask = uf_pm_mask(sources, entity);
+		int catalog = entity == 287 && ch->profile.present;
+		int optical = ch->profile.present && uf_ani_mask(ch->profile.ani);
+		unsigned long long pm_now = sources || ch->profile.ani ? ch->now(ch->ctx) : 0;
 		int direct = m[2] == 0x49 || m[2] == 0x4d || m[2] == 0x4e;
 
 		memset(response, 0, sizeof(*response));
@@ -551,30 +707,94 @@ static inline int uf_channel_dispatch(struct uf_channel *ch, const struct uf_act
 			path = &ch->view.path;
 			tcont = ch->view.tcont;
 		}
+		if (sources)
+			uf_pm_tick(&ch->mib.pm, pm_now, ch->profile.counters);
+		if (optical && (m[2] == 0x4d || ((m[2] == 0x49 || m[2] == 0x52) && entity == 263)))
+			uf_channel_watch_ani(ch, pm_now);
 		if (m[2] == 0x4f && (entity != 2 || uf_be16(m + 6))) {
 			/* A.2.18 and A.3.18. Refuse before changing any state. */
-			r[8] = entity == 2 ? 5 : (me || uf_mib_mask(&ch->profile, entity) ? 2 : 4);
+			r[8] = entity == 2 ? 5 : (catalog || pm_mask || me || uf_mib_mask(&ch->profile, entity) ? 2 : 4);
+		} else if (m[2] == 0x46 && sources &&
+			   uf_pm_references(&ch->mib.pm, entity, uf_be16(m + 6))) {
+			r[8] = 6;
+		} else if (catalog) {
+			if (m[2] == 0x49 || m[2] == 0x5a) {
+				direct = 1;
+				body = uf_catalog_read(&ch->catalog, &ch->profile, ch->now(ch->ctx),
+						       m, content, ext);
+			} else if (m[2] == 0x5c) {
+				direct = 1;
+				body = 7;
+				content[0] = 2;
+			} else {
+				r[8] = 2;
+			}
+		} else if (m[2] == 0x52 && entity == 263 && ch->profile.present) {
+			unsigned char data[15];
+
+			if (uf_be16(m + 6) != uf_ani_id(&ch->profile))
+				r[8] = 5;
+			else if (m[8] != 7 || !ch->profile.ani)
+				r[8] = 2;
+			else if (!uf_ani_test(ch->profile.ani, &ch->mib.pm.ani, pm_now, data))
+				r[8] = 6;
+			else
+				uf_test_result(&ch->notification, m, ext, data, sizeof(data));
+		} else if (m[2] == 0x52 && (entity == 256 || (entity == 6 && me))) {
+			struct uf_me pack;
+			unsigned int id = uf_be16(m + 6);
+
+			if (m[8] != 7 || !ch->profile.present)
+				r[8] = 2;
+			else if (entity == 256 ? id != 0 : !uf_me_read(&ch->profile, bridge, 6, id, &pack))
+				r[8] = 5;
+			else
+				self_test = 1;
+		} else if ((entity == 7 && m[2] >= 0x53 && m[2] <= 0x57) ||
+			   (entity == 256 && m[2] == 0x59)) {
+			r[8] = uf_image_action(&ch->profile, &ch->download, &ch->effect, epoch,
+					       m[2], uf_be16(m + 6), wire + (ext ? 10 : 8),
+					       ext ? len - 14 : 32, ext, r + 9);
+		} else if (pm_mask && (m[2] == 0x44 || m[2] == 0x46 || m[2] == 0x48 ||
+				       m[2] == 0x49 || m[2] == 0x5c)) {
+			int parent = uf_pm_parent(&ch->profile, &ch->path, &ch->links,
+						  &ch->bridge, entity, uf_be16(m + 6));
+
+			direct = m[2] == 0x49 || m[2] == 0x5c;
+			if (m[2] == 0x5c && (uf_be16(m + 8) & pm_mask & 0x3fff) && entity >= 312 &&
+			    uf_pm_fits(entity, uf_be16(m + 8) & pm_mask, ext))
+				uf_channel_pm_collect(ch, pm_now, entity, uf_be16(m + 6), 0);
+			body = uf_pm_request(&ch->mib.pm, pm_mask, parent, m, ext ? len - 14 : 32,
+					     direct ? content : r + 8, ext);
+			if (m[2] == 0x44 && !r[8] && entity >= 312)
+				uf_channel_pm_collect(ch, pm_now, entity, uf_be16(m + 6), 1);
 		} else if (me && m[2] == 0x49) {
 			body = uf_bridge_get(&ch->profile, &a->serial, bridge, &ch->table,
 					     ch->now(ch->ctx), me, uf_be16(m + 6),
 					     uf_be16(m + 8), content, ext);
 		} else if (me && m[2] == 0x5a) {
 			direct = 1;
-			body = uf_bridge_next(bridge, &ch->table, ch->now(ch->ctx), me,
+			body = uf_bridge_next(&ch->profile, bridge, &ch->table, ch->now(ch->ctx), me,
 					      m, content, ext);
 		} else if (read_more) {
 			/* A.2.38 and A.2.41 reserve the attribute masks even on
-			 * failure. No performance monitoring ME is implemented. */
+			 * failure. The selected class does not support this action. */
 			direct = 1;
 			body = m[2] == 0x5a ? 3 : 7;
-			if (!me && !uf_mib_mask(&ch->profile, entity))
+			if (!pm_mask && !me && !uf_mib_mask(&ch->profile, entity))
 				content[0] = 4;
 			else if (m[2] == 0x5c)
 				content[0] = 2;
+			else if (pm_mask)
+				content[0] = uf_pm_slot(&ch->mib.pm, entity, uf_be16(m + 6)) < UF_PM_SLOTS ? 3 : 5;
 			else if (!uf_mib_instance(&ch->profile, entity, tcont, path, uf_be16(m + 6)))
 				content[0] = 5;
 			else
 				content[0] = 3; /* A.1.2: not a table attribute. */
+		} else if (pm_mask) {
+			r[8] = 2;
+		} else if (m[2] == 0x5d && !ext) {
+			r[8] = me || uf_mib_mask(&ch->profile, entity) ? 2 : 4;
 		} else if (me) {
 			err = uf_channel_bridge(ch, a, me, m[2], uf_be16(m + 6),
 						wire + (ext ? 10 : 8), ext ? len - 14 : 32,
@@ -589,27 +809,36 @@ static inline int uf_channel_dispatch(struct uf_channel *ch, const struct uf_act
 					uf_put16(r + 9, ch->refused);
 			}
 		} else if (m[2] == 0x4b || m[2] == 0x4c) {
-			/* No ME here raises alarms. The snapshot is always empty. */
 			direct = 1;
-			body = m[2] == 0x4b ? 2 : 0;
+			if (m[2] == 0x4b) {
+				uf_channel_pm_collect(ch, pm_now, 0, 0, 0);
+				uf_pm_watch_ani(&ch->mib.pm, &ch->profile, pm_now);
+			}
+			body = uf_pm_alarms(&ch->mib.pm, ch->now(ch->ctx), m, content, ext);
 		} else if (m[2] == 0x58 && entity == 256) {
-			/* A.2.33 and A.3.33. Accept an omitted timestamp or a
-			 * zero date. No counter here has intervals to align,
-			 * and the date of the OLT never sets the system clock. */
+			/* A.2.33 and A.3.33. Align the interval without setting
+			 * the system clock. An omitted timestamp starts at zero. */
 			if (uf_be16(m + 6))
 				r[8] = 5;
 			else if ((ext && len > 14 && len < 21) ||
 				 (uf_be32(m + 8) && (!m[10] || m[10] > 12 || !m[11] || m[11] > 31)) ||
 				 m[12] > 23 || m[13] > 59 || m[14] > 59)
 				r[8] = 3;
-		} else if (other) {
+			else {
+				unsigned long long now = sources ? pm_now : ch->now(ch->ctx);
+
+				uf_pm_sync(&ch->mib.pm, now, (m[13] % 15) * 60 + m[14]);
+				uf_channel_pm_collect(ch, now, 0, 0, 0);
+			}
+		} else if (other || m[2] == 0x58) {
 			r[8] = uf_mib_mask(&ch->profile, entity) ? 2 : 4;
 		} else if (m[2] == 0x49)
 			body = uf_mib_get(&ch->profile, &a->serial, tcont, path,
-					  ch->mib.sync, m, content, ext);
+					  ch->mib.sync, m, content, ext, optical ? pm_now : ch->now(ch->ctx),
+					  &ch->mib.pm.ani);
 		else if (m[2] == 0x4d || m[2] == 0x4e)
 			body = uf_mib_upload(&ch->mib, &ch->profile, &a->serial, ch->tcont,
-					     &ch->path, &ch->bridge, &ch->links, ch->now(ch->ctx),
+					     &ch->path, &ch->bridge, &ch->links, optical ? pm_now : ch->now(ch->ctx),
 					     m, content, ext);
 		else if (!uf_mib_mask(&ch->profile, entity))
 			r[8] = 4;
@@ -629,6 +858,8 @@ static inline int uf_channel_dispatch(struct uf_channel *ch, const struct uf_act
 			uf_put16(r + 11, mask & supported);
 		} else if (m[2] == 0x48 && entity == 2)
 			uf_mib_set_sync(&ch->mib, m, r);
+		else if (m[2] == 0x48 && entity == 263 && (uf_be16(m + 8) & UF_ANI_CONTROLS))
+			err = uf_channel_ani_set(ch, a, epoch, revision, omcc, m, pm_now);
 		else if (ext && ((m[2] == 0x44 || m[2] == 0x46) &&
 				  entity != 268 && entity != 266 && entity != 272))
 			r[8] = 2;
@@ -660,6 +891,7 @@ static inline int uf_channel_dispatch(struct uf_channel *ch, const struct uf_act
 				r[9] = 0x80;
 			else if (m[2] == 0x44 && entity == 266)
 				r[9] = (!path->created || uf_be16(m + 8) != path->ctp) ? 0x80 :
+					path->passive ? uf_links_broadcast_mask(m) :
 					err == -ENOENT ? 0x02 :
 					m[10] != 1 && (!bridged || m[10] != 5) ? 0x40 :
 					!uf_be16(m + 11) && !bridged ? 0x20 :
@@ -670,16 +902,23 @@ static inline int uf_channel_dispatch(struct uf_channel *ch, const struct uf_act
 			/* Keep the other priority's transaction tombstone. A late
 			 * retry of Create must not resurrect a retired service.
 			 */
-			memset(&ch->mib, 0, sizeof(ch->mib));
+			uf_download_clear(&ch->download, ch->profile.management);
+			memset(&ch->catalog, 0, sizeof(ch->catalog));
+			uf_mib_reset(&ch->mib, pm_now);
 			memset(&ch->table, 0, sizeof(ch->table));
 			uf_bridge_reset(&ch->bridge, &ch->profile);
 		} else {
 			if (ch->path.created && ch->revision != revision)
 				ch->path_format = ext ? 11 : 10;
+			if ((sources & UF_PM_GEM) && m[2] == 0x48 && entity == 268 &&
+			    !r[8] && (uf_be16(m + 8) & 0x8000))
+				uf_channel_pm_collect(ch, pm_now, 341, uf_be16(m + 6), 0);
 			/* Count each successful command. For a partial Set, only
 			 * an actual change counts (G.988 I.1.2.2). */
 			if (changed || ch->revision != revision ||
-			    (!r[8] && (m[2] == 0x44 || m[2] == 0x46 || (m[2] == 0x48 && entity != 2))))
+			    (!r[8] && (m[2] == 0x44 || m[2] == 0x46 || m[2] == 0x5d ||
+				       (m[2] == 0x48 && entity != 2) || m[2] == 0x53 ||
+				       (m[2] >= 0x55 && m[2] <= 0x57))))
 				ch->mib.sync = uf_mib_increment(ch->mib.sync);
 		}
 		if (ext) {
@@ -693,6 +932,9 @@ static inline int uf_channel_dispatch(struct uf_channel *ch, const struct uf_act
 				if (m[2] == 0x48 && r[8] == 9)
 					body += 4;
 				if (m[2] == 0x58 && !r[8])
+					body++;
+				if ((m[2] == 0x53 || m[2] == 0x54) && entity == 7 &&
+				    uf_image_sink(&ch->profile))
 					body++;
 				memcpy(content, r + 8, body);
 			}
@@ -717,7 +959,19 @@ static inline int uf_channel_dispatch(struct uf_channel *ch, const struct uf_act
 	err = uf_check_assignment(ch->ctx, ch->read, a->id);
 	if (err)
 		return uf_channel_fail(ch, err);
-	*reply = last->reply;
+	/* Use the final live sample above. A counter out of sync leaves O5
+	 * usable for management but prevents completing the self-test. */
+	if (self_test) {
+		unsigned char result[2] = { 0, sample.lom ? 2 : uf_inventory_valid(&ch->profile) };
+
+		uf_test_result(&ch->notification, m, ext, result, sizeof(result));
+	}
+	if (ext)
+		ch->extended_rx = 1;
+	if (m[2] == 0x14)
+		memset(reply, 0, sizeof(*reply));
+	else
+		*reply = last->reply;
 	return 0;
 }
 
@@ -732,9 +986,14 @@ static inline int uf_channel_frame(struct uf_channel *ch, const struct uf_activa
 
 	if (!reply)
 		return -EINVAL;
+	ch->notification.len = 0;
+	memset(&ch->effect, 0, sizeof(ch->effect));
 	err = uf_channel_dispatch(ch, a, epoch, revision, omcc, wire, len, reply);
-	if (err)
+	if (err) {
+		ch->notification.len = 0;
+		memset(&ch->effect, 0, sizeof(ch->effect));
 		memset(reply, 0, sizeof(*reply));
+	}
 	return err;
 }
 

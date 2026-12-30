@@ -38,6 +38,18 @@ class ServiceIntervals(unittest.TestCase):
         self.profile['assignments']['onu_id'] = 42
         self.assertEqual(self.check()['differences'], ['Reading 3 · OLT · onu_id outside the profile'])
 
+    def test_onu_id_is_stable_until_registration(self):
+        row = self.rows[1]
+        row['olt']['service']['onu_id'] = 44
+        for side in ('before', 'after'):
+            row['onu'][side] = row['onu'][side].replace('onu_id=42 ', 'onu_id=44 ')
+        row['engine'] = row['engine'].replace('onu_id=42 ', 'onu_id=44 ')
+        self.assertEqual(self.check()['differences'], ['Reading 2 · ONU-ID changed without a new registration'])
+        row['event'] = 'new_registration'
+        for index, epoch in ((1, 3), (2, 4)):
+            self.rows[index] = json.loads(json.dumps(self.rows[index]).replace(f'epoch={epoch-1}', f'epoch={epoch}'))
+        self.assertFalse(self.check()['differences'])
+
     def test_changed_plan(self):
         changed = deepcopy(self.profile)
         changed['service'].update(untagged=False, vlans=[600], encrypted=True)
@@ -52,6 +64,25 @@ class ServiceIntervals(unittest.TestCase):
         self.assertEqual([r['route'] for r in result['intervals']], [2, 1, 1])
         changed['olt']['port'] = 'other'
         self.assertTrue(self.check(changed)['differences'])
+
+    def test_reconfiguration_can_select_the_second_tcont(self):
+        changed = deepcopy(self.profile)
+        update = dict(tcont=32770, queue_us=32776)
+        changed['service'].update(update)
+        self.scheduler['tcont_range'] = dict(first=32769, count=2)
+        routes = self.scheduler['routes']
+        routes.append(dict(routes[1], **update, slot=18, local_us=12))
+        for row in self.rows[1:]:
+            row['olt']['service'].update(update)
+            for side in ('before', 'after'):
+                line = row['onu'][side].replace('tcont=32769 ', 'tcont=32770 ')
+                row['onu'][side] = line.replace('queue_us=32770 ', 'queue_us=32776 ')
+        result = self.check(changed)
+        self.assertFalse(result['differences'] or result['missing_items'])
+        self.assertEqual([r['route'] for r in result['intervals']], [2, 4, 4])
+        del self.scheduler['tcont_range']
+        with self.assertRaisesRegex(ValueError, 'T-CONT'):
+            self.check(changed)
 
     def test_uncertainty_and_deadline(self):
         first = self.rows[0]
@@ -205,10 +236,81 @@ class Profile(unittest.TestCase):
                          mib_readings=[dict(request=1, format='basic', lines=10, read_count=1)]))
         self.assertFalse(report['physical_trial'])
 
+    def test_omci_notification_format_is_independent_of_service_changes(self):
+        omci = self.prep['omci']
+        omci['capabilities'] = ['fec_pm']
+        omci['requests'].append({'class': 287, 'instance': 0, 'operation': 'get', 'format': 'basic', 'mask': 'c000'})
+        report = plan.check(self.profile, CRC, **self.prep)
+        self.assertFalse(report['differences'])
+        self.assertEqual(report['omci']['last_change_format'], 'basic')
+        self.assertEqual(report['omci']['notifications'], dict(format='extended', first_extended_request=6))
+        self.assertIn(312, report['omci']['catalog']['classes'])
+        self.assertIn(16, report['omci']['catalog']['messages'])
+
+    def test_omci_pm_clock(self):
+        omci = self.prep['omci']
+        omci['capabilities'] = ['fec_pm']
+        omci['requests'].extend([
+            {'class': 256, 'instance': 0, 'operation': 'synchronize_time', 'format': 'basic',
+             'mask': '0000', 'pm_offset_s': 899},
+            {'class': 2, 'instance': 0, 'operation': 'get', 'format': 'basic',
+             'mask': '8000', 'elapsed_ms': 1510}])
+        report = plan.check(self.profile, CRC, **self.prep)
+        self.assertFalse(report['differences'])
+        self.assertEqual(report['omci']['pm_clock'], dict(sync_request=14, interval=1, remaining_ms=899490))
+
+    def test_omci_alarm_readings(self):
+        omci = self.prep['omci']
+        get = {'class': 2, 'instance': 0, 'operation': 'get_all_alarms', 'format': 'basic', 'mask': '0000'}
+        more = dict(get, operation='get_all_alarms_next')
+        omci['requests'].extend((get, more))
+        report = plan.check(self.profile, CRC, **self.prep)
+        self.assertFalse(report['differences'])
+        self.assertEqual(report['omci']['alarm_readings'], [
+            dict(request=14, format='basic', mode=0, count=0, max_count=0, next_requests=1)])
+        more['elapsed_ms'] = 60000
+        self.assertIn('Alarm snapshot expired', self.issues())
+        omci['capabilities'] = ['ani_rx_power']
+        get.update(ani_arc=1, alarm_mode=0, alarm_count=1)
+        more.update(elapsed_ms=59999, alarm_class=263, alarm_instance=1)
+        report = plan.check(self.profile, CRC, **self.prep)
+        self.assertFalse(report['differences'])
+        self.assertEqual(report['omci']['alarm_readings'][0]['records'],
+                         [{'index': 0, 'class': 263, 'instance': 1}])
+        get['alarm_mode'] = 1
+        self.assertIn('Alarm count exceeds', self.issues())
+
     def test_omci_reset_removes_objects_and_assignment(self):
         problems = self.issues(omci=load(EXAMPLES/'omci-sequence.json'))
         for name in ('T-CONT', '268', '266', '272'):
             self.assertIn(name, problems)
+
+    def test_omci_zero_is_an_instance(self):
+        self.profile['service'].update(gal=0, iw=0)
+        omci = self.prep['omci']
+        omci.update(gal=0, iw=0)
+        for row in omci['requests']:
+            if row['class'] in (266, 272):
+                row['instance'] = 0
+        self.assertFalse(self.issues())
+
+    def test_omci_subscriber_service_identity(self):
+        omci = load(EXAMPLES/'omci-subscriber.json')
+        service = dict(self.profile['service'], ctp=32, gal=0, iw=0, queue_us=32768, queue_ds=1)
+        self.assertFalse(plan.check_omci(service, omci)[1])
+        for field, value in (('queue_us', 1), ('queue_us', 32770), ('queue_ds', 32768), ('queue_ds', 3)):
+            self.assertIn('queue outside', ' '.join(plan.check_omci(dict(service, **{field: value}), omci)[1]))
+        rows = omci['requests']
+        primary = next(row for row in rows if row['class'] == 266 and row['instance'] == 0)
+        rows.append(dict(primary, operation='delete'))
+        self.assertIn('class 266 missing', ' '.join(plan.check_omci(service, omci)[1]))
+        rows.append(dict(primary, operation='create', instance=2, ctp=32, gal=0))
+        rows.append(dict(primary, operation='delete', instance=1))
+        rows.append(dict(primary, ctp=33, gal=0))
+        problems = ' '.join(plan.check_omci(service, omci)[1])
+        self.assertIn('points to another service', problems)
+        omci['requests'] = [r for r in rows if (r['class'], r['instance']) != (262, service['tcont'])]
+        self.assertIn('T-CONT Set missing', ' '.join(plan.check_omci(service, omci)[1]))
 
     def test_omci_ambiguous_set_and_known_absence(self):
         requests = self.prep['omci']['requests']
@@ -219,6 +321,107 @@ class Profile(unittest.TestCase):
         self.assertIn('gal', self.issues())
         self.profile['service'].update(gal='missing', iw='missing')
         self.assertFalse(self.issues())
+
+    def subscriber_plan(self):
+        omci = self.prep['omci']
+        omci['subscriber'] = dict(ethernet=257, veip=1537, tconts=2, queue_tconts='uf-wifi',
+                                  queues=[*range(32768, 32784), 35])
+        # One T-CONT Set, then CTP, GAL, Ethernet IW and the two bridge legs.
+        rows = omci['requests'] = omci['requests'][8:12]
+        rows.extend(dict(rows[1], **{'class': cls, 'instance': i}) for cls, i in ((45, 1), (47, 1), (47, 2)))
+        return omci
+
+    def test_subscriber_data_needs_the_final_bridge(self):
+        omci = self.subscriber_plan()
+        rows = omci['requests']
+        self.assertFalse(self.issues())
+        for end in rows[-3:]:
+            rows.append(dict(end, operation='delete'))
+            result = plan.check(self.profile, CRC, **self.prep)
+            self.assertIn('bridge', ' '.join(result['differences']))
+            self.assertNotIn('selection', result)
+            rows.append(end)
+            self.assertFalse(self.issues())
+
+    def test_multicast_port_cannot_replace_a_subscriber_port(self):
+        rows = self.subscriber_plan()['requests']
+        port = rows[-1]
+        rows.append(dict(port, instance=0xffff))
+        self.assertFalse(self.issues())
+        rows.append(dict(port, operation='delete'))
+        result = plan.check(self.profile, CRC, **self.prep)
+        self.assertIn('two bridge ports', ' '.join(result['differences']))
+        self.assertNotIn('selection', result)
+        rows.append(dict(port, instance=0))
+        self.assertFalse(self.issues())
+
+    def test_multicast_or_undeclared_iw_cannot_supply_data(self):
+        omci = self.subscriber_plan()
+        omci['iw'] = None
+        self.profile['service']['iw'] = 'missing'
+        rows = omci['requests']
+        rows[3].update(ctp=325, gal=1)
+        self.assertIn('declared missing', self.issues())
+        rows[1]['direction'] = 'downstream'
+        rows[3]['class'] = 281
+        for trace in (rows, rows[:4]):
+            result = plan.check(self.profile, CRC, **dict(self.prep, omci=dict(omci, requests=trace)))
+            self.assertIn('class 266', ' '.join(result['differences']))
+            self.assertNotIn('selection', result)
+
+    def test_active_tcont_and_queue_owner(self):
+        omci = self.subscriber_plan()
+        service = self.profile['service']
+        def issues():
+            return ' '.join(plan.check_omci(service, omci)[1])
+        service['queue_us'] = 0x8007
+        self.assertFalse(issues())
+        service['queue_us'] = 0x8008
+        self.assertIn('another T-CONT', issues())
+        service['tcont'] = 0x8002
+        self.assertIn('T-CONT Set missing', issues())
+        omci['requests'].insert(1, dict(omci['requests'][0], instance=0x8002))
+        self.assertFalse(issues())
+        service['tcont'] = 0x8003
+        self.assertIn('outside the inventory', issues())
+        service['tcont'] = 0x8001
+        sub = omci['subscriber']
+        sub.update(queues=[0x8008, 35, 0x8007], queue_tconts=[0x8001, 0x8002])
+        self.assertFalse(issues())
+        del sub['queue_tconts']
+        self.assertIn('not confirmed', issues())
+        sub['tconts'] = 1
+        omci['requests'].pop(1)
+        self.assertFalse(issues())
+
+    def test_unused_tcont_in_table_and_capture(self):
+        self.subscriber_plan()
+        scheduler, record = self.prep['scheduler'], self.capture['queues']
+        extra = dict(tcont=32770, ctp=326, queue_us=32776, slot=18, sid_rx=54, sid_tx=89)
+        scheduler['routes'].append(dict(scheduler['routes'][1], **extra, local_us=12))
+        record['routes'].append(dict(record['routes'][1], **extra))
+        result = self.check()
+        self.assertFalse(result['differences'])
+        self.assertEqual(result['observed_route'], 2)
+        self.assertEqual(result['selection']['route'], 2)
+        # The additional route may also be selected when its own T-CONT
+        # is assigned. No borrowing another T-CONT's slot or queue.
+        active = scheduler['routes'][3]
+        self.assertEqual(plan.queue_profile.select(scheduler, CRC, active, False,
+                                                   tconts=range(32769, 32771))['route'], 4)
+        active['tcont'] = 32771
+        self.assertIn('Scheduler', self.issues())
+        active['tcont'] = 32770
+        active['local_us'] = 11
+        self.assertIn('Upstream queue', self.issues())
+        active['local_us'] = 12
+        scheduler['tcont_range'] = dict(first=32769, count=3)
+        self.assertIn('differs from the inventory', self.issues())
+        scheduler['tcont_range']['count'] = 2
+        self.assertFalse(self.issues())
+        record['tcont_range'] = dict(first=32769, count=1)
+        with self.assertRaisesRegex(ValueError, 'differs from the inventory'):
+            self.check()
 
     def test_unusable_schedulers(self):
         scheduler = self.prep['scheduler']
@@ -278,6 +481,23 @@ class Profile(unittest.TestCase):
         row['udp'].update(p95_ns=100001, sent=999)
         row['tcp'].update(upstream_ns=1000000001, downstream_ns=1000000001)
         self.assertEqual(len(plan.check_targets(targets, row)), 4)
+
+    def test_traffic_revision_cannot_go_back_in_the_same_epoch(self):
+        raw, series = self.run_data['traffic'], self.run_data['series']
+        next_grant = b'epoch=2 revision=6 generation=10'
+        self.assertIn(next_grant, raw)
+        # A new grant can reuse revision 4, but cannot return to revision 3.
+        for revision in (4, 3):
+            changed = raw.replace(next_grant, f'epoch=2 revision={revision} generation=10'.encode())
+            history, errors = plan.offline.compare_traffic(changed, CRC, series)
+            if revision == 4:
+                self.assertFalse(errors)
+                self.assertTrue(history['series_checked'])
+            else:
+                self.assertIn('Revision went backwards', ' '.join(errors))
+                self.assertFalse(history['series_checked'])
+                with self.assertRaisesRegex(ValueError, 'Traffic does not match'):
+                    self.check(include_traffic=True, traffic=changed)
 
     def test_unmatched_or_broken_traffic(self):
         for changes in (dict(traffic=b'{}'), dict(series=b'invalid'), dict(series=self.run_data['series']+b' '),

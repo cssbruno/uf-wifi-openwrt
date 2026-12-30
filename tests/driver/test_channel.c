@@ -1152,10 +1152,10 @@ static void test_inventory_masks(const struct uf_mib_profile *profile, const str
 			}
 			uf_put16(m + 8, mask);
 			status = !mask ? 3 : mask != known ? 9 : 0;
-			assert(uf_mib_get(profile, sn, 0x8001, &path, 5, m, ext, 1) == 7 + bytes);
+			assert(uf_mib_get(profile, sn, 0x8001, &path, 5, m, ext, 1, 0, NULL) == 7 + bytes);
 			assert(ext[0] == status && uf_be16(ext + 1) == known &&
 			       uf_be16(ext + 3) == (mask ^ known) && !uf_be16(ext + 5));
-			uf_mib_get(profile, sn, 0x8001, &path, 5, m, basic, 0);
+			uf_mib_get(profile, sn, 0x8001, &path, 5, m, basic, 0, 0, NULL);
 			if (bytes > 25)
 				assert(basic[0] == 3 && !uf_be16(basic + 1));
 			else
@@ -1332,19 +1332,105 @@ static void test_extended_inventory(void)
 #include "test_omci_sequence.h"
 #include "test_omci_bridge.h"
 #include "test_omci_links.h"
+#include "test_pm_source.h"
+#include "test_pm_intervals.h"
+
+/* Export only class metadata and synthetic upload row headers for the
+ * independent structural comparison in test_sequence.py. */
+static int subscriber_inventory(void)
+{
+	static struct lab l;
+	struct pm_fixture meter = { .error = -EAGAIN };
+	struct uf_pm_source counters = test_meter(&meter);
+	struct uf_ani_source sensor = {
+		.max_age_ns = 2000000000ULL, .supported = UF_ANI_RX | UF_ANI_TX,
+		.rx_mdbm = -21000, .tx_mdbm = 2000,
+	};
+	static const unsigned char empty[32];
+	unsigned int i, j, multi, count;
+
+	for (i = 1; i < 400; i++) {
+		const struct uf_me_class *c = uf_me_class(i);
+
+		if (!c)
+			continue;
+		printf("class %u %u %u %u", i, c->known, c->create, c->write);
+		for (j = 0; j < 16; j++)
+			printf(" %u", c->size[j]);
+		putchar('\n');
+	}
+	for (multi = 0; multi < 2; multi++) {
+		for (l.ext = 0; l.ext < 2; l.ext++) {
+			if (multi) {
+				many_open(&l, MANY_VID(0), 2);
+				many_base(&l);
+				for (i = 0; i < 2; i++)
+					for (j = 0; j < MANY_STEPS; j++)
+						assert(!many_step(&l, i, j));
+				if (many_answers()) {
+					assert(!lab_send(&l, CREATE, 280, 4, empty, 20));
+					assert(!lab_send(&l, CREATE, 309, 5, empty, 31));
+					assert(!lab_send(&l, CREATE, 310, 5, empty, 10));
+					assert(!lab_send(&l, CREATE, 311, 5, empty, 1));
+				}
+			} else {
+				lab_open(&l, &lab_profile);
+				lab_gem(&l, 1, 1);
+				assert(!lab_bridge(&l, 1));
+				assert(!lab_port(&l, 1, 1, 1, 1, LAB_UNI));
+				assert(!lab_port(&l, 2, 1, 2, 5, 8));
+				assert(!LAB(&l, CREATE, 171, 1, 2, W(LAB_UNI)));
+			}
+			l.b.ch.profile.counters = &counters;
+			l.b.ch.profile.ani = &sensor;
+			sensor.valid = sensor.supported;
+			sensor.stamp_ns = l.b.end;
+			assert(!lab_send(&l, CREATE, 273, 7, empty, 28));
+			assert(!lab_send(&l, CREATE, 274, 7, empty, 28));
+			assert(!LAB(&l, CREATE, 312, multi ? 32769 : 1, W(7)));
+			assert(!LAB(&l, CREATE, 321, 1, W(7)));
+			assert(!LAB(&l, CREATE, 322, 2, W(7)));
+			assert(!LAB(&l, CREATE, 341, multi ? 32 : 7, W(0)));
+			assert(!lab_send(&l, 0x4d, 2, 0, lab_empty, 0));
+			count = uf_be16(l.r);
+			printf("upload %u %u %u\n", multi, l.ext, count);
+			sensor.valid = 0;
+			assert(!many_drop(&l, 171, 1));
+			assert(!many_drop(&l, 321, 1));
+			for (i = 0; i < count; i++) {
+				const unsigned char *row;
+
+				assert(!LAB(&l, 0x4e, 2, 0, W(i)));
+				row = l.r + (l.ext ? 2 : 0);
+				printf("row %u %u %u\n", uf_be16(row), uf_be16(row + 2), uf_be16(row + 4));
+			}
+		}
+	}
+	return 0;
+}
 
 /* G.988 A.2.11, A.2.33-34 and A.3.33-34. Synchronize Time may omit the
  * date, or the entire timestamp. The alarm sequence is always two bytes. */
-static void test_omci_time_and_alarms(void)
+static void test_omci_time_and_alarms(const struct uf_mib_profile *profile)
 {
 	static const unsigned char stamp[] = { W(2026), 12, 31, 23, 59, 59, 1 };
+	static const unsigned char unsupported[] = { 0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x59, 0x5d };
 	struct lab l;
 	unsigned int ext, i;
 
 	for (ext = 0; ext < 2; ext++) {
 		l.ext = ext;
-		lab_open(&l, &lab_profile);
+		lab_open(&l, profile);
+		for (i = 0; i < sizeof(unsupported); i++) {
+			assert(LAB(&l, unsupported[i], unsupported[i] <= 0x56 ? 7 : 256, 0, 0) == 2);
+			assert(LAB(&l, unsupported[i], 65535, 0, 0) == 4);
+			assert(!ext || l.reply.len == 15);
+			assert(LAB(&l, unsupported[i] & 0x1f, 256, 0, 0) == -EOPNOTSUPP);
+		}
 		assert(!lab_send(&l, 0x58, 256, 0, lab_empty, 0) && !l.r[1]);
+		assert(LAB(&l, 0x58, 256, 1, 0) == 5);
+		assert(LAB(&l, 0x58, 257, 0, 0) == 2);
+		assert(LAB(&l, 0x58, 65535, 0, 0) == 4);
 		assert(!LAB(&l, 0x58, 256, 0, W(0), 0, 0, 23, 59, 59));
 		assert(!LAB(&l, 0x58, 256, 0, W(2026), 1, 1, 0, 0, 0));
 		assert(!lab_send(&l, 0x58, 256, 0, stamp, ext ? 8 : 7) && !l.r[1]);
@@ -1392,12 +1478,17 @@ static void test_omci_error_replies(void)
 		assert(!ext || l.reply.len == 15);
 		assert(LAB(&l, 0x4f, 65535, 0, 0) == 4);
 		assert(LAB(&l, 0x4f, 256, 0, 0) == 2);
+		assert(LAB(&l, 0x4f, 287, 0, 0) == 2);
 		assert(LAB(&l, 0x4f, 47, 2, 0) == 2);
 		assert(l.b.ch.mib.sync == sync && l.b.ch.mib.count);
 		assert(!LAB(&l, GET, 47, 2, W(0x8000)));
 		assert(LAB(&l, NEXT, 256, 0, W(0x8000), W(0)) == 3);
 		assert(!uf_be16(l.r + 1) && (!ext || l.reply.len == 17));
 		assert(LAB(&l, NEXT, 256, 1, W(0x8000), W(0)) == 5);
+		assert(LAB(&l, NEXT, 47, 2, W(0x8000), W(0)) == 3);
+		assert(LAB(&l, NEXT, 47, 3, W(0x8000), W(0)) == 5);
+		assert(LAB(&l, NEXT, 277, 0x8000, W(0x8000), W(0)) == 3);
+		assert(LAB(&l, NEXT, 277, 0x8004, W(0x8000), W(0)) == 5);
 		assert(LAB(&l, NEXT, 65535, 1, W(0x8000), W(0)) == 4);
 		assert(!uf_be16(l.r + 1) && (!ext || l.reply.len == 17));
 		assert(LAB(&l, 0x5c, 65535, 0, W(0x8000)) == 4);
@@ -1436,12 +1527,1322 @@ static void test_omci_error_replies(void)
 	}
 }
 
+struct image_fixture {
+	unsigned char bytes[96], expected[40];
+	unsigned int stored, committed, approved, busy;
+};
+
+static int store_image(void *ctx, unsigned long long epoch, unsigned int id, const unsigned char *p,
+		       unsigned int size, unsigned char version[14])
+{
+	struct image_fixture *f = ctx;
+
+	assert(epoch == 11 && id == 1 && p == f->bytes && size == sizeof(f->expected));
+	assert(!memcmp(p, f->expected, size));
+	if (f->busy)
+		return 6;
+	memcpy(version, "TEST-NEW", 8);
+	f->stored++;
+	return 0;
+}
+
+static int approve_image(void *ctx, unsigned long long epoch, unsigned int id, unsigned int flags)
+{
+	struct image_fixture *f = ctx;
+
+	assert(epoch == 11 && id == 1);
+	f->approved++;
+	return flags ? 6 : 0;
+}
+
+static void no_restart(void *ctx, unsigned long long epoch, unsigned int op, unsigned int id)
+{
+	(void)ctx; (void)epoch; (void)op; (void)id;
+	assert(0); /* Only TX completion can call this. */
+}
+
+static int commit_image(void *ctx, unsigned long long epoch, unsigned int id)
+{
+	struct image_fixture *f = ctx;
+
+	assert(epoch == 11 && id == 1);
+	f->committed++;
+	return 0;
+}
+
+static void test_image_protocol(void)
+{
+	struct lab l;
+	struct uf_mib_profile p = lab_profile;
+	struct image_fixture f;
+	const struct uf_omci_owner owner = {
+		.ctx = &f, .staging = f.bytes, .capacity = sizeof(f.bytes), .window = 2,
+		.store = store_image, .authorize_activate = approve_image, .confirmed = no_restart,
+		.commit = commit_image,
+	};
+	unsigned char section[32] = { 0 }, wire[128], end[8] = { [7] = 40 };
+
+	p.management = &owner;
+	for (l.ext = 0; l.ext <= 1; l.ext++) {
+		unsigned int n, crc;
+
+		memset(&f, 0, sizeof(f));
+		for (n = 0; n < 40; n++)
+			f.expected[n] = n + 1;
+		lab_open(&l, &p);
+		assert(LAB(&l, 0x59, 256, 0, 0) == 2);
+		assert(!LAB(&l, GET, 287, 0, W(0x4000)));
+		n = uf_be32(l.r + (l.ext ? 7 : 3));
+		assert(n <= 29 && !LAB(&l, NEXT, 287, 0, W(0x4000), W(0)));
+		assert(memchr(l.r + 3, 22, n) && !memchr(l.r + 3, 25, n));
+		assert(!LAB(&l, 0x4d, 2, 0, 0));
+		assert(LAB(&l, 0x53, 7, 0, 1, 0, 0, 0, 40) == 3);
+		assert(LAB(&l, 0x53, 7, 1, 1, 0, 0, 0, 97) == 3);
+		assert(!LAB(&l, 0x53, 7, 1, 7, 0, 0, 0, 40) && l.r[1] == 1);
+		assert(!l.b.ch.profile.image[1].valid);
+		assert(LAB(&l, 0x53, 7, 1, 1, 0, 0, 0, 40) == 6);
+		assert(LAB(&l, 0x54, 7, 1, 1, 0) == 1);
+		assert(!l.b.ch.download.offset && !l.b.ch.download.next);
+		/* A bad CRC aborts the transfer without calling the owner. */
+		for (unsigned int attempt = 0; attempt < 2; attempt++) {
+			if (attempt)
+				assert(!LAB(&l, 0x53, 7, 1, 1, 0, 0, 0, 40));
+			section[0] = 0;
+			memcpy(section + 1, f.expected, 31);
+			n = lab_wire(&l, 0x14, 7, 1, section, 32, wire);
+			assert(!lab_wire_send(&l, wire, n) && !l.reply.len);
+			assert(l.b.ch.download.offset == 31 && l.b.ch.download.next == 1);
+			section[0] = 1;
+			memcpy(section + 1, f.expected + 31, 9);
+			assert(!lab_send(&l, 0x54, 7, 1, section, 10) && l.r[1] == 1);
+			assert(LAB(&l, 0x54, 7, 1, 0, 0) == 1);
+			if (!attempt) {
+				assert(lab_send(&l, 0x55, 7, 1, end, 8) == 1 && !f.stored);
+				assert(!l.b.ch.download.epoch && !f.bytes[0]);
+			}
+		}
+		crc = uf_omci_crc_n(f.expected, sizeof(f.expected));
+		uf_put16(end, crc >> 16);
+		uf_put16(end + 2, crc);
+		f.busy = 1;
+		assert(lab_send(&l, 0x55, 7, 1, end, 8) == 6 && !f.stored);
+		f.busy = 0;
+		assert(!lab_send(&l, 0x55, 7, 1, end, 8) && f.stored == 1 && !f.bytes[39]);
+		assert(l.b.ch.profile.image[1].valid && !l.b.ch.profile.image[1].active);
+		assert(!LAB(&l, GET, 7, 1, W(0xf000)) && !memcmp(l.r + (l.ext ? 7 : 3), "TEST-NEW", 8));
+		assert(!LAB(&l, 0x4e, 2, 0, W(6)));
+		assert(uf_be16(l.r + 2 * l.ext) == 7 && uf_be16(l.r + 2 * l.ext + 2) == 1);
+		assert(!memcmp(l.r + 2 * l.ext + 6, "LAB-B", 5));
+		assert(LAB(&l, 0x56, 7, 1, 3) == 3 && LAB(&l, 0x56, 7, 1, 1) == 6);
+		assert(!LAB(&l, 0x56, 7, 1, 0) && f.approved == 2 && !l.b.ch.effect.confirmed);
+		assert(LAB(&l, 0x57, 7, 1, 0) == 3 && !f.committed);
+		l.b.ch.profile.image[0].active = 0;
+		l.b.ch.profile.image[1].active = 1;
+		assert(!LAB(&l, 0x57, 7, 1, 0) && f.committed == 1);
+		assert(!l.b.ch.profile.image[0].committed && l.b.ch.profile.image[1].committed);
+		memset(end, 0, 4);
+	}
+}
+
+static void test_ani_optics(void)
+{
+	/* -31 dBm = -1 dBuW, +2 dBm = 32 dBuW. The same sample must
+	 * produce two different encodings in Get and Test Result. */
+	static const unsigned char fields[] = {
+		1, W(165), 3, W(65536 - 500), 5, W(16000), 9, W(2500), 12, W(65536 - 320),
+	};
+	struct uf_mib_profile p = lab_profile;
+	struct uf_ani_source s = { 0 };
+	struct lab l;
+
+	p.ani = &s;
+	assert(!uf_inventory_valid(&p));
+	for (l.ext = 0; l.ext <= 1; l.ext++) {
+		struct uf_omci_frame *notice = &l.b.ch.notification;
+		unsigned char wire[48], code = 7, *row;
+		unsigned int n, at = l.ext ? 10 : 8, data = l.ext ? 7 : 3;
+
+		lab_open(&l, &lab_profile);
+		assert(LAB(&l, 0x52, 263, 1, 7) == 2);
+		s = (struct uf_ani_source){ .max_age_ns = 2000000000ULL, .supported = UF_ANI_ALL,
+			.valid = UF_ANI_ALL, .voltage_mv = 3300, .rx_mdbm = -31000,
+			.tx_mdbm = 2000, .bias_ua = 5000, .temperature_mc = -1250 };
+		assert(uf_inventory_valid(&p));
+		lab_open(&l, &p);
+		s.stamp_ns = l.b.end;
+		assert(LAB(&l, 0x52, 263, 2, 7) == 5 && !notice->len);
+		assert(LAB(&l, 0x52, 263, 1, 0) == 2 && !notice->len);
+		n = lab_wire(&l, 0x52, 263, 1, &code, 1, wire);
+		assert(!lab_wire_send(&l, wire, n) && !l.reply.bytes[at]);
+		assert(notice->len == (l.ext ? 29U : 48U) && !uf_omci_integrity(notice->bytes, notice->len));
+		assert(notice->bytes[2] == 0x1b && !memcmp(notice->bytes, wire, 2));
+		assert(!memcmp(notice->bytes + at, fields, sizeof(fields)));
+		assert(!lab_wire_send(&l, wire, n) && !notice->len);
+		assert(!LAB(&l, GET, 263, 1, W(0x0044)));
+		assert(uf_be16(l.r + data) == 65536 - 15500 && uf_be16(l.r + data + 2) == 1000);
+		assert(!LAB(&l, 0x4d, 2, 0, 0));
+		s.valid = UF_ANI_RX;
+		s.rx_mdbm = -20000;
+		s.stamp_ns = ++l.b.end;
+		assert(LAB(&l, GET, 263, 1, W(0x004c)) == 9);
+		assert(uf_be16(l.r + 1) == 0x40 && uf_be16(l.r + data) == 65536 - 10000);
+		assert(uf_be16(l.r + (l.ext ? 3 : 28)) == 8 && uf_be16(l.r + (l.ext ? 5 : 30)) == 4);
+		l.b.end += s.max_age_ns;
+		assert(LAB(&l, GET, 263, 1, W(0x0044)) == 9 && !uf_be16(l.r + 1));
+		assert(LAB(&l, 0x52, 263, 1, 7) == 6 && !notice->len);
+		assert(!LAB(&l, 0x4e, 2, 0, W(7)));
+		row = l.r + 2 * l.ext;
+		assert(uf_be16(row) == 263 && uf_be16(row + 4) == 0xfff7);
+		assert(uf_be16(row + 17) == 65536 - 15500 && uf_be16(row + 21) == 1000);
+		assert(!LAB(&l, 0x4d, 2, 0, 0) && !LAB(&l, 0x4e, 2, 0, W(7)));
+		assert(uf_be16(l.r + 2 * l.ext + 4) == 0xffb3);
+		s.stamp_ns = l.b.end + 1;
+		assert(LAB(&l, 0x52, 263, 1, 7) == 6 && !notice->len);
+		s.stamp_ns = l.b.end;
+		s.valid = UF_ANI_ALL;
+		s.voltage_mv = -655361;
+		s.rx_mdbm = -2147483647;
+		s.tx_mdbm = s.bias_ua = s.temperature_mc = 2147483647;
+		assert(LAB(&l, 0x52, 263, 1, 7) == 6 && !notice->len);
+		s.voltage_mv = -48000;
+		s.temperature_mc = -128000;
+		assert(LAB(&l, 0x52, 263, 1, 7) == 6 && !notice->len);
+		s.stamp_ns = ++l.b.end;
+		n = lab_wire(&l, 0x52, 263, 1, &code, 1, wire);
+		assert(!lab_wire_send(&l, wire, n) && notice->len);
+		assert(uf_be16(notice->bytes + at + 1) == 65536 - 2400);
+		assert(!memcmp(notice->bytes + at + 3, (unsigned char[9]){ 0 }, 9));
+		assert(uf_be16(notice->bytes + at + 13) == 0x8000);
+		assert(!l.b.ch.mib.sync);
+	}
+}
+
+/* Send a new Test 7 transaction. The normal lab helper retries every
+ * command immediately, which intentionally consumes the Test Result. */
+static const unsigned char *lab_ani_result(struct lab *l, unsigned int result)
+{
+	struct uf_omci_frame *notice = &l->b.ch.notification;
+	unsigned char wire[48], code = 7;
+	unsigned int n = lab_wire(l, 0x52, 263, 1, &code, 1, wire);
+	unsigned int at = l->ext ? 10 : 8;
+
+	assert(!lab_wire_send(l, wire, n) && l->reply.bytes[at] == result);
+	if (result) {
+		assert(!notice->len);
+		return NULL;
+	}
+	assert(notice->len == (l->ext ? 29U : 48U) && !uf_omci_integrity(notice->bytes, notice->len));
+	assert(notice->bytes[2] == 0x1b && !memcmp(notice->bytes, wire, 2));
+	return notice->bytes + at;
+}
+
+static void test_ani_local_order(void)
+{
+	struct uf_ani_source power = { .max_age_ns = 2000000000ULL, .supported = UF_ANI_RX,
+		.valid = UF_ANI_RX, .rx_mdbm = -20000 };
+	struct uf_mib_profile p = lab_profile;
+	struct lab l;
+
+	for (l.ext = 0; l.ext <= 1; l.ext++) {
+		struct uf_ani_source s = { .max_age_ns = 2000000000ULL,
+			.supported = UF_ANI_TEMPERATURE, .valid = UF_ANI_TEMPERATURE, .temperature_mc = 25000 };
+		const unsigned char *v;
+
+		p.ani = &s;
+		lab_open(&l, &p);
+		assert(l.b.end > s.stamp_ns);
+		lab_ani_result(&l, 6); /* Cache predates the management port. */
+		s.stamp_ns = ++l.b.end;
+		v = lab_ani_result(&l, 0);
+		assert(v[12] == 12 && uf_be16(v + 13) == 6400);
+		l.b.end += 50000000ULL;
+		uf_pm_resume(&l.b.ch.mib.pm, l.b.end);
+		lab_ani_result(&l, 6);
+		s.stamp_ns = l.b.end;
+		s.temperature_mc = 26000;
+		assert(uf_be16(lab_ani_result(&l, 0) + 13) == 6656);
+		s.stamp_ns = ++l.b.end;
+		s.temperature_mc = 27000;
+		assert(uf_be16(lab_ani_result(&l, 0) + 13) == 6912);
+		s.stamp_ns--;
+		lab_ani_result(&l, 6);
+		s.stamp_ns = l.b.end;
+		s.temperature_mc = 28000;
+		lab_ani_result(&l, 6);
+		s.temperature_mc = 27000;
+		lab_ani_result(&l, 6);
+		s.stamp_ns = ++l.b.end;
+		assert(uf_be16(lab_ani_result(&l, 0) + 13) == 6912);
+		l.b.end++;
+		assert(!lab_send(&l, 0x4f, 2, 0, lab_empty, 0));
+		lab_ani_result(&l, 6);
+		s.stamp_ns = l.b.end + 1;
+		lab_ani_result(&l, 6); /* A future timestamp cannot block a valid sample. */
+		s.stamp_ns = l.b.end;
+		assert(uf_be16(lab_ani_result(&l, 0) + 13) == 6912);
+		/* A power reading can be newer than the local sample. A
+		 * conflict on one field must not drop the other readings. */
+		s.power = &power;
+		s.supported = s.valid = UF_ANI_TEMPERATURE | UF_ANI_BIAS | UF_ANI_VOLTAGE;
+		s.voltage_mv = 3300;
+		s.bias_ua = 5000;
+		lab_open(&l, &p);
+		s.stamp_ns = ++l.b.end;
+		power.stamp_ns = ++l.b.end;
+		v = lab_ani_result(&l, 0);
+		assert(v[0] == 1 && v[3] == 3 && v[9] == 9 && v[12] == 12);
+		s.bias_ua++;
+		v = lab_ani_result(&l, 0);
+		assert(v[0] == 1 && v[3] == 3 && !v[9] && !uf_be16(v + 10) && v[12] == 12);
+		s.valid &= ~UF_ANI_VOLTAGE;
+		assert(!lab_ani_result(&l, 0)[0]);
+		s.valid |= UF_ANI_VOLTAGE;
+		v = lab_ani_result(&l, 0);
+		assert(!v[0] && v[3] == 3 && !v[9] && v[12] == 12);
+		s.stamp_ns = ++l.b.end;
+		v = lab_ani_result(&l, 0);
+		assert(v[0] == 1 && v[3] == 3 && v[9] == 9 && v[12] == 12);
+		uf_pm_resume(&l.b.ch.mib.pm, ++l.b.end);
+		power.stamp_ns = l.b.end;
+		v = lab_ani_result(&l, 0);
+		assert(!memcmp(v, (unsigned char[15]){ [3] = 3, [4] = 0x13, [5] = 0x88 }, 15));
+		assert(!l.b.ch.mib.sync);
+	}
+}
+
+/* The channel fixture delivers synchronously. The duplex fixture
+ * covers delayed completions, queue flushes and rejected submissions. */
+static int lab_notification(struct uf_pm *pm, int ext, struct uf_omci_frame *out)
+{
+	struct uf_pm_notice next;
+
+	if (!uf_pm_prepare(pm, ext, out, &next))
+		return 0;
+	uf_pm_submitted(pm, &next, 1);
+	uf_pm_confirm(pm, 1);
+	return 1;
+}
+
+static void test_ani_alarms(void)
+{
+	static const unsigned char defaults[] = { 0, 0, 0xff, 0xff, 0x81, 0x81 };
+	struct uf_mib_profile p = lab_profile;
+	struct uf_ani_source s;
+	struct uf_ani_source local = { .supported = UF_ANI_TEMPERATURE, .valid = UF_ANI_TEMPERATURE,
+		.max_age_ns = 1000000000ULL, .temperature_mc = 25000, .power = &s };
+	struct uf_omci_frame out;
+	struct lab l;
+
+	p.ani = &local;
+	s = (struct uf_ani_source){ .supported = UF_ANI_RX };
+	assert(!uf_inventory_valid(&p));
+	s.max_age_ns = 2000000000ULL;
+	s.power = &s;
+	assert(!uf_inventory_valid(&p));
+	s.power = NULL;
+	s.supported |= UF_ANI_BIAS;
+	assert(!uf_inventory_valid(&p));
+	for (l.ext = 0; l.ext <= 1; l.ext++) {
+		struct uf_pm *pm = &l.b.ch.mib.pm;
+		unsigned int data = l.ext ? 7 : 3, maps, sync;
+		unsigned char *row, readings[15];
+
+		s = (struct uf_ani_source){ .max_age_ns = 2000000000ULL,
+			.supported = UF_ANI_RX | UF_ANI_TX, .valid = UF_ANI_RX | UF_ANI_TX,
+			.rx_mdbm = -30000, .tx_mdbm = -2000 };
+		assert(uf_inventory_valid(&p));
+		lab_open(&l, &p);
+		maps = l.b.maps;
+		s.stamp_ns = l.b.end;
+		local.stamp_ns = l.b.end;
+		assert(uf_ani_test(&local, NULL, l.b.end, readings) == 3);
+		assert(readings[3] == 3 && readings[6] == 5 && readings[12] == 12);
+		assert(uf_ani_test(&local, NULL, l.b.end + local.max_age_ns, readings) == 2 && !readings[12]);
+		local.stamp_ns = l.b.end + s.max_age_ns;
+		assert(uf_ani_test(&local, NULL, local.stamp_ns, readings) == 1 && readings[12] == 12);
+		assert(!readings[3] && !readings[6]);
+		assert(!LAB(&l, GET, 263, 1, W(0x01b3)) && !memcmp(l.r + data, defaults, 6));
+		assert(!LAB(&l, GET, 287, 0, W(0x4000)));
+		assert(!LAB(&l, NEXT, 287, 0, W(0x4000), W(0)));
+		assert(memchr(l.r + 3, 16, 18) && memchr(l.r + 3, 17, 18));
+		assert(LAB(&l, SET, 263, 1, W(0x0100), 2) == 3);
+		assert(LAB(&l, SET, 263, 1, W(0x0030), 20, 60) == 3);
+		assert(LAB(&l, SET, 263, 1, W(0x0003), 4, 0xfc) == 3);
+		assert(LAB(&l, SET, 263, 1, W(0x0060), W(0), 70) == 3);
+		if (l.ext)
+			assert(LAB(&l, SET, 263, 1, W(0x01b3), 1, 0, 60, 20, 0xfc) == -EMSGSIZE);
+		assert(!LAB(&l, SET, 263, 1, W(0x0033), 60, 20, 0xfc, 4));
+		assert(!pm->ani.alarms && !lab_notification(pm, l.ext, &out));
+		assert(l.b.maps == maps);
+		assert(!LAB(&l, 0x4d, 2, 0, 0));
+		/* Both halves of a mixed Set roll back on either error. */
+		assert(LAB(&l, SET, 263, 1, W(0x0630), 6, 5, 64, 20) == 3);
+		assert(LAB(&l, SET, 263, 1, W(0x0630), 6, 8, 12, 20) == 3);
+		assert(!LAB(&l, GET, 263, 1, W(0x0630)));
+		assert(!memcmp(l.r + data, (unsigned char[]){ 5, 9, 60, 20 }, 4));
+		assert(!LAB(&l, SET, 263, 1, W(0x0630), 6, 8, 64, 20));
+		assert(!LAB(&l, GET, 263, 1, W(0x0630)));
+		assert(!memcmp(l.r + data, (unsigned char[]){ 6, 8, 64, 20 }, 4));
+		assert(!LAB(&l, 0x4e, 2, 0, W(7)));
+		row = l.r + 2 * l.ext;
+		assert(uf_be16(row + 4) == 0xfff7 && !memcmp(row + 19, (unsigned char[]){ 60, 20 }, 2));
+		assert(row[23] == 0xfc && row[24] == 4);
+
+		/* Compare in millidecibels. Equality alone must not trip. */
+		s.rx_mdbm = -32001;
+		s.tx_mdbm = 2001;
+		s.stamp_ns = ++l.b.end;
+		assert(!LAB(&l, 0x4b, 2, 0, 1) && uf_be16(l.r) == 1);
+		s.valid = 0;
+		assert(LAB(&l, GET, 263, 1, W(0x0077)) == 9 && uf_be16(l.r + 1) == 0x0033);
+		assert(pm->ani.alarms == 0x84 && !lab_notification(pm, l.ext, &out));
+		s.valid = s.supported;
+		s.rx_mdbm = -9999;
+		s.tx_mdbm = -2001;
+		s.stamp_ns = ++l.b.end;
+		assert(!LAB(&l, GET, 263, 1, W(0x0044)));
+		assert(lab_notification(pm, l.ext, &out) && out.bytes[l.ext ? 10 : 8] == 0x48);
+		assert(!LAB(&l, 0x4c, 2, 0, W(0)));
+		assert(uf_be16(l.r) == 263 && uf_be16(l.r + 2) == 1 && l.r[4] == 0x84);
+		assert(!LAB(&l, SET, 263, 1, W(0x0180), 1, 255));
+		assert(!LAB(&l, 0x4b, 2, 0, 1) && !uf_be16(l.r));
+		assert(!LAB(&l, 0x4b, 2, 0, 0) && uf_be16(l.r) == 1);
+		assert(!LAB(&l, 0x4c, 2, 0, W(0)) && l.r[4] == 0x48);
+		s.rx_mdbm = -10000;
+		s.tx_mdbm = 2000;
+		l.b.end += 300 * 60000000000ULL;
+		s.stamp_ns = l.b.end;
+		assert(!LAB(&l, GET, 263, 1, W(0x0100)) && l.r[data] == 1 && !pm->ani.alarms);
+		assert(!lab_notification(pm, l.ext, &out));
+		assert(!LAB(&l, SET, 263, 1, W(0x0100), 0));
+		assert(lab_notification(pm, l.ext, &out) && out.bytes[2] == 0x10);
+		assert(!out.bytes[l.ext ? 10 : 8] && !lab_notification(pm, l.ext, &out));
+
+		/* Missing data, a sampling gap and a fault all restart the
+		 * one-minute ARC timer. Only automatic release emits an AVC. */
+		assert(!LAB(&l, SET, 263, 1, W(0x0180), 1, 1));
+		sync = l.b.ch.mib.sync;
+		l.b.end += s.max_age_ns;
+		assert(!LAB(&l, GET, 263, 1, W(0x0100)) && l.r[data] && !pm->ani.timing);
+		s.stamp_ns = l.b.end;
+		assert(!LAB(&l, GET, 263, 1, W(0x0100)) && pm->ani.timing);
+		l.b.end += 60000000000ULL;
+		s.stamp_ns = l.b.end;
+		assert(!LAB(&l, GET, 263, 1, W(0x0100)) && l.r[data]);
+		for (unsigned int i = 1; i <= 65; i++) {
+			s.rx_mdbm = i == 4 ? -32001 : -32000;
+			l.b.end += 1000000000ULL;
+			s.stamp_ns = l.b.end;
+			assert(!LAB(&l, GET, 263, 1, W(0x0100)) && l.r[data] == (i < 65));
+			assert(lab_notification(pm, l.ext, &out) == (i == 65));
+		}
+		assert(out.bytes[2] == 0x11 && !uf_omci_integrity(out.bytes, out.len));
+		assert(!lab_notification(pm, l.ext, &out) && l.b.ch.mib.sync == sync);
+		assert(!LAB(&l, 0x4f, 2, 0, 0));
+		assert(!LAB(&l, GET, 263, 1, W(0x01b3)) && !memcmp(l.r + data, defaults, 6));
+		s.supported = UF_ANI_RX;
+		lab_open(&l, &p);
+		assert(LAB(&l, SET, 263, 1, W(0x0033), 60, 20, 0xfc, 4) == 9);
+		assert(uf_be16(l.r + 1) == 3 && uf_be16(l.r + 3) == 0x30);
+		assert(!LAB(&l, GET, 263, 1, W(0x0030)) && uf_be16(l.r + data) == 0xffff);
+	}
+}
+
+/* The signed Get field can overflow even when the provider has a
+ * fresh reading. Alarm thresholds apply to the original sample. */
+static void test_ani_alarm_range(void)
+{
+	struct uf_mib_profile p = lab_profile;
+	struct uf_ani_source s;
+	struct uf_omci_frame out;
+	struct lab l;
+
+	p.ani = &s;
+	for (l.ext = 0; l.ext <= 1; l.ext++) {
+		struct uf_pm *pm = &l.b.ch.mib.pm;
+		const unsigned char *result;
+
+		s = (struct uf_ani_source){ .supported = UF_ANI_RX | UF_ANI_TX,
+			.valid = UF_ANI_RX | UF_ANI_TX, .max_age_ns = 2000000000ULL, .rx_mdbm = -20000 };
+		lab_open(&l, &p);
+		s.stamp_ns = l.b.end;
+		assert(!LAB(&l, SET, 263, 1, W(0x0021), 60, 4) && !pm->ani.alarms);
+		s.rx_mdbm = -65537;
+		s.valid = UF_ANI_TX;
+		s.stamp_ns = ++l.b.end;
+		assert(!LAB(&l, 0x4b, 2, 0, 0) && !uf_be16(l.r));
+		s.valid |= UF_ANI_RX;
+		s.stamp_ns = ++l.b.end;
+		result = lab_ani_result(&l, 0);
+		assert(result[3] == 3 && uf_be16(result + 4) == 65536 - 17769);
+		assert(LAB(&l, GET, 263, 1, W(0x0044)) == 9 && uf_be16(l.r + 1) == 4);
+		assert(uf_be16(l.r + (l.ext ? 5 : 30)) == 0x40);
+		assert(!LAB(&l, 0x4b, 2, 0, 0) && uf_be16(l.r) == 1);
+		assert(!LAB(&l, 0x4c, 2, 0, W(0)) && uf_be16(l.r) == 263 && l.r[4] == 0x80);
+		s.rx_mdbm = -65536;
+		s.stamp_ns = ++l.b.end;
+		assert(!LAB(&l, GET, 263, 1, W(0x0040)) && uf_be16(l.r + (l.ext ? 7 : 3)) == 0x8000);
+		assert(pm->ani.alarms == 0x80);
+
+		/* A TX crossing above the Get range also holds ARC. An expired
+		 * or conflicting recovery cannot clear it. */
+		s.rx_mdbm = -20000;
+		s.tx_mdbm = 65535;
+		s.stamp_ns = ++l.b.end;
+		assert(!LAB(&l, SET, 263, 1, W(0x0180), 1, 0) && pm->ani.alarms == 4);
+		assert(!LAB(&l, 0x4b, 2, 0, 1) && !uf_be16(l.r) && !lab_notification(pm, l.ext, &out));
+		s.tx_mdbm = 0;
+		assert(!LAB(&l, GET, 263, 1, W(0x0100)) && pm->ani.alarms == 4);
+		s.stamp_ns = ++l.b.end;
+		l.b.end += s.max_age_ns;
+		assert(!LAB(&l, GET, 263, 1, W(0x0100)) && pm->ani.alarms == 4 && pm->ani.settings.arc);
+		s.stamp_ns = l.b.end;
+		assert(!LAB(&l, GET, 263, 1, W(0x0100)) && !pm->ani.alarms && !pm->ani.settings.arc);
+		assert(lab_notification(pm, l.ext, &out) && out.bytes[2] == 0x11);
+	}
+}
+
+/* All live observations of the same power source must agree. MIB
+ * Upload keeps a separate snapshot even across a later bad sample. */
+static void test_ani_order(void)
+{
+	struct uf_ani_source power = { .max_age_ns = 2000000000ULL,
+		.supported = UF_ANI_RX | UF_ANI_TX, .valid = UF_ANI_RX | UF_ANI_TX };
+	struct uf_mib_profile p = lab_profile;
+	struct lab l;
+
+	p.ani = &power;
+	for (l.ext = 0; l.ext <= 1; l.ext++) {
+		struct uf_pm *pm = &l.b.ch.mib.pm;
+		unsigned int data = l.ext ? 7 : 3;
+
+		lab_open(&l, &p);
+		power.stamp_ns = l.b.end - 1;
+		power.rx_mdbm = -31000;
+		power.tx_mdbm = 1000;
+		assert(!LAB(&l, SET, 263, 1, W(0x0020), 60));
+		assert(!pm->ani.alarms);
+		assert(LAB(&l, GET, 263, 1, W(0x0044)) == 9 && !uf_be16(l.r + 1));
+		power.stamp_ns = ++l.b.end;
+		assert(!LAB(&l, 0x4d, 2, 0, 0) && pm->ani.alarms == 0x80);
+		power.stamp_ns--;
+		power.rx_mdbm = -20000;
+		assert(LAB(&l, GET, 263, 1, W(0x0044)) == 9 && !uf_be16(l.r + 1));
+		assert(LAB(&l, 0x52, 263, 1, 7) == 6);
+		assert(!LAB(&l, 0x4b, 2, 0, 0) && uf_be16(l.r) == 1);
+		assert(!LAB(&l, 0x4e, 2, 0, W(7)));
+		assert(uf_be16(l.r + 2 * l.ext + 17) == 65536 - 15500);
+		assert(!LAB(&l, 0x4d, 2, 0, 0) && !LAB(&l, 0x4e, 2, 0, W(7)));
+		assert(uf_be16(l.r + 2 * l.ext + 4) == 0xffb3);
+		power.stamp_ns++;
+		assert(LAB(&l, GET, 263, 1, W(0x0044)) == 9 && uf_be16(l.r + 1) == 4);
+		assert(uf_be16(l.r + data) == 500 && uf_be16(l.r + (l.ext ? 5 : 30)) == 0x40);
+		assert(pm->ani.alarms == 0x80);
+		power.stamp_ns = ++l.b.end;
+		assert(!LAB(&l, GET, 263, 1, W(0x0044)) && !pm->ani.alarms);
+		assert(!LAB(&l, SET, 263, 1, W(0x0180), 1, 1) && pm->ani.timing);
+		/* A sub-second loss still breaks a one-minute quiet period. */
+		l.b.end += 500000000ULL;
+		uf_pm_resume(pm, l.b.end);
+		assert(!pm->ani.timing && pm->ani.settings.arc && pm->ani.settings.rx_low == 60);
+		assert(LAB(&l, GET, 263, 1, W(0x0040)) == 9 && !pm->ani.timing);
+		power.stamp_ns = l.b.end;
+		assert(!LAB(&l, GET, 263, 1, W(0x0040)) && pm->ani.clear_ns == l.b.end);
+		power.stamp_ns = l.b.end + 1;
+		assert(LAB(&l, GET, 263, 1, W(0x0040)) == 9 && !pm->ani.timing);
+	}
+}
+
+static void test_ani_fec_arc(void)
+{
+	struct pm_fixture meter = { 0 };
+	struct uf_pm_source src = test_meter(&meter);
+	struct uf_ani_source s = { .supported = UF_ANI_RX, .valid = UF_ANI_RX,
+		.max_age_ns = 2000000000ULL, .rx_mdbm = -30001 };
+	struct uf_mib_profile p = lab_profile;
+	unsigned char limits[28] = { 0, 0, 0, 3 };
+	struct uf_omci_frame out;
+	struct lab l;
+
+	src.supported = UF_PM_FEC;
+	p.counters = &src;
+	p.ani = &s;
+	for (l.ext = 0; l.ext <= 1; l.ext++) {
+		struct uf_pm *pm = &l.b.ch.mib.pm;
+
+		lab_open(&l, &p);
+		s.rx_mdbm = -30001;
+		s.stamp_ns = l.b.end;
+		meter.sample = (struct uf_pm_sample){ .epoch = 11, .revision = l.b.ch.revision,
+			.series = 1, .stamp_ns = l.b.end, .entity = 312, .id = 1, .count = 5 };
+		assert(!lab_send(&l, CREATE, 273, 7, limits, sizeof(limits)));
+		assert(!LAB(&l, CREATE, 312, 1, W(7)));
+		assert(!LAB(&l, SET, 263, 1, W(0x01a0), 1, 0, 60));
+		meter.sample.stamp_ns = ++l.b.end;
+		meter.sample.total[0] = 3;
+		assert(!LAB(&l, 0x4b, 2, 0, 1) && !uf_be16(l.r));
+		assert(!lab_notification(pm, l.ext, &out));
+		assert(!LAB(&l, 0x4b, 2, 0, 0) && uf_be16(l.r) == 2);
+		s.rx_mdbm = -30000;
+		s.stamp_ns = ++l.b.end;
+		assert(!LAB(&l, GET, 263, 1, W(0x0100)) && l.r[l.ext ? 7 : 3]);
+		assert(!LAB(&l, 0x4c, 2, 0, W(0)) && uf_be16(l.r) == 263 && l.r[4] == 0x80);
+		assert(!LAB(&l, 0x4c, 2, 0, W(1)) && uf_be16(l.r) == 312 && l.r[4] == 0x80);
+		assert(!LAB(&l, 0x4b, 2, 0, 1) && !uf_be16(l.r));
+		assert(!LAB(&l, 0x58, 256, 0, W(0), 0, 0, 0, 0, 0));
+		/* A zeroed bin is not evidence that the FEC monitor is
+		 * trouble-free. Wait for two readings after synchronization. */
+		assert(!LAB(&l, GET, 263, 1, W(0x0100)) && l.r[l.ext ? 7 : 3]);
+		meter.sample.stamp_ns = ++l.b.end;
+		assert(LAB(&l, 0x5c, 312, 1, W(0x2000)) == 9);
+		assert(!LAB(&l, GET, 263, 1, W(0x0100)) && l.r[l.ext ? 7 : 3]);
+		meter.sample.stamp_ns = ++l.b.end;
+		meter.sample.total[0] += 2;
+		assert(!LAB(&l, 0x5c, 312, 1, W(0x2000)));
+		assert(!LAB(&l, GET, 263, 1, W(0x0100)) && !l.r[l.ext ? 7 : 3]);
+		assert(lab_notification(pm, l.ext, &out) && out.bytes[2] == 0x11);
+		assert(lab_notification(pm, l.ext, &out) && uf_be16(out.bytes + 4) == 263);
+		assert(lab_notification(pm, l.ext, &out) && uf_be16(out.bytes + 4) == 312);
+		assert(!lab_notification(pm, l.ext, &out));
+		/* Lowering a limit must wait for a live sample. The next
+		 * observation still counts the increment from the last one. */
+		l.b.end += src.max_age_ns;
+		s.stamp_ns = l.b.end;
+		assert(!LAB(&l, SET, 273, 7, W(0x8000), W(0), W(2)));
+		assert(!lab_notification(pm, l.ext, &out));
+		meter.sample.stamp_ns = l.b.end;
+		assert(!LAB(&l, 0x5c, 312, 1, W(0x2000)));
+		assert(lab_notification(pm, l.ext, &out) && uf_be16(out.bytes + 4) == 312);
+	}
+}
+
+static void test_self_check(void)
+{
+	struct lab l;
+	unsigned char wire[48], code = 7;
+
+	for (l.ext = 0; l.ext <= 1; l.ext++) {
+		struct uf_omci_frame *out = &l.b.ch.notification;
+		unsigned int at = l.ext ? 11 : 9, n;
+
+		lab_open(&l, &lab_profile);
+		assert(LAB(&l, 0x52, 256, 1, 7) == 5 && !out->len);
+		assert(LAB(&l, 0x52, 256, 0, 6) == 2 && !out->len);
+		l.b.reg = UF_DS_STATUS;
+		l.b.mask = UF_DS_LOM;
+		n = lab_wire(&l, 0x52, 256, 0, &code, 1, wire);
+		assert(!lab_wire_send(&l, wire, n) && out->len && out->bytes[at] == 2);
+		assert(!lab_wire_send(&l, wire, n) && !out->len);
+		l.b.mask = 0;
+		l.b.ch.profile.image[0].valid = 0;
+		n = lab_wire(&l, 0x52, 256, 0, &code, 1, wire);
+		assert(!lab_wire_send(&l, wire, n) && out->len && !out->bytes[at]);
+		if (many_answers()) {
+			many_open(&l, 0, 0);
+			assert(LAB(&l, 0x52, 6, 0, 7) == 5 && !out->len);
+			n = lab_wire(&l, 0x52, 6, 0x180, &code, 1, wire);
+			assert(!lab_wire_send(&l, wire, n) && out->len && out->bytes[at] == 1);
+			assert(!uf_omci_integrity(out->bytes, out->len) && uf_be16(out->bytes + 4) == 6);
+		}
+	}
+}
+
+static void test_notification_format(void)
+{
+	struct lab l = { .ext = 1 };
+	unsigned char wire[48];
+	const unsigned char get[] = { W(0x8000) };
+	unsigned int n;
+
+	lab_open(&l, &lab_profile);
+	n = lab_wire(&l, GET, 287, 0, get, sizeof(get), wire);
+	wire[n - 1] ^= 1;
+	assert(lab_wire_send(&l, wire, n) == -EBADMSG && !l.b.ch.extended_rx);
+	wire[n - 1] ^= 1;
+	assert(uf_channel_frame(&l.b.ch, &l.b.a, 10, l.b.ch.revision, 0x123, wire, n, &l.reply) == -ESTALE);
+	assert(!l.b.ch.extended_rx);
+	assert(!lab_wire_send(&l, wire, n) && l.b.ch.extended_rx);
+	/* Baseline requests, including MIB Reset, keep the same activation. */
+	l.ext = 0;
+	assert(!lab_send(&l, 0x4f, 2, 0, lab_empty, 0) && l.b.ch.extended_rx);
+	assert(!LAB(&l, GET, 287, 0, W(0x4000)) && l.b.ch.extended_rx);
+	uf_channel_clear_mib(&l.b.ch);
+	assert(!l.b.ch.extended_rx && l.b.ch.profile.extended);
+}
+
+static void test_catalog(void)
+{
+	struct lab l;
+	unsigned char table[96];
+	unsigned int i, size, actions, offset, j;
+
+	for (l.ext = 0; l.ext <= 1; l.ext++) {
+		lab_open(&l, &lab_profile);
+		assert(LAB(&l, NEXT, 287, 0, W(0x8000), W(0)) == 3);
+		assert(LAB(&l, GET, 287, 1, W(0x8000)) == 5);
+		assert(!LAB(&l, GET, 287, 0, W(0xc000)));
+		size = uf_be32(l.r + (l.ext ? 7 : 3));
+		actions = uf_be32(l.r + (l.ext ? 11 : 7));
+		assert(size > 29 && size <= sizeof(table) && !(size % 2) && actions <= 29);
+		assert(!LAB(&l, NEXT, 287, 0, W(0x4000), W(0)));
+		assert(memchr(l.r + 3, 29, actions) && !memchr(l.r + 3, 19, actions));
+		assert(!memchr(l.r + 3, 28, actions) && !memchr(l.r + 3, 25, actions));
+		for (i = offset = 0; offset < size; i++) {
+			unsigned int n = size - offset;
+
+			assert(!LAB(&l, NEXT, 287, 0, W(0x8000), W(i)));
+			if (!l.ext && n > 29)
+				n = 29;
+			memcpy(table + offset, l.r + 3, n);
+			offset += n;
+		}
+		assert(LAB(&l, NEXT, 287, 0, W(0x8000), W(i)) == 3);
+		for (i = j = 0; i < size; i += 2) {
+			unsigned int entity = uf_be16(table + i);
+			assert(!i || entity > uf_be16(table + i - 2));
+			assert(entity != 312 && entity != 341 && entity != 280);
+			j += entity == 287 || entity == 171 || entity == 256;
+		}
+		assert(j == 3);
+		if (!l.ext) {
+			l.ext = 1;
+			assert(!LAB(&l, NEXT, 287, 0, W(0x8000), W(0)));
+			assert(!memcmp(l.r + 3, table, size));
+			assert(LAB(&l, NEXT, 287, 0, W(0x8000), W(1)) == 3);
+			l.ext = 0;
+			assert(!LAB(&l, NEXT, 287, 0, W(0x8000), W(1)));
+			assert(!memcmp(l.r + 3, table + 29, size - 29));
+		}
+		assert(LAB(&l, NEXT, 287, 0, W(0xc000), W(0)) == 3);
+		assert(LAB(&l, NEXT, 287, 0, W(0x4000), W(1)) == 3);
+		l.b.end += 30000000000ULL;
+		assert(!LAB(&l, NEXT, 287, 0, W(0x4000), W(0)));
+		l.b.end += 30000000000ULL;
+		assert(LAB(&l, NEXT, 287, 0, W(0x8000), W(0)) == 3);
+		assert(!LAB(&l, NEXT, 287, 0, W(0x4000), W(0)));
+		/* An expired table must not reappear on a backwards clock step. */
+		l.b.end--;
+		assert(LAB(&l, NEXT, 287, 0, W(0x8000), W(0)) == 3);
+		assert(LAB(&l, NEXT, 287, 0, W(0x4000), W(0)) == 3);
+		l.b.end++;
+		assert(LAB(&l, NEXT, 287, 0, W(0x4000), W(0)) == 3);
+		assert(!LAB(&l, GET, 287, 0, W(0x8000)));
+		assert(!LAB(&l, NEXT, 287, 0, W(0x8000), W(0)));
+		assert(LAB(&l, NEXT, 287, 0, W(0x4000), W(0)) == 3);
+		assert(!lab_send(&l, 0x4f, 2, 0, lab_empty, 0));
+		assert(LAB(&l, NEXT, 287, 0, W(0x8000), W(0)) == 3);
+		assert(!LAB(&l, GET, 287, 0, W(0x8000)));
+		l.b.end += 60000000000ULL;
+		assert(LAB(&l, NEXT, 287, 0, W(0x8000), W(0)) == 3);
+	}
+}
+
+static int catalog_reboot(void *ctx, unsigned long long epoch, unsigned int flags)
+{
+	(void)ctx; (void)epoch; (void)flags;
+	assert(0); /* Reading capabilities must never invoke the owner. */
+	return 2;
+}
+
+/* Feed each profile from test_sequence.py through the actual OMCC. Emit one
+ * hex field per Get Next, so the checker also sees split class identifiers. */
+static int catalog_inventory(void)
+{
+	static struct lab l;
+	struct pm_fixture meter = { .error = -EAGAIN };
+	struct uf_pm_source counters = test_meter(&meter);
+	struct uf_ani_source sensor = { .max_age_ns = 2000000000ULL };
+	struct image_fixture f = { 0 };
+	unsigned int ports, tconts, extended, flags, i, sizes[2];
+
+	while (scanf("%u %u %u %u %u %u", &ports, &tconts, &extended, &l.ext,
+		     &counters.supported, &flags) == 6) {
+		struct uf_mib_profile p = lab_profile;
+		struct uf_omci_owner owner = {
+			.ctx = &f, .staging = f.bytes, .capacity = sizeof(f.bytes), .window = 2,
+			.store = flags & 8 ? store_image : NULL,
+			.authorize_activate = flags & 16 ? approve_image : NULL,
+			.commit = flags & 32 ? commit_image : NULL,
+			.authorize_reboot = flags & 64 ? catalog_reboot : NULL,
+			.confirmed = flags & 128 ? NULL : no_restart,
+		};
+
+		p.extended = extended;
+		p.tconts = tconts;
+		p.queues = 4; /* Only upstream queues, valid for either UNI. */
+		if (!ports)
+			p.queue = NULL;
+		if (!(ports & 1))
+			p.ethernet = p.ethernet_type = 0;
+		if (!(ports & 2))
+			p.veip = 0;
+		p.counters = counters.supported ? &counters : NULL;
+		sensor.supported = (flags & 1 ? UF_ANI_TEMPERATURE : 0) | (flags & 2 ? UF_ANI_RX : 0) |
+			(flags & 4 ? UF_ANI_TX : 0);
+		p.ani = sensor.supported ? &sensor : NULL;
+		p.management = &owner;
+		assert(uf_inventory_valid(&p) && uf_subscriber_tcont(&p, 0x8001));
+		lab_open(&l, &p);
+		assert(!LAB(&l, GET, 287, 0, W(0xc000)) && uf_be16(l.r + 1) == 0xc000);
+		sizes[0] = uf_be32(l.r + (l.ext ? 7 : 3));
+		sizes[1] = uf_be32(l.r + (l.ext ? 11 : 7));
+		printf("%u %u", sizes[0], sizes[1]);
+		for (i = 0; i < 2; i++) {
+			unsigned int mask = 0x8000U >> i, left = sizes[i], index = 0;
+
+			assert(left && left <= 96);
+			while (left) {
+				unsigned int j, n = l.ext || left < 29 ? left : 29;
+
+				assert(!LAB(&l, NEXT, 287, 0, W(mask), W(index)));
+				assert(uf_be16(l.r + 1) == mask);
+				if (l.ext)
+					assert(uf_be16(l.r - 2) == 3 + n);
+				putchar(' ');
+				for (j = 0; j < n; j++)
+					printf("%02x", l.r[3 + j]);
+				for (; !l.ext && j < 29; j++)
+					assert(!l.r[3 + j]);
+				left -= n;
+				index++;
+			}
+			assert(LAB(&l, NEXT, 287, 0, W(mask), W(index)) == 3);
+		}
+		putchar('\n');
+	}
+	return !feof(stdin);
+}
+
+static void test_pm(void)
+{
+	static const unsigned long long fec[] = { 4, 17, 42, 1024, 1 };
+	static const unsigned long long large[] = { ~0ULL, 18, 42, 1024, ~0ULL };
+	static const unsigned long long gem[] = { 3, 4, 0x100000002ULL, 0x300000004ULL };
+	unsigned char thresholds[28] = { 0, 0, 0, 4, 0, 0, 0, 18, 0, 0, 0, 42 };
+	struct uf_mib_profile profile = lab_profile;
+	struct pm_fixture meter = { 0 };
+	struct uf_pm_sample *s = &meter.sample;
+	struct uf_pm_source counters = test_meter(&meter);
+	struct lab l;
+
+	profile.counters = &counters;
+	counters.supported = 16;
+	assert(!uf_inventory_valid(&profile));
+	counters.supported = UF_PM_ALL;
+	counters.read = NULL;
+	assert(!uf_inventory_valid(&profile) && !uf_pm_sources(&profile));
+	counters.read = read_meter;
+	counters.max_age_ns = UF_PM_PERIOD;
+	assert(!uf_inventory_valid(&profile));
+	counters = test_meter(&meter);
+	assert(uf_inventory_valid(&profile));
+	for (l.ext = 0; l.ext <= 1; l.ext++) {
+		struct uf_pm *pm = &l.b.ch.mib.pm;
+		unsigned int n, start = l.ext ? 7 : 3;
+		unsigned long long packets[14] = { 0 };
+
+		/* G.988 clause 9 and I.4. Resolve a threshold ID by existence.
+		 * The same number in the limit field can disable the TCA. */
+		for (unsigned int i = 0; i < 2; i++) {
+			unsigned int id = i ? 0xffff : 0;
+			unsigned char limits[28] = { 0 };
+			struct uf_omci_frame out;
+
+			lab_open(&l, &profile);
+			*s = (struct uf_pm_sample){ .epoch = 11, .revision = l.b.ch.revision,
+				.series = 1, .stamp_ns = l.b.end, .entity = 312, .id = 1, .count = 5 };
+			assert(!LAB(&l, CREATE, 312, 1, W(id)));
+			assert(!LAB(&l, 0x58, 256, 0, W(0), 0, 0, 12, 0, 0));
+			assert(LAB(&l, 0x5c, 312, 1, W(0x2000)) == 9);
+			s->stamp_ns = ++l.b.end;
+			s->total[0] = 4;
+			assert(!LAB(&l, 0x5c, 312, 1, W(0x6000)));
+			assert(uf_be16(l.r + start) == id && uf_be32(l.r + start + 2) == 4);
+			assert(!lab_notification(pm, l.ext, &out)); /* Missing profile. */
+			uf_put16(limits + 2, id);
+			assert(!lab_send(&l, CREATE, 273, id, limits, sizeof(limits)));
+			assert(!lab_send(&l, CREATE, 274, id, limits, sizeof(limits)));
+			assert(!lab_notification(pm, l.ext, &out)); /* Disabled limit. */
+			assert(!LAB(&l, SET, 273, id, W(0x8000), W(0), W(4)));
+			assert(lab_notification(pm, l.ext, &out) && uf_be16(out.bytes + 4) == 312);
+			assert(!lab_notification(pm, l.ext, &out));
+			assert(!LAB(&l, 0x4b, 2, 0, 0) && uf_be16(l.r) == 1);
+		}
+
+		lab_open(&l, &profile);
+		*s = (struct uf_pm_sample){ .epoch = 11, .revision = l.b.ch.revision, .series = 1,
+					   .stamp_ns = l.b.end, .entity = 312, .id = 1, .count = 5 };
+		assert(!lab_send(&l, CREATE, 273, 7, thresholds, sizeof(thresholds)));
+		assert(!LAB(&l, CREATE, 312, 1, W(7)));
+		assert(LAB(&l, NEXT, 273, 7, W(0x8000), W(0)) == 3);
+		assert(LAB(&l, NEXT, 273, 0, W(0x8000), W(0)) == 5);
+		assert(LAB(&l, NEXT, 312, 1, W(0x8000), W(0)) == 3);
+		assert(LAB(&l, NEXT, 312, 2, W(0x8000), W(0)) == 5);
+		assert(!uf_be16(l.r + 1) && (!l.ext || l.reply.len == 17));
+		assert(LAB(&l, CREATE, 312, 1, W(7)) == 7);
+		assert(LAB(&l, CREATE, 312, 2, W(7)) == 3);
+		assert(LAB(&l, CREATE, 341, 7, W(0)) == 3);
+		assert(!LAB(&l, 0x58, 256, 0, W(0), 0, 0, 12, 14, 59));
+		assert(pm->boundary == l.b.end + 1000000000ULL);
+		assert(LAB(&l, 0x5c, 312, 1, W(0xfe00)) == 9 && uf_be16(l.r + 1) == 0xc000);
+		assert(uf_be16(l.r + (l.ext ? 5 : 30)) == 0x3e00);
+		s->stamp_ns = ++l.b.end;
+		memcpy(s->total, fec, sizeof(fec));
+		assert(LAB(&l, GET, 312, 1, W(0xfe00)) == 9 && uf_be16(l.r + 1) == 0xc000);
+		assert(!LAB(&l, 0x5c, 312, 1, W(0xfe00)));
+		assert(!l.r[start] && uf_be16(l.r + start + 1) == 7);
+		assert(uf_be32(l.r + start + 3) == 4 && uf_be16(l.r + start + 19) == 1);
+		assert(!LAB(&l, 0x4b, 2, 0, 0) && uf_be16(l.r) == 1);
+		s->stamp_ns = ++l.b.end;
+		memcpy(s->total, large, sizeof(large));
+		assert(!LAB(&l, 0x5c, 312, 1, W(0x2200)));
+		assert(uf_be32(l.r + start) == ~0U && uf_be16(l.r + start + 4) == 65535);
+		l.b.end = pm->boundary;
+		assert(!LAB(&l, 0x4c, 2, 0, W(0)));
+		assert(uf_be16(l.r) == 312 && uf_be16(l.r + 2) == 1 && l.r[4] == 0xa0);
+		assert(!LAB(&l, 0x4b, 2, 0, 1) && !uf_be16(l.r));
+		assert(!LAB(&l, GET, 312, 1, W(0xa000)) && l.r[start] == 1 &&
+		       uf_be32(l.r + start + 1) == ~0U);
+		assert(LAB(&l, 0x5c, 312, 1, W(0x2000)) == 9 && !uf_be16(l.r + 1));
+		assert(!LAB(&l, 0x4d, 2, 0, 0));
+		n = uf_be16(l.r);
+		assert(!LAB(&l, SET, 312, 1, W(0x4000), W(0)));
+		assert(!LAB(&l, 0x4e, 2, 0, W(n - 1)));
+		assert(uf_be16(l.r + 2 * l.ext) == 312 && uf_be16(l.r + 6 + 2 * l.ext) == 7);
+		l.b.end += 255 * UF_PM_PERIOD;
+		assert(LAB(&l, GET, 312, 1, W(0xa000)) == 9 && !l.r[start] && uf_be16(l.r + 1) == 0x8000);
+		lab_gem(&l, 1, 1);
+		*s = (struct uf_pm_sample){ .epoch = 11, .revision = l.b.ch.revision, .series = 1,
+			.stamp_ns = l.b.end, .entity = 341, .id = 7, .gem = l.b.ch.path.gem, .count = 4 };
+		assert(!LAB(&l, CREATE, 341, 7, W(0)));
+		assert(LAB(&l, DELETE, 268, 7, 0) == 6);
+		s->stamp_ns = ++l.b.end;
+		memcpy(s->total, gem, sizeof(gem));
+		assert(!LAB(&l, 0x5c, 341, 7, W(0x0c00)));
+		assert(uf_be32(l.r + start) == 1 && uf_be32(l.r + start + 12) == 4);
+		assert(!lab_bridge(&l, 1) && !lab_port(&l, 3, 1, 1, 1, LAB_UNI));
+		for (unsigned int cls = 321; cls <= 322; cls++) {
+			*s = (struct uf_pm_sample){ .epoch = 11, .revision = l.b.ch.revision, .series = 1,
+				.stamp_ns = l.b.end, .entity = cls, .id = 3, .count = 14 };
+			packets[13] = cls;
+			assert(!LAB(&l, CREATE, cls, 3, W(7)));
+			assert(LAB(&l, DELETE, 47, 3, 0) == 6);
+			s->stamp_ns = ++l.b.end;
+			memcpy(s->total, packets, sizeof(packets));
+			assert(!LAB(&l, 0x5c, cls, 3, W(1)) && uf_be32(l.r + start) == cls);
+			assert(LAB(&l, 0x5c, cls, 3, W(0xffff)) == (l.ext ? 0 : 3));
+		}
+		assert(!LAB(&l, DELETE, 312, 1, 0));
+		assert(LAB(&l, 0x5c, 312, 1, W(0x8000)) == 5);
+		assert(!LAB(&l, 0x4f, 2, 0, 0));
+		assert(uf_pm_slot(pm, 341, 7) == UF_PM_SLOTS);
+	}
+}
+
+/* The list used by Get All Alarms Next is independent of both live
+ * notifications and MIB Upload, including their inactivity timers. */
+static void test_alarm_audit(void)
+{
+	const unsigned long long minute = 60000000000ULL;
+	struct uf_ani_source power = {
+		.max_age_ns = 2000000000ULL, .supported = UF_ANI_RX, .valid = UF_ANI_RX,
+	};
+	struct uf_mib_profile profile = lab_profile;
+	struct uf_omci_frame out;
+	struct lab l;
+	unsigned int i;
+
+	profile.ani = &power;
+	for (l.ext = 0; l.ext <= 1; l.ext++) {
+		struct uf_pm *pm = &l.b.ch.mib.pm;
+		unsigned char wire[48], index[2] = { 0 };
+		unsigned int n;
+
+		lab_open(&l, &profile);
+		power.stamp_ns = l.b.end;
+		power.rx_mdbm = -31000;
+		assert(!LAB(&l, SET, 263, 1, W(0x0020), 60));
+		assert(lab_notification(pm, l.ext, &out) && pm->sequence == 1);
+		assert(!LAB(&l, 0x4b, 2, 0, 0) && uf_be16(l.r) == 1 && !pm->sequence);
+		assert(!lab_send(&l, 0x4d, 2, 0, lab_empty, 0) && uf_be16(l.r));
+		power.stamp_ns = ++l.b.end;
+		power.rx_mdbm = -20000;
+		assert(!LAB(&l, GET, 263, 1, W(0x0040)));
+		assert(lab_notification(pm, l.ext, &out) && pm->sequence == 1 && !pm->ani.reported);
+		l.b.end += minute - 2;
+		assert(!LAB(&l, 0x4c, 2, 0, W(0)) && uf_be16(l.r) == 263 && uf_be16(l.r + 2) == 1);
+		assert(l.r[4] == 0x80 && l.reply.len == (l.ext ? 46U : 48U));
+		for (i = 5; i < 32; i++)
+			assert(!l.r[i]);
+		l.b.end++;
+		assert(!LAB(&l, 0x4e, 2, 0, W(0)) && (l.ext ? l.reply.len == 14 : !uf_be32(l.r)));
+		assert(!LAB(&l, 0x4c, 2, 0, W(65535)) && (l.ext ? l.reply.len == 14 : !uf_be32(l.r)));
+		l.ext ^= 1;
+		assert(!LAB(&l, 0x4c, 2, 0, W(0)) && (l.ext ? l.reply.len == 14 : !uf_be32(l.r)));
+		l.ext ^= 1;
+		n = lab_wire(&l, 0x4c, 2, 0, index, sizeof(index), wire);
+		assert(!lab_wire_send(&l, wire, n) && l.reply.bytes[l.ext ? 14 : 12] == 0x80);
+		l.b.end += minute - 1;
+		assert(!lab_wire_send(&l, wire, n) && l.reply.bytes[l.ext ? 14 : 12] == 0x80);
+		/* A repeated TCI and out-of-range indices cannot renew a copy. */
+		assert(!LAB(&l, 0x4c, 2, 0, W(1)) && (l.ext ? l.reply.len == 14 : !uf_be32(l.r)));
+		l.b.end++;
+		assert(!LAB(&l, 0x4c, 2, 0, W(0)) && !pm->alarms && pm->sequence == 1);
+		if (l.ext)
+			assert(l.reply.len == 14);
+		else
+			for (i = 0; i < 32; i++)
+				assert(!l.r[i]);
+		power.stamp_ns = l.b.end;
+		power.rx_mdbm = -31000;
+		assert(!LAB(&l, 0x4b, 2, 0, 0) && uf_be16(l.r) == 1 && !pm->sequence);
+		l.b.end--;
+		assert(!LAB(&l, 0x4c, 2, 0, W(0)) && !pm->alarms);
+		l.b.end++;
+		assert(!LAB(&l, 0x4c, 2, 0, W(0)) && (l.ext ? l.reply.len == 14 : !uf_be32(l.r)));
+		assert(!LAB(&l, 0x4b, 2, 0, 0) && uf_be16(l.r) == 1);
+		assert(!lab_send(&l, 0x4f, 2, 0, lab_empty, 0));
+		assert(!LAB(&l, 0x4c, 2, 0, W(0)) && (l.ext ? l.reply.len == 14 : !uf_be32(l.r)));
+		assert(lab_notification(pm, l.ext, &out) && pm->sequence == 1 && !pm->ani.reported);
+	}
+}
+
+static int alarm_meter(void *ctx, unsigned int entity, unsigned int id, struct uf_pm_sample *out)
+{
+	struct pm_fixture *meters = ctx;
+
+	assert(entity == 312 || entity == 322 || entity == 321);
+	return read_meter(&meters[entity == 312 ? 0 : entity == 322 ? 1 : 2], entity, id, out);
+}
+
+/* ARC applies to the ANI and its FEC monitor only. Remove the monitors
+ * before Get All Alarms Next so the response must use the frozen list. */
+static int alarm_inventory(void)
+{
+	static const unsigned int classes[] = { 312, 322, 321 };
+	static struct lab l;
+	struct pm_fixture meters[3] = { 0 };
+	struct uf_pm_source src = test_meter(meters);
+	struct uf_ani_source power = { .supported = UF_ANI_RX, .valid = UF_ANI_RX,
+		.max_age_ns = 2000000000ULL, .rx_mdbm = -31000 };
+	struct uf_mib_profile p = lab_profile;
+	unsigned char limits[28] = { 0, 0, 0, 3 };
+	unsigned int next_ext, arc, mode, ethernet, index, delay;
+
+	src.read = alarm_meter;
+	p.counters = &src;
+	p.ani = &power;
+	while (scanf("%u %u %u %u %u %u %u", &l.ext, &next_ext, &arc, &mode, &ethernet, &index, &delay) == 7) {
+		unsigned int count, n, monitors = ethernet ? 3 : 1;
+
+		src.supported = UF_PM_FEC | (ethernet ? UF_PM_DOWN | UF_PM_UP : 0);
+		lab_open(&l, &p);
+		if (ethernet)
+			assert(!lab_bridge(&l, 1) && !lab_port(&l, 3, 1, 1, 1, LAB_UNI));
+		assert(!lab_send(&l, CREATE, 273, 7, limits, sizeof(limits)));
+		for (unsigned int i = 0; i < monitors; i++) {
+			struct uf_pm_sample *s = &meters[i].sample;
+
+			*s = (struct uf_pm_sample){ .epoch = 11, .revision = l.b.ch.revision,
+				.series = 1, .stamp_ns = l.b.end, .entity = classes[i], .id = i ? 3 : 1,
+				.count = i ? 14 : 5 };
+			assert(!LAB(&l, CREATE, s->entity, s->id, W(7)));
+			s->stamp_ns = ++l.b.end;
+			s->total[0] = 3;
+		}
+		power.stamp_ns = l.b.end;
+		assert(!LAB(&l, SET, 263, 1, W(0x01a0), arc, 255, 60));
+		assert(!LAB(&l, 0x4b, 2, 0, mode));
+		count = uf_be16(l.r);
+		for (unsigned int i = 0; i < monitors; i++)
+			assert(!lab_send(&l, DELETE, classes[i], i ? 3 : 1, lab_empty, 0));
+		assert(!LAB(&l, SET, 263, 1, W(0x0020), 0xff));
+		l.b.end += delay * 1000000ULL;
+		l.ext = next_ext;
+		assert(!LAB(&l, 0x4c, 2, 0, W(index)));
+		n = l.ext ? uf_be16(l.r - 2) : 32;
+		assert(!n || n == 32);
+		printf("%u %u %u %u %u\n", count, n, n ? uf_be16(l.r) : 0,
+		       n ? uf_be16(l.r + 2) : 0, n ? l.r[4] : 0);
+		for (unsigned int i = 5; i < n; i++)
+			assert(!l.r[i]);
+	}
+	return !feof(stdin);
+}
+
+static void test_pm_reset(void)
+{
+	struct pm_fixture meter = { .error = -EAGAIN };
+	struct uf_pm_source counters = test_meter(&meter);
+	struct uf_mib_profile p = lab_profile;
+	struct uf_pm_notice event;
+	struct uf_omci_frame out;
+	struct lab l;
+
+	p.counters = &counters;
+	for (l.ext = 0; l.ext <= 1; l.ext++) {
+		struct uf_pm *pm = &l.b.ch.mib.pm;
+		unsigned long long boundary;
+
+		lab_open(&l, &p);
+		assert(!LAB(&l, 0x58, 256, 0, W(0), 0, 0, 12, 14, 59));
+		boundary = pm->boundary;
+		l.b.end = boundary;
+		assert(!LAB(&l, CREATE, 312, 1, W(0)));
+		assert(pm->interval == 1 && pm->boundary == boundary + UF_PM_PERIOD);
+		pm->bin[0].alarms = 0x80;
+		pm->sequence = 254;
+		assert(uf_pm_prepare(pm, l.ext, &out, &event));
+		uf_pm_submitted(pm, &event, 14);
+		assert(!lab_send(&l, 0x4f, 2, 0, lab_empty, 0));
+		assert(!l.b.ch.mib.sync && pm->sequence == 255 && pm->pending.slot == UF_PM_RETIRED_SLOT);
+		assert(!LAB(&l, CREATE, 312, 1, W(0)));
+		assert(!LAB(&l, GET, 312, 1, W(0x8000)) && l.r[l.ext ? 7 : 3] == 1);
+		assert(pm->boundary == boundary + UF_PM_PERIOD && !pm->bin[0].alarms);
+		uf_pm_confirm(pm, 14);
+		assert(pm->sequence == 255 && !pm->bin[0].reported && !lab_notification(pm, l.ext, &out));
+		pm->bin[0].alarms = 0x40;
+		assert(lab_notification(pm, l.ext, &out) && pm->sequence == 1);
+		assert(!LAB(&l, 0x4b, 2, 0, 0) && !pm->sequence && uf_be16(l.r) == 1);
+		assert(!lab_send(&l, DELETE, 312, 1, lab_empty, 0));
+		assert(!LAB(&l, 0x4c, 2, 0, W(0)) && uf_be16(l.r) == 312 && l.r[4] == 0x40);
+		assert(!LAB(&l, 0x4b, 2, 0, 0) && !uf_be16(l.r));
+		assert(!LAB(&l, 0x4c, 2, 0, W(0)) && (l.ext ? l.reply.len == 14 : !uf_be32(l.r)));
+	}
+}
+
+static void test_pm_pending(void)
+{
+	struct uf_pm pm = { 0 };
+	struct uf_pm_notice event;
+	struct uf_omci_frame out;
+	unsigned char request[40] = { 0, 1, DELETE, 10, W(312), W(1) }, reply[32] = { 0 };
+
+	pm.control[0] = (struct uf_pm_control){ .entity = 312, .id = 1 };
+	pm.bin[0].alarms = 0x80;
+	assert(uf_pm_prepare(&pm, 0, &out, &event));
+	uf_pm_submitted(&pm, &event, 11);
+	assert(!uf_pm_prepare(&pm, 0, &out, &event));
+	uf_pm_confirm(&pm, 10);
+	assert(pm.sequence == 1 && !pm.bin[0].reported);
+	pm.boundary = UF_PM_PERIOD;
+	uf_pm_tick(&pm, pm.boundary, &(struct uf_pm_source){ .max_age_ns = 1000000000ULL });
+	pm.bin[0].alarms = 0x80;
+	uf_pm_confirm(&pm, 11);
+	assert(pm.bin[0].clearing && pm.sequence == 1);
+	assert(lab_notification(&pm, 0, &out) && !out.bytes[8] && pm.sequence == 2);
+	assert(lab_notification(&pm, 0, &out) && out.bytes[8] == 0x80 && pm.sequence == 3);
+	uf_pm_sync(&pm, UF_PM_PERIOD, 0);
+	assert(uf_pm_prepare(&pm, 1, &out, &event) && !out.bytes[10]);
+	uf_pm_submitted(&pm, &event, 12);
+	assert(uf_pm_request(&pm, 0xfe00, 1, request, 0, reply, 1) == 1 && !reply[0]);
+	request[2] = CREATE;
+	assert(uf_pm_request(&pm, 0xfe00, 1, request, 2, reply, 1) == 1 && !reply[0]);
+	pm.bin[0].alarms = 0x40;
+	uf_pm_confirm(&pm, 12);
+	assert(pm.sequence == 4 && !pm.bin[0].reported);
+	assert(uf_pm_prepare(&pm, 1, &out, &event) && out.bytes[10] == 0x40);
+	uf_pm_submitted(&pm, &event, 13);
+	request[2] = 0x4b;
+	assert(uf_pm_alarms(&pm, UF_PM_PERIOD + 1, request, reply, 1) == 2);
+	uf_pm_confirm(&pm, 13);
+	assert(!pm.sequence && pm.bin[0].reported == 0x40 && !lab_notification(&pm, 1, &out));
+	/* The acknowledgement of an old assertion cannot mark a newly
+	 * created monitor with the same instance number as reported. */
+	pm.bin[0].alarms = 0xc0;
+	assert(uf_pm_prepare(&pm, 1, &out, &event));
+	uf_pm_submitted(&pm, &event, 14);
+	request[2] = DELETE;
+	assert(uf_pm_request(&pm, 0xfe00, 1, request, 0, reply, 1) == 1 && !reply[0]);
+	request[2] = CREATE;
+	assert(uf_pm_request(&pm, 0xfe00, 1, request, 2, reply, 1) == 1 && !reply[0]);
+	uf_pm_confirm(&pm, 14);
+	assert(pm.sequence == 1 && !pm.bin[0].reported && !lab_notification(&pm, 1, &out));
+}
+
+/* A cumulative snapshot exactly on the 15-minute boundary closes one
+ * interval and establishes the next reference without losing a delta. */
+static void test_pm_boundary(void)
+{
+	struct pm_fixture meter = { 0 };
+	struct uf_pm_sample *s = &meter.sample;
+	struct uf_pm_source source = test_meter(&meter);
+	struct uf_mib_profile profile = lab_profile;
+	struct lab l;
+
+	source.supported = UF_PM_FEC;
+	profile.counters = &source;
+	for (l.ext = 0; l.ext <= 1; l.ext++)
+		for (unsigned int kind = 0; kind < 10; kind++) {
+			struct uf_pm *pm = &l.b.ch.mib.pm;
+			unsigned int start = l.ext ? 7 : 3;
+
+			lab_open(&l, &profile);
+			*s = (struct uf_pm_sample){ .epoch = 11, .revision = l.b.ch.revision, .series = 1,
+				.stamp_ns = l.b.end, .entity = 312, .id = 1, .count = 5 };
+			assert(!LAB(&l, CREATE, 312, 1, W(0)));
+			s->stamp_ns = l.b.end = pm->boundary - 1000000000ULL;
+			s->total[0] = 899;
+			s->total[1] = 1;
+			assert(!LAB(&l, 0x5c, 312, 1, W(0x2000)) && uf_be32(l.r + start) == 899);
+			s->stamp_ns = l.b.end = pm->boundary;
+			s->total[0]++;
+			switch (kind) {
+			case 1: s->stamp_ns = ++l.b.end; break;
+			case 2: s->series++; s->total[0] = 0; break;
+			case 3: s->total[1]--; break;
+			case 4: s->revision++; break;
+			case 5: s->stamp_ns++; break;
+			case 6: s->stamp_ns = ++l.b.end; s->total[1]--; break;
+			case 7: l.b.end += source.max_age_ns; break;
+			case 8: s->stamp_ns--; s->total[1]--; break;
+			case 9: s->stamp_ns--; s->series++; break;
+			}
+			assert(!LAB(&l, GET, 312, 1, W(0x2000)));
+			assert(uf_be32(l.r + start) == (kind ? 899U : 900U));
+			s->stamp_ns = ++l.b.end;
+			s->total[0]++;
+			assert(LAB(&l, 0x5c, 312, 1, W(0x2000)) == (kind > 2 ? 9 : 0));
+			if (kind <= 2)
+				assert(uf_be32(l.r + start) == 1);
+		}
+}
+
+static void test_pm_samples(void)
+{
+	struct pm_fixture meter = { 0 };
+	struct uf_pm_sample *s = &meter.sample;
+	struct uf_pm_source source = test_meter(&meter);
+	struct uf_mib_profile profile = lab_profile;
+	struct lab l;
+
+	source.supported = UF_PM_GEM;
+	profile.counters = &source;
+	for (l.ext = 0; l.ext <= 1; l.ext++) {
+		struct uf_pm *pm = &l.b.ch.mib.pm;
+		struct uf_pm_bin *b = &pm->bin[0];
+		struct uf_pm_sample saved;
+		unsigned int n, start = l.ext ? 7 : 3;
+
+		lab_open(&l, &profile);
+		lab_gem(&l, 1, 1);
+		*s = (struct uf_pm_sample){ .epoch = 11, .revision = l.b.ch.revision, .series = 2,
+			.stamp_ns = l.b.end, .entity = 341, .id = 7, .gem = l.b.ch.path.gem, .count = 4,
+			.total = { 100, 200, 300, 400 } };
+		assert(!LAB(&l, CREATE, 341, 7, W(0)));
+		n = meter.reads;
+		assert(LAB(&l, 0x5c, 341, 7, W(0)) == 3 && meter.reads == n);
+		assert(!LAB(&l, 0x5c, 341, 7, W(0xc000)) && meter.reads == n);
+		assert(LAB(&l, 0x5c, 341, 7, W(0xfc00)) == (l.ext ? 9 : 3));
+		assert(meter.reads == n + l.ext);
+		assert(LAB(&l, 0x5c, 341, 7, W(0x2000)) == 9);
+		s->stamp_ns = ++l.b.end;
+		s->total[0] += 7;
+		n = meter.reads;
+		assert(!LAB(&l, 0x5c, 341, 7, W(0x2000)) && uf_be32(l.r + start) == 7);
+		assert(meter.reads == n + 1); /* Duplicate TCI replays the response. */
+		assert(!LAB(&l, 0x5c, 341, 7, W(0x2000)) && uf_be32(l.r + start) == 7);
+		saved = *s;
+		for (unsigned int i = 0; i < 13; i++) {
+			*s = saved;
+			s->stamp_ns = ++l.b.end;
+			s->total[0] += 2;
+			switch (i) {
+			case 0: s->epoch++; break;
+			case 1: s->revision++; break;
+			case 2: s->entity++; break;
+			case 3: s->id++; break;
+			case 4: s->gem++; break;
+			case 5: s->count--; break;
+			case 6: s->series = 0; break;
+			case 7: s->series--; break;
+			case 8: s->stamp_ns++; break;
+			case 9: s->stamp_ns = saved.stamp_ns - 1; break;
+			case 10: s->stamp_ns = saved.stamp_ns; break;
+			case 11: s->total[3]--; break;
+			case 12: meter.error = -EIO; break;
+			}
+			assert(LAB(&l, 0x5c, 341, 7, W(0x6001)) == 9);
+			assert(uf_be16(l.r + 1) == 0x4000 && !uf_be16(l.r + start));
+			assert(uf_be16(l.r + (l.ext ? 3 : 28)) == 1);
+			assert(uf_be16(l.r + (l.ext ? 5 : 30)) == 0x2000);
+			assert(!b->usable && b->last.stamp_ns == saved.stamp_ns && b->accumulating[0] == 7);
+		}
+		meter.error = 0;
+		l.b.end = s->stamp_ns + source.max_age_ns;
+		assert(LAB(&l, 0x5c, 341, 7, W(0x2000)) == 9 && b->accumulating[0] == 7);
+		s->stamp_ns = l.b.end;
+		assert(!LAB(&l, 0x5c, 341, 7, W(0x2000)) && uf_be32(l.r + start) == 9);
+		s->series++;
+		s->stamp_ns = ++l.b.end;
+		s->total[0] = 1;
+		assert(LAB(&l, 0x5c, 341, 7, W(0x2000)) == 9);
+		s->stamp_ns = pm->boundary - 1;
+		l.b.end = s->stamp_ns;
+		s->total[0] += 3;
+		assert(!LAB(&l, 0x5c, 341, 7, W(0x2000)) && uf_be32(l.r + start) == 12);
+		l.b.end++;
+		assert(!LAB(&l, GET, 341, 7, W(0x2000)) && uf_be32(l.r + start) == 12);
+		/* Changing the GEM through Set retires old history even when
+		 * the source still returns the previous port's sample. */
+		assert(LAB(&l, SET, 268, 7, W(0x8000), W(0x123)) == 3);
+		assert(!LAB(&l, GET, 341, 7, W(0x2000)) && uf_be32(l.r + start) == 12);
+		l.b.expected_gem = 0x556;
+		assert(!LAB(&l, SET, 268, 7, W(0x8000), W(0x556)));
+		assert(LAB(&l, GET, 341, 7, W(0x2000)) == 9 && !b->history);
+		s->gem = 0x556;
+		s->revision = l.b.ch.revision;
+		s->stamp_ns = ++l.b.end;
+		s->total[0] = 900;
+		assert(LAB(&l, 0x5c, 341, 7, W(0x2000)) == 9);
+		s->stamp_ns = l.b.end = pm->boundary - source.max_age_ns;
+		s->total[0]++;
+		assert(!LAB(&l, 0x5c, 341, 7, W(0x2000)) && uf_be32(l.r + start) == 1);
+		l.b.end = pm->boundary;
+		assert(LAB(&l, GET, 341, 7, W(0x2000)) == 9);
+		assert(!LAB(&l, DELETE, 341, 7, 0));
+		n = meter.reads;
+		assert(LAB(&l, 0x5c, 341, 7, W(0x2000)) == 5 && meter.reads == n);
+
+		many_open(&l, MANY_VID(0), 2);
+		many_base(&l);
+		for (unsigned int i = 0; i < 2; i++)
+			for (unsigned int j = 0; j < MANY_STEPS; j++)
+				assert(!many_step(&l, i, j));
+		assert(l.b.ch.path.gem == MANY_GEM(0));
+		l.b.ch.profile.counters = &source;
+		*s = (struct uf_pm_sample){ .epoch = 11, .revision = l.b.ch.revision, .series = 1,
+			.stamp_ns = l.b.end, .entity = 341, .id = MANY_CTP(1), .gem = MANY_GEM(1),
+			.count = 4, .total = { 500 } };
+		assert(!LAB(&l, CREATE, 341, s->id, W(0)));
+		s->gem = MANY_GEM(0);
+		s->stamp_ns = ++l.b.end;
+		s->total[0] = 2000;
+		assert(LAB(&l, 0x5c, 341, s->id, W(0x2000)) == 9);
+		s->gem = MANY_GEM(1);
+		s->stamp_ns = ++l.b.end;
+		s->total[0] = 512;
+		assert(!LAB(&l, 0x5c, 341, s->id, W(0x2000)) && uf_be32(l.r + start) == 12);
+		assert(!LAB(&l, 0x4f, 2, 0, 0));
+		n = meter.reads;
+		assert(LAB(&l, 0x5c, 341, s->id, W(0x2000)) == 5 && meter.reads == n);
+	}
+}
+
 int main(int argc, char **argv)
 {
 	struct bench b;
 
 	if (argc == 2 && !strcmp(argv[1], "--sequence"))
 		return replay_sequence();
+	if (argc == 2 && !strcmp(argv[1], "--subscriber"))
+		return subscriber_inventory();
+	if (argc == 2 && !strcmp(argv[1], "--catalog"))
+		return catalog_inventory();
+	if (argc == 2 && !strcmp(argv[1], "--alarms"))
+		return alarm_inventory();
+	if (argc == 2 && !strcmp(argv[1], "--pm-clock"))
+		return pm_clock_inventory();
 	assert(argc == 1);
 	test_reads(0);
 	test_reads(1);
@@ -1461,7 +2862,33 @@ int main(int argc, char **argv)
 	test_discovery_vectors();
 	test_common_profile();
 	test_extended_inventory();
-	test_omci_time_and_alarms();
+	test_omci_time_and_alarms(&(struct uf_mib_profile){
+		.present = 1, .extended = 1, .unit = 255, .security = 1,
+		.image = { { "LAB-A", 1, 1, 1 }, { "LAB-B", 0, 0, 1 } }
+	});
+	test_omci_time_and_alarms(&lab_profile);
+	test_set_table();
+	test_pm();
+	test_pm_samples();
+	test_pm_boundary();
+	test_pm_cached_close();
+	test_pm_series();
+	test_pm_revision();
+	test_pm_arc();
+	test_pm_final_alert();
+	test_pm_pending();
+	test_pm_reset();
+	test_alarm_audit();
+	test_notification_format();
+	test_catalog();
+	test_self_check();
+	test_ani_optics();
+	test_ani_local_order();
+	test_ani_alarms();
+	test_ani_alarm_range();
+	test_ani_order();
+	test_ani_fec_arc();
+	test_image_protocol();
 	test_omci_error_replies();
 	test_tci_slots();
 	test_mib_timing();

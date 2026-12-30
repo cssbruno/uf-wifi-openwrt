@@ -28,11 +28,13 @@ The result points out mismatched fields without printing the values. The exit co
 
 ## OMCI profile before the bench
 
+To check an OMCI profile or sequence without a built image, add `--structure-only`. This mode omits the firmware CRC32 and marks the JSON result with `structure_only: true`. The other checks still require a built image.
+
 ```sh
 python3 -B openwrt/offline.py --omci-profile openwrt/examples/omci-profile.json --json
 ```
 
-The example contains 13 fictitious requests for the ten implemented classes. Use only identifiers, operation names and masks. Do not include attribute values, raw messages or credentials. Declare the available inventory in `inventory` (`missing`, `basic` or `extended`), the `tcont` instance and the instances of `ctp`, `gal` and `iw`. Use `null` for any of these three entities that is absent. The Ethernet interworking point depends on CTP and GAL.
+The example contains 13 fictitious requests for the ten common classes. Declare the available inventory in `inventory` (`missing`, `basic` or `extended`), the first `tcont` instance and the primary instances of `ctp`, `gal` and `iw`. Use `null` for any of these three entities that is absent. Zero is a valid instance for all three. Keep raw messages, attribute payloads and credentials out of the file.
 
 Each request gives the basic or extended format, the class, the instance, the operation and the mask with four hexadecimal digits. Use `0000` in operations without a mask. The analysis points out incompatible requests and basic Get responses that would exceed 25 bytes of attributes. The provisioning order, the values, the physical inventory and acceptance by the OLT require separate confirmation.
 
@@ -50,12 +52,126 @@ The model starts after the management channel is opened, with the T-CONT declare
 | --- | --- |
 | `mib_upload` | Freezes the list of instances and masks of the MIB at that moment. A new read replaces the previous one. |
 | `mib_upload_next` | Requests the next row, starting at index zero, in the format in which the read started. The short 13-request example asks for one of the ten expected rows. The summary states explicitly how many were requested. |
-| `create` | Class 266 requires the instances of 268 and 272. Each dynamic class has a single instance in this driver. |
+| `create` | Ethernet interworking (266) needs its CTP (268) and GAL (272). The inventory determines the number of free slots. |
 | `get` and `set` | The dynamic instance must exist. Masks do not reveal the configured value or prove the allocation. |
-| `delete` | Class 266 must be withdrawn before deleting the CTP or the GAL it references. |
+| `get_next` | First read the VLAN table (171, mask `0400`) or the matching class 287 capability table (`8000` or `4000`). The VLAN snapshot survives Delete. |
+| `get_all_alarms`, `get_all_alarms_next` | Use ONU data (2), instance 0. Start an [alarm audit](#alarm-audit) before reading entries in the same format. |
+| `synchronize_time` | Use ONU-G (256), instance 0. The optional [`pm_offset_s`](#performance-intervals) aligns the performance intervals. The system clock stays unchanged. |
+| `delete` | Remove or redirect any interworking references before deleting a CTP or GAL. |
 | `mib_reset` | Discards the read in progress and withdraws the dynamic instances. The next read must start again. |
 
 A partial read is allowed. Exit code zero indicates consistency of the operations presented. Confirm the deadlines, the real sequence numbers, the values, the synchronization and the OLT's acceptance in a separate test.
+
+Each request can include `elapsed_ms`, the delay since the previous request in whole milliseconds from 0 through 4294967295. Omitted delays count as zero. The MIB upload, alarm list, VLAN operation table and each class 287 table expire independently after 60000 ms of inactivity. A successful continuation refreshes only its own timer. Include the time spent on any omitted retries in the next delay. The checker assumes a requested VLAN fragment exists because the masks alone cannot establish table length.
+
+### Performance intervals
+
+Run the [synthetic FEC sequence](../../openwrt/examples/omci-pm.json) to check both sides of a 15-minute boundary.
+
+```sh
+python3 -B openwrt/offline.py --structure-only --omci-sequence openwrt/examples/omci-pm.json
+```
+
+On Synchronize Time, supply `pm_offset_s` as the whole seconds since the last quarter hour, from 0 through 899. Compute it as `(minute % 15) * 60 + second`. Omitting the field models a command with no timestamp and starts a full interval. Before the first synchronization the checker leaves the clock unknown.
+
+The example starts with one second left. Request 3 reads current counters with 1 ms left. Request 4 reads the previous counters just as interval 1 begins. MIB Reset removes the monitor and keeps the clock. After another 255 intervals the recreated monitor reads interval 0.
+
+In JSON, `pm_clock` reports the last `sync_request`, the one-byte `interval` and `remaining_ms`. It appears on synchronization, on subsequent PM reads selecting mask bit `8000` and in the final summary of a consistent synchronized sequence, including the OLT profile summary. On counter reads, `pm_bin` identifies the requested interval as `previous` for Get or `current` for Get Current Data. The clock alone cannot establish whether the ONU has valid measurements. Check the returned attribute masks and values separately.
+
+### Alarm audit
+
+Run the [synthetic alarm sequence](../../openwrt/examples/omci-alarms.json) without a firmware image.
+
+```sh
+python3 -B openwrt/offline.py --structure-only --omci-sequence openwrt/examples/omci-alarms.json
+```
+
+Get All Alarms accepts `alarm_mode` 0 (all alarms, the default) or 1 (omit alarms under reporting control). Supply `alarm_count` when the number of instances in the reply is known. Each instance contributes at most one record, even when several conditions are active. The checker rejects a count larger than the number of possible reporting instances at the time of the request.
+
+If the ANI-G reporting control state is known at the instant of the audit, include `ani_arc` as 0 or 1 on Get All Alarms. Leave it out when uncertain. An earlier Set mask alone cannot establish its value. With `alarm_mode` 1 and `ani_arc` 1, the checker excludes ANI-G (263) and FEC (312) from the count. Both Ethernet directions (321 and 322) remain eligible.
+
+Get All Alarms Next accepts an optional `sequence` from 0 through 65535. The first implicit index is zero. A returned record advances the cursor to the following index. An out-of-range request returns `empty` and leaves the cursor and timer unchanged. Missing, expired and wrong-format snapshots also return `empty` and produce a sequence mismatch.
+
+For a nonempty response, optionally supply both `alarm_class` and `alarm_instance` from the returned record. The request itself still targets class 2, instance 0. This driver lists ANI-G first when present, followed by reporting monitors in slot order. The checker freezes the eligible instances when the audit starts and allows gaps for inactive alarms. It accepts repeated indices and reads in any order. It flags a changed identity at the same index, an impossible order or a record outside the snapshot. The `records` list in the report contains one entry per observed index. No frame payload or optical readings are required.
+
+The report includes `alarm_readings` in both the sequence output and the OLT plan. If the count is unknown, `max_count` gives an upper bound and `possible` means the requested record could exist. In that case the checker advances the cursor and refreshes the timer on the assumption that the record was present. The example supplies both counts. It reads the second record after the monitor has been deleted, repeats that index and then probes an empty list.
+
+## Subscriber and router inventory
+
+The optional `subscriber` object in [the two-connection example](../../openwrt/examples/omci-subscriber.json) adds the inventory from [the service model](../driver/SERVICES.md). The JSON output includes the surviving dynamic instances and their interworking pointers.
+
+```sh
+python3 -B openwrt/offline.py --omci-sequence openwrt/examples/omci-subscriber.json --json
+```
+
+Supply `ethernet` and `veip` as UNI instance IDs. Zero omits that interface. At least one must be present. Supply `queues` as up to 128 distinct queue IDs in inventory order, including at least one upstream ID with bit 15 set. The driver separately checks the related ports and queue attributes. Use `tconts: 0` for a single connection with a bridge. A count from 1 to 8 selects the router profile with consecutive T-CONT IDs, per-slot cardholders and packs, and ANI-G instance 32769. It supports up to 12 CTPs, four GAL profiles, 48 dynamic subscriber entities and two VLAN tagging tables within those 48 slots.
+
+For [service planning](PREPARE-SERVICE.md), record the related T-CONT of each upstream queue in `subscriber.queue_tconts`. Use the order of `queues`, skipping downstream IDs. For example, with `queues` set to `[32776, 1, 32768, 2]`, the list `[32770, 32769]` assigns queue 32776 to T-CONT 32770 and queue 32768 to T-CONT 32769. Each T-CONT must be in the declared inventory.
+
+The [UF-WIFI inventory](../../openwrt/examples/omci-ani.json) uses the shorthand `"queue_tconts": "uf-wifi"`. It follows the board's groups of eight upstream queues starting at 32768, with the first group on T-CONT 32769. Other layouts can supply the explicit list. Older inventories without this field still support structural checks. With just one T-CONT the association is implicit. With several, planning reports an unconfirmed queue association until the mapping is supplied.
+
+For a comparison with the original headers, set `router` to `false` inside `subscriber`. With several connections the original headers keep the single cardholder at instance 256 and support ME 281. Per-slot packs, MEs 280 and 309–311, changes of direction and moves between CTPs require the router patches.
+
+With several connections, the primary IW inherits the top-level `ctp` and `gal` on Create. Give both IDs explicitly for every additional IW and for multicast (281). On Set include the pointers selected by bits `8000` and `0200`. A multicast GAL of zero is unused. A data IW can refer to GAL instance zero. For broadcast, declare `direction` as `downstream` on CTP Create and use `gal: null` on the broadcast IW. A later Set may use either `0` or `65535` for that unused GAL pointer.
+
+A CTP defaults to `bidirectional`. Both profiles allow repeating its current direction. To change direction in the router profile, include `direction` and the direction bit `2000`. Conversion to bidirectional also needs the T-CONT bit `4000`.
+
+The checker compares the class, instance and mask of each Upload Next row with the inventory frozen at Upload. For the VLAN operation table, the sequence establishes read order only. The number of rows depends on the values programmed by the OLT.
+
+### Optional OMCI capabilities
+
+The [management example](../../openwrt/examples/omci-management.json) contains 22 synthetic requests. Run the structural check from the repository root.
+
+```sh
+python3 -B openwrt/offline.py --structure-only --omci-sequence openwrt/examples/omci-management.json --json
+```
+
+An optional `capabilities` list declares features of the simulated owner. Omit it to keep all optional sources and management callbacks disabled.
+
+When the sequence reads class 287, the report lists the predicted classes and message types in `catalog`. Each Get includes the selected lengths in `table_sizes` and each successful Get Next includes a `fragment` with its index, byte offset and useful byte count. In the example, the 60-byte class table fits in one extended reply. In basic format the three parts carry 29, 29 and 2 bytes. Join the bytes before decoding the two-byte class identifiers.
+
+On class 171 or 287 Get Next, an optional integer `sequence` from 0 through 65535 selects the fragment explicitly. Otherwise the checker starts at zero for each table and advances after each successful read. A Get restarts the selected table or tables. An out-of-range request leaves both the position and the expiry time unchanged.
+
+The class 171 VLAN operation table starts with three 16-byte rows. The first basic reply carries 29 bytes and the second carries 19. An extended reply carries the entire table. Get freezes the rows for the selected instance. A subsequent Set or Delete leaves that copy readable until the next table Get, expiry or MIB Reset.
+
+The profile does not contain row keys or treatments. A Set can insert, replace or delete one row. A Set Table can change several. To resolve the resulting uncertainty, supply the observed `table_rows` on a class 171 Get whose mask includes `0400`. The checker accepts 0 through 12 rows consistent with earlier operations. Otherwise it rejects indices beyond the largest possible table and reports `null` for an unknown length. A possible fragment with unknown length does not establish that the ONU returned it.
+
+For a consistent sequence with an alarm source, `notifications.first_extended_request` identifies the first extended request in this activation. It is `null` while notifications remain in basic format. A later basic request or MIB Reset leaves that selection intact. The OLT plan reports this separately from the format of the last service change.
+
+| Capability | Order checked |
+| --- | --- |
+| `ani_test`, `ani_rx_power`, `ani_tx_power` | Test the ANI-G on its inventory instance. Each power source also enables Test and alarm reporting control (`0180`). RX provides level `0040` and limits `0030`. TX provides level `0004` and limits `0003`. |
+| `fec_pm`, `gem_pm`, `downstream_pm`, `upstream_pm` | Create the monitor on an existing ANI-G, GEM CTP or bridge port before `get_current_data`. Both Ethernet directions require a subscriber inventory. Remove the monitor before deleting its port. Thresholds and monitors share 16 slots. |
+| `software_download` | Start a download, send one or more sections and end it on the same image. MIB Reset cancels an open transfer. Its target remains unavailable for activation or commit until a new transfer finishes successfully. |
+| `activate_software`, `commit_software`, `reboot` | Each requires its own capability and a closed transfer. |
+
+Self-test uses class 256 or an installed circuit pack. Set Table uses extended format on an existing class 171 instance and mask `0400`. The planner checks request structure and order only. It assumes a fresh sample for each declared optical power source when predicting the ANI-G upload mask. It has no image payload, counter values, active bank state or DMA completions. Passing this example does not enable any [management operations](../driver/OMCI.md#management-capabilities) on a board.
+
+The [channel tests](../../tests/driver/test_channel.c) exercise [performance monitoring](../driver/OMCI.md#performance-monitoring) and [optical power alarms](../driver/OMCI.md#optical-power-alarms) with synthetic snapshots in both formats. They check replay, out-of-order and conflicting power samples, counter resets, a changed GEM assignment, simultaneous services and ARC expiry. The [duplex tests](../../tests/driver/test_omcc_duplex.c) run 16 [notification delivery cases](../driver/OMCI.md#alarm-transmission), including failed submissions, timeouts, immediate and delayed completions, recovery during transmission and queue teardown. These checks do not establish physical counter or power sensor availability.
+
+Run the channel and OMCC fixtures on the host from the repository root.
+
+```sh
+python3 -B tests/driver/test_monitor.py -k channel -k omcc
+```
+
+The [line model](../../tests/driver/test_fuzz_line.c) exercises 100 successful recoveries from O6 with an active ANI alarm or a running ARC timer, then repeats those 100 cases with the temperature-only inventory. It checks that limits and frozen alarm records survive the interruption, that only a new O5 measurement can restart the timer and that pre-loss temperature readings stay unavailable. Run both provider input tests for the host and, when available, MIPS under QEMU.
+
+```sh
+python3 -B tests/driver/test_fuzz.py -k provider_input
+```
+
+The [laser chip model](../../tests/driver/test_outage.c) feeds 14 synthetic register readings per tracking pass. After discarding the two smallest and two largest, the ten remaining samples cover all 1,501 possible means from 233 K through 383 K in 0.1 K increments. The check follows each value through the board cache and the signed ANI-G temperature field. It also checks the first invalid mean on either side and verifies that a Test request adds no bus transaction. This runs on the host and repeats on MIPS when the cross compiler, target zlib headers and QEMU are available.
+
+```sh
+python3 -B tests/driver/test_outage.py
+```
+
+The [UF-WIFI example](../../openwrt/examples/omci-ani.json) models the baseline inventory with eight T-CONTs and 66 queues. It requests [optical line supervision](../driver/OMCI.md#optical-line-supervision) on ANI-G instance 32769. Only temperature is available from the normal tracking loop.
+
+```sh
+python3 -B openwrt/offline.py --structure-only --omci-sequence openwrt/examples/omci-ani.json
+```
 
 ## OMCI management descriptors
 
@@ -272,6 +388,7 @@ python3 -B openwrt/offline.py --traffic openwrt/examples/traffic.json --qemu-ser
 | Field | How to interpret |
 | --- | --- |
 | Interface and grant | Two rounds on `pon0`, one on VLAN 303 and eight on VLAN 600. The lease reading must remain the same at both ends of the measurement. VLAN 600 uses the MIPS DHCP client. |
+| Session and revision | Each new grant must advance the generation. In the same session the revision may stay the same or increase. A lower revision invalidates the traffic history. |
 | IPv4 MTU | In both directions, the stack confirmed MTU 1,500 with fragmentation prohibited, delivered 1,472 bytes of UDP payload and locally rejected 1,473 bytes of payload. |
 | Round trip | Each round has 32 UDP echoes of 1,024 bytes. The p50 and p95 times are the values at positions 16 and 31 of the sorted list, including the peer's response time. |
 | TCP per direction | First the test sends 32,768 bytes upstream, then the same load downstream. The goodput uses the bytes received and the time of each transfer. |

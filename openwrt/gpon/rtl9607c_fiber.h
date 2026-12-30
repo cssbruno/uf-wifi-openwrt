@@ -35,6 +35,10 @@ struct uf_fiber_board {
 	 * as context. Leave both zero until the source and bound are known. */
 	int (*gem)(void *, struct uf_encryption_sample *, u64 *);
 	u64 gem_interval_ns;
+	/* Optional, immutable through close. Kept separate from GEM encryption. */
+	const struct uf_pm_source *counters;
+	/* Optional calibrated line readings. Update the cache under RTNL. */
+	const struct uf_ani_source *optics;
 };
 
 struct uf_fiber_service {
@@ -58,6 +62,7 @@ struct uf_fiber {
 	struct uf_rx_gate gate;
 	struct uf_omcc_sid omcc;
 	struct uf_mib_profile mib;
+	struct uf_ani_source ani;
 	struct uf_queue_profile queue[UF_FIBER_QUEUES];
 	unsigned char password[UF_FIBER_PASSWORD];
 	bool registered;		/* The owner set a password. */

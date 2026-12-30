@@ -26,7 +26,7 @@
  * current data service. Never store packet contents or guess a WAN from
  * an untagged frame, a priority tag or a second service. */
 struct uf_vlan_sample {
-	struct { u16 vid; u32 frames; } tags[8];
+	struct { u16 vid; u32 frames; } tags[UF_SERVICE_VIDS];
 	u32 used, untagged, other;
 };
 

@@ -30,7 +30,9 @@ struct uf_provision {
 	u32 seen_revision, tries, refused;
 	int last;
 	struct uf_offers offers;	/* scratch space for a message */
-	bool ready, armed, pinned, broadcast, lost, warned;
+	/* One warning per GEM Port-ID and kind in each session. */
+	u32 broadcast[UF_PORT_LIMIT / 32], lost[UF_PORT_LIMIT / 32];
+	bool ready, armed, pinned, warned;
 };
 
 int uf_provision_init(struct uf_provision *p);

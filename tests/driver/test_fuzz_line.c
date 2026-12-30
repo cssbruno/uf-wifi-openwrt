@@ -692,10 +692,12 @@ static void popup_mode(struct uf_controller *c, unsigned int active)
 
 static void popup_recovery(struct uf_controller *c)
 {
-	unsigned int i;
-
 	memset(air.queue, 0, sizeof(air.queue));
-	for (i = 0; i < 212; i++) {
+	/* Repeat all 100 successful provisioned recoveries (cases 10..109)
+	 * with the temperature-only inventory used on the UF-WIFI. */
+	for (unsigned int trial = 0; trial < 212 + 100; trial++) {
+		bool temperature_only = trial >= 212;
+		unsigned int i = temperature_only ? 10 + (trial - 212) : trial;
 		u64 end;
 		unsigned int releases = air.resumes;
 
@@ -757,6 +759,35 @@ static void popup_recovery(struct uf_controller *c)
 			c->revised = popup_revised;
 			air.clock += (u64)age * NSEC_PER_MSEC;
 			if (age < 100) {
+				struct uf_mib_profile original = c->gtc.profile;
+				struct uf_pm *pm = &c->gtc.mib.pm;
+				struct uf_ani_source power = {
+					.max_age_ns = 2ULL * NSEC_PER_SEC, .stamp_ns = air.clock,
+					.supported = UF_ANI_RX, .valid = UF_ANI_RX,
+					.rx_mdbm = age & 1 ? -31000 : -20000,
+				};
+				struct uf_ani_source sensor = {
+					.max_age_ns = 2ULL * NSEC_PER_SEC, .stamp_ns = air.clock,
+					.supported = UF_ANI_TEMPERATURE, .valid = UF_ANI_TEMPERATURE,
+					.temperature_mc = 24850, .power = temperature_only ? NULL : &power,
+				};
+				unsigned char values[15], audit[10] = { [2] = 0x4b }, record[32] = { 0 };
+
+				c->gtc.profile = (struct uf_mib_profile){
+					.present = 1, .security = 1, .unit = 255, .ani = &sensor, .extended = 1,
+					.image = { { "A", 1, 1, 1 }, { "B", 0, 0, 1 } },
+				};
+				c->gtc.extended_rx = 1;
+				if (sensor.power) {
+					uf_pm_watch_ani(pm, &c->gtc.profile, air.clock);
+					pm->ani.settings.rx_low = 60;
+					pm->ani.settings.arc = pm->ani.settings.interval = 1;
+					uf_pm_watch_ani(pm, &c->gtc.profile, air.clock);
+					assert(pm->ani.timing == !(age & 1) && !!pm->ani.alarms == (age & 1));
+					assert(uf_pm_alarms(pm, air.clock, audit, record, 1) == 2);
+					assert(uf_be16(record) == (age & 1));
+				}
+				assert(uf_ani_test(&sensor, &pm->ani, air.clock, values) == 1U + !!sensor.power);
 				assert(!receive_events(c) && air.held && !c->gtc.operational &&
 				       !c->online && c->stream.generation == 1 && !c->omcc.active && !c->fabric.owned);
 				assert(!chip.cam[1][1].used && !chip.cam[1][127].used && !data_ready(c));
@@ -774,6 +805,27 @@ static void popup_recovery(struct uf_controller *c)
 				}
 				assert(!receive_events(c) && c->gtc.operational && c->omcc.active &&
 				       c->gtc.revision == 5 && c->gtc.mib.sync == 7 && air.resumes == releases + 1 + (age & 1));
+				assert(!c->gtc.extended_rx && c->gtc.profile.extended);
+				/* A short O6 interrupts even the temperature-only profile.
+				 * Live observations and frozen alarm reads are independent. */
+				assert(!uf_ani_test(&sensor, &pm->ani, air.clock, values));
+				sensor.stamp_ns = air.clock;
+				assert(uf_ani_test(&sensor, &pm->ani, air.clock, values) == 1 && values[12] == 12);
+				if (sensor.power) {
+					assert(pm->ani.power_ns > power.stamp_ns && !pm->ani.timing);
+					assert(pm->ani.settings.arc && pm->ani.settings.rx_low == 60);
+					uf_pm_watch_ani(pm, &c->gtc.profile, air.clock);
+					assert(!pm->ani.timing && !!pm->ani.alarms == (age & 1));
+					power.rx_mdbm = -20000;
+					power.stamp_ns = air.clock;
+					uf_pm_watch_ani(pm, &c->gtc.profile, air.clock);
+					assert(!pm->ani.alarms && pm->ani.timing && pm->ani.clear_ns == air.clock);
+					audit[2] = 0x4c;
+					assert(uf_pm_alarms(pm, air.clock, audit, record, 1) == (age & 1 ? 32U : 0U));
+					if (age & 1)
+						assert(uf_be16(record) == 263 && record[4] == 0x80);
+				}
+				c->gtc.profile = original;
 				assert(c->queues.awaiting_rx && !data_ready(c) && c->gtc.path_format == 10);
 				assert(!!uf_port_stated(&c->gtc.oam.ports, 1724) == !!policy);
 				assert(!!uf_port_encrypted(&c->gtc.oam.ports, 1724) == (policy == 2));
@@ -919,6 +971,8 @@ static void popup_recovery(struct uf_controller *c)
 	}
 	puts("O6: directed, broadcast and fresh ranging, TO2, foreign ID, deactivation, stale ID, queue and alarm");
 	puts("O6: 200 loss ages with OMCC configured, 100 restorations and 100 expired windows");
+	puts("O6: 100 restored ANI alarm policies required a fresh power sample");
+	puts("O6: 100 additional temperature-only restorations required a fresh tracking sample");
 }
 
 void fuzz_optics(unsigned int rounds)

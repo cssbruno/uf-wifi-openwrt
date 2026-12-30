@@ -18,7 +18,9 @@ const ticked = (i) => again ? http.formvalue('day' + i) === '1' : !daily || dail
 include('header');
 %}
 <div class="uf" data-page-url="{{ page }}">
-<div class="uf-title"><h2>{{ _('Devices') }}</h2></div>
+<div class="uf-title"><h2>{{ _('Devices') }}</h2>
+{% if (length(state.list)): %}<span class="uf-population">{{ _('Online now') }} <strong>{{ length(filter(state.list, d => !!d.port)) }} / {{ length(state.list) }}</strong></span>{% endif %}
+</div>
 {% if (feedback): %}
 <div role="status" class="alert-message {{ feedback[0] ? 'success' : 'error' }}">{{ entityencode(feedback[1]) }}</div>
 {% endif %}
@@ -71,14 +73,25 @@ include('header');
 <section class="cbi-section" id="uf-list" data-part>
 <h3>{{ _('On your network') }}</h3>
 {% if (length(state.list)): %}
-<table class="table">
+<div class="uf-filter" hidden>
+<input type="search" aria-label="{{ _('Find a device') }}" placeholder="{{ _('Name, IP or MAC address') }}" autocomplete="off" spellcheck="false">
+<div role="group" aria-label="{{ _('Connection') }}">
+<button type="button" value="all" aria-pressed="true">{{ _('All devices') }}</button>
+<button type="button" value="online" aria-pressed="false">{{ _('Online now') }}</button>
+<button type="button" value="paused" aria-pressed="false">{{ _('Internet paused') }}</button>
+<button type="button" value="new" aria-pressed="false">{{ _('New') }}</button>
+</div>
+<span role="status"></span>
+</div>
+<p class="uf-empty" hidden>{{ _('No matching devices. Try another name or filter.') }}</p>
+<table class="table" id="uf-clients">
 <tr class="tr table-titles"><th class="th">{{ _('Name') }}</th><th class="th">{{ _('Address') }}</th><th class="th">MAC</th><th class="th">{{ _('Connection') }}</th><th class="th"></th></tr>
 {% for (let d in state.list): %}
 <tr class="tr">
 <td class="td" data-title="{{ _('Name') }}"><strong class="ic i-{{ d.kind?.[1] ?? 'unknown' }}">{{ entityencode(d.name || d.says || _('No name')) }}</strong>{% if (d.waits): %} <b class="uf-new">{{ _('Waits for you') }}</b>{% elif (d.fresh): %} <b class="uf-new">{{ _('New') }}</b>{% endif %}{% if (d.kind): %}<small>{{ d.kind[0] }}</small>{% endif %}</td>
 <td class="td" data-title="{{ _('Address') }}">{{ d.guest && !d.now ? d.guest : d.now || d.host ? lan.home + (d.now ?? d.host) : _('None now') }}{{ d.host && !(d.guest && !d.now) ? d.now && d.now !== d.host ? sprintf(_(', then %s'), lan.home + d.host) : ' ' + _('(fixed)') : '' }}</td>
 <td class="td" data-title="MAC">{{ lan.colons(d.mac) }}</td>
-<td class="td" data-title="{{ _('Connection') }}">{{ d.port ? d.port + ' · ' + _('Online now') : d.ago != null ? sprintf(_('Last seen %s ago'), conn.lasting(d.ago)) : _('Not seen since power-on') }}{% if (d.paused == '1'): %} · <strong>{{ _('Internet paused') }}</strong>{% endif %}{% if (d.signal): %}<small>{{ d.signal }}</small>{% endif %}{% if (d.times): %}<small>{{ sprintf(_('No internet from %s'), lan.hours(d.times).text) }}</small>{% endif %}</td>
+<td class="td" data-title="{{ _('Connection') }}" data-presence="{{ d.port ? 'online' : 'away' }}"><span>{{ d.port ? d.port + ' · ' + _('Online now') : d.ago != null ? sprintf(_('Last seen %s ago'), conn.lasting(d.ago)) : _('Not seen since power-on') }}</span>{% if (d.paused == '1'): %} · <strong>{{ _('Internet paused') }}</strong>{% endif %}{% if (d.signal): %}<small>{{ d.signal }}</small>{% endif %}{% if (d.times): %}<small>{{ sprintf(_('No internet from %s'), lan.hours(d.times).text) }}</small>{% endif %}</td>
 <td class="td cbi-section-actions"><form action="{{ url }}" method="post"><input type="hidden" name="token" value="{{ ctx.authtoken }}"><input type="hidden" name="mac" value="{{ d.mac }}">
 <button class="btn cbi-button-edit" name="action" value="edit">{{ _('Edit') }}</button>
 {% if (d.waits): %}<button class="btn cbi-button-positive" name="action" value="allow">{{ _('Allow') }}</button>

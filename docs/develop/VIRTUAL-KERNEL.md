@@ -1,5 +1,24 @@
 # Tests in a virtual kernel
 
+## Quick O5 service check
+
+Run these from the repository root with the local OpenWrt source, MIPS compiler and QEMU user emulator used by the driver tests. Add `--pc` to the first three commands for a native-only check. The [launcher](../../scripts/onu_virtual.py) stages the fiber build's actual driver patches in a temporary directory. It never contacts a physical ONU or OLT.
+
+```sh
+python3 -B scripts/onu_virtual.py
+python3 -B scripts/onu_virtual.py --vlan 110 --olt 600 --prioridade 5
+python3 -B scripts/onu_virtual.py --matriz
+python3 -B scripts/onu_virtual.py --rede
+```
+
+The [synthetic OLT](../../tests/driver/virtual_onu.c) starts with the ONU already in O5. It sends the management requests and allocation changes through the driver's normal handlers. The first command uses VLAN 600 on both sides and PCP 5. The second should show O5 with no admitted service. A blocked row is expected when the test deliberately withdraws the active allocation, changes the VID or removes the priority mapping. A successful exit means all the observed decisions agreed with the scenario, including the refusals.
+
+The matrix checks 64 profiles with two opposite GEM mappings, in baseline and extended OMCI. When both VLANs match and PCP is zero, the test first copies the default priority. It verifies that a lone mapping for PCP 5 cannot carry PCP 0, then restores the PCP 0 mapping. The table check uses the same multi-T-CONT inventory, fixed octets for ME 171 and an update during retrieval as described in [ITU-T G.988, figure A.1.2-1](https://www.itu.int/rec/T-REC-G.988-202211-I/en).
+
+The quick run ends at VLAN admission. To exercise activation, IP addresses, DNS and TCP, `--rede` runs the separate IPoE guest below with its own fixed profile. This guest does not apply the router's mapper selection patch. It can take several minutes.
+
+## Virtual kernel and network
+
 The [driver test](../../tests/vm/test_vm.py) compiles the native ONU code with a synthetic switch into a temporary x86-64 guest module. It boots a diskless QEMU guest without a NIC, runs the image's MIPS BusyBox and console editor, and checks the kernel interface through sysfs and `ip link`. Only the guest loads the module. The test checks the controls and teardown without emulating the physical RTL9607C.
 
 Run as an ordinary user with `qemu-system-x86_64`, `qemu-mips-static`, GNU cpio, iproute2, kmod, a C compiler, the OpenSSL development headers and libraries, and a readable x86-64 Linux kernel with matching build headers. It uses `/boot/vmlinuz-$(uname -r)` and `/lib/modules/$(uname -r)/build` by default. Set `UF_GUEST_KERNEL` to another installed kernel release if needed. The guest kernel needs module loading, regmap, the built-in I²C core (`CONFIG_I2C=y`), IRQ simulation (`CONFIG_IRQ_SIM=y`), IPv4, network namespaces, 802.1Q, Linux bridges and dummy Ethernet devices. For modular networking support the builder uses `modprobe --show-depends` to package the dependencies in the guest. The MIPS shell runs the image's VLAN worker. An x86-64 copy of `ip` handles the guest kernel's native-endian VLAN netlink attributes.

@@ -8,8 +8,8 @@
  * Nothing here grants a VLAN, and the choice of the service never reads it. */
 struct uf_offers {
 	unsigned int connections;	/* GEM ports in both directions that lead to a bridge */
-	unsigned int open;		/* ports of the bridge towards them that name no VLAN */
-	unsigned int vid[128];		/* one bit for each VLAN that the others name */
+	unsigned int open;		/* ANI ports without a demonstrably complete list */
+	unsigned int vid[128];		/* one bit for each VLAN named, even on an open port */
 	/* GEM ports of the service's mapper for priorities that it does not
 	 * have. Frames that the OLT sends there are lost. */
 	unsigned int lost, gem[8];
@@ -34,11 +34,12 @@ static inline unsigned int uf_offers_filter(struct uf_offers *o, const struct uf
 	return named;
 }
 
-/* The VLANs that a tagging table writes or lets through by number. */
+/* A table can name a VID and still let every other VID through. Only
+ * claim a bound when every surviving tagged output has a known VID. */
 static inline unsigned int uf_offers_table(struct uf_offers *o, const struct uf_links *l,
-					   const struct uf_me *table)
+					   const struct uf_me *table, unsigned int *bounded)
 {
-	unsigned int i, j, named = 0;
+	unsigned int i, j, named = 0, any = 0;
 
 	for (i = 0; table && i < UF_LINK_TAGS; i++) {
 		if (!l->tags[i].present || l->tags[i].id != table->id)
@@ -51,11 +52,15 @@ static inline unsigned int uf_offers_table(struct uf_offers *o, const struct uf_
 
 			if (row[0] >> 4 != 15 || w2 >> 30 == 3)
 				continue; /* Two tags, or a row that drops. */
-			if (add == 15)
-				named += w2 >> 30 ? 0 : uf_offers_vid(o, match);
-			else
-				named += uf_offers_vid(o, vid == UF_ANY_VID ? match : vid);
+			if (add == 15 && w2 >> 30)
+				continue; /* Tag stripped. */
+			if (add == 15 || vid == UF_ANY_VID)
+				vid = match;
+			any |= vid == UF_ANY_VID;
+			named += uf_offers_vid(o, vid);
 		}
+		*bounded |= !any;
+		break;
 	}
 	return named;
 }
@@ -75,7 +80,9 @@ static inline unsigned int uf_offers_link(const struct uf_links *l, const struct
 	} else if (n) {
 		return UF_LINKS;
 	}
-	at = tp == 0xffff ? UF_LINKS : uf_links_path(l, 266, tp);
+	/* Only the mapper uses 0xffff to discard a priority. A direct
+	 * bridge pointer names an IW instance, as in uf_bridge_derive(). */
+	at = mapped && tp == 0xffff ? UF_LINKS : uf_links_path(l, 266, tp);
 	/* An IW can be changed before the old pointer to it is cleared.
 	 * Match both ends just as uf_bridge_derive() does for forwarding. */
 	if (at == UF_LINKS || l->path[at].passive || l->path[at].mapper != mapped ||
@@ -92,6 +99,7 @@ static inline void uf_links_offers(const struct uf_links *l, const struct uf_pat
 	memset(o, 0, sizeof(*o));
 	for (i = 0; i < UF_LINK_MES; i++) {
 		const struct uf_me *ani = &l->me[i], *uni;
+		unsigned int listed, subscribers = 0, open = 0;
 
 		if (!ani->present || ani->entity != 47 || (ani->value[3] != 3 && ani->value[3] != 5))
 			continue;
@@ -110,18 +118,27 @@ static inline void uf_links_offers(const struct uf_links *l, const struct uf_pat
 		ports |= seen;
 		if (own)
 			peers |= seen;
-		named = uf_offers_filter(o, uf_links_me(l, 84, ani->id));
-		/* Without a list of its own, the ports on the other side count. */
-		for (j = 0, n = named; !n && j < UF_LINK_MES; j++) {
+		listed = named = uf_offers_filter(o, uf_links_me(l, 84, ani->id));
+		/* The ANI list applies to all UNIs. Without it, check each
+		 * branch independently, including an unfiltered second UNI. */
+		for (j = 0; j < UF_LINK_MES; j++) {
+			unsigned int bounded;
+
 			uni = &l->me[j];
 			if (!uni->present || uni->entity != 47 ||
 			    (uni->value[3] != 1 && uni->value[3] != 11) ||
 			    uf_be16(uni->value) != uf_be16(ani->value))
 				continue;
-			named += uf_offers_filter(o, uf_links_me(l, 84, uni->id));
-			named += uf_offers_table(o, l, uf_links_tags(l, uni));
+			subscribers++;
+			if (listed)
+				break;
+			bounded = uf_offers_filter(o, uf_links_me(l, 84, uni->id));
+			named += bounded;
+			named += uf_offers_table(o, l, uf_links_table(l, uni, 0), &bounded);
+			named += uf_offers_table(o, l, uf_links_table(l, uni, 1), &bounded);
+			open |= !bounded;
 		}
-		o->open += !named;
+		o->open += !named || open || !subscribers || !uf_links_me(l, 45, uf_be16(ani->value));
 	}
 	/* A second bridge port can name the same mapper. Keep the VLANs
 	 * from both filters, but count a GEM Port-ID only once, even when

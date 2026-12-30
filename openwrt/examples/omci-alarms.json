@@ -1,0 +1,22 @@
+{
+  "omci_profile": "v1",
+  "inventory": "extended",
+  "capabilities": ["fec_pm", "ani_rx_power"],
+  "tcont": 32769,
+  "ctp": null,
+  "gal": null,
+  "iw": null,
+  "requests": [
+    {"format":"basic","class":263,"instance":1,"operation":"set","mask":"0020"},
+    {"format":"basic","class":273,"instance":7,"operation":"create","mask":"0000"},
+    {"format":"basic","class":312,"instance":1,"operation":"create","mask":"0000"},
+    {"format":"basic","class":2,"instance":0,"operation":"get_all_alarms","mask":"0000","alarm_mode":0,"alarm_count":2,"elapsed_ms":1500},
+    {"format":"basic","class":2,"instance":0,"operation":"get_all_alarms_next","mask":"0000","alarm_class":263,"alarm_instance":1},
+    {"format":"basic","class":312,"instance":1,"operation":"delete","mask":"0000","elapsed_ms":30000},
+    {"format":"basic","class":2,"instance":0,"operation":"get_all_alarms_next","mask":"0000","elapsed_ms":29999,"alarm_class":312,"alarm_instance":1},
+    {"format":"basic","class":2,"instance":0,"operation":"get_all_alarms_next","mask":"0000","sequence":1,"alarm_class":312,"alarm_instance":1},
+    {"format":"extended","class":263,"instance":1,"operation":"set","mask":"0180"},
+    {"format":"extended","class":2,"instance":0,"operation":"get_all_alarms","mask":"0000","alarm_mode":1,"alarm_count":0,"ani_arc":1},
+    {"format":"extended","class":2,"instance":0,"operation":"get_all_alarms_next","mask":"0000","sequence":0}
+  ]
+}

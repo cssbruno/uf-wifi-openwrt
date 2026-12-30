@@ -21,7 +21,11 @@ typedef uint64_t u64;
 #define WRITE_ONCE(x, v) ((x) = (v))
 #define container_of(p, type, member) ((type *)((char *)(p) - offsetof(type, member)))
 #define ASSERT_RTNL() assert(sim.locked)
-#define netdev_warn(dev, ...) ((void)(dev), sim.warnings++)
+#define netdev_warn(dev, ...) do { \
+	(void)(dev); \
+	snprintf(sim.warning, sizeof(sim.warning), __VA_ARGS__); \
+	sim.warnings++; \
+} while (0)
 
 struct work_struct { int unused; };
 struct delayed_work { struct work_struct work; void (*fn)(struct work_struct *); };
@@ -57,6 +61,7 @@ static struct {
 	bool locked, busy, expired;
 	struct delayed_work *work;
 	unsigned int queued, wait, warnings, offers, routes;
+	char warning[128];
 	unsigned int table[32], fail_table;	/* the Alloc-ID table of the MAC */
 	int offer_error, route_error;
 	struct uf_queue_route route;
@@ -526,26 +531,37 @@ static void check_offers(void)
 		run();
 		assert(!sim.queued && sim.offers == 1 && p.last == ends[i] && sim.warnings == 1);
 	}
-	/* A broadcast port is named once, and changes nothing else. */
+	/* The IW arrives after the service opened. It has no bearing on the
+	 * path revision, the retry budget or the current offer. */
 	fresh();
 	assert(!assign(1025, true));
-	c.gtc.links.path[3].passive = 1;
+	c.gtc.links.path[3] = (struct uf_path){ .created = 1, .passive = 1, .gem = 0x556 };
 	revised();
 	run();
 	assert(!sim.warnings && sim.offers == 1);
 	c.gtc.links.path[3].iw_present = 1;
+	for (i = 0; i < 3; i++)
+		revised();
+	assert(sim.warnings == 1 && strstr(sim.warning, "broadcast GEM port 1366 "));
+	assert(!sim.queued && !p.armed && p.tries == 1 && sim.offers == 1);
+	c.gtc.links.path[4] = c.gtc.links.path[3];
+	c.gtc.links.path[4].gem = UF_PORT_LIMIT - 1;
+	revised();
+	assert(sim.warnings == 2 && strstr(sim.warning, "broadcast GEM port 4095 "));
+	c.gtc.links.path[4].iw_present = 0;
 	for (i = 0; i < 3; i++) {
 		c.gtc.revision++;
 		revised();
 		run();
-		assert(sim.warnings == 1 && sim.offers == 2 + i && !p.last);
+		assert(sim.warnings == 2 && sim.offers == 2 + i && !p.last);
 	}
 	c.gtc.epoch++;
 	c.gtc.assignments = (struct uf_assignments){ .configured = 1, .omcc = 427 };
 	assert(!assign(1025, true));
 	revised();
 	run();
-	assert(sim.warnings == 2 && sim.offers == 5 && !p.last);
+	assert(sim.warnings == 3 && sim.offers == 5 && !p.last);
+	assert(strstr(sim.warning, "broadcast GEM port 1366 "));
 	/* The same for a GEM port of another priority. */
 	fresh();
 	memset(&c.gtc.links, 0, sizeof(c.gtc.links));
@@ -566,12 +582,35 @@ static void check_offers(void)
 		run();
 		assert(sim.warnings == 1 && p.offers.lost == 1 && p.offers.gem[0] == 0x91 && !p.last);
 	}
+	assert(strstr(sim.warning, "GEM port 145 of the OLT for other priorities "));
+	/* A second priority GEM after a revision, then a third one without
+	 * revising the selected path. Neither polling nor a returning port
+	 * spends another warning, nor does either trigger a new offer. */
+	c.gtc.links.path[1].gem = 0x92;
+	c.gtc.revision++;
+	revised();
+	run();
+	assert(sim.warnings == 2 && strstr(sim.warning, "GEM port 146 "));
+	c.gtc.links.path[1].gem = 0x93;
+	for (i = 0; i < 3; i++)
+		revised();
+	assert(sim.warnings == 3 && strstr(sim.warning, "GEM port 147 "));
+	assert(p.offers.lost == 1 && p.offers.gem[0] == 0x93);
+	c.gtc.links.path[1].iw_present = 0;
+	revised();
+	assert(!p.offers.lost && sim.warnings == 3);
+	c.gtc.links.path[1].iw_present = 1;
+	c.gtc.links.path[1].gem = 0x91;
+	revised();
+	assert(sim.warnings == 3 && p.offers.lost == 1 && p.offers.gem[0] == 0x91);
+	assert(!sim.queued && !p.armed && p.tries == 1 && sim.offers == 4 && !p.last);
 	c.gtc.epoch++;
 	c.gtc.assignments = (struct uf_assignments){ .configured = 1, .omcc = 427 };
 	assert(!assign(1025, true));
 	revised();
 	run();
-	assert(sim.warnings == 2 && p.offers.lost == 1 && !p.last);
+	assert(sim.warnings == 4 && p.offers.lost == 1 && !p.last);
+	assert(strstr(sim.warning, "GEM port 145 "));
 	/* No slot, no service, and the session goes on. */
 	fresh();
 	assert(!assign(1024, true) && !assign(1026, true) && !assign(1027, true) && !assign(1025, true));

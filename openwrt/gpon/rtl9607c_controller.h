@@ -123,6 +123,7 @@ struct uf_omcc_packet {
 	u64 epoch, cookie, deadline_ns;
 	unsigned int revision, sid, gem;
 	struct uf_omci_frame frame;
+	struct uf_omci_effect effect;
 	u8 *long_wire; /* owned RX copy only when larger than frame.bytes */
 };
 
@@ -148,12 +149,13 @@ struct uf_omcc_queues {
 	/* Only NAPI may confirm the first fresh management frame.
 	 * The empty upstream queue can be armed while replies stay blocked. */
 	bool awaiting_rx, inband_active;
-	/* Highest RX1 check reached in this binding. No frame contents. */
+	/* Highest RX check reached on each ring in this binding. No frame contents. */
 	u32 inband_check, inband_reported;
+	u32 rx2_check, rx2_reported;
 	u64 epoch;
 	unsigned int sid, gem, reason;
 	unsigned int rx_head, rx_count, tx_head, tx_count;
-	u64 last_cookie;
+	u64 last_cookie, notice_done;
 	struct uf_omcc_packet rx[UF_OMCC_DEPTH], tx[UF_OMCC_DEPTH];
 };
 
@@ -255,9 +257,9 @@ struct uf_scheduler {
 	/* Apply the assignment only. The controller owns the ACK queue. */
 	int (*apply)(void *, unsigned long long, const struct uf_change *);
 	int (*map_path)(void *, unsigned long long, unsigned int, const struct uf_path *);
-	/* Optional. The service of an older revision is closed and the owner
-	 * may prepare another one. Never offer from here: the OMCI reply of
-	 * this revision may not have been sent. */
+	/* Optional. An older service has closed, or the MIB changed while
+	 * the selected service stayed live. Only a new revision or epoch
+	 * needs a new offer. Never offer here, before the OMCI reply. */
 	void (*revised)(void *);
 	int (*reserve)(void *, const struct uf_pon_service *, struct uf_table_lease *);
 	/* Non-destructive, independent, current reading for the reserved data

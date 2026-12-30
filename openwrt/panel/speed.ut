@@ -23,10 +23,18 @@ include('header');
 {% if (now.running): %}<p><span class="uf-pill busy">{{ now.now.state === 'down' ? _('Measuring the download') : _('Measuring the upload') }}</span></p>
 {% elif (now.failed): %}<p><span class="uf-pill bad">{{ _('The last test did not work. Try again in a minute.') }}</span></p>
 {% elif (now.unsaved): %}<p role="status">{{ _('The test finished, but the result could not be saved.') }}</p>
-<p><span>{{ _('Download') }} {{ now.now.down }} Mbit/s</span> · <span>{{ _('Upload') }} {{ now.now.up }} Mbit/s</span></p>{% endif %}
+<p><span>{{ _('Data received') }} {{ now.now.down }} Mbit/s</span> · <span>{{ _('Upload') }} {{ now.now.up }} Mbit/s</span></p>{% endif %}
 {% if (length(now.list)): %}
-<table class="table"><tr class="tr table-titles"><th class="th">{{ _('When') }}</th><th class="th">{{ _('Download') }}</th><th class="th">{{ _('Upload') }}</th></tr>
-{% for (let x in now.list): %}<tr class="tr"><td class="td" data-title="{{ _('When') }}">{{ x.when }}</td><td class="td" data-title="{{ _('Download') }}">{{ x.down }} Mbit/s</td><td class="td" data-title="{{ _('Upload') }}">{{ x.up }} Mbit/s</td></tr>
+{% const top = max(1, best.down, best.up); %}
+<div class="uf-band">
+<h4>{{ _('Last speed test') }} <small>{{ best.when }}</small></h4>
+{% for (let i, rate in [ best.down, best.up ]): %}
+<div><span>{{ i ? _('Upload') : _('Data received') }}</span>
+<meter min="0" max="{{ top }}" value="{{ rate }}" aria-label="{{ i ? _('Upload') : _('Data received') }}"></meter><strong>{{ rate }} Mbit/s</strong></div>
+{% endfor %}
+</div>
+<table class="table"><tr class="tr table-titles"><th class="th">{{ _('When') }}</th><th class="th">{{ _('Data received') }}</th><th class="th">{{ _('Upload') }}</th></tr>
+{% for (let x in now.list): %}<tr class="tr"><td class="td" data-title="{{ _('When') }}">{{ x.when }}</td><td class="td" data-title="{{ _('Data received') }}">{{ x.down }} Mbit/s</td><td class="td" data-title="{{ _('Upload') }}">{{ x.up }} Mbit/s</td></tr>
 {% endfor %}
 </table>
 {% endif %}
@@ -43,7 +51,7 @@ include('header');
 <form action="{{ url }}" method="post">
 <input type="hidden" name="token" value="{{ ctx.authtoken }}">
 <label class="uf-check"><input type="checkbox" name="on" value="1"{{ (again ? http.formvalue('on') === '1' : now.o.queue.on) ? ' checked' : '' }}> {{ _('Use the smart queue') }}</label>
-<div class="uf-pair"><div><label for="down">{{ _('Download') }} (Mbit/s)</label><input id="down" name="down" inputmode="numeric" maxlength="4" placeholder="{{ best?.down ? int(best.down * 0.92) : '' }}" value="{{ typed('down', now.o.queue.down) }}"></div>
+<div class="uf-pair"><div><label for="down">{{ _('Data received') }} (Mbit/s)</label><input id="down" name="down" inputmode="numeric" maxlength="4" placeholder="{{ best?.down ? int(best.down * 0.92) : '' }}" value="{{ typed('down', now.o.queue.down) }}"></div>
 <div><label for="up">{{ _('Upload') }} (Mbit/s)</label><input id="up" name="up" inputmode="numeric" maxlength="4" placeholder="{{ best?.up ? int(best.up * 0.92) : '' }}" value="{{ typed('up', now.o.queue.up) }}"></div></div>
 <div class="uf-buttons"><button class="btn cbi-button-apply important" name="action" value="queue">{{ _('Save') }}</button>
 <small>{{ _('Use about 90% of what you really get. The processor does this work, so it suits slower plans. If downloads do not reach these numbers with it, turn it off.') }}</small></div>

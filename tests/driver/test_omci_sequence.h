@@ -56,7 +56,8 @@ static void test_mib_contents(void)
 			request[2] = 0x49;
 			memcpy(request + 4, row, 6);
 			memset(output, 0, sizeof(output));
-			actual = uf_mib_get(&profile, &b.a.serial, 0x8001, &p, mib.sync, request, output, ext);
+			actual = uf_mib_get(&profile, &b.a.serial, 0x8001, &p, mib.sync, request, output,
+					    ext, 1001 + i, &mib.pm.ani);
 			assert(!output[0] && n + 7 == actual && !memcmp(expected, output + (ext ? 7 : 3), n));
 			bytes += n;
 		}
@@ -230,6 +231,14 @@ static int replay_sequence(void)
 		uf_put16(m + 4, entity);
 		uf_put16(m + 6, instance);
 		switch (op) {
+		case 0x4b:
+			size = 1;
+			break;
+		case 0x4c:
+			size = 2;
+			break;
+		case 0x58:
+			break;
 		case 0x49:
 			uf_put16(body, mask);
 			size = 2;
@@ -285,6 +294,9 @@ static int replay_sequence(void)
 			}
 			if (bits)
 				seq++;
+		} else if (op == 0x4b || op == 0x4c) {
+			assert(!ext || reply.len == (op == 0x4b ? 16U : 14U));
+			assert(op != 0x4b || !uf_be16(out));
 		} else {
 			code = out[0];
 			if (!code && op == 0x49) {
@@ -294,7 +306,7 @@ static int replay_sequence(void)
 			}
 		}
 		assert(b.ch.revision == revision + (b.maps - maps) && b.maps - maps <= 1);
-		if (code || op == 0x49 || op == 0x4d || op == 0x4e)
+		if (code || op == 0x49 || (op >= 0x4b && op <= 0x4e) || op == 0x58)
 			assert(b.maps == maps && b.ch.mib.sync == sync);
 		memcpy(&saved, &b.ch.mib, sizeof(saved));
 		maps = b.maps;

@@ -298,7 +298,7 @@ int uf_rx2_acquire(struct uf_rx2 *b, struct uf_controller *c, struct net_device 
 	request = *format;
 	if (!uf_gmac_rx_dimensions(request.count, request.stride, request.shift))
 		return -EINVAL;
-	if (request.extended && request.stride - request.shift < UF_9607C_OMCI_MAX)
+	if (!uf_gmac_omci_fits(request.stride, request.shift, request.extended))
 		return -EMSGSIZE;
 	return uf_rx2_claim_ring(b, c, lower, gate, route, &request);
 }
